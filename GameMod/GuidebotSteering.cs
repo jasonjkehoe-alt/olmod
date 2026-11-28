@@ -316,6 +316,38 @@ namespace GameMod
     //   bot is a 0.60 m sphere, so no constant was copied; the
     //   crossings are validated at r=0.60 by sweep (+ TERH outdoors).
     //
+    // Seg-8 chute (Nov 28) -- the GuideBot stall in Room 2's tube
+    // (pin-down v2): the tube's ceiling sags diagonally across seg 8
+    // as a blade (room_10 tri 182 + room_2 tris 100/101, ceiling
+    // y ~47.1-47.4 down to y ~43.2 at x ~492, z ~555), and the stock
+    // centre aim (488.85, 48.98, 553.11) slides the bot down the blade
+    // until it pins under it at (488.68, 46.5, 553.47). The blade does
+    // NOT block the whole tube: a 0.60 m sphere can thread the tube
+    // by following the diagonal chute the blade's own faces form --
+    // down from the entry (458, 52, 540) along the chute floor to
+    // (490, 45, 554.5), then back up the north side to the 8->791
+    // portal at (514, 52, 566.5). A single low aim (y ~44 at the seg-8
+    // centre) does NOT work: the bot reaches it and parks (no
+    // waypoint consumption), and aiming east from there runs it into
+    // the blade's low edge; a single z-offset aim does NOT work
+    // either: the blade's west faces funnel the bot north into the
+    // pocket whatever its z. Only the 8-point sequence, played in
+    // order with the ridge IsPassed / forward-guard pattern, clears
+    // it -- proven in the steering sim (steer_sim_spawn_key: baseline
+    // STUCK seg 8 t=31.1 s; with the sequence the bot clears seg 8,
+    // 791, 792, 22-28, 1706, 1707, 1257, 1250 and stalls next at seg
+    // 1249 t=44.0 s, a separate downstream item, NOT this job).
+    // The waypoints are HARD-CODED here, not baked into the
+    // crossings table: this job is DLL-only (Jason, Nov 28: "Steer
+    // the bot.... Don't change the shape of the level we are supposed
+    // to see"), the converter is owned by the video-fix coder right
+    // now, and baking a new table entry would need a converter
+    // change. A future converter job may move them into the table
+    // like the ridge waypoints. TARGETED waypoint sequence, not a
+    // general rule: it fires only on the three forward legs into /
+    // through seg 8 (790->789 staging, 789->8, 8->791), forward
+    // direction only; the return leg keeps stock behaviour.
+    //
     // Fail-open: no table, unreadable table, or no matching entry -> the
     // stock destination is used unchanged. Only the GuideBot is affected
     // (m_is_guide_bot gate); every other robot is untouched, as are the
@@ -583,6 +615,16 @@ namespace GameMod
                     SetDestination(__instance, dest, "ridge");
                     return;
                 }
+            }
+
+            // ---- seg-8 chute (Nov 28): route the bot down the tube's
+            // diagonal chute and back up the north side, under the
+            // sagging ceiling blade. See TryChuteDestination. ----
+            Vector3 chuteDest;
+            if (TryChuteDestination(fromSeg, toSeg, botPos, out chuteDest))
+            {
+                SetDestination(__instance, chuteDest, "seg8-chute " + fromSeg + "->" + toSeg);
+                return;
             }
             // No matching entry: stock destination (fail-open).
         }
@@ -1877,6 +1919,92 @@ namespace GameMod
                     float s = forward ? 1f : -1f;
                     dest = botPos + dir * (8f * s);
                     dest.y = rg.ClimbY;
+                }
+                return true;
+            }
+            // Past all waypoints: resume stock pathing.
+            return false;
+        }
+
+        // Seg-8 chute (Nov 28): an 8-point waypoint sequence that
+        // threads the Room 2 tube past the sagging ceiling blade
+        // (pin-down v2: room_10 tri 182 + room_2 tris 100/101). The
+        // stock centre aim slides the bot down the blade and pins it
+        // at (488.68, 46.5, 553.47); the sequence instead follows the
+        // diagonal chute the blade's own faces form -- down from the
+        // entry to (490, 45, 554.5), then back up the north side to
+        // the 8->791 portal at (514, 52, 566.5). Waypoints were found
+        // by a 0.5 m clearance grid over the tube (every point is
+        // inside the free-space component, 0.61 m clearance or more
+        // for the 0.60 m sphere) and proven end-to-end in the
+        // steering sim (steer_sim_spawn_key: baseline STUCK seg 8
+        // t=31.1 s; with this sequence the bot clears seg 8, 791,
+        // 792, 22-28, 1706, 1707, 1257, 1250, and stalls next at seg
+        // 1249 t=44.0 s -- a separate downstream item, NOT this job).
+        // Single-point fixes were all sim-DISPROVEN, which is why this
+        // is a sequence: low aim y=44 at the seg-8 centre reaches the
+        // point and parks (no waypoint consumption) and cannot turn
+        // east past the blade's low edge; z-offset aims (z=543 /
+        // z=564.5) are funnelled north by the blade's west faces into
+        // the same pocket. The sequence reuses the ridge IsPassed /
+        // forward-guard pattern. Forward direction ONLY (legs
+        // 790->789 staging, 789->8, 8->791); the return leg keeps
+        // stock behaviour. Hard-coded here (DLL-only job -- the
+        // crossings table is baked by the converter, which this job
+        // must not touch); a future converter job may move these
+        // into the table like the ridge waypoints.
+        private static readonly Vector3[] kChuteWaypoints = new Vector3[]
+        {
+            new Vector3(458.0f, 52.0f, 540.0f),
+            new Vector3(466.0f, 50.5f, 543.5f),
+            new Vector3(474.0f, 47.5f, 547.0f),
+            new Vector3(482.0f, 45.0f, 551.0f),
+            new Vector3(490.0f, 45.0f, 554.5f),
+            new Vector3(498.0f, 46.5f, 558.5f),
+            new Vector3(506.0f, 49.5f, 562.5f),
+            new Vector3(514.0f, 52.0f, 566.5f),
+        };
+
+        static bool TryChuteDestination(int fromSeg, int toSeg,
+            Vector3 botPos, out Vector3 dest)
+        {
+            dest = Vector3.zero;
+            // Forward legs only: staging 790->789, entry 789->8,
+            // traverse 8->791. Any other leg (including the return
+            // 791->8 / 8->789) falls through to stock.
+            bool fwdLeg = (fromSeg == 790 && toSeg == 789) ||
+                (fromSeg == 789 && toSeg == 8) ||
+                (fromSeg == 8 && toSeg == 791);
+            if (!fwdLeg)
+                return false;
+
+            // Route direction (horizontal) from first to last waypoint.
+            Vector3 first = kChuteWaypoints[0];
+            Vector3 last = kChuteWaypoints[kChuteWaypoints.Length - 1];
+            Vector3 dir = new Vector3(last.x - first.x, 0f, last.z - first.z);
+            if (dir.sqrMagnitude < 1e-6f)
+                return false;
+            dir.Normalize();
+
+            // Next unpassed waypoint in travel order. A waypoint is
+            // passed when the bot is within reach of it or beyond it
+            // along the route direction (same IsPassed as the ridge).
+            for (int i = 0; i < kChuteWaypoints.Length; i++)
+            {
+                Vector3 wp = kChuteWaypoints[i];
+                if (IsPassed(wp, botPos, dir, true, kWaypointReach))
+                    continue;
+                dest = wp;
+                // Forward guard: never aim behind the bot along the
+                // route direction (prevents turning back / hovering).
+                // The waypoint carries its own height (like the
+                // doorway guard), so the guard keeps the bot's
+                // current height and pushes 8 m ahead along the
+                // chute direction instead of back toward the blade.
+                float ahead = Vector3.Dot(dest - botPos, dir);
+                if (ahead <= 0f)
+                {
+                    dest = botPos + dir * 8f;
                 }
                 return true;
             }
