@@ -75,11 +75,67 @@
 // Fail-open throughout: any failure is logged and the level loads
 // unchanged. Diagnostic only -- no gameplay behaviour is changed.
 // Log once per level load, not per frame.
+//
+// PIXEL PROBE (Nov 28, 2026 -- extension, same file, same hook):
+// the [SCREEN PROBE] above reads material NAMES at load and reports
+// all 78 verdicts OK -- but a texture with the right name and wrong
+// pixels reads OK and still renders purple, and the conversion was
+// exonerated on disk (conversion-collision.md: the .sp Cmd 33 pixels
+// are the correct shield, the baked PNG matches, the editor gives
+// dataplogo its own material/GUID/pool slot, the .sp census is a
+// clean 1:1). So the purple is introduced at runtime, after load.
+// This extension reads the actual PIXELS of each screen material's
+// mainTexture at level start (same scan, same objects) and logs one
+// "[PIXEL PROBE] PIXELS" line per object with mean RGBA, the MD5 of
+// the raw pixel bytes, sample pixels, and a PURPLE-TINT / PIXEL-OK /
+// PIXEL-UNKNOWN verdict, plus a per-material agree summary, plus a
+// delayed re-read ~30 s after level start ("[PIXEL PROBE]
+// RESAMPLE") that reports whether the pixels changed after load.
+//
+// Pixel-byte order (READ THIS before comparing MD5s): the canonical
+// MD5 is over the raw RGBA bytes in the order Unity's GetPixels32
+// returns them (row-major, bottom row first). The .sp Cmd 33 blob
+// is stored in exactly that order -- byte-proven Nov 28: the blob
+// equals the baked PNG flipped vertically (blob == PNG-flippedud,
+// blob != PNG-topdown, for both dataplogo and datascroll). So the
+// load-time MD5 logged here must equal the MD5 of the .sp blob
+// bytes directly (dataplogo blob MD5 29ffcdea001d0e8c79f92c7a957e56a8
+// -- the verifier computes it from the live .sp at verify time,
+// never hardcodes it). The blit fallback (ReadPixels) produces the
+// same bottom-up order, so the MD5 is comparable across paths.
+// The earlier "viewed the PNG" claim in the collision note was the
+// blob displayed unflipped, i.e. upside down; the byte comparison
+// is the authority.
+//
+// Verdict heuristic (PIXEL-OK vs PURPLE-TINT): purple/magenta is
+// red AND blue both elevated over green. PURPLE-TINT if
+// meanB > meanG + 30 AND meanR > meanG + 20. This is a deliberate
+// correction to the prompt's literal formula (meanB > meanR + 20):
+// that formula FAILS both of the prompt's own required cases --
+// matcen mean (128.6,76.4,146.0): 146 > 128.6+20=148.6 is FALSE;
+// pure magenta (255,0,255): 255 > 255+20=275 is FALSE -- and it
+// nearly false-flags healthy datapani (B-R=+20.0, margin 0.1). The
+// shipped rule flags matcen (B-G=69.6, R-G=52.2) and magenta
+// (B-G=255, R-G=255) and clears all 7 healthy screen means from
+// the live .sp (dataplogo B-G=0, datascroll 0, datalogon 0,
+// datapani 23.4, lwpiltop -51.4, energycenter1 -83.3).
+//
+// READ-ONLY, like the probe above: sharedMaterials only, never
+// assigns a material or texture, never calls SetTexture / SetColor
+// / EnableKeyword. The only GameObject created is the resampler
+// timer host (mirroring TextureMotionManager's manager object:
+// new GameObject + AddComponent, destroyed and recreated per
+// level load); the only Destroy calls are the resampler host's
+// own teardown and the blit path's temporary Texture2D (both
+// objects this probe created itself, never level objects).
+// Fail-open throughout: any failure logs PIXEL-UNKNOWN and the
+// level loads unchanged.
 
 using HarmonyLib;
 using Overload;
 using System;
 using System.Collections.Generic;
+using System.Security.Cryptography;
 using UnityEngine;
 
 namespace GameMod
@@ -87,6 +143,32 @@ namespace GameMod
     public static class ScreenProbePatch
     {
         private const string kTag = "[SCREEN PROBE]";
+        private const string kPixelTag = "[PIXEL PROBE]";
+
+        // Delayed re-read delay (seconds after level start). The
+        // resampler fires once, then disarms.
+        private const float kResampleDelaySec = 30f;
+
+        // Host GameObject for the resampler timer (mirrors
+        // TextureMotionManager's s_manager pattern: destroyed and
+        // recreated per level load).
+        private static GameObject s_resamplerHost;
+
+        // Load-time pixel record per material, for the 30 s
+        // re-read: the material to re-sample and the MD5 it had
+        // at load. Keyed by material name (the .sp census is a
+        // clean 1:1 material<->texture, so one record per material
+        // is the unit that can change).
+        private class PixelLoadRecord
+        {
+            public string matName;
+            public string texName;
+            public Material mat;
+            public string md5;
+        }
+
+        private static Dictionary<string, PixelLoadRecord> s_pixelLoadRecords =
+            new Dictionary<string, PixelLoadRecord>(StringComparer.OrdinalIgnoreCase);
 
         // The 7 screen textures in the level (from the dead-twin
         // diagnosis, section 1b inventory of the live .sp).
@@ -254,6 +336,499 @@ namespace GameMod
                 + " renderQueue=" + renderQueue
                 + " emission=" + emission
                 + " objects=" + objects;
+        }
+
+        // ------------------------------------------------ PIXEL PROBE
+        // Pure pixel analysis (no Unity types except the byte array
+        // itself) -- the verifier's harness drives these from the
+        // real DLL, so the MD5 / mean / verdict math is proven on
+        // the live .sp's own bytes, not just asserted from source.
+        //
+        // Byte order: `rgba` is the raw RGBA bytes in the order
+        // Unity's GetPixels32 returns them (row-major, bottom row
+        // first) -- the same order the .sp Cmd 33 blob is stored
+        // in (byte-proven: blob == baked PNG flipped vertically).
+        // The MD5 is over these bytes exactly as given, so the
+        // runtime MD5 is directly comparable to the MD5 of the
+        // .sp blob. Do NOT flip, sort, or re-order the bytes.
+        internal class PixelAnalysis
+        {
+            public bool ok;
+            public bool readable;
+            public string path; // "direct" | "blit" | "none"
+            public int width;
+            public int height;
+            public string md5; // hex, or "none" when not ok
+            public string mean; // "(R,G,B,A)" F1, or "(0.0,0.0,0.0,0.0)"
+            public string samples; // center|TL|TR|BL|BR, or "none"
+            public string verdict; // PIXEL-OK | PURPLE-TINT | PIXEL-UNKNOWN
+        }
+
+        // The decisive pixel verdict. Purple/magenta is red AND
+        // blue both elevated over green (see the header comment
+        // for why the prompt's literal meanB > meanR + 20 formula
+        // is NOT used: it fails matcen and magenta themselves).
+        internal static string PixelVerdict(double meanR, double meanG, double meanB)
+        {
+            if (meanB > meanG + 30.0 && meanR > meanG + 20.0)
+                return "PURPLE-TINT";
+            return "PIXEL-OK";
+        }
+
+        internal static string FmtMean(double r, double g, double b, double a)
+        {
+            return "(" + r.ToString("F1") + "," + g.ToString("F1") + ","
+                + b.ToString("F1") + "," + a.ToString("F1") + ")";
+        }
+
+        // Center + 4 corners, in IMAGE terms (top = last row of
+        // the bottom-up array). Order: center, TL, TR, BL, BR.
+        // Each pixel is "(R,G,B,A)"; pixels are joined with "|".
+        internal static string SamplesString(byte[] rgba, int width, int height)
+        {
+            if (rgba == null || width <= 0 || height <= 0
+                || rgba.Length < width * height * 4)
+                return "none";
+            int cx = width / 2;
+            int cy = height / 2;
+            string center = PixelAt(rgba, width, height, cx, cy);
+            string tl = PixelAt(rgba, width, height, 0, height - 1);
+            string tr = PixelAt(rgba, width, height, width - 1, height - 1);
+            string bl = PixelAt(rgba, width, height, 0, 0);
+            string br = PixelAt(rgba, width, height, width - 1, 0);
+            return center + "|" + tl + "|" + tr + "|" + bl + "|" + br;
+        }
+
+        // Pixel at image coords (x: 0=left, y: 0=BOTTOM row of the
+        // image). The array is bottom-up, so image row y IS array
+        // row y: the bottom row of the image is the first row in
+        // the array, the top row is the last.
+        private static string PixelAt(byte[] rgba, int width, int height, int x, int y)
+        {
+            if (x < 0) x = 0;
+            if (x >= width) x = width - 1;
+            if (y < 0) y = 0;
+            if (y >= height) y = height - 1;
+            int idx = (y * width + x) * 4;
+            return "(" + rgba[idx] + "," + rgba[idx + 1] + ","
+                + rgba[idx + 2] + "," + rgba[idx + 3] + ")";
+        }
+
+        internal static string Md5Hex(byte[] bytes)
+        {
+            if (bytes == null || bytes.Length == 0)
+                return "none";
+            using (MD5CryptoServiceProvider md5 = new MD5CryptoServiceProvider())
+            {
+                byte[] hash = md5.ComputeHash(bytes);
+                char[] hex = new char[hash.Length * 2];
+                const string digits = "0123456789abcdef";
+                for (int i = 0; i < hash.Length; i++)
+                {
+                    hex[i * 2] = digits[(hash[i] >> 4) & 0xF];
+                    hex[i * 2 + 1] = digits[hash[i] & 0xF];
+                }
+                return new string(hex);
+            }
+        }
+
+        // Pure analysis over a bottom-up RGBA byte array. The
+        // harness drives this with the live .sp's own Cmd 33
+        // bytes (the reported MD5 must equal the MD5 of those
+        // bytes), with purple/magenta arrays (must report
+        // PURPLE-TINT), and with null/empty arrays (must report
+        // PIXEL-UNKNOWN, never throw).
+        internal static PixelAnalysis AnalyzePixels(byte[] rgba, int width, int height,
+            bool readable, string path)
+        {
+            PixelAnalysis result = new PixelAnalysis();
+            result.readable = readable;
+            result.path = path;
+            result.width = width;
+            result.height = height;
+            result.md5 = "none";
+            result.mean = "(0.0,0.0,0.0,0.0)";
+            result.samples = "none";
+            result.verdict = "PIXEL-UNKNOWN";
+            result.ok = false;
+            if (rgba == null || width <= 0 || height <= 0
+                || rgba.Length < width * height * 4)
+                return result;
+            double sumR = 0.0, sumG = 0.0, sumB = 0.0, sumA = 0.0;
+            int count = width * height;
+            for (int i = 0; i < count; i++)
+            {
+                sumR += rgba[i * 4];
+                sumG += rgba[i * 4 + 1];
+                sumB += rgba[i * 4 + 2];
+                sumA += rgba[i * 4 + 3];
+            }
+            double meanR = sumR / count;
+            double meanG = sumG / count;
+            double meanB = sumB / count;
+            double meanA = sumA / count;
+            result.mean = FmtMean(meanR, meanG, meanB, meanA);
+            result.samples = SamplesString(rgba, width, height);
+            result.md5 = Md5Hex(rgba);
+            result.verdict = PixelVerdict(meanR, meanG, meanB);
+            result.ok = true;
+            return result;
+        }
+
+        // Pure line formatters (all values pre-extracted as
+        // strings) -- the harness calls these from the real DLL
+        // and the verifier asserts the exact logged text.
+        internal static string FormatPixelLine(string objName, string matName,
+            string texName, string size, bool readable, string path,
+            string mean, string md5, string samples, string verdict)
+        {
+            return kPixelTag + " PIXELS obj=" + objName
+                + " mat=" + matName
+                + " tex=" + texName
+                + " size=" + size
+                + " readable=" + readable
+                + " path=" + path
+                + " mean=" + mean
+                + " md5=" + md5
+                + " samples=" + samples
+                + " verdict=" + verdict;
+        }
+
+        internal static string FormatPixelMatLine(string matName, string texName,
+            int objects, bool agree, string md5)
+        {
+            return kPixelTag + " MAT mat=" + matName
+                + " tex=" + texName
+                + " objects=" + objects
+                + " agree=" + agree
+                + " md5=" + md5;
+        }
+
+        internal static string FormatResampleLine(string matName, string texName,
+            string size, bool readable, string path, string mean,
+            string md5, string samples, string verdict, bool changed)
+        {
+            return kPixelTag + " RESAMPLE t=30s mat=" + matName
+                + " tex=" + texName
+                + " size=" + size
+                + " readable=" + readable
+                + " path=" + path
+                + " mean=" + mean
+                + " md5=" + md5
+                + " samples=" + samples
+                + " verdict=" + verdict
+                + " changed=" + changed;
+        }
+
+        // Serialize a Color32 array to RGBA bytes in array order
+        // (bottom-up, as GetPixels32 returns it -- the canonical
+        // order for the MD5). Pure byte math, no Unity calls
+        // beyond the Color32 fields.
+        internal static byte[] SerializePixels(Color32[] pixels)
+        {
+            if (pixels == null)
+                return null;
+            byte[] bytes = new byte[pixels.Length * 4];
+            for (int i = 0; i < pixels.Length; i++)
+            {
+                bytes[i * 4] = pixels[i].r;
+                bytes[i * 4 + 1] = pixels[i].g;
+                bytes[i * 4 + 2] = pixels[i].b;
+                bytes[i * 4 + 3] = pixels[i].a;
+            }
+            return bytes;
+        }
+
+        // The Unity-dependent read: direct GetPixels32 first (in
+        // Unity 2017.4 there is no Texture.isReadable to consult,
+        // so a non-readable texture throws and we fall through),
+        // else a temporary RenderTexture blit + ReadPixels. Never
+        // throws: any failure returns a PIXEL-UNKNOWN analysis.
+        // Read-only: the source texture is never written; the only
+        // texture created is the blit-readback scratch Texture2D,
+        // destroyed here.
+        internal static PixelAnalysis ReadTexturePixels(Texture2D tex)
+        {
+            PixelAnalysis unknown = new PixelAnalysis();
+            unknown.readable = false;
+            unknown.path = "none";
+            unknown.width = 0;
+            unknown.height = 0;
+            unknown.md5 = "none";
+            unknown.mean = "(0.0,0.0,0.0,0.0)";
+            unknown.samples = "none";
+            unknown.verdict = "PIXEL-UNKNOWN";
+            unknown.ok = false;
+            if (tex == null)
+                return unknown;
+            int w = 0, h = 0;
+            try
+            {
+                w = tex.width;
+                h = tex.height;
+            }
+            catch (Exception)
+            {
+                return unknown;
+            }
+            unknown.width = w;
+            unknown.height = h;
+            if (w <= 0 || h <= 0)
+                return unknown;
+            // Direct path first. NOTE: Unity 2017.4 has NO
+            // Texture.isReadable property (it was added in a later
+            // Unity), so readability is determined by attempting
+            // the read: a non-readable texture throws here and we
+            // fall through to the blit path. "readable" in the
+            // result therefore means "the direct GetPixels32
+            // succeeded", and "blit" means it did not.
+            try
+            {
+                Color32[] pixels = tex.GetPixels32();
+                byte[] bytes = SerializePixels(pixels);
+                if (bytes != null && bytes.Length == w * h * 4)
+                    return AnalyzePixels(bytes, w, h, true, "direct");
+            }
+            catch (Exception)
+            {
+                // Fall through to the blit path.
+            }
+            // Blit fallback: render the (possibly non-readable)
+            // texture into a temporary RenderTexture and read the
+            // pixels back. The temporary RenderTexture and the
+            // scratch Texture2D are created and released here;
+            // the source texture is never touched.
+            RenderTexture tempRT = null;
+            Texture2D scratch = null;
+            try
+            {
+                tempRT = RenderTexture.GetTemporary(w, h, 0, RenderTextureFormat.ARGB32);
+                Graphics.Blit(tex, tempRT);
+                RenderTexture prev = RenderTexture.active;
+                RenderTexture.active = tempRT;
+                try
+                {
+                    scratch = new Texture2D(w, h, TextureFormat.RGBA32, false);
+                    scratch.ReadPixels(new Rect(0, 0, w, h), 0, 0);
+                    scratch.Apply();
+                    Color32[] pixels = scratch.GetPixels32();
+                    byte[] bytes = SerializePixels(pixels);
+                    if (bytes != null && bytes.Length == w * h * 4)
+                        return AnalyzePixels(bytes, w, h, false, "blit");
+                }
+                finally
+                {
+                    RenderTexture.active = prev;
+                }
+            }
+            catch (Exception)
+            {
+                // Fall through to PIXEL-UNKNOWN.
+            }
+            finally
+            {
+                try
+                {
+                    if (tempRT != null)
+                        RenderTexture.ReleaseTemporary(tempRT);
+                }
+                catch (Exception) { }
+                try
+                {
+                    if (scratch != null)
+                        UnityEngine.Object.Destroy(scratch);
+                }
+                catch (Exception) { }
+            }
+            return unknown;
+        }
+
+        // One MAT agree record: the MD5s seen for one material.
+        private class PixelMatAgree
+        {
+            public string matName;
+            public string texName;
+            public int objects;
+            public string firstMd5;
+            public bool agree = true;
+        }
+
+        // Level-load pixel scan: same objects as the [SCREEN
+        // PROBE] scan (sm_ renderers whose material is a screen
+        // material), one [PIXEL PROBE] PIXELS line per object,
+        // one MAT agree line per material. Reads the pixels PER
+        // OBJECT (no per-texture cache) so the agree check is a
+        // real check: two same-named materials with different
+        // textures would produce different MD5s and agree=False.
+        // Stores the load-time record per material for the 30 s
+        // re-read. Fail-open per object.
+        private static void PixelProbeScan()
+        {
+            Debug.Log(kPixelTag + " PIXEL scan start (read-only: mainTexture pixels only -- no material, texture or shader is changed)");
+            s_pixelLoadRecords.Clear();
+            MeshRenderer[] all = null;
+            try { all = Resources.FindObjectsOfTypeAll<MeshRenderer>(); }
+            catch (Exception ex)
+            {
+                Debug.Log(kPixelTag + " pixel scan failed: " + ex.ToString());
+                return;
+            }
+            if (all == null)
+                return;
+            Dictionary<string, PixelMatAgree> agreeByMat =
+                new Dictionary<string, PixelMatAgree>(StringComparer.OrdinalIgnoreCase);
+            int found = 0;
+            foreach (MeshRenderer mr in all)
+            {
+                if (mr == null)
+                    continue;
+                try
+                {
+                    GameObject go = mr.gameObject;
+                    if (go == null)
+                        continue;
+                    if (!go.scene.IsValid())
+                        continue;
+                    if (!go.name.StartsWith("sm_"))
+                        continue;
+                    Material[] shared = mr.sharedMaterials;
+                    if (shared == null)
+                        continue;
+                    for (int slot = 0; slot < shared.Length; slot++)
+                    {
+                        Material mat = shared[slot];
+                        if (mat == null)
+                            continue;
+                        string matName = (mat.name != null) ? mat.name : "null";
+                        string texName = (mat.mainTexture != null) ? mat.mainTexture.name : "null";
+                        if (!IsScreenMaterial(matName, (mat.mainTexture != null) ? mat.mainTexture.name : null))
+                            continue;
+                        found++;
+                        Texture2D t2 = mat.mainTexture as Texture2D;
+                        PixelAnalysis px = ReadTexturePixels(t2);
+                        string size = (t2 != null) ? (t2.width + "x" + t2.height) : "n/a";
+                        Debug.Log(FormatPixelLine(go.name, matName, texName, size,
+                            px.readable, px.path, px.mean, px.md5, px.samples, px.verdict));
+                        PixelMatAgree agree;
+                        if (!agreeByMat.TryGetValue(matName, out agree))
+                        {
+                            agree = new PixelMatAgree();
+                            agree.matName = matName;
+                            agree.texName = texName;
+                            agree.objects = 0;
+                            agree.firstMd5 = px.md5;
+                            agree.agree = true;
+                            agreeByMat[matName] = agree;
+                        }
+                        if (agree.firstMd5 != px.md5)
+                            agree.agree = false;
+                        agree.objects++;
+                        if (!s_pixelLoadRecords.ContainsKey(matName))
+                        {
+                            PixelLoadRecord rec = new PixelLoadRecord();
+                            rec.matName = matName;
+                            rec.texName = texName;
+                            rec.mat = mat;
+                            rec.md5 = px.md5;
+                            s_pixelLoadRecords[matName] = rec;
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Debug.Log(kPixelTag + " pixel scan entry failed: " + ex.ToString());
+                }
+            }
+            foreach (KeyValuePair<string, PixelMatAgree> kv in agreeByMat)
+            {
+                try
+                {
+                    PixelMatAgree a = kv.Value;
+                    Debug.Log(FormatPixelMatLine(a.matName, a.texName, a.objects,
+                        a.agree, a.agree ? a.firstMd5 : "mixed"));
+                }
+                catch (Exception ex)
+                {
+                    Debug.Log(kPixelTag + " pixel mat summary failed: " + ex.ToString());
+                }
+            }
+            Debug.Log(kPixelTag + " PIXEL scan done: " + found
+                + " screen objects, " + agreeByMat.Count + " materials");
+        }
+
+        // 30 s re-read: re-sample the same materials and report
+        // whether each material's pixels changed since load. A
+        // change here means something rewrites the texture (or
+        // swaps it) after load -- the finding this probe exists
+        // to catch. Fail-open per material.
+        internal static void ResamplePixels()
+        {
+            Debug.Log(kPixelTag + " RESAMPLE t=30s start");
+            if (s_pixelLoadRecords == null || s_pixelLoadRecords.Count == 0)
+            {
+                Debug.Log(kPixelTag + " RESAMPLE t=30s: no load-time records (nothing to re-sample)");
+                return;
+            }
+            foreach (KeyValuePair<string, PixelLoadRecord> kv in s_pixelLoadRecords)
+            {
+                PixelLoadRecord rec = kv.Value;
+                try
+                {
+                    Material mat = rec.mat;
+                    if (mat == null)
+                    {
+                        Debug.Log(FormatResampleLine(rec.matName, rec.texName, "n/a",
+                            false, "none", "(0.0,0.0,0.0,0.0)", "none", "none",
+                            "PIXEL-UNKNOWN", true));
+                        continue;
+                    }
+                    string texName = (mat.mainTexture != null) ? mat.mainTexture.name : "null";
+                    Texture2D t2 = mat.mainTexture as Texture2D;
+                    PixelAnalysis px = ReadTexturePixels(t2);
+                    string size = (t2 != null) ? (t2.width + "x" + t2.height) : "n/a";
+                    bool changed = !string.Equals(px.md5, rec.md5, StringComparison.Ordinal);
+                    // A texture that was unreadable at load and is
+                    // still unreadable did not change; an md5 of
+                    // "none" on both sides is agreement, not a
+                    // change.
+                    if (px.md5 == "none" && rec.md5 == "none")
+                        changed = false;
+                    Debug.Log(FormatResampleLine(rec.matName, texName, size,
+                        px.readable, px.path, px.mean, px.md5, px.samples,
+                        px.verdict, changed));
+                }
+                catch (Exception ex)
+                {
+                    Debug.Log(kPixelTag + " resample entry failed: " + ex.ToString());
+                }
+            }
+            Debug.Log(kPixelTag + " RESAMPLE t=30s done");
+        }
+
+        // Arm (or re-arm) the 30 s resampler timer host. Mirrors
+        // TextureMotionManager's manager-object pattern: the old
+        // host is destroyed and a fresh one created per level
+        // load, so a reloaded level gets exactly one timer.
+        private static void ArmPixelResampler()
+        {
+            try
+            {
+                if (s_resamplerHost != null)
+                {
+                    try { GameObject.Destroy(s_resamplerHost); }
+                    catch (Exception) { }
+                    s_resamplerHost = null;
+                }
+                s_resamplerHost = new GameObject("PixelProbeResampler");
+                PixelProbeResampler resampler =
+                    s_resamplerHost.AddComponent<PixelProbeResampler>();
+                if (resampler != null)
+                    resampler.Arm();
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kPixelTag + " resampler arm failed (fail open): " + ex.ToString());
+            }
         }
 
         // One MAT summary line per distinct (material, texture)
@@ -449,6 +1024,54 @@ namespace GameMod
             {
                 if (!seenMat.ContainsKey(mat))
                     Debug.Log(kTag + " NOT-FOUND mat=" + mat + " (no sm_ object in the loaded level uses this material)");
+            }
+            // PIXEL PROBE: same level-load point, same objects --
+            // read the actual texture pixels, then arm the 30 s
+            // re-read. Fail-open: any failure inside is logged
+            // there and the level loads unchanged.
+            try { PixelProbeScan(); }
+            catch (Exception ex)
+            {
+                Debug.Log(kPixelTag + " pixel scan failed (fail open): " + ex.ToString());
+            }
+            ArmPixelResampler();
+        }
+    }
+
+    // PixelProbeResampler -- the 30 s re-read timer (PIXEL PROBE).
+    // A plain MonoBehaviour on a host GameObject created per level
+    // load (mirrors TextureMotionBehaviour's manager object). It
+    // fires exactly once, ~30 s after level start, calls
+    // ScreenProbePatch.ResamplePixels(), then disarms. If the level
+    // unloads before 30 s the host goes with the scene and nothing
+    // fires. Never throws out of Update: any failure disarms it.
+    public class PixelProbeResampler : MonoBehaviour
+    {
+        private bool m_armed;
+        private float m_startTime;
+
+        public void Arm()
+        {
+            m_startTime = Time.time;
+            m_armed = true;
+        }
+
+        private void Update()
+        {
+            if (!m_armed)
+                return;
+            try
+            {
+                if (Time.time - m_startTime >= 30f)
+                {
+                    m_armed = false;
+                    ScreenProbePatch.ResamplePixels();
+                }
+            }
+            catch (Exception ex)
+            {
+                m_armed = false;
+                Debug.Log("[PIXEL PROBE] resampler failed (fail open): " + ex.ToString());
             }
         }
     }
