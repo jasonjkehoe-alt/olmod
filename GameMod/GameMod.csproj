@@ -154,6 +154,7 @@
     <Compile Include="HatchHandlePress.cs" />
     <Compile Include="CircularDoor.cs" />
     <Compile Include="SkyProbe.cs" />
+    <Compile Include="ScreenProbe.cs" />
     <Compile Include="SkyFarClip.cs" />
     <Compile Include="SkyboxFix.cs" />
     <Compile Include="SwatterHp.cs" />
