@@ -545,12 +545,24 @@ namespace GameMod
                     }
                     byte[] bytes = new byte[stream.Length];
                     int read = 0;
+                    // Fix Nov 28: the old loop never did 'read += n',
+                    // so read stayed 0 and every frame failed with a
+                    // spurious short read (0/N) -- see flight log
+                    // output_log_2026-11-28_flight-mismatch.txt (28x).
+                    // The Position guard is defensive: a fresh manifest
+                    // stream starts at 0, but if one ever did not, the
+                    // first Read would return 0 and look identical.
+                    // BEGIN RUNTIME-READ LOOP (mirrored verbatim in tools/verify_screens_resource_read_harness.cs -- keep in sync; the verifier checks)
+                    if (stream.CanSeek && stream.Position != 0)
+                        stream.Position = 0;
                     while (read < bytes.Length)
                     {
                         int n = stream.Read(bytes, read, bytes.Length - read);
                         if (n <= 0)
                             break;
+                        read += n;
                     }
+                    // END RUNTIME-READ LOOP
                     if (read != bytes.Length)
                     {
                         Debug.Log("[TextureMotion] frame resource short read: '" + resName + "' (" + read + "/" + bytes.Length + ")");
