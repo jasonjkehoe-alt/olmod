@@ -73,6 +73,9 @@
     <Reference Include="UnityEngine.CoreModule">
       <HintPath>$(OverloadDir)\Overload_Data\Managed\UnityEngine.CoreModule.dll</HintPath>
     </Reference>
+    <Reference Include="UnityEngine.ImageConversionModule">
+      <HintPath>$(OverloadDir)\Overload_Data\Managed\UnityEngine.ImageConversionModule.dll</HintPath>
+    </Reference>
     <Reference Include="UnityEngine.IMGUIModule, Version=0.0.0.0, Culture=neutral, processorArchitecture=MSIL">
       <SpecificVersion>False</SpecificVersion>
       <HintPath>$(OverloadDir)\Overload_Data\Managed\UnityEngine.IMGUIModule.dll</HintPath>
@@ -275,6 +278,16 @@
     <None Include="Directory.Build.targets" />
     <None Include="olmodsettings.json" />
     <EmbeddedResource Include="Resources\meshes" />
+    <EmbeddedResource Include="Resources\datapani_frame1.png" />
+    <EmbeddedResource Include="Resources\datapani_frame2.png" />
+    <EmbeddedResource Include="Resources\datapani_frame3.png" />
+    <EmbeddedResource Include="Resources\pillar_frame1.png" />
+    <EmbeddedResource Include="Resources\pillar_frame2.png" />
+    <EmbeddedResource Include="Resources\pillar_frame3.png" />
+    <EmbeddedResource Include="Resources\pillar_frame4.png" />
+    <EmbeddedResource Include="Resources\pillar_frame5.png" />
+    <EmbeddedResource Include="Resources\pillar_frame6.png" />
+    <EmbeddedResource Include="Resources\pillar_frame7.png" />
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
   <PropertyGroup>

@@ -3,6 +3,8 @@ using Overload;
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
+using System.Reflection;
 using UnityEngine;
 
 namespace GameMod
@@ -111,6 +113,21 @@ namespace GameMod
     // (rate * time-since-level-start, wrapped to [0,1)), so a restart or
     // re-scan always starts from 0. Time.deltaTime respects pause.
     //
+    // Frame cycling (Nov 28, 2026): D3 TF_ANIMATED screens. datapani
+    // (4 frames) and pillar (8 frames) animate in D3 at 0.07 s/frame
+    // (their .oaf frame_time) but the converter emits frame 0 only, so
+    // in Overload they sat frozen. The DLL carries frames 1..N-1 as
+    // embedded PNG resources (GameMod.Resources.<name>_frame<i>.png --
+    // the same embedded-resource pattern MPShips uses for meshes) and
+    // swaps material.mainTexture in Update(); frame 0 stays the bundle
+    // texture, so today's rendering is byte-identical when cycling is
+    // off. Pillar keeps its scroll (slide_v -0.2) AND cycles; datapani
+    // has no scroll entry (slide 0,0 in table.gam) and is handled by
+    // the animated-only pass in Scan(). The _EmissionMap follows the
+    // frame (per-frame mask when frame 0 was masked, else the frame
+    // texture itself), so the glow never freezes on frame 0. No
+    // converter change, no .sp change, no new data file.
+    //
     // Failure: if the data file is missing/empty, or no material
     // matches, the manager simply does not start — the level renders
     // exactly as before (frozen texture). A patch exception fails open
@@ -193,6 +210,26 @@ namespace GameMod
             public float speed;   // table.gam speed (informational; the rate is slide)
         }
 
+        // Frame cycling (Nov 28, 2026): D3 TF_ANIMATED screens whose
+        // frames the DLL carries as embedded PNG resources (see
+        // AttachFrames). frameCount includes frame 0 (the bundle
+        // texture); frames 1..N-1 are the embedded resources.
+        // frameInterval is the D3 .oaf frame_time (0.07 s for both).
+        private const float kFrameInterval = 0.07f;
+
+        public class AnimatedDef
+        {
+            public string name;
+            public int frameCount;
+            public AnimatedDef(string name, int frameCount) { this.name = name; this.frameCount = frameCount; }
+        }
+
+        private static readonly AnimatedDef[] kAnimated = new AnimatedDef[]
+        {
+            new AnimatedDef("datapani", 4),
+            new AnimatedDef("pillar", 8),
+        };
+
         // A material to scroll, with its entry's rates.
         public class ScrollingMaterial
         {
@@ -200,6 +237,12 @@ namespace GameMod
             public float slideU;
             public float slideV;
             public bool scrollEmission; // _EmissionMap scrolls in sync: it IS _MainTex (plain glow) or a mask derived from it
+            // Frame cycling (Nov 28): null unless the texture is animated.
+            public Texture2D[] frames;      // [0] = bundle frame 0, [1..] = embedded PNGs
+            public Texture2D[] frameMasks;  // per-frame emission mask (null entry = unmasked, use the frame)
+            public float frameInterval;     // 0.07f when cycling, 0 otherwise
+            public int currentFrame;        // last applied frame index
+            public bool cycleLogged;        // the once-per-material cycling log line has printed
         }
 
         private static GameObject s_manager;
@@ -210,6 +253,12 @@ namespace GameMod
         // a new manager starts, so a level reload never reuses a
         // stale mask.
         private static Dictionary<Texture2D, Texture2D> s_maskCache = new Dictionary<Texture2D, Texture2D>();
+
+        // Frame-cycling textures created at level start (embedded PNGs
+        // decoded by ImageConversion.LoadImage). Destroyed on the next Start() so a
+        // level reload never leaks them; frame 0 is NOT in here (it is
+        // the bundle texture, owned by the level).
+        private static List<Texture2D> s_frameTextures = new List<Texture2D>();
 
         public static void Start()
         {
@@ -242,6 +291,13 @@ namespace GameMod
                     UnityEngine.Object.Destroy(old);
             }
             s_maskCache.Clear();
+            // Destroy the embedded frame textures from any earlier level.
+            foreach (Texture2D oldFrame in s_frameTextures)
+            {
+                if (oldFrame != null)
+                    UnityEngine.Object.Destroy(oldFrame);
+            }
+            s_frameTextures.Clear();
 
             List<ScrollingMaterial> scrolling = Scan(entries);
             if (scrolling.Count == 0)
@@ -452,6 +508,122 @@ namespace GameMod
         // later replaces the instance with its own dupe, scrolling stops
         // for that renderer (not the case for energycenter1: the panel
         // renderer has no glow script).
+        private static bool TryGetAnimatedDef(string texName, out AnimatedDef def)
+        {
+            foreach (AnimatedDef d in kAnimated)
+            {
+                if (string.Equals(texName, d.name, StringComparison.OrdinalIgnoreCase))
+                {
+                    def = d;
+                    return true;
+                }
+            }
+            def = null;
+            return false;
+        }
+
+        // Load one embedded animation frame as a Texture2D. The PNG
+        // bytes come from the DLL manifest (same pattern as
+        // MPShips.LoadResources); ImageConversion.LoadImage decodes
+        // them (Unity 2017.4: the decoder lives in
+        // UnityEngine.ImageConversionModule, not CoreModule --
+        // Texture2D.LoadImage does not exist here). Wrap/filter
+        // are copied from frame 0 so the frame tiles exactly like the
+        // bundle texture. Returns null on any failure (fail-open: the
+        // caller leaves the material scroll-only).
+        private static Texture2D LoadFrameTexture(string texName, int frameIndex, Texture2D frame0)
+        {
+            try
+            {
+                string resName = "GameMod.Resources." + texName.ToLowerInvariant() + "_frame" + frameIndex + ".png";
+                using (Stream stream = Assembly.GetExecutingAssembly().GetManifestResourceStream(resName))
+                {
+                    if (stream == null)
+                    {
+                        Debug.Log("[TextureMotion] frame resource missing: '" + resName + "'");
+                        return null;
+                    }
+                    byte[] bytes = new byte[stream.Length];
+                    int read = 0;
+                    while (read < bytes.Length)
+                    {
+                        int n = stream.Read(bytes, read, bytes.Length - read);
+                        if (n <= 0)
+                            break;
+                    }
+                    if (read != bytes.Length)
+                    {
+                        Debug.Log("[TextureMotion] frame resource short read: '" + resName + "' (" + read + "/" + bytes.Length + ")");
+                        return null;
+                    }
+                    Texture2D tex = new Texture2D(2, 2, TextureFormat.ARGB32, false);
+                    if (!ImageConversion.LoadImage(tex, bytes))
+                    {
+                        Debug.Log("[TextureMotion] LoadImage failed: '" + resName + "'");
+                        UnityEngine.Object.Destroy(tex);
+                        return null;
+                    }
+                    tex.name = texName + "_frame" + frameIndex;
+                    tex.wrapMode = frame0.wrapMode;
+                    tex.filterMode = frame0.filterMode;
+                    return tex;
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[TextureMotion] frame load failed for '" + texName + "' frame " + frameIndex + ": " + ex.Message);
+                return null;
+            }
+        }
+
+        // Attach the embedded animation frames to a matched material.
+        // frames[0] is the bundle texture (the material's own
+        // mainTexture -- today's rendering, byte-identical); frames[1..]
+        // are the D3 .oaf frames decoded to PNG at build time and
+        // embedded in the DLL. frameMasks[i] is the emission mask for
+        // frames[i] when frame 0 got a mask (datapani: all 4 frames
+        // mask; pillar: no frame masks -- no dark field, so
+        // _EmissionMap follows the frame texture itself). The mask
+        // decision is per TEXTURE (measured Nov 28: datapani cov ~0.11
+        // dark ~0.79 on all 4 frames, pillar dark 0.00 on all 8), so a
+        // frame-0 mask means every frame gets one. Fail-open: if ANY
+        // frame fails to load, frames stays null and the material keeps
+        // today's scroll-only behaviour.
+        private static void AttachFrames(ScrollingMaterial sm, string texName, Texture2D frame0, Texture2D frame0Mask)
+        {
+            AnimatedDef def;
+            if (!TryGetAnimatedDef(texName, out def))
+                return;
+            Texture2D[] frames = new Texture2D[def.frameCount];
+            Texture2D[] masks = new Texture2D[def.frameCount];
+            frames[0] = frame0;
+            masks[0] = frame0Mask;
+            for (int i = 1; i < def.frameCount; i++)
+            {
+                Texture2D f = LoadFrameTexture(texName, i, frame0);
+                if (f == null)
+                {
+                    Debug.Log("[TextureMotion] frame cycling '" + texName + "': frame " + i + " failed to load - scroll-only fallback");
+                    return;
+                }
+                frames[i] = f;
+                s_frameTextures.Add(f);
+                // Mask per frame, but only when frame 0 was masked (see
+                // above). A null mask here is safe: the swap falls back
+                // to the frame texture itself.
+                if (frame0Mask != null)
+                {
+                    Texture2D fm = GetOrBuildMask(f);
+                    masks[i] = fm;
+                }
+            }
+            sm.frames = frames;
+            sm.frameMasks = masks;
+            sm.frameInterval = kFrameInterval;
+            sm.currentFrame = 0;
+            Debug.Log("[TextureMotion] frame cycling '" + texName + "': " + def.frameCount + " frames @ " + kFrameInterval + "s (" + (frame0Mask != null ? "masked" : "unmasked") + ")");
+        }
+
         private static List<ScrollingMaterial> Scan(List<Entry> entries)
         {
             List<ScrollingMaterial> outList = new List<ScrollingMaterial>();
@@ -535,10 +707,68 @@ namespace GameMod
                             sm.scrollEmission = glowing && m.HasProperty("_EmissionMap") &&
                                 (mask != null || m.GetTexture("_EmissionMap") == m.mainTexture);
                             outList.Add(sm);
+                            AttachFrames(sm, texName, sharedMat.mainTexture as Texture2D, mask);
                             Debug.Log("[TextureMotion] scrolling '" + texName + "' (material '" + m.name + "'): slide_u=" + e.slideU + ", slide_v=" + e.slideV + ", speed=" + e.speed + (sm.scrollEmission ? " (+_EmissionMap)" : "") + (glowing ? " (+glow)" : " (no glow)"));
                             break;
                         }
                     }
+                }
+            }
+            // Frame cycling, animated-only textures (Nov 28): textures
+            // with frames but NO scroll entry (datapani: slide 0,0 in
+            // table.gam, so the converter emits no texturemotion entry)
+            // are handled here with slide 0,0. Textures WITH a scroll
+            // entry (pillar) already got their frames in the loop above
+            // (AttachFrames) and are skipped by name.
+            foreach (Renderer r2 in renderers)
+            {
+                if (r2 == null)
+                    continue;
+                Material[] shared2 = r2.sharedMaterials;
+                for (int j = 0; j < shared2.Length; j++)
+                {
+                    Material sharedMat2 = shared2[j];
+                    if (sharedMat2 == null || sharedMat2.mainTexture == null)
+                        continue;
+                    string texName2 = sharedMat2.mainTexture.name;
+                    if (string.IsNullOrEmpty(texName2))
+                        continue;
+                    AnimatedDef def2;
+                    if (!TryGetAnimatedDef(texName2, out def2))
+                        continue;
+                    bool hasScrollEntry = false;
+                    foreach (Entry e2 in entries)
+                    {
+                        if (string.Equals(texName2, e2.name, StringComparison.OrdinalIgnoreCase))
+                        {
+                            hasScrollEntry = true;
+                            break;
+                        }
+                    }
+                    if (hasScrollEntry)
+                        continue; // pillar: already handled above
+                    // Instantiate ONLY this matched material (same
+                    // sharedMaterials-only pattern as the scroll loop).
+                    Material m2 = new Material(sharedMat2);
+                    m2.name = sharedMat2.name;
+                    Material[] arr2 = r2.sharedMaterials;
+                    arr2[j] = m2;
+                    r2.sharedMaterials = arr2;
+                    Texture2D mask2 = GetOrBuildMask(sharedMat2.mainTexture as Texture2D);
+                    bool glowing2 = ApplyGlow(m2, mask2);
+                    if (mask2 != null)
+                        Debug.Log("[TextureMotion] mask applied to '" + texName2 + "' (material '" + m2.name + "')");
+                    else
+                        Debug.Log("[TextureMotion] mask NULL for '" + texName2 + "' - unmasked glow fallback");
+                    ScrollingMaterial sm2 = new ScrollingMaterial();
+                    sm2.material = m2;
+                    sm2.slideU = 0f;
+                    sm2.slideV = 0f;
+                    sm2.scrollEmission = glowing2 && m2.HasProperty("_EmissionMap") &&
+                        (mask2 != null || m2.GetTexture("_EmissionMap") == m2.mainTexture);
+                    AttachFrames(sm2, texName2, sharedMat2.mainTexture as Texture2D, mask2);
+                    outList.Add(sm2);
+                    Debug.Log("[TextureMotion] animated-only '" + texName2 + "' (material '" + m2.name + "'): no scroll, frames cycle" + (sm2.scrollEmission ? " (+_EmissionMap)" : "") + (glowing2 ? " (+glow)" : " (no glow)"));
                 }
             }
             return outList;
@@ -567,6 +797,35 @@ namespace GameMod
             {
                 if (sm.material == null)
                     continue;
+                // Frame cycling (Nov 28): swap mainTexture (and the
+                // _EmissionMap, mask or frame) when the frame index
+                // changes. The index is absolute (floor(time / 0.07) %
+                // count), so a restart always starts on frame 0 and
+                // every frame is held exactly 0.07 s. Swapping first
+                // keeps the offset writes below in sync with the new
+                // texture. Fail-open: a null frame list means
+                // scroll-only (today's behaviour).
+                if (sm.frames != null && sm.frames.Length > 1 && sm.frameInterval > 0f)
+                {
+                    int fi = (int)(m_time / sm.frameInterval) % sm.frames.Length;
+                    if (fi != sm.currentFrame && sm.frames[fi] != null)
+                    {
+                        sm.currentFrame = fi;
+                        sm.material.mainTexture = sm.frames[fi];
+                        if (sm.scrollEmission && sm.material.HasProperty("_EmissionMap"))
+                        {
+                            Texture2D em = sm.frames[fi];
+                            if (sm.frameMasks != null && fi < sm.frameMasks.Length && sm.frameMasks[fi] != null)
+                                em = sm.frameMasks[fi];
+                            sm.material.SetTexture("_EmissionMap", em);
+                        }
+                        if (!sm.cycleLogged)
+                        {
+                            sm.cycleLogged = true;
+                            Debug.Log("[TextureMotion] frame cycling '" + sm.frames[0].name + "': " + sm.frames.Length + " frames @ " + sm.frameInterval + "s");
+                        }
+                    }
+                }
                 Vector2 offset = new Vector2(Wrap01(sm.slideU * m_time), Wrap01(sm.slideV * m_time));
                 sm.material.mainTextureOffset = offset;
                 if (sm.scrollEmission)
