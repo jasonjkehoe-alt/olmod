@@ -290,6 +290,29 @@
     <EmbeddedResource Include="Resources\pillar_frame5.png" />
     <EmbeddedResource Include="Resources\pillar_frame6.png" />
     <EmbeddedResource Include="Resources\pillar_frame7.png" />
+    <EmbeddedResource Include="Resources\matcen_frame1.png" />
+    <EmbeddedResource Include="Resources\matcen_frame2.png" />
+    <EmbeddedResource Include="Resources\matcen_frame3.png" />
+    <EmbeddedResource Include="Resources\matcen_frame4.png" />
+    <EmbeddedResource Include="Resources\matcen_frame5.png" />
+    <EmbeddedResource Include="Resources\matcen_frame6.png" />
+    <EmbeddedResource Include="Resources\matcen_frame7.png" />
+    <EmbeddedResource Include="Resources\matcen_frame8.png" />
+    <EmbeddedResource Include="Resources\matcen_frame9.png" />
+    <EmbeddedResource Include="Resources\matcen_frame10.png" />
+    <EmbeddedResource Include="Resources\matcen_frame11.png" />
+    <EmbeddedResource Include="Resources\matcen_frame12.png" />
+    <EmbeddedResource Include="Resources\matcen_frame13.png" />
+    <EmbeddedResource Include="Resources\matcen_frame14.png" />
+    <EmbeddedResource Include="Resources\matcen_frame15.png" />
+    <EmbeddedResource Include="Resources\matcen_frame16.png" />
+    <EmbeddedResource Include="Resources\matcen_frame17.png" />
+    <EmbeddedResource Include="Resources\matcen_frame18.png" />
+    <EmbeddedResource Include="Resources\matcen_frame19.png" />
+    <EmbeddedResource Include="Resources\matcen_frame20.png" />
+    <EmbeddedResource Include="Resources\matcen_frame21.png" />
+    <EmbeddedResource Include="Resources\matcen_frame22.png" />
+    <EmbeddedResource Include="Resources\matcen_frame23.png" />
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
   <PropertyGroup>

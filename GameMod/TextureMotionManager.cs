@@ -128,6 +128,19 @@ namespace GameMod
     // texture itself), so the glow never freezes on frame 0. No
     // converter change, no .sp change, no new data file.
     //
+    // Ping-pong (Nov 29, 2026 -- matcen shimmer Phase 2): the matcen
+    // disc is D3 TF_PROCEDURAL, not TF_ANIMATED -- its 24 frames are
+    // baked offline by the converter from D3's own water algorithm
+    // (Phase 1: frame 0 bit-exact vs D3). The water field never returns
+    // to flat, so the 23->0 wrap has a visible seam (74.5% of pixels
+    // change by >8) and no loop length fixes it -- so matcen plays
+    // 0..23 then 23..0 (ping-pong) instead of wrapping. The motion
+    // briefly reverses at the turnarounds, which reads as water
+    // sloshing. The mode is a per-texture flag on AnimatedDef
+    // (FrameCycle.ComputeFrameIndex), general -- any future texture can
+    // opt in. Frame 23 (and frame 0) is held one extra frame at the
+    // turn (0.07 s); that is the design, not a bug.
+    //
     // Failure: if the data file is missing/empty, or no material
     // matches, the manager simply does not start — the level renders
     // exactly as before (frozen texture). A patch exception fails open
@@ -221,13 +234,18 @@ namespace GameMod
         {
             public string name;
             public int frameCount;
-            public AnimatedDef(string name, int frameCount) { this.name = name; this.frameCount = frameCount; }
+            // Ping-pong playback (Nov 29): when true the frames play
+            // 0..N-1 then N-1..0 instead of wrapping (see FrameCycle).
+            public bool pingPong;
+            public AnimatedDef(string name, int frameCount) { this.name = name; this.frameCount = frameCount; this.pingPong = false; }
+            public AnimatedDef(string name, int frameCount, bool pingPong) { this.name = name; this.frameCount = frameCount; this.pingPong = pingPong; }
         }
 
         private static readonly AnimatedDef[] kAnimated = new AnimatedDef[]
         {
             new AnimatedDef("datapani", 4),
             new AnimatedDef("pillar", 8),
+            new AnimatedDef("matcen", 24, true),
         };
 
         // A material to scroll, with its entry's rates.
@@ -241,6 +259,7 @@ namespace GameMod
             public Texture2D[] frames;      // [0] = bundle frame 0, [1..] = embedded PNGs
             public Texture2D[] frameMasks;  // per-frame emission mask (null entry = unmasked, use the frame)
             public float frameInterval;     // 0.07f when cycling, 0 otherwise
+            public bool pingPong;           // play 0..N-1 then N-1..0 (matcen), else wrap
             public int currentFrame;        // last applied frame index
             public bool cycleLogged;        // the once-per-material cycling log line has printed
         }
@@ -632,8 +651,9 @@ namespace GameMod
             sm.frames = frames;
             sm.frameMasks = masks;
             sm.frameInterval = kFrameInterval;
+            sm.pingPong = def.pingPong;
             sm.currentFrame = 0;
-            Debug.Log("[TextureMotion] frame cycling '" + texName + "': " + def.frameCount + " frames @ " + kFrameInterval + "s (" + (frame0Mask != null ? "masked" : "unmasked") + ")");
+            Debug.Log("[TextureMotion] frame cycling '" + texName + "': " + def.frameCount + " frames @ " + kFrameInterval + "s (" + (frame0Mask != null ? "masked" : "unmasked") + ")" + (def.pingPong ? " (ping-pong)" : ""));
         }
 
         private static List<ScrollingMaterial> Scan(List<Entry> entries)
@@ -787,6 +807,32 @@ namespace GameMod
         }
     }
 
+    // Pure frame-index math for the cycler (Nov 29, 2026 -- matcen
+    // ping-pong). Deliberately a separate class with no Unity types
+    // and no static fields, so the verifier's harness can call it on
+    // the real DLL via reflection without loading any Unity assembly:
+    // the rule the harness proves is the shipped rule, not a copy.
+    //   wrap:      fi = step % N                    (0..N-1 repeating)
+    //   ping-pong: period 2N, fi = step for step < N else 2N-1-step
+    //              (0..N-1, N-1..0 -- the endpoints are held one extra
+    //              frame at each turn, 0.07 s; that is the design, not
+    //              a bug). No seam at either end: consecutive indices
+    //              always differ by at most 1.
+    public static class FrameCycle
+    {
+        public static int ComputeFrameIndex(float time, float frameInterval, int frameCount, bool pingPong)
+        {
+            if (frameCount <= 1 || frameInterval <= 0f)
+                return 0;
+            int step = (int)(time / frameInterval);
+            if (!pingPong)
+                return step % frameCount;
+            int period = 2 * frameCount;
+            int p = step % period;
+            return (p < frameCount) ? p : (2 * frameCount - 1 - p);
+        }
+    }
+
     // The per-frame driver. Created by TextureMotionManager.Start();
     // dies with the scene (not DontDestroyOnLoad).
     public class TextureMotionBehaviour : MonoBehaviour
@@ -811,15 +857,17 @@ namespace GameMod
                     continue;
                 // Frame cycling (Nov 28): swap mainTexture (and the
                 // _EmissionMap, mask or frame) when the frame index
-                // changes. The index is absolute (floor(time / 0.07) %
-                // count), so a restart always starts on frame 0 and
-                // every frame is held exactly 0.07 s. Swapping first
+                // changes. The index comes from
+                // FrameCycle.ComputeFrameIndex: absolute in time, so
+                // a restart always starts on frame 0 and every frame
+                // is held exactly 0.07 s; wrap by default, ping-pong
+                // when the texture opts in (matcen). Swapping first
                 // keeps the offset writes below in sync with the new
                 // texture. Fail-open: a null frame list means
                 // scroll-only (today's behaviour).
                 if (sm.frames != null && sm.frames.Length > 1 && sm.frameInterval > 0f)
                 {
-                    int fi = (int)(m_time / sm.frameInterval) % sm.frames.Length;
+                    int fi = FrameCycle.ComputeFrameIndex(m_time, sm.frameInterval, sm.frames.Length, sm.pingPong);
                     if (fi != sm.currentFrame && sm.frames[fi] != null)
                     {
                         sm.currentFrame = fi;
