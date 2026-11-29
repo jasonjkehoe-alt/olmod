@@ -626,6 +626,26 @@ namespace GameMod
                 SetDestination(__instance, chuteDest, "seg8-chute " + fromSeg + "->" + toSeg);
                 return;
             }
+            // ---- descent chute (Nov 29, seg-1389 job): route the bot
+            // down the buried descent 1355->1354->1353->1352->1414->1711.
+            // Cells 1353 (y[32,40]) and 1352 (y[24,32]) sit under the
+            // terrain at (568,456) (live .sp terrain y=40.08, above the
+            // cell top), so the stock route descends into solid ground
+            // and the bot deadlocks at (568,42.58,456) (the lift raises
+            // the buried dest to terrain+2.5, which is in the WRONG
+            // segment, so the index can never advance). The chute flies
+            // a diagonal descent from 1355 straight to 1711's centre,
+            // clearing the live terrain by 3.8 m or more throughout
+            // (verified against the live .sp's terrain chunks 33/34).
+            // Forward legs only; the return leg keeps stock behaviour
+            // (unproven -- separate job if it stalls). See
+            // TryDescentDestination. ----
+            Vector3 descentDest;
+            if (TryDescentDestination(fromSeg, toSeg, botPos, out descentDest))
+            {
+                SetDestination(__instance, descentDest, "descent-chute " + fromSeg + "->" + toSeg);
+                return;
+            }
             // No matching entry: stock destination (fail-open).
         }
 
@@ -1641,6 +1661,19 @@ namespace GameMod
         // start IS the ground -- there is no ceiling above the dest
         // to confuse it (the 42->807 doorway roof is exactly the case
         // the guard excludes: neither 42 nor 807 is a terrain cube).
+        // CORRECTION (Nov 29, seg-1389): that assumption is FALSE for
+        // the outdoor lattice. The live .sp's chunk-11 collision mesh
+        // holds a 0.5 m slab at y 67.5-68.0 spanning x[365,675]
+        // z[368,669] -- the whole outdoor area -- so the first hit
+        // below dest+40y is the slab's top face, not the ground. The
+        // lift then raises the dest to 70.5, ABOVE the slab, while the
+        // bot is below it; the bot flies up, hits the slab underside
+        // at 67.5, and pins at y=66.9 with vel 0 (Nov 28 flight,
+        // seg 1389). The reachability guard below fixes it: only lift
+        // when the bot can fly straight to the lifted dest (a raycast
+        // from the bot toward it must be clear). The guard preserves
+        // Fix C: over a hill the ray to the lifted dest is clear (the
+        // bot climbs over the slope), so the lift still fires there.
         // The portal flag is cleared (the lifted point is a
         // free-space point, not a portal point -- the same rationale
         // as RepairStaleDestination). Runs in the DoPathFollow
@@ -1683,6 +1716,27 @@ namespace GameMod
                 if (lifted <= dest.y || lifted > dest.y + 20f)
                     return;
                 Vector3 liftedDest = new Vector3(dest.x, lifted, dest.z);
+                // Reachability guard (Nov 29, seg-1389): the ray above
+                // finds the FIRST surface below dest+40y, which may be
+                // a CEILING (the chunk-11 slab) rather than the ground.
+                // Only lift when the bot can fly straight to the lifted
+                // dest: raycast from the bot toward it; a hit means a
+                // solid surface is between the bot and the dest, so
+                // leave the stock destination alone. Fail-open: a
+                // blocked ray (or any exception, caught below) leaves
+                // the dest alone -- not lifting can never pin the bot
+                // under a ceiling.
+                Vector3 botPos = bot.transform.position;
+                Vector3 toLifted = liftedDest - botPos;
+                float distToLifted = toLifted.magnitude;
+                if (distToLifted > 0.05f)
+                {
+                    RaycastHit guardHit;
+                    if (Physics.Raycast(botPos, toLifted / distToLifted,
+                            out guardHit, distToLifted, mask,
+                            QueryTriggerInteraction.Ignore))
+                        return; // blocked: a ceiling (or wall) is in the way
+                }
                 bot.m_next_destination_position = liftedDest;
                 SetTargetIsPortal(bot, false); // a free-space point, not a portal point
                 SetDestination(bot, liftedDest,
@@ -2009,6 +2063,88 @@ namespace GameMod
                 return true;
             }
             // Past all waypoints: resume stock pathing.
+            return false;
+        }
+
+        // Descent waypoints (Nov 29, seg-1389 job): diagonal descent
+        // from 1355 (568,52,456) to 1711's centre (582.3,29.2,446),
+        // bypassing the buried cells 1353/1352/1414. Heights are from
+        // the LIVE .sp's terrain (chunks 33/34, with hole-cuts): the
+        // diagonal clears the live terrain by 3.8 m or more at every
+        // point (bot radius 0.60), and stays far below the chunk-11
+        // slab underside (67.5). The Nov 19 dmesh terrain is STALE
+        // here (phantom spikes at y~51 near (582,446) that the live
+        // .sp removed) -- do not re-derive these heights from it.
+        private static readonly Vector3[] kDescentWaypoints = new Vector3[]
+        {
+            new Vector3(568.0f, 52.0f, 456.0f),
+            new Vector3(576.0f, 44.0f, 452.0f),
+            new Vector3(582.0f, 36.0f, 449.0f),
+            new Vector3(582.3f, 29.2f, 446.0f),
+        };
+
+        // Descent order: 1355 -> 1354 -> 1353 -> 1352 -> 1414 -> 1711.
+        // Returns the position in that order, or -1 when the segment
+        // is not a descent segment.
+        static int DescentOrderIndex(int seg)
+        {
+            switch (seg)
+            {
+                case 1355: return 0;
+                case 1354: return 1;
+                case 1353: return 2;
+                case 1352: return 3;
+                case 1414: return 4;
+                case 1711: return 5;
+                default: return -1;
+            }
+        }
+
+        static bool TryDescentDestination(int fromSeg, int toSeg,
+            Vector3 botPos, out Vector3 dest)
+        {
+            dest = Vector3.zero;
+            // Forward through the descent only: both ends of the leg
+            // must be descent segments, in descent order (1355 ->
+            // 1354 -> 1353 -> 1352 -> 1414 -> 1711). Order-based, not
+            // adjacent-leg-only: the stock lookahead can skip a
+            // segment (1354->1352 when 1353's centre is ray-visible),
+            // and the leg must still fire. The return leg runs the
+            // order backwards (1711->1414->1352...), so it falls
+            // through to stock.
+            int fromIdx = DescentOrderIndex(fromSeg);
+            int toIdx = DescentOrderIndex(toSeg);
+            if (fromIdx < 0 || toIdx < 0 || fromIdx >= toIdx)
+                return false;
+
+            // Route direction (horizontal) from first to last waypoint.
+            // The descent is a monotonic diagonal, so the seg-8
+            // chute's IsPassed / forward-guard pattern applies as-is.
+            Vector3 first = kDescentWaypoints[0];
+            Vector3 last = kDescentWaypoints[kDescentWaypoints.Length - 1];
+            Vector3 dir = new Vector3(last.x - first.x, 0f, last.z - first.z);
+            if (dir.sqrMagnitude < 1e-6f)
+                return false;
+            dir.Normalize();
+
+            // Next unpassed waypoint in travel order.
+            for (int i = 0; i < kDescentWaypoints.Length; i++)
+            {
+                Vector3 wp = kDescentWaypoints[i];
+                if (IsPassed(wp, botPos, dir, true, kWaypointReach))
+                    continue;
+                dest = wp;
+                // Forward guard: never aim behind the bot along the
+                // route direction (prevents turning back / hovering).
+                float ahead = Vector3.Dot(dest - botPos, dir);
+                if (ahead <= 0f)
+                {
+                    dest = botPos + dir * 8f;
+                }
+                return true;
+            }
+            // Past all waypoints: resume stock pathing (the bot is in
+            // 1711, on the route, and the indoor stock route takes over).
             return false;
         }
 
