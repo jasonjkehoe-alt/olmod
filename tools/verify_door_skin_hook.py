@@ -9,7 +9,11 @@ Sections:
   2. Git & Source Scope: ancestor == 3147715 (live DLL 936599ca), branch has NO upstream,
      only allowed files modified, CustomMaterialCloneFix.cs byte-unchanged.
   3. Staging & Live-Untouched Parity: built DLL == staged DLL (MD5 + SHA-256),
-     live DLL == 936599ca, live L1.sp == 067ddd51 (both ProgramData & Steam DLC),
+     live DLL == 936599ca, live L1.sp == 80ef4d55 (both ProgramData & Steam DLC),
+     live .zip in-zip .sp == 80ef4d55 (zip MD5 752a9a71). NOTE Nov 30 ~16:15:
+     live .sp moved 067ddd51 -> 80ef4d55 by the SEPARATE matcen-hide re-apply
+     (post-convert patch, not this job); this verifier guards the CURRENT
+     live state, i.e. live must still be 80ef4d55 after this job runs.
      live .zip in-zip .sp == 067ddd51.
   4. C# Reflection + Runtime Harness on REAL built AND staged GameMod.dll vs REAL
      Assembly-CSharp.dll: sidecar parsing (9 entries), GUID resolution, _automap /
@@ -37,7 +41,7 @@ BASELINE = "3147715"
 BRANCH = "door-skin-hook"
 LIVE_DLL_MD5 = "936599ca3dfea5c796c45a8763dfb9a3"
 LIVE_DLL_SHA256 = "424d2c6fe7e1fac3ecd6a6a5564285dc27f817a9f62c31d17ea4840f121d4235"
-LIVE_L1_SP_MD5 = "067ddd51acab3f809a420adcc7e3cf5e"
+LIVE_L1_SP_MD5 = "80ef4d5545b2507a5c9e2cc942b44b5d"
 
 OVERLOAD_DIR = r"C:\Program Files (x86)\Steam\steamapps\common\Overload"
 MANAGED_DIR = os.path.join(OVERLOAD_DIR, "Overload_Data", "Managed")

@@ -162,6 +162,68 @@ namespace GameMod
         // Vector3/Guid value types) so an independent C# harness can drive
         // the exact compiled DLL logic directly. ----
 
+        // Parse a clone GUID from the sidecar's fields[3].
+        //
+        // BUG FIX (Nov 30): the converter writes the GUID as 32 raw hex
+        // chars (the _det_guid_bytes as hex, no dashes) -- the exact bytes
+        // stored in the .sp's Cmd 11. new Guid(hexString) does NOT
+        // reproduce the loader's Guid: the string ctor reads the hex as
+        // big-endian fields, while the loader builds new Guid(byte[]) from
+        // the raw .sp bytes, which .NET interprets little-endian for the
+        // first 4 + next 2 + next 2 bytes. E.g. raw hex
+        // 75ff16f0b2b19050... -> loader Guid f016ff75-b1b2-5090-... but
+        // new Guid("75ff16f0...") -> 75ff16f0-b2b1-9050-..., so the
+        // dictionary lookup in TryResolveClone failed for every door and
+        // no skin would apply in-game. The fix parses the hex into bytes
+        // in order and constructs new Guid(byte[]), exactly as the loader
+        // does. The dashed .NET form (f016ff75-b1b2-...) is still accepted
+        // via new Guid(string) so older/sample sidecars keep working;
+        // both forms yield the same Guid. Bad input returns false and the
+        // caller skips the line (fail-open, as before).
+        internal static bool TryParseGuidBytes(string text, out Guid guid)
+        {
+            guid = Guid.Empty;
+            if (string.IsNullOrEmpty(text))
+                return false;
+            string s = text.Trim();
+            if (s.Length == 32)
+            {
+                // Raw hex: each pair of hex digits is one byte, in order.
+                byte[] bytes = new byte[16];
+                for (int i = 0; i < 16; i++)
+                {
+                    int hi, lo;
+                    if (!TryHexDigit(s[i * 2], out hi) || !TryHexDigit(s[i * 2 + 1], out lo))
+                        return false;
+                    bytes[i] = (byte)((hi << 4) | lo);
+                }
+                guid = new Guid(bytes);
+                return guid != Guid.Empty;
+            }
+            if (s.Length == 36)
+            {
+                try
+                {
+                    guid = new Guid(s);
+                }
+                catch (Exception)
+                {
+                    return false;
+                }
+                return guid != Guid.Empty;
+            }
+            return false;
+        }
+
+        private static bool TryHexDigit(char c, out int value)
+        {
+            if (c >= '0' && c <= '9') { value = c - '0'; return true; }
+            if (c >= 'a' && c <= 'f') { value = c - 'a' + 10; return true; }
+            if (c >= 'A' && c <= 'F') { value = c - 'A' + 10; return true; }
+            value = 0;
+            return false;
+        }
+
         internal static List<DoorSkinEntry> ParseSidecar(string text)
         {
             List<DoorSkinEntry> entries = new List<DoorSkinEntry>();
@@ -187,15 +249,8 @@ namespace GameMod
                     !float.TryParse(xyz[2].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out z))
                     continue;
                 Guid guid;
-                try
-                {
-                    // Guid.Parse does not exist on .NET 3.5; new Guid(string) does.
-                    guid = new Guid(fields[3].Trim());
-                }
-                catch (Exception)
-                {
+                if (!TryParseGuidBytes(fields[3], out guid))
                     continue;
-                }
                 if (guid == Guid.Empty)
                     continue;
                 List<string> stocks = new List<string>();

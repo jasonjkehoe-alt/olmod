@@ -4,11 +4,14 @@
 **Status:** BUILT, VERIFIED, STAGED ONLY — NOT DEPLOYED, NOT PUSHED.
 **Branch:** `door-skin-hook` (worktree `D:\door-skin-hook-olmod-wt`), off commit `3147715`
 (branch `sign-custom-mat-clone`, the commit that produced live DLL `936599ca`).
+**Update Nov 30 ~16:30 (GUID byte-order fix):** rebuilt + re-verified, staged only.
+Staged DLL is now MD5 `98eb5948f38603504ee050577a19b5e9` (was `0c720e82...`);
+harness 100/100 (was 82/82). See section 3b. Still NOT DEPLOYED, NOT PUSHED.
 Local only; no OLMod push, ever.
 
 ## Flight / Bug Diagnosis Header
 
-- **Log verified:** live L1 `.sp` MD5 `067ddd51acab3f809a420adcc7e3cf5e` (27,934,319 B, 21,132 commands)
+- **Log verified:** live L1 `.sp` MD5 `80ef4d5545b2507a5c9e2cc942b44b5d` (27,934,319 B, 21,132 commands)
   at both game locations; live GameMod.dll MD5 `936599ca3dfea5c796c45a8763dfb9a3`;
   decompile `~/workspace/pathfinding/Assembly-CSharp.decompiled.cs`
   (`UserLevelLoader` L152711+; `PostLoadCleanup` L152779, called L153046 + L153111;
@@ -36,12 +39,15 @@ Local only; no OLMod push, ever.
   - `docs/reports/door-skin-hook-dll-2026-11-30.md`: this report.
 - **Unchanged:** `CustomMaterialCloneFix.cs`, `TextureMotionManager.cs`,
   `ScreenProbe.cs`, `BlackSteamDouble.cs` (byte-unchanged vs `3147715`, verifier §2);
-  live `GameMod.dll` (`936599ca`), live `.sp` (`067ddd51`), live `.zip`
-  (in-zip `.sp` `067ddd51`) — all untouched, verifier §3.
+  live `GameMod.dll` (`936599ca`), live `.sp` (`80ef4d55`), live `.zip`
+  (in-zip `.sp` `80ef4d55`, zip MD5 `752a9a71`) — all untouched, verifier §3.
+  (Live .sp moved `067ddd51` -> `80ef4d55` Nov 30 ~16:15 by the separate
+  matcen-hide re-apply, not by this job; see section 3b.)
 - **Staged DLL:** `C:\Users\admin\staging\door-skin-hook\GameMod.dll`
-  - **MD5:** `0c720e82522475764afa950b03bfcb0d`
-  - **SHA-256:** `ab0c3037352d75d284aa27fdcb7c7579e07eb7c4848e9def53d64f0152c495ce`
+  - **MD5:** `98eb5948f38603504ee050577a19b5e9`
+  - **SHA-256:** `717991995214a117c32db46e09ffbdeb1896c8654657df958cfd09eeb16d50a0`
   - **Size:** `1,984,512` bytes (built == staged byte-identical).
+  - Supersedes `0c720e82...` (pre-GUID-fix build, section 3b).
 
 ### How the hook works
 
@@ -128,11 +134,11 @@ Log: `C:\Users\admin\staging\door-skin-hook\` (`build.log`, `build-restore.log`,
    upstream remote (LOCAL ONLY), only the 4 allowed files changed,
    `CustomMaterialCloneFix.cs` / `TextureMotionManager.cs` / `ScreenProbe.cs` /
    `BlackSteamDouble.cs` byte-unchanged.
-3. **§3 Staging & Live-Untouched Parity:** built == staged DLL (`0c720e82…`,
+3. **§3 Staging & Live-Untouched Parity:** built == staged DLL (`98eb5948…`,
    `1,984,512` B), distinct from live; live DLL untouched (`936599ca`); live
-   `.sp` untouched (`067ddd51` at both locations); live `.zip` in-zip `.sp` ==
-   `067ddd51` at both locations (zip MD5 `022026b46342643a1ea8f3592d6d68e7`).
-4. **§4 C# Reflection + Runtime Harness (82/82 PASS on BOTH built & staged DLLs,
+   `.sp` untouched (`80ef4d55` at both locations); live `.zip` in-zip `.sp` ==
+   `80ef4d55` at both locations (zip MD5 `752a9a713433a32d98cc7312aeeb07f8`).
+4. **§4 C# Reflection + Runtime Harness (100/100 PASS on BOTH built & staged DLLs,
    byte-identical output):** both patch classes bind to real
    `Assembly-CSharp.dll` (`PostLoadCleanup` resolves; Prefix injects
    `___m_assetDatabaseAssets` as `Dictionary<Guid, UnityEngine.Object>`);
@@ -143,13 +149,78 @@ Log: `C:\Users\admin\staging\door-skin-hook\` (`build.log`, `build-restore.log`,
    resolution; `FormatSummaryLine` exact match; mock 9-door test (69 renderers
    skinned — 6 factory1 + 63 alien2; 9 automap, 2 null-slot, 14 glow skipped;
    every skinned renderer holds exactly its type clone by `ReferenceEquals`);
-   fail-open without the sidecar (0 doors processed).
+   fail-open without the sidecar (0 doors processed). Plus 18 new real-sidecar
+   checks (Nov 30 GUID fix, section 3b): the REAL raw-hex sidecar parses to
+   Guids EQUAL to new Guid(.sp Cmd 11 raw bytes) for both types, both resolve
+   against a loader-keyed snapshot, and the OLD new Guid(hexString) form is
+   proven NOT equal for both types.
 5. **§5 Sample Sidecar + Source-Shape Guards:** GUIDs match `_det_guid_bytes`;
    sample sidecar is CRLF with header + count 9 + 9 entries; source assigns
    per-renderer `sharedMaterial` only (no `sharedMaterials` array write
    anywhere); `_automap` + glow guards + plural renderer fetch present.
 6. **§6 Regression:** existing sign-clone harness **62/62 PASS** on the NEW
    staged DLL (`CustomMaterialCloneFix` intact).
+
+## 3b. GUID byte-order fix (Nov 30 ~16:30 -- this rebuild, staged only)
+
+### The bug (verified on disk by the coordinator, then re-proven here)
+
+The staged .sp's Cmd 11 door-clone GUIDs (raw bytes) match the sidecar hex
+exactly -- but the DLL's `new Guid(hexString)` did NOT equal the loader's
+`new Guid(rawBytes)`, so TryResolveClone would have failed for all 9 doors
+and no skin would have applied in-game.
+
+- Real sidecar (converter track,
+  `level-history/2026-11-30_door-skin-hook-staged/d3_sp_level01-doorskin.txt`):
+  Covert D `75ff16f0b2b190508398f6dabfa35150`, Covert 1
+  `038d3e1fb4151453baee2d74c773b939` (raw `_det_guid_bytes` as hex, no dashes).
+- Staged .sp (`31682f33300d2aea62f08233622d38b1`, 28,065,687 B): each 16-byte
+  sequence occurs exactly 2x in the file (Cmd 11 raw bytes) -- re-verified
+  on disk in this job, not assumed.
+- Loader Guid (`new Guid(byte[])` on those bytes): Covert D
+  `f016ff75-b1b2-5090-8398-f6dabfa35150`, Covert 1
+  `1f3e8d03-15b4-5314-baee-2d74c773b939` (.NET ToString form -- first 4 +
+  next 2 + next 2 bytes little-endian).
+- OLD DLL Guid (`new Guid("75ff16f0...")` on the hex string): Covert D
+  `75ff16f0-b2b1-9050-...`, Covert 1 `038d3e1f-b415-1453-...`. DIFFERENT.
+  Dictionary lookup fails.
+- Why the harness missed it: it used the .NET-form GUIDs (with dashes,
+  `f016ff75-b1b2-...`) in its sample sidecar, so its "GUIDs resolve" test
+  was circular -- it never tested the real raw-hex sidecar against
+  loader-constructed Guids.
+
+### The fix (DLL side only -- sidecar format unchanged)
+
+`GameMod/DoorSkinFix.cs` ParseSidecar now calls a new helper
+`TryParseGuidBytes(fields[3], out guid)`: a 32-char hex string is parsed
+into a 16-byte array (each pair of hex digits = one byte, in order) and
+constructed as `new Guid(byte[])` -- exactly the loader's Guid for the
+same .sp bytes. The dashed .NET form is still accepted via
+`new Guid(string)` (backward compat for sample/older sidecars); both forms
+yield the same Guid. Bad hex / short / null returns false and the line is
+skipped, as before (fail-open). Nothing else in DoorSkinFix.cs changed;
+`CustomMaterialCloneFix.cs`, `TextureMotionManager.cs`, `ScreenProbe.cs`,
+`BlackSteamDouble.cs` are byte-unchanged vs `3147715` (verifier section 2).
+
+### Verification (this rebuild)
+
+- Harness now 100/100 (was 82/82): the 82 previous tests all still pass,
+  plus 18 new real-sidecar checks -- the REAL sidecar (raw hex, embedded
+  verbatim in the harness) parses to 9 entries whose Guids EQUAL the
+  loader Guids for both types, both resolve via TryResolveClone against a
+  loader-keyed snapshot, and the OLD `new Guid(hexString)` form is proven
+  NOT equal for both types (documents the bug). Positions parse exactly.
+- Verifier `tools/verify_door_skin_hook.py` 24/24 PASS on the rebuilt DLL;
+  sign regression harness 62/62 PASS on the new staged DLL.
+- New staged DLL: MD5 `98eb5948f38603504ee050577a19b5e9`, SHA-256
+  `717991995214a117c32db46e09ffbdeb1896c8654657df958cfd09eeb16d50a0`,
+  1,984,512 B (built == staged byte-identical). Supersedes `0c720e82...`.
+- Live untouched: DLL `936599ca`, .sp `80ef4d55` at both locations, zips
+  `752a9a71` at both (in-zip .sp `80ef4d55`). NOTE: live .sp moved
+  `067ddd51` -> `80ef4d55` on Nov 30 ~16:15 by the SEPARATE matcen-hide
+  re-apply (post-convert patch, not this job); the verifier's live-.sp
+  constant was updated to the current live value so section 3 guards the
+  live state as it is now.
 
 ## 4. Integration note
 
@@ -165,13 +236,17 @@ Bob's deploy call, after the end-to-end verifier passes.
 ### Proven (this job)
 
 - The hook builds cleanly on the live DLL baseline and stages byte-identical
-  (built == staged, `0c720e82…`).
+  (built == staged, `98eb5948…`).
 - Both Harmony patches bind to the real `UserLevelLoader.PostLoadCleanup`;
   the clone-snapshot Prefix exists because the decompile proves the Postfix
   alone would see an empty asset dictionary (L152769).
 - The pure decision logic is proven by the harness on the real compiled DLL:
   parsing, GUIDs, tolerance, all three skip guards, clone resolution, summary
   format, and the 9-door mock (69 skinned / 25 skipped, all guards holding).
+- The parsed Guids from the REAL raw-hex sidecar EQUAL the loader Guids
+  (`new Guid(.sp Cmd 11 bytes)`) for both types and resolve against a
+  loader-keyed snapshot (harness 100/100) -- the Nov 30 byte-order bug is
+  closed on disk; the in-game material check stays flight-only.
 - The sign fix is intact on the new DLL (62/62 regression).
 - Live DLL / `.sp` / `.zip` untouched at both game locations.
 

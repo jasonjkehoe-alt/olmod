@@ -19,6 +19,11 @@
 //      - ParseSidecar: valid 9-entry L1 sample (CRLF), bad header, bad
 //        count, malformed lines skipped, null/empty -> 0 entries; GUIDs
 //        resolve to the _det_guid_bytes values for both D3 types.
+//      - REAL sidecar (raw hex, no dashes) vs LOADER Guids (Nov 30
+//        byte-order fix): the parsed Guids EQUAL new Guid(.sp Cmd 11
+//        raw bytes) for both types, resolve against a loader-keyed
+//        snapshot, and the OLD new Guid(hexString) form is proven NOT
+//        equal (documents the bug).
 //      - FindMatch: exact match, within 0.05 m tolerance, outside it.
 //      - DecideRenderer: _automap skipped, null material skipped, glow
 //        skipped (even when listed in the stock list), stock material
@@ -101,6 +106,15 @@ public static class DoorSkinHookHarness
     private const string kGuidCovertD = "f016ff75-b1b2-5090-8398-f6dabfa35150";
     private const string kGuidCovert1 = "1f3e8d03-15b4-5314-baee-2d74c773b939";
 
+    // REAL sidecar values: raw 32-char hex (no dashes) as emitted by the
+    // converter track -- the exact bytes in the staged .sp's Cmd 11
+    // (verified on disk: each 16-byte sequence occurs 2x in
+    // d3_sp_level01.sp, MD5 31682f33). The loader builds new Guid(byte[])
+    // from those bytes; new Guid(hexString) gives a DIFFERENT Guid
+    // (byte-order bug, Nov 30) -- see the real-sidecar tests in Main.
+    private const string kRawHexCovertD = "75ff16f0b2b190508398f6dabfa35150";
+    private const string kRawHexCovert1 = "038d3e1fb4151453baee2d74c773b939";
+
     private static string SampleSidecar()
     {
         string[] lines = new string[]
@@ -118,6 +132,39 @@ public static class DoorSkinHookHarness
             "735.66,59.21,483.30|PTMC Covert 1|ALIEN2|" + kGuidCovert1 + "|alien_door_02,alien_door_01_glow"
         };
         return string.Join("\r\n", lines) + "\r\n";
+    }
+
+    // The REAL sidecar from the converter track
+    // (D:\descent3-overload-converter\level-history\2026-11-30_door-skin-hook-staged\d3_sp_level01-doorskin.txt),
+    // verbatim: same 9 positions/stocks as the sample, but the GUID
+    // fields are the RAW hex (no dashes), not the dashed .NET form.
+    // Embedded here (not read from disk) because the verifier overwrites
+    // the staging copy with the dashed sample in its section 5.
+    private static string RealSidecar()
+    {
+        string[] lines = new string[]
+        {
+            "DOORSKIN_DATA",
+            "9",
+            "444.54,51.09,530.41|PTMC Covert D|FACTORY1|" + kRawHexCovertD + "|metalbeam_01,metalbeam_01a,stripewarning_01",
+            "530.16,51.09,576.81|PTMC Covert D|FACTORY1|" + kRawHexCovertD + "|metalbeam_01,metalbeam_01a,stripewarning_01",
+            "530.11,58.43,576.79|PTMC Covert 1|ALIEN2|" + kRawHexCovert1 + "|alien_door_02,alien_door_01_glow",
+            "694.16,59.21,459.81|PTMC Covert 1|ALIEN2|" + kRawHexCovert1 + "|alien_door_02,alien_door_01_glow",
+            "694.16,59.21,442.60|PTMC Covert 1|ALIEN2|" + kRawHexCovert1 + "|alien_door_02,alien_door_01_glow",
+            "530.26,54.75,620.17|PTMC Covert 1|ALIEN2|" + kRawHexCovert1 + "|alien_door_02,alien_door_01_glow",
+            "795.78,49.04,451.17|PTMC Covert 1|ALIEN2|" + kRawHexCovert1 + "|alien_door_02,alien_door_01_glow",
+            "735.66,59.21,419.04|PTMC Covert 1|ALIEN2|" + kRawHexCovert1 + "|alien_door_02,alien_door_01_glow",
+            "735.66,59.21,483.30|PTMC Covert 1|ALIEN2|" + kRawHexCovert1 + "|alien_door_02,alien_door_01_glow"
+        };
+        return string.Join("\r\n", lines) + "\r\n";
+    }
+
+    private static byte[] HexToBytes(string hex)
+    {
+        byte[] bytes = new byte[hex.Length / 2];
+        for (int i = 0; i < bytes.Length; i++)
+            bytes[i] = Convert.ToByte(hex.Substring(i * 2, 2), 16);
+        return bytes;
     }
 
     public static int Main(string[] args)
@@ -320,6 +367,80 @@ public static class DoorSkinHookHarness
             "ParseSidecar(malformed lines skipped, 1 valid kept)");
         Check(((IList)mParse.Invoke(null, new object[] { "DOORSKIN_DATA\n2\n444.54,51.09,530.41|PTMC Covert D|FACTORY1|" + kGuidCovertD + "|metalbeam_01\n530.16,51.09,576.81|PTMC Covert D|FACTORY1|" + kGuidCovertD + "|metalbeam_01\n" })).Count == 2,
             "ParseSidecar(LF-only line endings) == 2 entries");
+
+        // --- REAL sidecar (raw hex) vs LOADER Guids: the Nov 30 byte-order bug ---
+        // The real converter sidecar carries the GUID as 32 raw hex chars
+        // (the _det_guid_bytes as hex, no dashes) -- the exact bytes in the
+        // staged .sp's Cmd 11. The loader builds new Guid(byte[]) from
+        // those bytes. The OLD ParseSidecar did new Guid(hexString), which
+        // yields a DIFFERENT Guid, so TryResolveClone failed for all 9
+        // doors and no skin would apply. These tests prove the fix end to
+        // end against the REAL values (18 checks).
+        MethodInfo mTryParseGuid = fixType.GetMethod("TryParseGuidBytes", flags);
+        Check(mTryParseGuid != null, "TryParseGuidBytes helper exists on GameMod.DoorSkinFix");
+        Guid loaderD = new Guid(HexToBytes(kRawHexCovertD));
+        Guid loader1 = new Guid(HexToBytes(kRawHexCovert1));
+        Check(loaderD == gD, "loader Guid from raw .sp bytes (Covert D) == f016ff75-b1b2-5090-8398-f6dabfa35150");
+        Check(loader1 == g1, "loader Guid from raw .sp bytes (Covert 1) == 1f3e8d03-15b4-5314-baee-2d74c773b939");
+        Check(new Guid(kRawHexCovertD) != loaderD, "OLD string-parse new Guid(rawHex) != loader Guid (Covert D) -- documents the bug");
+        Check(new Guid(kRawHexCovert1) != loader1, "OLD string-parse new Guid(rawHex) != loader Guid (Covert 1) -- documents the bug");
+        if (mTryParseGuid != null)
+        {
+            object[] tpD = new object[] { kRawHexCovertD, null };
+            Check((bool)mTryParseGuid.Invoke(null, tpD) == true && (Guid)tpD[1] == loaderD,
+                "TryParseGuidBytes(raw hex Covert D) == loader Guid");
+            object[] tp1 = new object[] { kRawHexCovert1, null };
+            Check((bool)mTryParseGuid.Invoke(null, tp1) == true && (Guid)tp1[1] == loader1,
+                "TryParseGuidBytes(raw hex Covert 1) == loader Guid");
+            object[] tpDashed = new object[] { kGuidCovertD, null };
+            Check((bool)mTryParseGuid.Invoke(null, tpDashed) == true && (Guid)tpDashed[1] == gD,
+                "TryParseGuidBytes(dashed .NET form) == same Guid (backward compat)");
+            object[] tpBad = new object[] { "75ff16f0b2b190508398f6dabfa3515Z", null };
+            Check((bool)mTryParseGuid.Invoke(null, tpBad) == false,
+                "TryParseGuidBytes(bad hex digit) == false (fail-open)");
+            object[] tpShort = new object[] { "75ff16f0", null };
+            Check((bool)mTryParseGuid.Invoke(null, tpShort) == false,
+                "TryParseGuidBytes(short string) == false (fail-open)");
+            object[] tpNull = new object[] { null, null };
+            Check((bool)mTryParseGuid.Invoke(null, tpNull) == false,
+                "TryParseGuidBytes(null) == false (fail-open)");
+        }
+        IList realEntries = (IList)mParse.Invoke(null, new object[] { RealSidecar() });
+        Check(realEntries != null && realEntries.Count == 9, "ParseSidecar(REAL sidecar, raw hex) == 9 entries");
+        Guid realD = Guid.Empty, real1 = Guid.Empty;
+        bool realPositionsOk = true;
+        if (realEntries != null)
+        {
+            for (int i = 0; i < realEntries.Count; i++)
+            {
+                object e = realEntries[i];
+                Type et = e.GetType();
+                Guid cg = (Guid)et.GetField("cloneGuid").GetValue(e);
+                string dt = (string)et.GetField("d3Type").GetValue(e);
+                object pos = et.GetField("position").GetValue(e);
+                float px = (float)vector3Type.GetField("x").GetValue(pos);
+                float py = (float)vector3Type.GetField("y").GetValue(pos);
+                float pz = (float)vector3Type.GetField("z").GetValue(pos);
+                if (dt == "PTMC Covert D") realD = cg;
+                else if (dt == "PTMC Covert 1") real1 = cg;
+                if (Math.Abs(px - expectedPos[i, 0]) > 0.001f || Math.Abs(py - expectedPos[i, 1]) > 0.001f || Math.Abs(pz - expectedPos[i, 2]) > 0.001f)
+                    realPositionsOk = false;
+            }
+        }
+        Check(realD == loaderD, "REAL sidecar: parsed Covert D Guid EQUALS loader Guid (new Guid(.sp bytes))");
+        Check(real1 == loader1, "REAL sidecar: parsed Covert 1 Guid EQUALS loader Guid (new Guid(.sp bytes))");
+        Check(realPositionsOk, "REAL sidecar: all 9 positions parse exactly");
+        Dictionary<Guid, FakeMaterial> loaderSnapshot = new Dictionary<Guid, FakeMaterial>();
+        loaderSnapshot[loaderD] = new FakeMaterial("metalbeam_01", true);
+        loaderSnapshot[loader1] = new FakeMaterial("alien_door_02", true);
+        object[] rrD = new object[] { realD, loaderSnapshot, null };
+        Check((bool)mTryResolve.Invoke(null, rrD) == true && ((FakeMaterial)rrD[2]).name == "metalbeam_01",
+            "TryResolveClone(parsed REAL Covert D Guid, loader-keyed snapshot) resolves -- skin would apply");
+        object[] rr1 = new object[] { real1, loaderSnapshot, null };
+        Check((bool)mTryResolve.Invoke(null, rr1) == true && ((FakeMaterial)rr1[2]).name == "alien_door_02",
+            "TryResolveClone(parsed REAL Covert 1 Guid, loader-keyed snapshot) resolves -- skin would apply");
+        Check(((IList)mParse.Invoke(null, new object[] { "DOORSKIN_DATA\r\n2\r\n444.54,51.09,530.41|PTMC Covert D|FACTORY1|75ff16f0b2b190508398f6dabfa3515Z|metalbeam_01\r\n530.16,51.09,576.81|PTMC Covert D|FACTORY1|" + kRawHexCovertD + "|metalbeam_01\r\n" })).Count == 1,
+            "ParseSidecar(raw-hex bad digit line skipped, 1 valid kept)");
 
         // FindMatch: tolerance behavior on the real parsed entries
         Check((int)mFind.Invoke(null, new object[] { V3(444.54f, 51.09f, 530.41f), entries, 0.05f }) == 0,
