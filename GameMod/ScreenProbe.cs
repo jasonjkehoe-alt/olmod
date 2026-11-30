@@ -130,6 +130,39 @@
 // objects this probe created itself, never level objects).
 // Fail-open throughout: any failure logs PIXEL-UNKNOWN and the
 // level loads unchanged.
+//
+// SIGN SHADER PROBE (Nov 30, 2026 -- extension, same file, same
+// hook): the rename path is EXHAUSTED -- two material-name
+// overrides for dataplogo were both ignored by the editor (a
+// non-stock name "dataplogo" in attempt 1, a valid stock-pool name
+// "om_signs_01d" in attempt 2, while the pillar control
+// "om_pillar_01a" was honoured in the same converts), so the
+// rejection is dataplogo-specific, not value-specific, and the
+// question is now WHAT the runtime material actually is, not what
+// it is named in the .sp. The probes so far never logged the
+// material's shader name, shader keywords, renderQueue, _Mode /
+// _ZWrite, or texture scale/offset -- a template-derived
+// difference there would be invisible to every probe run so far
+// -- and they read the LOAD-TIME material objects, not the
+// renderers' current materials, so a material swap on a renderer
+// after load would NOT be seen. This extension logs, for each
+// screen material (dataplogo vs datascroll vs datalogon above all),
+// at level load AND at 30 s, one "[SignShader] SHADER" line per
+// renderer object plus one "[SignShader] MAT" line per distinct
+// material, with: shader name, shader keywords, renderQueue,
+// _Mode, _ZWrite, mainTexture scale/offset, _Color and
+// _EmissionColor -- read from the renderers' CURRENT
+// sharedMaterials via Object.FindObjectsOfType<Renderer>(), so a
+// post-load swap is visible as a load-vs-30s difference. The 30 s
+// re-read reuses the pixel resampler's timer and host (same
+// GameObject, same 30 s arm -- no second timer is created).
+//
+// READ-ONLY, like the probes above: sharedMaterials only, never
+// r.materials (which would instantiate), never SetTexture /
+// SetColor / EnableKeyword, never assigns a material, texture,
+// shader or renderQueue, never creates or destroys anything. It
+// logs only. Fail-open throughout: any failure is logged and the
+// level loads unchanged.
 
 using HarmonyLib;
 using Overload;
@@ -144,6 +177,7 @@ namespace GameMod
     {
         private const string kTag = "[SCREEN PROBE]";
         private const string kPixelTag = "[PIXEL PROBE]";
+        private const string kSignTag = "[SignShader]";
 
         // Delayed re-read delay (seconds after level start). The
         // resampler fires once, then disarms.
@@ -831,6 +865,278 @@ namespace GameMod
             }
         }
 
+        // ------------------------------------------------ SIGN SHADER PROBE
+        // One material's shader/render state, extracted read-only
+        // from a Material. All fields are strings so the formatters
+        // are pure (the verifier's harness drives them from the
+        // real DLL with no Unity engine).
+        internal class SignShaderState
+        {
+            public string matName;
+            public string texName;
+            public string shaderName;
+            public string keywords;      // comma-joined, or "none"
+            public string renderQueue;
+            public string mode;          // _Mode float, or "n/a"
+            public string zWrite;        // _ZWrite float, or "n/a"
+            public string scale;         // mainTextureScale "(u,v)"
+            public string offset;        // mainTextureOffset "(u,v)"
+            public string color;         // _Color, or "n/a"
+            public string emissionColor; // _EmissionColor, or "n/a"
+        }
+
+        // One MAT aggregate: the first-seen state per distinct
+        // (material, texture) pair plus the object count.
+        private class SignShaderMatAgg
+        {
+            public SignShaderState state;
+            public int objects;
+        }
+
+        // Shader keywords as one comma-joined string, or "none"
+        // when the shader declares none. Pure (no Unity types).
+        internal static string ShaderKeywordsString(string[] keywords)
+        {
+            if (keywords == null || keywords.Length == 0)
+                return "none";
+            return string.Join(",", keywords);
+        }
+
+        // A Vector2 as "(x,y)" with 3 decimals. Takes floats (not
+        // a Vector2) so the harness can call it with no Unity
+        // engine. Pure.
+        internal static string FmtVec2(float x, float y)
+        {
+            return "(" + x.ToString("F3") + "," + y.ToString("F3") + ")";
+        }
+
+        // A float shader property as "F2", or "n/a" when the
+        // material has no such property (or the read fails).
+        // _Mode / _ZWrite exist on the Standard shader but not on
+        // every shader -- absence is data, not an error.
+        private static string FmtPropFloat(Material mat, string name)
+        {
+            try
+            {
+                if (mat.HasProperty(name))
+                    return mat.GetFloat(name).ToString("F2");
+            }
+            catch (Exception) { }
+            return "n/a";
+        }
+
+        // The Unity-dependent read: every field of a material's
+        // shader/render state, read-only (property gets only --
+        // never a setter, never SetTexture / SetColor /
+        // EnableKeyword). Fail-open per field: a failed read is
+        // "n/a", never an exception out of the scan.
+        internal static SignShaderState ReadSignShaderState(Material mat)
+        {
+            SignShaderState s = new SignShaderState();
+            s.matName = "null";
+            s.texName = "null";
+            s.shaderName = "null";
+            s.keywords = "n/a";
+            s.renderQueue = "n/a";
+            s.mode = "n/a";
+            s.zWrite = "n/a";
+            s.scale = "n/a";
+            s.offset = "n/a";
+            s.color = "n/a";
+            s.emissionColor = "n/a";
+            if (mat == null)
+                return s;
+            try { s.matName = (mat.name != null) ? mat.name : "null"; }
+            catch (Exception) { }
+            try { s.texName = (mat.mainTexture != null) ? mat.mainTexture.name : "null"; }
+            catch (Exception) { }
+            try { s.shaderName = (mat.shader != null) ? mat.shader.name : "null"; }
+            catch (Exception) { }
+            try { s.keywords = ShaderKeywordsString(mat.shaderKeywords); }
+            catch (Exception) { s.keywords = "n/a"; }
+            try { s.renderQueue = mat.renderQueue.ToString(); }
+            catch (Exception) { }
+            s.mode = FmtPropFloat(mat, "_Mode");
+            s.zWrite = FmtPropFloat(mat, "_ZWrite");
+            try
+            {
+                Vector2 sc = mat.mainTextureScale;
+                s.scale = FmtVec2(sc.x, sc.y);
+            }
+            catch (Exception) { }
+            try
+            {
+                Vector2 off = mat.mainTextureOffset;
+                s.offset = FmtVec2(off.x, off.y);
+            }
+            catch (Exception) { }
+            try
+            {
+                if (mat.HasProperty("_Color"))
+                    s.color = FmtColor(mat.GetColor("_Color"));
+            }
+            catch (Exception) { }
+            try
+            {
+                if (mat.HasProperty("_EmissionColor"))
+                    s.emissionColor = FmtColor(mat.GetColor("_EmissionColor"));
+            }
+            catch (Exception) { }
+            return s;
+        }
+
+        // Pure line formatters (all values pre-extracted as
+        // strings) -- the harness calls these from the real DLL
+        // and the verifier asserts the exact logged text.
+        internal static string FormatSignShaderLine(string when, string objName, int slot,
+            string matName, string texName, string shaderName, string keywords,
+            string renderQueue, string mode, string zWrite, string scale, string offset,
+            string color, string emissionColor)
+        {
+            return kSignTag + " SHADER when=" + when
+                + " obj=" + objName
+                + " slot=" + slot
+                + " mat=" + matName
+                + " tex=" + texName
+                + " shader=" + shaderName
+                + " keywords=" + keywords
+                + " renderQueue=" + renderQueue
+                + " _Mode=" + mode
+                + " _ZWrite=" + zWrite
+                + " scale=" + scale
+                + " offset=" + offset
+                + " _Color=" + color
+                + " _EmissionColor=" + emissionColor;
+        }
+
+        internal static string FormatSignShaderMatLine(string when, string matName, string texName,
+            string shaderName, string keywords, string renderQueue, string mode, string zWrite,
+            string scale, string offset, string color, string emissionColor, int objects)
+        {
+            return kSignTag + " MAT when=" + when
+                + " mat=" + matName
+                + " tex=" + texName
+                + " shader=" + shaderName
+                + " keywords=" + keywords
+                + " renderQueue=" + renderQueue
+                + " _Mode=" + mode
+                + " _ZWrite=" + zWrite
+                + " scale=" + scale
+                + " offset=" + offset
+                + " _Color=" + color
+                + " _EmissionColor=" + emissionColor
+                + " objects=" + objects;
+        }
+
+        // SIGN SHADER PROBE scan: reads the renderers' CURRENT
+        // sharedMaterials (Object.FindObjectsOfType<Renderer>()),
+        // NOT the load-time material objects -- a material swap on
+        // a renderer after load is visible here as a load-vs-30s
+        // difference. One [SignShader] SHADER line per screen
+        // renderer object (full shader state) plus one
+        // [SignShader] MAT line per distinct material. `when` is
+        // "load" or "30s". Fail-open per object.
+        private static void SignShaderScan(string when)
+        {
+            Debug.Log(kSignTag + " SHADER scan start when=" + when
+                + " (read-only: renderers' current sharedMaterials only -- no material, texture or shader is changed)");
+            Renderer[] all = null;
+            try { all = UnityEngine.Object.FindObjectsOfType<Renderer>(); }
+            catch (Exception ex)
+            {
+                Debug.Log(kSignTag + " shader scan failed: " + ex.ToString());
+                return;
+            }
+            if (all == null)
+                return;
+            int scanned = 0;
+            int found = 0;
+            Dictionary<string, SignShaderMatAgg> aggByMat =
+                new Dictionary<string, SignShaderMatAgg>(StringComparer.OrdinalIgnoreCase);
+            foreach (Renderer r in all)
+            {
+                if (r == null)
+                    continue;
+                try
+                {
+                    GameObject go = r.gameObject;
+                    if (go == null)
+                        continue;
+                    // Skip prefab assets: only objects in a live scene.
+                    if (!go.scene.IsValid())
+                        continue;
+                    if (!go.name.StartsWith("sm_"))
+                        continue;
+                    scanned++;
+                    // READ-ONLY: sharedMaterials does NOT instantiate
+                    // (unlike r.materials) -- non-matching renderers
+                    // are untouched, and matching ones are only read.
+                    Material[] shared = r.sharedMaterials;
+                    if (shared == null)
+                        continue;
+                    for (int slot = 0; slot < shared.Length; slot++)
+                    {
+                        Material mat = shared[slot];
+                        if (mat == null)
+                            continue;
+                        SignShaderState s = ReadSignShaderState(mat);
+                        if (!IsScreenMaterial(s.matName, (mat.mainTexture != null) ? mat.mainTexture.name : null))
+                            continue;
+                        found++;
+                        Debug.Log(FormatSignShaderLine(when, go.name, slot,
+                            s.matName, s.texName, s.shaderName, s.keywords,
+                            s.renderQueue, s.mode, s.zWrite, s.scale, s.offset,
+                            s.color, s.emissionColor));
+                        string key = s.matName + "|" + s.texName;
+                        SignShaderMatAgg agg;
+                        if (!aggByMat.TryGetValue(key, out agg))
+                        {
+                            agg = new SignShaderMatAgg();
+                            agg.state = s;
+                            agg.objects = 0;
+                            aggByMat[key] = agg;
+                        }
+                        agg.objects++;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Debug.Log(kSignTag + " shader scan entry failed: " + ex.ToString());
+                }
+            }
+            foreach (KeyValuePair<string, SignShaderMatAgg> kv in aggByMat)
+            {
+                try
+                {
+                    SignShaderState s = kv.Value.state;
+                    Debug.Log(FormatSignShaderMatLine(when, s.matName, s.texName,
+                        s.shaderName, s.keywords, s.renderQueue, s.mode, s.zWrite,
+                        s.scale, s.offset, s.color, s.emissionColor, kv.Value.objects));
+                }
+                catch (Exception ex)
+                {
+                    Debug.Log(kSignTag + " shader mat summary failed: " + ex.ToString());
+                }
+            }
+            Debug.Log(kSignTag + " SHADER scan done when=" + when + ": " + found
+                + " screen objects, " + aggByMat.Count + " materials (sm_ renderers scanned: " + scanned + ")");
+        }
+
+        // 30 s re-read of the CURRENT materials: the same scan,
+        // the same objects -- a post-load material swap (or a
+        // shader/state change) shows as a difference between the
+        // load and 30s lines. Fail-open.
+        internal static void ResampleSignShader()
+        {
+            Debug.Log(kSignTag + " RESAMPLE t=30s start");
+            try { SignShaderScan("30s"); }
+            catch (Exception ex)
+            {
+                Debug.Log(kSignTag + " resample failed (fail open): " + ex.ToString());
+            }
+            Debug.Log(kSignTag + " RESAMPLE t=30s done");
+        }
+
         // One MAT summary line per distinct (material, texture)
         // pair: the first-seen field values plus the object count,
         // formatted only once the scan is complete.
@@ -1034,15 +1340,28 @@ namespace GameMod
             {
                 Debug.Log(kPixelTag + " pixel scan failed (fail open): " + ex.ToString());
             }
+            // SIGN SHADER PROBE: same level-load point -- the
+            // renderers' CURRENT shader/render state (a post-load
+            // swap is visible at the 30 s re-read, armed with the
+            // pixel resampler below). Fail-open: any failure
+            // inside is logged there and the level loads unchanged.
+            try { SignShaderScan("load"); }
+            catch (Exception ex)
+            {
+                Debug.Log(kSignTag + " shader scan failed (fail open): " + ex.ToString());
+            }
             ArmPixelResampler();
         }
     }
 
-    // PixelProbeResampler -- the 30 s re-read timer (PIXEL PROBE).
-    // A plain MonoBehaviour on a host GameObject created per level
-    // load (mirrors TextureMotionBehaviour's manager object). It
-    // fires exactly once, ~30 s after level start, calls
-    // ScreenProbePatch.ResamplePixels(), then disarms. If the level
+    // PixelProbeResampler -- the 30 s re-read timer (PIXEL PROBE
+    // + SIGN SHADER PROBE). A plain MonoBehaviour on a host
+    // GameObject created per level load (mirrors
+    // TextureMotionBehaviour's manager object). It fires exactly
+    // once, ~30 s after level start, calls
+    // ScreenProbePatch.ResamplePixels() and then
+    // ScreenProbePatch.ResampleSignShader() (same timer, same host
+    // -- no second timer is created), then disarms. If the level
     // unloads before 30 s the host goes with the scene and nothing
     // fires. Never throws out of Update: any failure disarms it.
     public class PixelProbeResampler : MonoBehaviour
@@ -1066,6 +1385,12 @@ namespace GameMod
                 {
                     m_armed = false;
                     ScreenProbePatch.ResamplePixels();
+                    // SIGN SHADER PROBE: same 30 s point -- re-read the
+                    // renderers' CURRENT materials (same timer, same
+                    // host; no second timer is created). Fail-open
+                    // inside; a failure here must not break the pixel
+                    // re-read above, which already ran.
+                    ScreenProbePatch.ResampleSignShader();
                 }
             }
             catch (Exception ex)
