@@ -5,14 +5,25 @@ using UnityEngine;
 
 namespace GameMod
 {
-    // DataClaw Primary animation (Nov 29, 2026, pilot job): the D3
-    // dataclaw (mine_21) in room 82 animates when the Primary login
-    // console (mine_30, PrimaryLoginSwitch) is touched — the whole claw
-    // spins 1080 deg about Y and the inner arm pumps in Y, over 22 s:
-    //   touch: seg 0-7 @ 3 s, then +6 s seg 7-15 @ 3 s, then +6 s the
-    //   Primary 0-7 REPLAY @ 3 s, then +6 s seg 15-22 @ 4 s.
-    //   Total rotation 1440 deg (4 x 360), so the claw ends at its rest
-    //   orientation; the arm returns to dY = 0 at every segment end.
+    // DataClaw all-three animation (Nov 29, 2026): the D3 dataclaw
+    // (mine_21) in each glass room animates when its console (mine_30)
+    // is touched — the whole claw spins about Y and the inner arm pumps
+    // in Y. One-shot per console, D3-faithful timing (Jason, Nov 29:
+    // "One-shot on console touch, like D3" — no looping).
+    //   Primary (room 82, console PrimaryLoginSwitch): touch seg 0-7 @
+    //   3 s, then +6 s seg 7-15 @ 3 s, then +6 s the 0-7 REPLAY @ 3 s,
+    //   then +6 s seg 15-22 @ 4 s. Total rotation 1440 deg (4 x 360),
+    //   22 s; the claw ends at its rest orientation; the arm returns to
+    //   dY = 0 at every segment end.
+    //   Left (room 0, console LeftConsoleSwitch) and Right (room 89,
+    //   console RightConsoleSwitch): touch seg 0-7 @ 3 s, then +6 s seg
+    //   7-15 @ 3 s, then +6 s seg 15-22 @ 4 s (no replay — D3's
+    //   Left/Right timers play only 7-15 then 15-22). Total rotation
+    //   1080 deg (3 x 360), 16 s; ends at rest; dY = 0 at every end.
+    //   The Secondary seg-3 rotation offset is 0: rot_at_frame is
+    //   already cumulative (frame 15 = 720 deg, exactly where seg 2
+    //   ended), so no offset is needed. The Primary's seg-3 offset
+    //   (+360) only compensates for the replay inserting an extra turn.
     //
     // The D3 tracks come from dataclaw.oof (MD5 9ac74d62):
     //   sm0 RANI: 12 delta keys about +Y, cumulative 1080 deg over
@@ -47,23 +58,22 @@ namespace GameMod
     // Trigger path: the SAME TriggerBase.OnTrigger prefix as ConsoleMotion
     // (the .sp wires TRIGGER:BOX -> the console's scripts; the claw has
     // no trigger of its own). The console carrier is found by PROXIMITY
-    // (moving_sm1 within 2 m, exactly like ConsoleMotion). The pilot
-    // scope gate is the console's POSITION: the Primary console sits at
-    // (800.93, 23.33, 451.18) (level1.cpp Object_handles[17]
-    // PrimaryLoginSwitch); the other two consoles are ~78 m away, so a
-    // 5 m gate is unambiguous. The claw carrier is then the nearest
-    // moving_sm0 to that console (24.71 m; the other claws are ~100 m
-    // from the Primary console). No hardcoded SEGMENT indices (they shift
-    // between builds); the positions are D3 data, stable across
-    // reconverts (the converter places props at exact D3 positions).
+    // (moving_sm1 within 2 m, exactly like ConsoleMotion). The scope gate
+    // is the console's POSITION: Primary (800.93, 23.33, 451.18), Left
+    // (732.81, 33.49, 414.76), Right (732.81, 33.49, 487.59) (level1.cpp
+    // Object_handles[17]/[13]/[15]); the consoles are ~73-78 m apart, so
+    // a 5 m gate is unambiguous and cannot cross-fire. The claw carrier
+    // is then the nearest moving_sm0 to THAT console (24.71 m; the other
+    // claws are ~100 m from any console). No hardcoded SEGMENT indices
+    // (they shift between builds); the positions are D3 data, stable
+    // across reconverts (the converter places props at exact D3 positions).
     //
     // NOTE (shared prefab): entity_mine_21 is ONE prefab placed THREE
     // times by the .sp (Left room 0, Right room 89, Primary room 82).
     // The Tier 2 re-export gives all three instances the moving children;
-    // the pilot scope (Primary ONLY animates) is enforced by THIS gate,
-    // not by separate prefabs. The Left/Right claws keep their moving
-    // children but never get a DataClawMotion component, so they stay
-    // static — exactly as the pilot requires.
+    // which claw animates is enforced by THIS gate (the touched console's
+    // position), not by separate prefabs. Each console animates only its
+    // own claw; the one-shot guard is per claw carrier.
     //
     // The D3 script's final step ("then enables a matcen", timer id 2 at
     // T+22) is ALREADY WIRED in the .sp: the Primary console has TWO
@@ -81,9 +91,12 @@ namespace GameMod
     public class TriggerBase_OnTrigger_DataClawMotion
     {
         private const float kSearchRadius = 2.0f;
-        // PrimaryLoginSwitch D3 position (level1.cpp Object_handles[17]).
+        // Console D3 positions (level1.cpp Object_handles[17]/[13]/[15]):
+        // PrimaryLoginSwitch, LeftConsoleSwitch, RightConsoleSwitch.
         private static readonly Vector3 kPrimaryConsolePos = new Vector3(800.93f, 23.33f, 451.18f);
-        private const float kPrimaryGateRadius = 5.0f;
+        private static readonly Vector3 kLeftConsolePos = new Vector3(732.81f, 33.49f, 414.76f);
+        private static readonly Vector3 kRightConsolePos = new Vector3(732.81f, 33.49f, 487.59f);
+        private const float kGateRadius = 5.0f;
         // Primary claw is 24.71 m from the Primary console; the other two
         // claws are ~100 m away from it. 30 m finds the Primary and no other.
         private const float kClawSearchRadius = 30.0f;
@@ -111,13 +124,24 @@ namespace GameMod
             Transform consoleCarrier = FindConsoleCarrier(__instance.transform.position);
             if (consoleCarrier == null)
                 return;
-            // PILOT SCOPE GATE: only the Primary console starts the claw.
-            if (Vector3.Distance(consoleCarrier.position, kPrimaryConsolePos) > kPrimaryGateRadius)
+            // SCOPE GATE: which console was touched (5 m; the consoles are
+            // ~73-78 m apart, so exactly one gate can match). The Primary
+            // plays the 22 s track with the 0-7 replay; Left/Right play the
+            // 16 s track (no replay) — D3's timings (level1.cpp).
+            int variant; // 0 = Primary, 1 = Left, 2 = Right
+            if (Vector3.Distance(consoleCarrier.position, kPrimaryConsolePos) <= kGateRadius)
+                variant = 0;
+            else if (Vector3.Distance(consoleCarrier.position, kLeftConsolePos) <= kGateRadius)
+                variant = 1;
+            else if (Vector3.Distance(consoleCarrier.position, kRightConsolePos) <= kGateRadius)
+                variant = 2;
+            else
                 return;
+            string clawName = variant == 0 ? "Primary" : (variant == 1 ? "Left" : "Right");
             Transform clawCarrier = FindClawCarrier(consoleCarrier.position);
             if (clawCarrier == null)
             {
-                Debug.Log("[DataClawMotion] Primary console touched but no claw carrier found within " + kClawSearchRadius + " m of " + consoleCarrier.position);
+                Debug.Log("[DataClawMotion] " + clawName + " console touched but no claw carrier found within " + kClawSearchRadius + " m of " + consoleCarrier.position);
                 return;
             }
             int id = clawCarrier.GetInstanceID();
@@ -126,8 +150,9 @@ namespace GameMod
             DataClawMotion motion = clawCarrier.gameObject.AddComponent<DataClawMotion>();
             if (motion == null)
                 return;
+            motion.m_primary = (variant == 0);
             s_activated.Add(id);
-            Debug.Log("[DataClawMotion] Primary claw activated at " + clawCarrier.position);
+            Debug.Log("[DataClawMotion] " + clawName + " claw activated at " + clawCarrier.position);
         }
 
         static Transform FindConsoleCarrier(Vector3 triggerPos)
@@ -156,8 +181,9 @@ namespace GameMod
         {
             // The claw carriers are the parents of the distinctive
             // moving_sm0 children (Tier 2 poc). The nearest one to the
-            // Primary console is the Primary claw (24.71 m). Runs once
-            // per Primary touch, so no cache is kept.
+            // touched console is that room's claw (24.71 m); the other
+            // claws are ~100 m away. Runs once per console touch, so no
+            // cache is kept.
             Transform[] all = Object.FindObjectsOfType<Transform>();
             Transform best = null;
             float bestDist = kClawSearchRadius;
@@ -177,16 +203,22 @@ namespace GameMod
         }
     }
 
-    // The per-claw animator. Added to the Primary claw carrier when its
-    // console trigger fires. Rotates moving_sm0 about Y (cumulative
-    // 1440 deg) and pumps moving_sm3 in Y (absolute dY offsets) over
-    // 22 s per the D3 tracks, latches the final pose (1440 deg == 0 deg,
-    // dY = 0 — the rest pose), and disables itself. One-shot: the
-    // MonoBehaviour is added once per carrier (guarded by s_activated
-    // above) and never re-runs.
+    // The per-claw animator. Added to a claw carrier when its console
+    // trigger fires. Rotates moving_sm0 about Y and pumps moving_sm3 in Y
+    // (absolute dY offsets) per the D3 tracks, latches the final pose
+    // (total rotation == 0 mod 360, dY = 0 — the rest pose), and disables
+    // itself. One-shot: the MonoBehaviour is added once per carrier
+    // (guarded by s_activated above) and never re-runs. Primary: 1440 deg
+    // over 22 s (with the 0-7 replay). Left/Right: 1080 deg over 16 s
+    // (no replay). The track is selected by m_primary (set by the trigger
+    // prefix before Start runs).
     public class DataClawMotion : MonoBehaviour
     {
         private const float kDuration = 22.0f;
+        private const float kSecDuration = 16.0f;
+        // Set by the trigger prefix: true = Primary (22 s track),
+        // false = Left/Right (16 s track). Defaults to Primary.
+        public bool m_primary = true;
         private static readonly Vector3 kSpinAxis = Vector3.up; // sm0 RANI: +Y
 
         // Rotation keyframes: (time, cumulative angle deg about +Y).
@@ -221,9 +253,35 @@ namespace GameMod
             0f, -4.313f, 0.2228f, 0.2228f, -4.2238f, -0.4192f, 0f,
             0f, -4.1138f, -4.1138f, 0f };
 
+        // Secondary (Left/Right) keyframes: same D3 tracks, no replay.
+        // Layout: seg1 0-7 @ 3 s (T=0-3), seg2 7-15 @ 3 s (T=6-9),
+        // seg3 15-22 @ 4 s (T=12-16). Total 1080 deg over 16 s; the
+        // seg-3 dip (835 -> 770 at T=13.71-14.29) is D3 data (frame 19).
+        // Generated by tools/dataclaw_keyframes.py (Secondary SEGMENTS)
+        // from the same raw .oof keys as the Primary tables above.
+        private static readonly float[] kSecRotTimes = {
+            0f, 0.4286f, 1.2857f, 1.7143f, 2.5714f, 3f,
+            6f, 6.375f, 7.5f, 7.875f, 8.625f, 9f,
+            12f, 12.5714f, 13.1429f, 13.7143f, 14.2857f, 14.8571f, 15.4286f, 16f };
+        private static readonly float[] kSecRotAngles = {
+            0f, 75f, 75f, 230f, 230f, 360f,
+            360f, 480f, 480f, 590f, 590f, 720f,
+            720f, 810f, 810f, 835f, 770f, 825f, 950f, 1080f };
+        private static readonly float[] kSecDyTimes = {
+            0f, 0.4286f, 0.8571f, 1.2857f, 1.7143f, 2.1429f, 2.5714f, 3f,
+            6.375f, 6.75f, 7.125f, 7.5f, 7.875f, 8.25f, 8.625f, 9f,
+            12.5714f, 13.1429f, 15.4286f, 16f };
+        private static readonly float[] kSecDyValues = {
+            0f, 0f, -4.313f, 0.2228f, 0.2228f, -4.2238f, -0.4192f, 0f,
+            0f, 7.302f, -0.4076f, 3.4464f, 3.4464f, -4.3846f, -0.519f, 0f,
+            0f, -4.1138f, -4.1138f, 0f };
+
         private Transform m_sm0, m_sm3;
         private Vector3 m_sm3Base;
         private float m_time;
+        // Active track (selected by m_primary in Start).
+        private float[] m_rotTimes, m_rotAngles, m_dyTimes, m_dyValues;
+        private float m_duration;
 
         void Start()
         {
@@ -237,6 +295,11 @@ namespace GameMod
                     throw new System.Exception("moving_sm3 not found");
                 m_sm3Base = m_sm3.localPosition;
                 m_time = 0f;
+                m_rotTimes = m_primary ? kRotTimes : kSecRotTimes;
+                m_rotAngles = m_primary ? kRotAngles : kSecRotAngles;
+                m_dyTimes = m_primary ? kDyTimes : kSecDyTimes;
+                m_dyValues = m_primary ? kDyValues : kSecDyValues;
+                m_duration = m_primary ? kDuration : kSecDuration;
             }
             catch (System.Exception ex)
             {
@@ -250,13 +313,13 @@ namespace GameMod
             try
             {
                 m_time += Time.deltaTime;
-                float t = Mathf.Min(m_time, kDuration);
+                float t = Mathf.Min(m_time, m_duration);
                 // Rotation: cumulative angle about +Y on moving_sm0.
                 m_sm0.localRotation = Quaternion.AngleAxis(
-                    SampleFloat(kRotTimes, kRotAngles, t), kSpinAxis);
+                    SampleFloat(m_rotTimes, m_rotAngles, t), kSpinAxis);
                 // Position: base localPosition + the absolute PANI dY.
-                m_sm3.localPosition = m_sm3Base + new Vector3(0f, SampleFloat(kDyTimes, kDyValues, t), 0f);
-                if (m_time >= kDuration)
+                m_sm3.localPosition = m_sm3Base + new Vector3(0f, SampleFloat(m_dyTimes, m_dyValues, t), 0f);
+                if (m_time >= m_duration)
                 {
                     // Latched: the transforms keep their final values
                     // (1440 deg == rest orientation, dY = 0).
