@@ -166,7 +166,13 @@ namespace GameMod
         // Glow (Step 1b): warm yellow — base yellow
         // (1.0, 0.75, 0.125) x intensity 1.0. Reads as live energy,
         // at room-light level. Only applied to matched materials.
+        // (Nov 29 wash-out fix: the unmasked branch no longer uses
+        // this colour directly — see GlowColorMath.HueMatchedGlowColor;
+        // it is the fallback when the texture mean cannot be read,
+        // and its peak (1.5) is the peak the hue-matched colour
+        // normalises to, via GlowColorMath.kGlowPeak.)
         private static readonly Color kGlowColor = new Color(1.5f, 1.125f, 0.1875f);
+
 
         // Emission mask (glow mask, Nov 21; INVERTED Nov 21 fix): the
         // mask selects the BRIGHT bar cores to glow (brightness >=
@@ -199,7 +205,8 @@ namespace GameMod
         //   datascroll:     0.0% >= 450, 83.7% < 100 -> no mask (no bright cores).
         //   pillar:        19.1% >= 450,  0.0% < 100 -> no mask (no dark field).
         // When the mask is not built, ApplyGlow falls back to the
-        // unmasked glow (_EmissionMap = _MainTex, kGlowColor) - scroll
+        // unmasked glow (_EmissionMap = _MainTex, hue-matched colour
+        // from the texture mean, kGlowColor as fallback) - scroll
         // + glow, the safe default for the general case. The decision
         // is logged so the flight log shows it per texture.
         private const float kMaskMinCoverage = 0.05f;
@@ -210,8 +217,8 @@ namespace GameMod
         // Emission color for MASKED materials only. Lower and more
         // saturated than kGlowColor (1.5): the cores are already bright
         // yellow from the albedo, so a full 1.5 on top clips them toward
-        // white. 1.0 amber keeps them yellow. Unmasked materials still
-        // use kGlowColor (1.5) - see ApplyGlow.
+        // white. 1.0 amber keeps them yellow. Unmasked materials use
+        // the hue-matched colour (Nov 29) - see ApplyGlow.
         private static readonly Color kMaskGlowColor = new Color(1.0f, 0.65f, 0.0f);
 
         // One entry from <level>-texturemotion.txt.
@@ -373,19 +380,48 @@ namespace GameMod
             return entries;
         }
 
+        // Mean colour of a texture (0-1 per channel), or false when
+        // the texture is null / not a Texture2D / its pixels cannot
+        // be read. Fail-open: the caller falls back to kGlowColor.
+        // The same GetPixels32() call BuildEmissionMask already
+        // makes on the source texture — if the pixels are readable
+        // for the mask decision, they are readable here.
+        private static bool TryGetMeanColor(Texture tex, out float meanR, out float meanG, out float meanB)
+        {
+            meanR = meanG = meanB = 0f;
+            Texture2D tex2d = tex as Texture2D;
+            if (tex2d == null) return false;
+            try
+            {
+                Color32[] px = tex2d.GetPixels32();
+                if (px == null || px.Length == 0) return false;
+                long r = 0, g = 0, b = 0;
+                for (int i = 0; i < px.Length; i++) { r += px[i].r; g += px[i].g; b += px[i].b; }
+                float n = 255f * px.Length;
+                meanR = r / n; meanG = g / n; meanB = b / n;
+                return true;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
         // Make a matched material glow. If a mask is supplied, _EmissionMap
         // points at the mask (only the bright bar cores emit - the dim
         // troughs and the black field stay dark) and the color is
         // kMaskGlowColor (1.0 amber, so the cores stay yellow, not white);
         // otherwise it points at _MainTex as before (the barcode itself -
         // the stock map is black, and black x any _EmissionColor emits
-        // nothing) and the color is kGlowColor (1.5). When a mask is
+        // nothing) and the color is the hue-matched glow colour derived
+        // from the texture's own mean (Nov 29 wash-out fix; kGlowColor
+        // is the fallback when the mean cannot be read). When a mask is
         // installed, the _MainTex scale/offset are copied onto the
         // _EmissionMap slot so the mask stays pixel-aligned with the
         // albedo. Called ONCE per material at scan time, never per frame.
         // Returns true if the glow was applied. Fail-open: any missing
         // property or exception leaves the material still scrolling,
         // just not glowing.
+        }
+
         private static bool ApplyGlow(Material m, Texture2D mask)
         {
             try
@@ -402,7 +438,23 @@ namespace GameMod
                 else
                 {
                     m.SetTexture("_EmissionMap", m.mainTexture);
-                    m.SetColor("_EmissionColor", kGlowColor);
+                    // Hue-matched glow (Nov 29 wash-out fix): derive
+                    // the emission colour from the texture's own mean
+                    // so a cool texture stays cool — the fixed warm
+                    // kGlowColor inverted matcen's purple hue (emission
+                    // (0.757, 0.337, 0.107) orange-amber, bright texels
+                    // clipping to yellow-white). Falls back to
+                    // kGlowColor when the mean cannot be read.
+                    float meanR, meanG, meanB;
+                    if (TryGetMeanColor(m.mainTexture, out meanR, out meanG, out meanB))
+                    {
+                        float[] glow = GlowColorMath.HueMatchedGlowColor(meanR, meanG, meanB);
+                        m.SetColor("_EmissionColor", new Color(glow[0], glow[1], glow[2]));
+                    }
+                    else
+                    {
+                        m.SetColor("_EmissionColor", kGlowColor);
+                    }
                 }
                 m.EnableKeyword("_EMISSION");
                 return true;

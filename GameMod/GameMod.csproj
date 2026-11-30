@@ -163,6 +163,7 @@
     <Compile Include="SkyboxFix.cs" />
     <Compile Include="SwatterHp.cs" />
     <Compile Include="TextureMotionManager.cs" />
+    <Compile Include="GlowColorMath.cs" />
     <Compile Include="VariantShaderFix.cs" />
     <Compile Include="RelentlessGoblin.cs" />
     <Compile Include="JoystickCurveEditor.cs" />
