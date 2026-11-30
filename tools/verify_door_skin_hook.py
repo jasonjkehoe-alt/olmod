@@ -6,15 +6,17 @@ Verifies GameMod/DoorSkinFix.cs in OLMod worktree D:\\door-skin-hook-olmod-wt
 
 Sections:
   1. Build: standalone MSBuild Restore + Rebuild (Release), 0 errors, allowed warnings only.
-  2. Git & Source Scope: ancestor == 3147715 (live DLL 936599ca), branch has NO upstream,
+  2. Git & Source Scope: ancestor == 3147715 (the sign-fix commit the live
+     DLL line descends from), branch has NO upstream,
      only allowed files modified, CustomMaterialCloneFix.cs byte-unchanged.
   3. Staging & Live-Untouched Parity: built DLL == staged DLL (MD5 + SHA-256),
-     live DLL == 936599ca, live L1.sp == 80ef4d55 (both ProgramData & Steam DLC),
-     live .zip in-zip .sp == 80ef4d55 (zip MD5 752a9a71). NOTE Nov 30 ~16:15:
-     live .sp moved 067ddd51 -> 80ef4d55 by the SEPARATE matcen-hide re-apply
-     (post-convert patch, not this job); this verifier guards the CURRENT
-     live state, i.e. live must still be 80ef4d55 after this job runs.
-     live .zip in-zip .sp == 067ddd51.
+     live DLL == 98eb5948 (the door-skin DLL, deployed Nov 30 ~16:45),
+     live L1.sp == fe3546ed (both ProgramData & Steam DLC),
+     live .zip in-zip .sp == fe3546ed (zip MD5 09c82336). NOTE Nov 30 ~16:45:
+     live moved 80ef4d55 -> fe3546ed by the door-skin-hook deploy (DLL
+     936599ca -> 98eb5948, .sp + hide re-applied, zip re-synced); this
+     verifier guards the CURRENT live state, i.e. live must still be
+     fe3546ed / 98eb5948 after this job runs.
   4. C# Reflection + Runtime Harness on REAL built AND staged GameMod.dll vs REAL
      Assembly-CSharp.dll: sidecar parsing (9 entries), GUID resolution, _automap /
      null-slot / glow untouched, fail-open without the sidecar, position matching.
@@ -39,9 +41,9 @@ import zipfile
 
 BASELINE = "3147715"
 BRANCH = "door-skin-hook"
-LIVE_DLL_MD5 = "936599ca3dfea5c796c45a8763dfb9a3"
-LIVE_DLL_SHA256 = "424d2c6fe7e1fac3ecd6a6a5564285dc27f817a9f62c31d17ea4840f121d4235"
-LIVE_L1_SP_MD5 = "80ef4d5545b2507a5c9e2cc942b44b5d"
+LIVE_DLL_MD5 = "98eb5948f38603504ee050577a19b5e9"
+LIVE_DLL_SHA256 = "717991995214a117c32db46e09ffbdeb1896c8654657df958cfd09eeb16d50a0"
+LIVE_L1_SP_MD5 = "fe3546ed00cd554999fb1a106452557c"
 
 OVERLOAD_DIR = r"C:\Program Files (x86)\Steam\steamapps\common\Overload"
 MANAGED_DIR = os.path.join(OVERLOAD_DIR, "Overload_Data", "Managed")
@@ -72,6 +74,7 @@ ALLOWED_DIFF = {
     "tools/verify_door_skin_hook.py",
     "tools/verify_door_skin_hook_harness.cs",
     "docs/reports/door-skin-hook-dll-2026-11-30.md",
+    "docs/reports/door-skin-alien2-fix-2026-11-30.md",
 }
 
 # _det_guid_bytes("door_skin:<type>") -- uuid5, namespace d3a0b000-0000-5000-8000-000000000000
@@ -189,7 +192,7 @@ def main():
 
     r_anc = run(["git", "-C", repo, "merge-base", "--is-ancestor", BASELINE, "HEAD"])
     if r_anc.returncode == 0:
-        ok("baseline %s (live DLL 936599ca) is an ancestor" % BASELINE)
+        ok("baseline %s (sign-fix commit, ancestor of live DLL 98eb5948) is an ancestor" % BASELINE)
     else:
         fail("baseline %s is NOT an ancestor" % BASELINE)
 

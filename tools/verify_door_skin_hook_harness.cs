@@ -25,6 +25,13 @@
 //        snapshot, and the OLD new Guid(hexString) form is proven NOT
 //        equal (documents the bug).
 //      - FindMatch: exact match, within 0.05 m tolerance, outside it.
+//      - FindDoorRootIndex (Nov 30 ALIEN2 fix): realistic FACTORY1/ALIEN2
+//        ancestor chains (lowercase runtime names, case-insensitive
+//        prefix), deep walk-up past an intermediate, topmost fallback,
+//        single/empty/null; plus the ALIEN2 flight regression -- the OLD
+//        panel position (root + (0,-3,0)) does NOT match, the walk-up
+//        root position DOES match entry 2, and the FACTORY1 fast path
+//        still works.
 //      - DecideRenderer: _automap skipped, null material skipped, glow
 //        skipped (even when listed in the stock list), stock material
 //        skinned, other material skipped.
@@ -288,13 +295,14 @@ public static class DoorSkinHookHarness
         BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public;
         MethodInfo mParse = fixType.GetMethod("ParseSidecar", flags);
         MethodInfo mFind = fixType.GetMethod("FindMatch", flags);
+        MethodInfo mRoot = fixType.GetMethod("FindDoorRootIndex", flags);
         MethodInfo mDecide = fixType.GetMethod("DecideRenderer", flags);
         MethodInfo mTryResolveGeneric = fixType.GetMethod("TryResolveClone", flags);
         MethodInfo mSnapshotGeneric = fixType.GetMethod("SnapshotCloneMaterials", flags);
         MethodInfo mFmt = fixType.GetMethod("FormatSummaryLine", flags);
-        Check(mParse != null && mFind != null && mDecide != null && mTryResolveGeneric != null && mSnapshotGeneric != null && mFmt != null,
-            "all 6 pure helpers found on GameMod.DoorSkinFix");
-        if (mParse == null || mFind == null || mDecide == null || mTryResolveGeneric == null || mSnapshotGeneric == null || mFmt == null)
+        Check(mParse != null && mFind != null && mRoot != null && mDecide != null && mTryResolveGeneric != null && mSnapshotGeneric != null && mFmt != null,
+            "all 7 pure helpers found on GameMod.DoorSkinFix");
+        if (mParse == null || mFind == null || mRoot == null || mDecide == null || mTryResolveGeneric == null || mSnapshotGeneric == null || mFmt == null)
             return 1;
 
         MethodInfo mTryResolve = mTryResolveGeneric.MakeGenericMethod(typeof(FakeMaterial));
@@ -453,6 +461,54 @@ public static class DoorSkinHookHarness
             "FindMatch(origin) == -1 (no door there)");
         Check((int)mFind.Invoke(null, new object[] { V3(795.78f, 49.04f, 451.17f), entries, 0.05f }) == 6,
             "FindMatch(SRAD door) == entry 6");
+
+        // --- FindDoorRootIndex: the Nov 30 ALIEN2 flight bug ---
+        // Realistic hierarchies from UnityPy on resources.assets:
+        //   FACTORY1: _frame (local 0,0,0) is a direct child of entity_door_factory1.
+        //   ALIEN2: alien_door_02a (local 0,-3,0) is a direct child of entity_door_alien2.
+        // Runtime GO names are LOWERCASE (decompile: 0 occurrences of
+        // "entity_DOOR", 42 of "entity_door"). The old code required an
+        // Ordinal (case-sensitive) "entity_DOOR_" prefix on a single parent
+        // hop, so it never matched and fell back to the panel position.
+        Check((int)mRoot.Invoke(null, new object[] { new List<string> { "_frame", "entity_door_factory1" } }) == 1,
+            "FindDoorRootIndex(FACTORY1 [_frame, entity_door_factory1]) == 1 (root, lowercase match)");
+        Check((int)mRoot.Invoke(null, new object[] { new List<string> { "alien_door_02a", "entity_door_alien2" } }) == 1,
+            "FindDoorRootIndex(ALIEN2 [alien_door_02a, entity_door_alien2]) == 1 (root, lowercase match)");
+        Check((int)mRoot.Invoke(null, new object[] { new List<string> { "_frame", "entity_DOOR_FACTORY1" } }) == 1,
+            "FindDoorRootIndex(uppercase [_frame, entity_DOOR_FACTORY1]) == 1 (case-insensitive)");
+        Check((int)mRoot.Invoke(null, new object[] { new List<string> { "leaf", "assembly", "entity_door_alien2" } }) == 2,
+            "FindDoorRootIndex(deep [leaf, assembly, entity_door_alien2]) == 2 (walk-up past intermediate)");
+        Check((int)mRoot.Invoke(null, new object[] { new List<string> { "leaf", "assembly", "something_else" } }) == 2,
+            "FindDoorRootIndex(no prefix match) == 2 (topmost ancestor fallback)");
+        Check((int)mRoot.Invoke(null, new object[] { new List<string> { "alien_door_02a" } }) == 0,
+            "FindDoorRootIndex(single GO) == 0 (itself)");
+        Check((int)mRoot.Invoke(null, new object[] { new List<string>() }) == -1,
+            "FindDoorRootIndex(empty) == -1");
+        Check((int)mRoot.Invoke(null, new object[] { null }) == -1,
+            "FindDoorRootIndex(null) == -1");
+
+        // --- ALIEN2 root-finding end to end (the flight regression) ---
+        // Covert 1 door at (530.11, 58.43, 576.79) == sidecar entry 2.
+        // OLD code: matchPos = alien_door_02a world position = root + (0,-3,0)
+        //   = (530.11, 55.43, 576.79) -> 3.0 m off -> NO match (flight: unmatched).
+        // NEW code: walk-up finds the root at chain index 1 -> matchPos = root
+        //   position -> matches entry 2 within 0.05 m.
+        object alienRootPos = V3(530.11f, 58.43f, 576.79f);
+        object alienPanelPos = V3(530.11f, 55.43f, 576.79f); // root + (0,-3,0): the old fallback
+        Check((int)mFind.Invoke(null, new object[] { alienPanelPos, entries, 0.05f }) == -1,
+            "ALIEN2 regression: OLD panel position (root + (0,-3,0)) does NOT match -- documents the flight bug");
+        List<string> alienChain = new List<string> { "alien_door_02a", "entity_door_alien2" };
+        int alienRootIdx = (int)mRoot.Invoke(null, new object[] { alienChain });
+        Check(alienRootIdx == 1, "ALIEN2 regression: walk-up finds the root at chain index 1");
+        Check((int)mFind.Invoke(null, new object[] { alienRootPos, entries, 0.05f }) == 2,
+            "ALIEN2 regression: ROOT position matches sidecar entry 2 (Covert 1 door)");
+        // FACTORY1 fast path still works: _frame local (0,0,0) so panel == root,
+        // and the walk-up finds the root at index 1 as well.
+        List<string> factoryChain = new List<string> { "_frame", "entity_door_factory1" };
+        Check((int)mRoot.Invoke(null, new object[] { factoryChain }) == 1,
+            "FACTORY1 fast path: walk-up finds the root at chain index 1");
+        Check((int)mFind.Invoke(null, new object[] { V3(444.54f, 51.09f, 530.41f), entries, 0.05f }) == 0,
+            "FACTORY1 fast path: room-20 root position still matches entry 0");
 
         // DecideRenderer cases (Skin=0, SkipAutomap=1, SkipNullMaterial=2, SkipGlow=3, SkipNotStock=4)
         List<string> stocksD = new List<string> { "metalbeam_01", "metalbeam_01a", "stripewarning_01" };

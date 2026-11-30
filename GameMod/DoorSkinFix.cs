@@ -42,6 +42,23 @@ namespace GameMod
     //     tries (zip case: Mission.LoadAddonData does an exact-name zip
     //     lookup, so a full Windows path never matches a bare zip entry).
     //
+    // ALIEN2 ROOT-FINDING FIX (Nov 30, flight-proven bug): the original
+    //   root-finding took a single parent hop and required the parent
+    //   name to start with uppercase "entity_DOOR_" (Ordinal). That
+    //   never matches at runtime -- the decompile has ZERO "entity_DOOR"
+    //   and 42 lowercase "entity_door" (prefab registry), the .sp GO
+    //   names and prefab asset names are all lowercase. So the code fell
+    //   back to the DoorBase GO's own position; FACTORY1 survived only
+    //   because _frame sits at local (0,0,0), while ALIEN2's
+    //   alien_door_02a sits at local (0,-3,0) -- 3.0 m below the root --
+    //   so all 7 Covert 1 doors went unmatched in the Nov 30 flight
+    //   (matched=2, skinned=6) and rendered error-magenta. UnityPy on
+    //   resources.assets proves alien_door_02a IS a direct child of the
+    //   root (no intermediate assembly). The fix walks UP the hierarchy
+    //   (FindDoorRootIndex) with a case-INSENSITIVE prefix check and
+    //   uses the FOUND root's position as matchPos. The 0.05 m tolerance
+    //   is unchanged.
+    //
     // When (timing -- VERIFIED from Assembly-CSharp.decompiled.cs):
     //   - UserLevelLoader.Awake activates every prefab instance at
     //     L153095-153100 (m_objectsToActivate + m_topLevelContainer), then
@@ -289,6 +306,55 @@ namespace GameMod
             return -1;
         }
 
+        // Find the door root in an ancestor chain.
+        //
+        // ancestorNames[0] is the DoorBase GO itself, [1] its parent,
+        // [2] its grandparent, and so on up to the topmost ancestor.
+        // Returns the index of the FIRST ancestor whose name starts with
+        // the door-root prefix, or the LAST (topmost) ancestor if none
+        // matches, or -1 if the list is null/empty.
+        //
+        // WHY (Nov 30 ALIEN2 flight bug): the original code took a single
+        // parent hop and required the parent's name to start with
+        // kDoorRootPrefix ("entity_DOOR_", uppercase) under an Ordinal
+        // (case-sensitive) comparison. That can NEVER match at runtime:
+        // the decompile contains ZERO occurrences of "entity_DOOR" and 42
+        // of lowercase "entity_door" (the prefab registry alone:
+        // m_prefabs.Add("entity_door_alien2", ...)); the .sp GO names and
+        // the prefab asset names are all lowercase "entity_door_...".
+        // So the name check failed for EVERY door and the code fell back
+        // to the DoorBase GO's own position. FACTORY1 survived that by
+        // coincidence (_frame's local position is (0,0,0), so its world
+        // position IS the root position), but ALIEN2's assembly child
+        // alien_door_02a sits at local (0,-3.0,0) -- 3.0 m below the root
+        // -- so all 7 Covert 1 doors fell outside the 0.05 m tolerance
+        // and went unmatched (flight log: matched=2, skinned=6).
+        // UnityPy on resources.assets PROVES alien_door_02a IS a direct
+        // child of the root (no intermediate assembly -- the original
+        // "intermediate assembly" hypothesis was wrong); the failure was
+        // the case-sensitive prefix, not the depth.
+        //
+        // The fix: the prefix comparison is case-INSENSITIVE (so the
+        // lowercase runtime names match), and the search walks UP the
+        // whole chain instead of a single hop, so a deeper DoorBase still
+        // resolves. The topmost-ancestor fallback covers a hierarchy with
+        // no prefix match at all. The caller uses the FOUND ancestor's
+        // position as matchPos -- never the DoorBase GO's own position,
+        // which is offset from the root for ALIEN2.
+        internal static int FindDoorRootIndex(IList<string> ancestorNames)
+        {
+            if (ancestorNames == null || ancestorNames.Count == 0)
+                return -1;
+            for (int i = 0; i < ancestorNames.Count; i++)
+            {
+                string n = ancestorNames[i];
+                if (!string.IsNullOrEmpty(n) &&
+                    n.StartsWith(kDoorRootPrefix, StringComparison.OrdinalIgnoreCase))
+                    return i;
+            }
+            return ancestorNames.Count - 1;
+        }
+
         internal static SkinDecision DecideRenderer(string rendererObjectName, string materialName, List<string> stockMaterials)
         {
             if (!string.IsNullOrEmpty(rendererObjectName) &&
@@ -534,21 +600,34 @@ namespace GameMod
                     return;
 
                 // DoorBase sits on the assembly child (_frame /
-                // alien_door_02a / om_door_hatch_01a); its parent is the
-                // door root. Sanity: the root GO name starts with
-                // "entity_DOOR_". If the parent hop does not yield one,
-                // fall back to the DoorBase's own GO position.
+                // alien_door_02a / om_door_hatch_01a). Walk UP the
+                // hierarchy to find the door root (FindDoorRootIndex):
+                // the immediate parent is the fast path, the walk-up
+                // covers deeper nesting, and the topmost ancestor is the
+                // fallback. The ROOT's position is matchPos -- never the
+                // DoorBase GO's own position, which is offset from the
+                // root for ALIEN2 (alien_door_02a sits 3.0 m below it).
+                // (Nov 30: the old single-hop code required the parent
+                // name to start with uppercase "entity_DOOR_" under an
+                // Ordinal comparison, which never matches the lowercase
+                // runtime names -- so it always fell back to the panel
+                // position and the 7 ALIEN2 doors went unmatched.)
                 GameObject root = null;
                 Vector3 matchPos = door.transform.position;
-                if (door.transform.parent != null)
+                Transform t = door.transform;
+                List<string> chainNames = new List<string>();
+                List<Transform> chain = new List<Transform>();
+                while (t != null && chain.Count < 16)
                 {
-                    GameObject parentGo = door.transform.parent.gameObject;
-                    if (parentGo != null && !string.IsNullOrEmpty(parentGo.name) &&
-                        parentGo.name.StartsWith(kDoorRootPrefix, StringComparison.Ordinal))
-                    {
-                        root = parentGo;
-                        matchPos = parentGo.transform.position;
-                    }
+                    chain.Add(t);
+                    chainNames.Add((t.gameObject != null) ? t.gameObject.name : null);
+                    t = t.parent;
+                }
+                int rootIdx = FindDoorRootIndex(chainNames);
+                if (rootIdx >= 0 && rootIdx < chain.Count)
+                {
+                    root = chain[rootIdx].gameObject;
+                    matchPos = chain[rootIdx].position;
                 }
                 if (root == null)
                     root = door.gameObject;
