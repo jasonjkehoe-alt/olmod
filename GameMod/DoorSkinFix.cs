@@ -1,0 +1,556 @@
+using HarmonyLib;
+using Overload;
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Text;
+using UnityEngine;
+
+namespace GameMod
+{
+    // Door skin hook (Nov 30, 2026 -- first-door skin, DLL track; see
+    // docs/reports/door-skin-hook-dll-2026-11-30.md and
+    // ~/workspace/flight-video/first-door-build-2026-11-30.md §6).
+    //
+    // Why a DLL hook at all: the Nov 30 probe proved a door's MeshRenderer
+    // IS reachable via .sp Cmd 14, but Cmd 14 binds exactly ONE renderer
+    // per door (GetComponentInChildren = first match), and for ALIEN2 that
+    // one is the _automap child. A door has 4-12 MeshRenderers; only the
+    // plural GetComponentsInChildren API (which no .sp command expresses)
+    // can reach them all. So the skin is applied here, at load, from a
+    // per-type material clone the converter builds in the .sp.
+    //
+    // How it works:
+    //   - The converter emits, per D3 door type, Cmd 11 (register the base
+    //     stock material, e.g. metalbeam_01, under a deterministic GUID
+    //     from _det_guid_bytes("door_skin:<D3 type>")) + Cmd 33 (embed the
+    //     D3 texture) + Cmd 29 (_MainTex). Under the LIVE sign fix
+    //     (CustomMaterialCloneFix.cs), the first Cmd 29 clones the stock
+    //     material into m_assetDatabaseAssets[guid] -- a detached per-type
+    //     clone this hook assigns to the door renderers. This hook builds
+    //     NO materials itself; it only reads the clone from the loader.
+    //   - The converter also emits <level_tag>-doorskin.txt (CRLF, loose
+    //     next to the .sp): header DOORSKIN_DATA, count, then one line per
+    //     native D3 door with route=stock:
+    //       x,y,z|D3 type|Overload prefab|clone GUID hex|stock1,stock2,...
+    //     (L1: 9 lines -- 2 Covert D + 7 Covert 1.)
+    //   - This hook reads the sidecar via Mission.LoadAddonData -- the
+    //     exact DataReader.GetTextureMotionData precedent (PresetData.cs):
+    //     full-path tries (loose case -> FindAddonFile reads the loose
+    //     file next to the .sp when ZipPath == null) plus bare-filename
+    //     tries (zip case: Mission.LoadAddonData does an exact-name zip
+    //     lookup, so a full Windows path never matches a bare zip entry).
+    //
+    // When (timing -- VERIFIED from Assembly-CSharp.decompiled.cs):
+    //   - UserLevelLoader.Awake activates every prefab instance at
+    //     L153095-153100 (m_objectsToActivate + m_topLevelContainer), then
+    //     calls PostLoadCleanup() at L153111 -- so by PostLoadCleanup the
+    //     door instances are ACTIVE and FindObjectsOfType<DoorBase>()
+    //     sees them. The skin runs in a Postfix on PostLoadCleanup.
+    //
+    // DESIGN DEVIATION FROM THE PINNED SPEC (forced by the decompile):
+    //   The spec says the Postfix should read the clone from the injected
+    //   ___m_assetDatabaseAssets. That cannot work: PostLoadCleanup's body
+    //   calls ClearAllInternalBookkeeping() (L152766), which does
+    //   m_assetDatabaseAssets.Clear() (L152769) -- so by the time ANY
+    //   Postfix runs, the injected dictionary is EMPTY and the clone
+    //   (referenced nowhere else -- the converter emits no Cmd 10 on
+    //   doors) is unreachable. The fix, kept as small as possible: a
+    //   Prefix on the SAME method snapshots the Material entries out of
+    //   ___m_assetDatabaseAssets into a static dictionary BEFORE the
+    //   original body clears it; the Postfix does the skinning from that
+    //   snapshot and clears it in a finally. The Postfix remains the
+    //   skinning point, the timing is unchanged, and no other method is
+    //   hooked. (The sign fix's own PostLoadCleanup hook is a Prefix for
+    //   the same structural reason -- it must log before state is cleared.)
+    //
+    // Safety (fail-open everywhere):
+    //   - No sidecar / unreadable / bad header / 0 entries -> do NOTHING
+    //     (stock doors, one log line). Stock levels and stock-textured
+    //     community maps never ship a doorskin sidecar -> untouched.
+    //   - A door whose root position matches no sidecar entry within
+    //     0.05 m is skipped + counted, never skinned.
+    //   - A type whose clone GUID is missing from the snapshot is skipped
+    //     + counted, never skinned.
+    //   - Per renderer: the _automap child is NEVER touched; a renderer
+    //     with a null sharedMaterial (the factory1 null slot) is NEVER
+    //     touched; a renderer whose material is alien_door_01_glow is
+    //     NEVER touched (checked BEFORE the stock-list test, so it stays
+    //     untouched even if the sidecar lists it as a stock material).
+    //     Only a renderer whose current material is in the entry's stock
+    //     list gets renderer.sharedMaterial = clone -- a per-renderer
+    //     assignment, NEVER a sharedMaterials array write (which is what
+    //     would write into the factory1 null slot).
+    //   - One concise [DoorSkin] log line per level load; every patch
+    //     body is wrapped in try/catch and falls back to stock behavior.
+    public static class DoorSkinFix
+    {
+        public const string kTag = "[DoorSkin]";
+        public const string kHeader = "DOORSKIN_DATA";
+        public const string kGlowMaterialName = "alien_door_01_glow";
+        public const string kAutomapObjectName = "_automap";
+        public const string kDoorRootPrefix = "entity_DOOR_";
+        public const float kMatchToleranceM = 0.05f;
+
+        // Clone snapshot: Material references copied out of
+        // m_assetDatabaseAssets by the Prefix, before PostLoadCleanup's
+        // body clears that dictionary (decompile L152769). Cleared by
+        // the Postfix (finally) after every load so no Material is
+        // pinned across levels.
+        private static readonly Dictionary<Guid, Material> s_cloneSnapshot = new Dictionary<Guid, Material>();
+
+        // One sidecar line.
+        internal struct DoorSkinEntry
+        {
+            public Vector3 position;
+            public string d3Type;
+            public string prefab;
+            public Guid cloneGuid;
+            public List<string> stockMaterials;
+
+            public DoorSkinEntry(Vector3 position, string d3Type, string prefab, Guid cloneGuid, List<string> stockMaterials)
+            {
+                this.position = position;
+                this.d3Type = d3Type;
+                this.prefab = prefab;
+                this.cloneGuid = cloneGuid;
+                this.stockMaterials = stockMaterials;
+            }
+        }
+
+        // Why a renderer was (not) skinned. Order matters: automap, null
+        // and glow are checked BEFORE the stock-list test.
+        internal enum SkinDecision
+        {
+            Skin,
+            SkipAutomap,
+            SkipNullMaterial,
+            SkipGlow,
+            SkipNotStock
+        }
+
+        internal struct SkinCounts
+        {
+            public int doorsFound;
+            public int doorsMatched;
+            public int doorsUnmatched;
+            public int doorsMissingClone;
+            public int renderersSkinned;
+            public int skippedAutomap;
+            public int skippedNull;
+            public int skippedGlow;
+            public int skippedNotStock;
+            public List<string> typesApplied;
+
+            public SkinCounts(int doorsFound)
+            {
+                this.doorsFound = doorsFound;
+                this.doorsMatched = 0;
+                this.doorsUnmatched = 0;
+                this.doorsMissingClone = 0;
+                this.renderersSkinned = 0;
+                this.skippedAutomap = 0;
+                this.skippedNull = 0;
+                this.skippedGlow = 0;
+                this.skippedNotStock = 0;
+                this.typesApplied = new List<string>();
+            }
+        }
+
+        // ---- Pure decision helpers (no Unity engine calls, except the
+        // Vector3/Guid value types) so an independent C# harness can drive
+        // the exact compiled DLL logic directly. ----
+
+        internal static List<DoorSkinEntry> ParseSidecar(string text)
+        {
+            List<DoorSkinEntry> entries = new List<DoorSkinEntry>();
+            if (string.IsNullOrEmpty(text))
+                return entries;
+            string[] lines = text.Split(new char[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            if (lines.Length < 2 || lines[0].Trim() != kHeader)
+                return entries;
+            int count;
+            if (!int.TryParse(lines[1].Trim(), out count) || count <= 0)
+                return entries;
+            for (int i = 2; i < lines.Length && entries.Count < count; i++)
+            {
+                string[] fields = lines[i].Split('|');
+                if (fields.Length != 5)
+                    continue;
+                string[] xyz = fields[0].Split(',');
+                if (xyz.Length != 3)
+                    continue;
+                float x, y, z;
+                if (!float.TryParse(xyz[0].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out x) ||
+                    !float.TryParse(xyz[1].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out y) ||
+                    !float.TryParse(xyz[2].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out z))
+                    continue;
+                Guid guid;
+                try
+                {
+                    // Guid.Parse does not exist on .NET 3.5; new Guid(string) does.
+                    guid = new Guid(fields[3].Trim());
+                }
+                catch (Exception)
+                {
+                    continue;
+                }
+                if (guid == Guid.Empty)
+                    continue;
+                List<string> stocks = new List<string>();
+                string[] stockParts = fields[4].Split(',');
+                for (int s = 0; s < stockParts.Length; s++)
+                {
+                    string stock = stockParts[s].Trim();
+                    if (!string.IsNullOrEmpty(stock))
+                        stocks.Add(stock);
+                }
+                if (stocks.Count == 0)
+                    continue;
+                entries.Add(new DoorSkinEntry(
+                    new Vector3(x, y, z),
+                    fields[1].Trim(),
+                    fields[2].Trim(),
+                    guid,
+                    stocks));
+            }
+            return entries;
+        }
+
+        // Index of the entry whose position matches pos within tolerance,
+        // or -1. Squared-distance compare; tolerance is per-axis-agnostic.
+        internal static int FindMatch(Vector3 pos, List<DoorSkinEntry> entries, float toleranceM)
+        {
+            if (entries == null || entries.Count == 0)
+                return -1;
+            float tolSq = toleranceM * toleranceM;
+            for (int i = 0; i < entries.Count; i++)
+            {
+                Vector3 d = entries[i].position - pos;
+                if (d.sqrMagnitude <= tolSq)
+                    return i;
+            }
+            return -1;
+        }
+
+        internal static SkinDecision DecideRenderer(string rendererObjectName, string materialName, List<string> stockMaterials)
+        {
+            if (!string.IsNullOrEmpty(rendererObjectName) &&
+                string.Equals(rendererObjectName, kAutomapObjectName, StringComparison.Ordinal))
+                return SkinDecision.SkipAutomap;
+            if (string.IsNullOrEmpty(materialName))
+                return SkinDecision.SkipNullMaterial;
+            if (string.Equals(materialName, kGlowMaterialName, StringComparison.Ordinal))
+                return SkinDecision.SkipGlow;
+            if (stockMaterials != null)
+            {
+                for (int i = 0; i < stockMaterials.Count; i++)
+                {
+                    if (string.Equals(materialName, stockMaterials[i], StringComparison.OrdinalIgnoreCase))
+                        return SkinDecision.Skin;
+                }
+            }
+            return SkinDecision.SkipNotStock;
+        }
+
+        internal static bool TryResolveClone<TMat>(Guid cloneGuid, IDictionary<Guid, TMat> snapshot, out TMat clone)
+            where TMat : class
+        {
+            clone = null;
+            if (cloneGuid == Guid.Empty || snapshot == null)
+                return false;
+            TMat mat;
+            if (!snapshot.TryGetValue(cloneGuid, out mat) || mat == null)
+                return false;
+            clone = mat;
+            return true;
+        }
+
+        // Generic snapshot helper shared by runtime and harness: copies
+        // every entry the converter maps to a Material into the snapshot.
+        // Returns the number of Materials snapshotted.
+        internal static int SnapshotCloneMaterials<TObj, TMat>(
+            IDictionary<Guid, TObj> assets,
+            Func<TObj, TMat> asMaterial,
+            IDictionary<Guid, TMat> snapshot)
+            where TMat : class
+        {
+            if (snapshot == null)
+                return 0;
+            snapshot.Clear();
+            if (assets == null || asMaterial == null)
+                return 0;
+            int count = 0;
+            foreach (KeyValuePair<Guid, TObj> kv in assets)
+            {
+                TMat mat = asMaterial(kv.Value);
+                if (mat != null)
+                {
+                    snapshot[kv.Key] = mat;
+                    count++;
+                }
+            }
+            return count;
+        }
+
+        internal static string FormatSummaryLine(SkinCounts c)
+        {
+            string types = (c.typesApplied != null && c.typesApplied.Count > 0)
+                ? string.Join(", ", c.typesApplied.ToArray())
+                : "none";
+            return kTag + " doors=" + c.doorsFound
+                + " matched=" + c.doorsMatched
+                + " unmatched=" + c.doorsUnmatched
+                + " missing_clone=" + c.doorsMissingClone
+                + " skinned=" + c.renderersSkinned
+                + " skipped_automap=" + c.skippedAutomap
+                + " skipped_null=" + c.skippedNull
+                + " skipped_glow=" + c.skippedGlow
+                + " skipped_other=" + c.skippedNotStock
+                + " types=[" + types + "]";
+        }
+
+        // ---- Sidecar loading (runtime only) ----
+        //
+        // Same shape as DataReader.GetTextureMotionData (PresetData.cs):
+        // Mission.LoadAddonData(ZipPath, ...) tries the full path first
+        // (loose case: ZipPath == null -> FindAddonFile reads the loose
+        // file next to the .sp) and the bare filename second (zip case:
+        // exact-name zip lookup). Level tag first, then mission tag,
+        // then the bare "doorskin" name.
+        internal static string LoadDoorSkinData()
+        {
+            if (!GameplayManager.IsMultiplayer && GameplayManager.Level.IsAddOn)
+            {
+                string dir = Path.GetDirectoryName(GameplayManager.Level.FilePath);
+                string[] filePaths = new string[]
+                {
+                    Path.Combine(dir, GameplayManager.Level.FileName + "-doorskin"),
+                    Path.Combine(dir, GameplayManager.Level.Mission.FileName + "-doorskin"),
+                    Path.Combine(dir, "doorskin")
+                };
+                foreach (string filepath in filePaths)
+                {
+                    string foundExt = null;
+                    byte[] array = Mission.LoadAddonData(GameplayManager.Level.ZipPath, filepath, ref foundExt, ".txt");
+                    if (array != null)
+                        return Encoding.UTF8.GetString(array);
+                }
+                string[] bareNames = new string[]
+                {
+                    GameplayManager.Level.FileName + "-doorskin",
+                    GameplayManager.Level.Mission.FileName + "-doorskin",
+                    "doorskin"
+                };
+                foreach (string bareName in bareNames)
+                {
+                    string foundExt = null;
+                    byte[] array = Mission.LoadAddonData(GameplayManager.Level.ZipPath, bareName, ref foundExt, ".txt");
+                    if (array != null)
+                        return Encoding.UTF8.GetString(array);
+                }
+            }
+            // Fallback: OLMODDIR/doorskin.txt (loose override, same as
+            // GetTextureMotionData's texturemotion.txt fallback).
+            try
+            {
+                string olmodDir = Environment.GetEnvironmentVariable("OLMODDIR");
+                if (!string.IsNullOrEmpty(olmodDir))
+                    return File.ReadAllText(Path.Combine(olmodDir, "doorskin.txt"));
+            }
+            catch (Exception)
+            {
+            }
+            return null;
+        }
+
+        private static Material AsMaterial(UnityEngine.Object obj)
+        {
+            return obj as Material;
+        }
+
+        // Prefix: snapshot the clone Materials BEFORE the original
+        // PostLoadCleanup body clears m_assetDatabaseAssets (decompile
+        // L152766-152769). Runs before the original method body; the
+        // Postfix below does the skinning from this snapshot.
+        [HarmonyPatch(typeof(UserLevelLoader), "PostLoadCleanup")]
+        public static class SnapshotClonesPatch
+        {
+            private static void Prefix(
+                UserLevelLoader __instance,
+                Dictionary<Guid, UnityEngine.Object> ___m_assetDatabaseAssets)
+            {
+                try
+                {
+                    if (__instance == null || ___m_assetDatabaseAssets == null)
+                    {
+                        s_cloneSnapshot.Clear();
+                        return;
+                    }
+                    SnapshotCloneMaterials<UnityEngine.Object, Material>(
+                        ___m_assetDatabaseAssets, AsMaterial, s_cloneSnapshot);
+                }
+                catch (Exception ex)
+                {
+                    Debug.Log(kTag + " snapshot prefix failed (fail open): " + ex.Message);
+                    s_cloneSnapshot.Clear();
+                }
+            }
+        }
+
+        // Postfix: doors are active (activation ran at L153095-153100,
+        // before the PostLoadCleanup call at L153111); skin them from the
+        // snapshot taken by the Prefix above.
+        [HarmonyPatch(typeof(UserLevelLoader), "PostLoadCleanup")]
+        public static class ApplyDoorSkinsPatch
+        {
+            private static void Postfix(UserLevelLoader __instance)
+            {
+                try
+                {
+                    if (__instance == null)
+                        return;
+
+                    string text = null;
+                    try
+                    {
+                        text = LoadDoorSkinData();
+                    }
+                    catch (Exception ex)
+                    {
+                        Debug.Log(kTag + " sidecar load failed (fail open, stock doors): " + ex.Message);
+                        return;
+                    }
+                    if (string.IsNullOrEmpty(text))
+                    {
+                        Debug.Log(kTag + " no doorskin data (stock level or missing file); doors left stock.");
+                        return;
+                    }
+
+                    List<DoorSkinEntry> entries = ParseSidecar(text);
+                    if (entries.Count == 0)
+                    {
+                        Debug.Log(kTag + " doorskin data parsed to 0 entries; doors left stock.");
+                        return;
+                    }
+
+                    DoorBase[] doors;
+                    try
+                    {
+                        doors = UnityEngine.Object.FindObjectsOfType<DoorBase>();
+                    }
+                    catch (Exception ex)
+                    {
+                        Debug.Log(kTag + " door enumeration failed (fail open): " + ex.Message);
+                        return;
+                    }
+
+                    SkinCounts counts = new SkinCounts((doors != null) ? doors.Length : 0);
+                    if (doors != null)
+                    {
+                        for (int d = 0; d < doors.Length; d++)
+                        {
+                            try
+                            {
+                                ApplySkinToDoor(doors[d], entries, ref counts);
+                            }
+                            catch (Exception ex)
+                            {
+                                Debug.Log(kTag + " door " + d + " skipped (fail open): " + ex.Message);
+                            }
+                        }
+                    }
+                    Debug.Log(FormatSummaryLine(counts));
+                }
+                catch (Exception ex)
+                {
+                    Debug.Log(kTag + " PostLoadCleanup postfix failed (fail open): " + ex.Message);
+                }
+                finally
+                {
+                    s_cloneSnapshot.Clear();
+                }
+            }
+
+            private static void ApplySkinToDoor(DoorBase door, List<DoorSkinEntry> entries, ref SkinCounts counts)
+            {
+                if (door == null || door.transform == null)
+                    return;
+
+                // DoorBase sits on the assembly child (_frame /
+                // alien_door_02a / om_door_hatch_01a); its parent is the
+                // door root. Sanity: the root GO name starts with
+                // "entity_DOOR_". If the parent hop does not yield one,
+                // fall back to the DoorBase's own GO position.
+                GameObject root = null;
+                Vector3 matchPos = door.transform.position;
+                if (door.transform.parent != null)
+                {
+                    GameObject parentGo = door.transform.parent.gameObject;
+                    if (parentGo != null && !string.IsNullOrEmpty(parentGo.name) &&
+                        parentGo.name.StartsWith(kDoorRootPrefix, StringComparison.Ordinal))
+                    {
+                        root = parentGo;
+                        matchPos = parentGo.transform.position;
+                    }
+                }
+                if (root == null)
+                    root = door.gameObject;
+
+                int matchIdx = FindMatch(matchPos, entries, kMatchToleranceM);
+                if (matchIdx < 0)
+                {
+                    counts.doorsUnmatched++;
+                    return;
+                }
+                DoorSkinEntry entry = entries[matchIdx];
+
+                Material clone;
+                if (!TryResolveClone(entry.cloneGuid, s_cloneSnapshot, out clone))
+                {
+                    counts.doorsMissingClone++;
+                    return;
+                }
+                counts.doorsMatched++;
+                if (!counts.typesApplied.Contains(entry.d3Type))
+                    counts.typesApplied.Add(entry.d3Type);
+
+                MeshRenderer[] renderers = root.GetComponentsInChildren<MeshRenderer>(true);
+                if (renderers == null)
+                    return;
+                for (int i = 0; i < renderers.Length; i++)
+                {
+                    MeshRenderer renderer = renderers[i];
+                    if (renderer == null)
+                        continue;
+                    string rendererName = (renderer.gameObject != null) ? renderer.gameObject.name : null;
+                    string matName = (renderer.sharedMaterial != null) ? renderer.sharedMaterial.name : null;
+                    SkinDecision decision = DecideRenderer(rendererName, matName, entry.stockMaterials);
+                    switch (decision)
+                    {
+                        case SkinDecision.Skin:
+                            // Per-renderer sharedMaterial ONLY -- never a
+                            // sharedMaterials array write (the factory1
+                            // null slot must never be written into).
+                            renderer.sharedMaterial = clone;
+                            counts.renderersSkinned++;
+                            break;
+                        case SkinDecision.SkipAutomap:
+                            counts.skippedAutomap++;
+                            break;
+                        case SkinDecision.SkipNullMaterial:
+                            counts.skippedNull++;
+                            break;
+                        case SkinDecision.SkipGlow:
+                            counts.skippedGlow++;
+                            break;
+                        default:
+                            counts.skippedNotStock++;
+                            break;
+                    }
+                }
+            }
+        }
+    }
+}

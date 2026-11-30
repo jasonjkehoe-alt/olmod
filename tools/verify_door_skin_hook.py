@@ -1,0 +1,341 @@
+#!/usr/bin/env python3
+"""Independent verifier for the door-skin DLL hook (Nov 30, 2026).
+
+Verifies GameMod/DoorSkinFix.cs in OLMod worktree D:\\door-skin-hook-olmod-wt
+(branch door-skin-hook, local-only, staged ONLY -- DO NOT DEPLOY, DO NOT PUSH).
+
+Sections:
+  1. Build: standalone MSBuild Restore + Rebuild (Release), 0 errors, allowed warnings only.
+  2. Git & Source Scope: ancestor == 3147715 (live DLL 936599ca), branch has NO upstream,
+     only allowed files modified, CustomMaterialCloneFix.cs byte-unchanged.
+  3. Staging & Live-Untouched Parity: built DLL == staged DLL (MD5 + SHA-256),
+     live DLL == 936599ca, live L1.sp == 067ddd51 (both ProgramData & Steam DLC),
+     live .zip in-zip .sp == 067ddd51.
+  4. C# Reflection + Runtime Harness on REAL built AND staged GameMod.dll vs REAL
+     Assembly-CSharp.dll: sidecar parsing (9 entries), GUID resolution, _automap /
+     null-slot / glow untouched, fail-open without the sidecar, position matching.
+  5. Sample Sidecar: generated in the pinned format; GUIDs match
+     _det_guid_bytes("door_skin:PTMC Covert D") / ("door_skin:PTMC Covert 1").
+     Source-shape guards: per-renderer sharedMaterial assignment only (no
+     sharedMaterials array write), _automap + glow guards present, snapshot
+     Prefix present (PostLoadCleanup clears m_assetDatabaseAssets, L152769).
+  6. Regression: existing sign-clone harness (verify_sign_custom_mat_clone_harness.cs)
+     PASS on the NEW staged DLL (CustomMaterialCloneFix still works).
+
+Exit codes: 0 = PASS, 1 = FAIL.
+"""
+import hashlib
+import os
+import re
+import shutil
+import subprocess
+import sys
+import uuid
+import zipfile
+
+BASELINE = "3147715"
+BRANCH = "door-skin-hook"
+LIVE_DLL_MD5 = "936599ca3dfea5c796c45a8763dfb9a3"
+LIVE_DLL_SHA256 = "424d2c6fe7e1fac3ecd6a6a5564285dc27f817a9f62c31d17ea4840f121d4235"
+LIVE_L1_SP_MD5 = "067ddd51acab3f809a420adcc7e3cf5e"
+
+OVERLOAD_DIR = r"C:\Program Files (x86)\Steam\steamapps\common\Overload"
+MANAGED_DIR = os.path.join(OVERLOAD_DIR, "Overload_Data", "Managed")
+LIVE_DLL = os.path.join(OVERLOAD_DIR, "olmod-0.5.14", "GameMod.dll")
+LIVE_SP_PATHS = [
+    r"C:\ProgramData\Revival\Overload\d3_sp_level01.sp",
+    os.path.join(OVERLOAD_DIR, "DLC", "d3_sp_level01.sp"),
+]
+LIVE_ZIP_PATHS = [
+    r"C:\ProgramData\Revival\Overload\d3_sp_level01.zip",
+    os.path.join(OVERLOAD_DIR, "DLC", "d3_sp_level01.zip"),
+]
+
+MSBUILD = r"C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\MSBuild\Current\Bin\MSBuild.exe"
+CSC_CANDIDATES = [
+    r"C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\MSBuild\Current\Bin\Roslyn\csc.exe",
+    r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe",
+    r"C:\Windows\Microsoft.NET\Framework\v4.0.30319\csc.exe",
+]
+ALLOWED_WARNINGS = {"CS0162", "CS0414"}
+
+STAGING_DIR = r"C:\Users\admin\staging\door-skin-hook"
+STAGED_DLL = os.path.join(STAGING_DIR, "GameMod.dll")
+SIGN_WORKTREE = r"D:\sign-custom-mat-clone-wt"
+ALLOWED_DIFF = {
+    "GameMod/DoorSkinFix.cs",
+    "GameMod/GameMod.csproj",
+    "tools/verify_door_skin_hook.py",
+    "tools/verify_door_skin_hook_harness.cs",
+    "docs/reports/door-skin-hook-dll-2026-11-30.md",
+}
+
+# _det_guid_bytes("door_skin:<type>") -- uuid5, namespace d3a0b000-0000-5000-8000-000000000000
+_DET_NS = uuid.UUID("d3a0b000-0000-5000-8000-000000000000")
+GUID_COVERT_D = str(uuid.uuid5(_DET_NS, "door_skin:PTMC Covert D"))
+GUID_COVERT_1 = str(uuid.uuid5(_DET_NS, "door_skin:PTMC Covert 1"))
+
+SAMPLE_SIDECAR_LINES = [
+    "DOORSKIN_DATA",
+    "9",
+    "444.54,51.09,530.41|PTMC Covert D|FACTORY1|%s|metalbeam_01,metalbeam_01a,stripewarning_01" % GUID_COVERT_D,
+    "530.16,51.09,576.81|PTMC Covert D|FACTORY1|%s|metalbeam_01,metalbeam_01a,stripewarning_01" % GUID_COVERT_D,
+    "530.11,58.43,576.79|PTMC Covert 1|ALIEN2|%s|alien_door_02,alien_door_01_glow" % GUID_COVERT_1,
+    "694.16,59.21,459.81|PTMC Covert 1|ALIEN2|%s|alien_door_02,alien_door_01_glow" % GUID_COVERT_1,
+    "694.16,59.21,442.60|PTMC Covert 1|ALIEN2|%s|alien_door_02,alien_door_01_glow" % GUID_COVERT_1,
+    "530.26,54.75,620.17|PTMC Covert 1|ALIEN2|%s|alien_door_02,alien_door_01_glow" % GUID_COVERT_1,
+    "795.78,49.04,451.17|PTMC Covert 1|ALIEN2|%s|alien_door_02,alien_door_01_glow" % GUID_COVERT_1,
+    "735.66,59.21,419.04|PTMC Covert 1|ALIEN2|%s|alien_door_02,alien_door_01_glow" % GUID_COVERT_1,
+    "735.66,59.21,483.30|PTMC Covert 1|ALIEN2|%s|alien_door_02,alien_door_01_glow" % GUID_COVERT_1,
+]
+
+PASS_COUNT = 0
+FAIL_COUNT = 0
+
+
+def ok(msg):
+    global PASS_COUNT
+    PASS_COUNT += 1
+    print("  PASS:", msg)
+    return True
+
+
+def fail(msg):
+    global FAIL_COUNT
+    FAIL_COUNT += 1
+    print("  FAIL:", msg)
+    return False
+
+
+def md5_file(path):
+    h = hashlib.md5()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def run(cmd, cwd=None, timeout=600):
+    return subprocess.run(
+        cmd, cwd=cwd, timeout=timeout,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        text=True, errors="replace",
+    )
+
+
+def find_csc():
+    for c in CSC_CANDIDATES:
+        if os.path.isfile(c):
+            return c
+    return None
+
+
+def main():
+    repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    os.makedirs(STAGING_DIR, exist_ok=True)
+    built_dll = os.path.join(repo, "GameMod", "bin", "Release", "GameMod.dll")
+
+    # ---------------------------------------------------------------- §1 Build
+    print("== §1 Build (MSBuild Restore + Rebuild, Release) ==")
+    if not os.path.isfile(MSBUILD):
+        fail("MSBuild not found at " + MSBUILD)
+    else:
+        r1 = run([MSBUILD, "GameMod.csproj", "/t:Restore", "/p:Configuration=Release",
+                  "/p:OverloadDir=" + OVERLOAD_DIR, "/v:minimal"],
+                 cwd=os.path.join(repo, "GameMod"))
+        with open(os.path.join(STAGING_DIR, "build-restore.log"), "w", encoding="utf-8") as f:
+            f.write(r1.stdout)
+        if r1.returncode == 0:
+            ok("MSBuild Restore rc=0")
+        else:
+            fail("MSBuild Restore failed rc=%d" % r1.returncode)
+
+        r2 = run([MSBUILD, "GameMod.csproj", "/t:Rebuild", "/p:Configuration=Release",
+                  "/p:OverloadDir=" + OVERLOAD_DIR, "/v:minimal"],
+                 cwd=os.path.join(repo, "GameMod"))
+        with open(os.path.join(STAGING_DIR, "build.log"), "w", encoding="utf-8") as f:
+            f.write(r2.stdout)
+        warns = sorted(set(re.findall(r"warning (CS\d+)", r2.stdout)))
+        bad_warns = [w for w in warns if w not in ALLOWED_WARNINGS]
+        if r2.returncode == 0 and ": error" not in r2.stdout and not bad_warns and os.path.isfile(built_dll):
+            ok("MSBuild Rebuild rc=0, 0 errors, warnings=%s" % (warns,))
+        else:
+            fail("MSBuild Rebuild failed rc=%d bad_warns=%s" % (r2.returncode, bad_warns))
+
+    # Copy built DLL to staging ONLY (never touch live!)
+    if os.path.isfile(built_dll):
+        shutil.copy2(built_dll, STAGED_DLL)
+
+    # ------------------------------------------------------------ §2 Git Scope
+    print("\n== §2 Git & Source Scope (OLMod LOCAL ONLY) ==")
+    r_br = run(["git", "-C", repo, "rev-parse", "--abbrev-ref", "HEAD"])
+    br = r_br.stdout.strip()
+    if br == BRANCH:
+        ok("branch == %s" % BRANCH)
+    else:
+        fail("expected branch %s, got %s" % (BRANCH, br))
+
+    r_anc = run(["git", "-C", repo, "merge-base", "--is-ancestor", BASELINE, "HEAD"])
+    if r_anc.returncode == 0:
+        ok("baseline %s (live DLL 936599ca) is an ancestor" % BASELINE)
+    else:
+        fail("baseline %s is NOT an ancestor" % BASELINE)
+
+    r_up = run(["git", "-C", repo, "config", "--get", "branch.%s.remote" % BRANCH])
+    if r_up.returncode != 0 or not r_up.stdout.strip():
+        ok("branch %s has NO upstream remote (LOCAL ONLY)" % BRANCH)
+    else:
+        fail("branch %s has unexpected upstream: %s" % (BRANCH, r_up.stdout.strip()))
+
+    r_diff = run(["git", "-C", repo, "diff", "--name-only", BASELINE])
+    r_untr = run(["git", "-C", repo, "ls-files", "--others", "--exclude-standard"])
+    changed = {x.strip() for x in (r_diff.stdout.splitlines() + r_untr.stdout.splitlines()) if x.strip()}
+    unexpected = sorted(changed - ALLOWED_DIFF)
+    if not unexpected:
+        ok("changed/new files strictly within allowed scope (%d file(s))" % len(changed))
+    else:
+        fail("unexpected files modified/added vs %s: %s" % (BASELINE, unexpected))
+
+    src_path = os.path.join(repo, "GameMod", "DoorSkinFix.cs")
+    src_txt = open(src_path, "r", encoding="utf-8-sig").read()
+    if "catch (Exception ex)" in src_txt and "FindObjectsOfType<DoorBase>" in src_txt:
+        ok("source has fail-open catch blocks and DoorBase enumeration")
+    else:
+        fail("source missing required safety markers")
+
+    r_spdiff = run(["git", "-C", repo, "diff", BASELINE, "--", "GameMod/CustomMaterialCloneFix.cs",
+                    "GameMod/TextureMotionManager.cs", "GameMod/ScreenProbe.cs", "GameMod/BlackSteamDouble.cs"])
+    if not r_spdiff.stdout.strip():
+        ok("CustomMaterialCloneFix.cs, TextureMotionManager.cs, ScreenProbe.cs, BlackSteamDouble.cs byte-unchanged vs live baseline")
+    else:
+        fail("existing fix/manager files were modified")
+
+    # ---------------------------------------------- §3 Staging & Live Untouched
+    print("\n== §3 Staging & Live-Untouched Parity ==")
+    b_md5, b_sha = md5_file(built_dll), sha256_file(built_dll)
+    s_md5, s_sha = md5_file(STAGED_DLL), sha256_file(STAGED_DLL)
+    if b_md5 == s_md5 and b_sha == s_sha and s_md5 != LIVE_DLL_MD5:
+        ok("built == staged DLL (MD5 %s, SHA-256 %s, %d B), distinct from live" % (s_md5, s_sha, os.path.getsize(STAGED_DLL)))
+    else:
+        fail("built/staged mismatch or equals live: built=%s staged=%s" % (b_md5, s_md5))
+
+    live_dll_md5 = md5_file(LIVE_DLL)
+    live_dll_sha = sha256_file(LIVE_DLL)
+    if live_dll_md5 == LIVE_DLL_MD5 and live_dll_sha == LIVE_DLL_SHA256:
+        ok("live GameMod.dll UNTOUCHED (MD5 %s)" % live_dll_md5)
+    else:
+        fail("live GameMod.dll changed! expected %s, got %s" % (LIVE_DLL_MD5, live_dll_md5))
+
+    for p in LIVE_SP_PATHS:
+        m = md5_file(p)
+        if m == LIVE_L1_SP_MD5:
+            ok("live .sp UNTOUCHED: %s (MD5 %s)" % (p, m))
+        else:
+            fail("live .sp mismatch at %s: %s" % (p, m))
+
+    for p in LIVE_ZIP_PATHS:
+        with zipfile.ZipFile(p, "r") as zf:
+            in_md5 = hashlib.md5(zf.read("d3_sp_level01.sp")).hexdigest()
+        if in_md5 == LIVE_L1_SP_MD5:
+            ok("live .zip in-zip .sp == live .sp: %s (zip MD5 %s)" % (p, md5_file(p)))
+        else:
+            fail("live .zip in-zip .sp mismatch at %s: %s" % (p, in_md5))
+
+    # -------------------------------------------------- §4 C# Runtime Harness
+    print("\n== §4 C# Reflection + Runtime Harness (REAL Built & Staged DLLs vs Assembly-CSharp.dll) ==")
+    csc = find_csc()
+    if not csc:
+        fail("csc.exe not found")
+    else:
+        harness_src = os.path.join(repo, "tools", "verify_door_skin_hook_harness.cs")
+        harness_exe = os.path.join(STAGING_DIR, "harness.exe")
+        rc = run([csc, "/nologo", "/out:" + harness_exe, harness_src])
+        if rc.returncode != 0:
+            fail("harness compile failed: %s" % rc.stdout)
+        else:
+            ok("compiled C# harness with " + os.path.basename(csc))
+            extra_dep_dir = os.path.join(OVERLOAD_DIR, "olmod-0.5.14")
+            r_built = run([harness_exe, built_dll, MANAGED_DIR, extra_dep_dir])
+            r_staged = run([harness_exe, STAGED_DLL, MANAGED_DIR, extra_dep_dir])
+            with open(os.path.join(STAGING_DIR, "harness-output.log"), "w", encoding="utf-8") as f:
+                f.write(r_staged.stdout)
+            if r_built.returncode == 0 and r_staged.returncode == 0 and r_built.stdout == r_staged.stdout:
+                m_sum = re.search(r"SUMMARY: pass=(\d+) fail=(\d+)", r_staged.stdout)
+                ok("harness PASS on BOTH built and staged DLL (byte-identical output; %s)" % (m_sum.group(0) if m_sum else "?"))
+            else:
+                fail("harness FAILED: built_rc=%d staged_rc=%d\n--- BUILT ---\n%s\n--- STAGED ---\n%s"
+                     % (r_built.returncode, r_staged.returncode, r_built.stdout, r_staged.stdout))
+
+    # ---------------------------------------------- §5 Sample Sidecar + Guards
+    print("\n== §5 Sample Sidecar + Source-Shape Guards ==")
+    if GUID_COVERT_D == "f016ff75-b1b2-5090-8398-f6dabfa35150" and GUID_COVERT_1 == "1f3e8d03-15b4-5314-baee-2d74c773b939":
+        ok("GUIDs match _det_guid_bytes: Covert D %s, Covert 1 %s" % (GUID_COVERT_D, GUID_COVERT_1))
+    else:
+        fail("GUID mismatch: D=%s 1=%s" % (GUID_COVERT_D, GUID_COVERT_1))
+
+    sample_path = os.path.join(STAGING_DIR, "d3_sp_level01-doorskin.txt")
+    with open(sample_path, "w", encoding="utf-8", newline="") as f:
+        f.write("\r\n".join(SAMPLE_SIDECAR_LINES) + "\r\n")
+    raw = open(sample_path, "rb").read()
+    lines = raw.decode("utf-8").split("\r\n")
+    entries = [ln for ln in lines if ln and not ln.startswith("DOORSKIN_DATA") and ln != "9"]
+    if raw.count(b"\r\n") == 11 and len(entries) == 9 and lines[0] == "DOORSKIN_DATA" and lines[1] == "9":
+        ok("sample sidecar written (CRLF, header + count 9 + 9 entries): %s" % sample_path)
+    else:
+        fail("sample sidecar malformed: CRLF=%d entries=%d" % (raw.count(b"\r\n"), len(entries)))
+    bad_guid = [ln for ln in entries if GUID_COVERT_D not in ln and GUID_COVERT_1 not in ln]
+    if not bad_guid:
+        ok("every sample entry carries its type GUID (D=%s / 1=%s)" % (GUID_COVERT_D[:8], GUID_COVERT_1[:8]))
+    else:
+        fail("sample entries missing GUID: %s" % bad_guid)
+
+    # Source-shape guards: per-renderer assignment only, never an array write.
+    if "renderer.sharedMaterial = clone;" in src_txt and "sharedMaterials =" not in src_txt and "sharedMaterials[" not in src_txt:
+        ok("source assigns per-renderer sharedMaterial only; no sharedMaterials array write anywhere")
+    else:
+        fail("source-shape guard failed: array write present or per-renderer assignment missing")
+    if '"_automap"' in src_txt and "alien_door_01_glow" in src_txt and "GetComponentsInChildren<MeshRenderer>(true)" in src_txt:
+        ok("source has _automap + glow guards and GetComponentsInChildren<MeshRenderer>(true)")
+    else:
+        fail("source missing _automap/glow guards or plural renderer fetch")
+    if "SnapshotClonesPatch" in src_txt and "s_cloneSnapshot" in src_txt and "m_assetDatabaseAssets.Clear()" in src_txt:
+        ok("source documents + implements the clone snapshot (PostLoadCleanup clears the dict, L152769)")
+    else:
+        fail("source missing snapshot Prefix for the cleared-dict deviation")
+    if "Mission.LoadAddonData" in src_txt and "FindAddonFile" in src_txt:
+        ok("source reads the sidecar via Mission.LoadAddonData (texturemotion precedent, FindAddonFile for loose)")
+    else:
+        fail("source missing LoadAddonData sidecar read")
+
+    # ---------------------------------------------- §6 Sign-Fix Regression
+    print("\n== §6 Regression: Existing Sign-Clone Harness on NEW Staged DLL ==")
+    sign_harness_src = os.path.join(SIGN_WORKTREE, "tools", "verify_sign_custom_mat_clone_harness.cs")
+    if os.path.isfile(sign_harness_src) and csc:
+        sign_exe = os.path.join(STAGING_DIR, "sign_regression_harness.exe")
+        rc_s = run([csc, "/nologo", "/out:" + sign_exe, sign_harness_src])
+        if rc_s.returncode == 0:
+            extra_dep_dir = os.path.join(OVERLOAD_DIR, "olmod-0.5.14")
+            rs = run([sign_exe, STAGED_DLL, MANAGED_DIR, extra_dep_dir])
+            if rs.returncode == 0 and "SUMMARY: pass=62 fail=0" in rs.stdout:
+                ok("sign-clone harness PASS (62/62) on NEW staged DLL (CustomMaterialCloneFix intact)")
+            else:
+                fail("sign-clone harness FAILED on NEW staged DLL: rc=%d\n%s" % (rs.returncode, rs.stdout))
+        else:
+            fail("sign-clone harness compile failed: %s" % rc_s.stdout)
+    else:
+        fail("sign-clone harness source not found for regression check")
+
+    print("\n=== OVERALL VERDICT: %s (%d passed, %d failed) ===" % ("PASS" if FAIL_COUNT == 0 else "FAIL", PASS_COUNT, FAIL_COUNT))
+    return 0 if FAIL_COUNT == 0 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

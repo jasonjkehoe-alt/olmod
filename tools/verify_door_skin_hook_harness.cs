@@ -1,0 +1,502 @@
+// verify_door_skin_hook_harness.cs -- independent runtime + reflection
+// harness driving the REAL compiled GameMod.dll (built and staged) against
+// the REAL Assembly-CSharp.dll from the Overload install.
+//
+// Usage:
+//   harness.exe <GameMod.dll> <Overload_Managed_Dir> [Extra_Dep_Dir]
+//
+// Tests:
+//   1. Reflection binding against REAL Assembly-CSharp.dll:
+//      - GameMod.DoorSkinFix exists; both Harmony patch classes exist
+//        (SnapshotClonesPatch Prefix + ApplyDoorSkinsPatch Postfix on
+//        UserLevelLoader.PostLoadCleanup).
+//      - The PostLoadCleanup target resolves, and the Prefix's injected
+//        ___m_assetDatabaseAssets matches the real private field
+//        Dictionary<Guid, UnityEngine.Object>.
+//      - Regression: CustomMaterialCloneFix, TextureMotionManager,
+//        ScreenProbePatch+StartLevelPatch, BlackSteamDoubleManager intact.
+//   2. Shipped pure-method execution on the REAL compiled GameMod.dll:
+//      - ParseSidecar: valid 9-entry L1 sample (CRLF), bad header, bad
+//        count, malformed lines skipped, null/empty -> 0 entries; GUIDs
+//        resolve to the _det_guid_bytes values for both D3 types.
+//      - FindMatch: exact match, within 0.05 m tolerance, outside it.
+//      - DecideRenderer: _automap skipped, null material skipped, glow
+//        skipped (even when listed in the stock list), stock material
+//        skinned, other material skipped.
+//      - SnapshotCloneMaterials + TryResolveClone (generic, FakeMaterial).
+//      - FormatSummaryLine exact output formatting.
+//   3. Mock sidecar/door test (drives the pure helpers end to end):
+//      - 9 fake doors at the real L1 positions; every door matches its
+//        entry; clone GUIDs resolve; _automap renderers untouched; the
+//        factory1 null-slot renderer untouched (never assigned); glow
+//        renderers untouched; stock renderers get the clone via a
+//        per-renderer sharedMaterial assignment only (no array write).
+//      - Fail-open without the sidecar: ParseSidecar(null) -> 0 entries
+//        -> zero doors processed, zero renderers touched.
+//      - Position matching within tolerance: a door 0.04 m off matches,
+//        0.06 m off does not.
+//
+// Exit code 0 on all PASS, 1 on any FAIL.
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.IO;
+using System.Reflection;
+
+public static class DoorSkinHookHarness
+{
+    private class FakeMaterial
+    {
+        public string name;
+        public bool isMaterial;
+
+        public FakeMaterial(string name, bool isMaterial)
+        {
+            this.name = name;
+            this.isMaterial = isMaterial;
+        }
+    }
+
+    private class FakeRenderer
+    {
+        public string goName;
+        public FakeMaterial sharedMaterial; // per-renderer slot only; there is NO array here by design
+        public bool wasAssigned;
+
+        public FakeRenderer(string goName, FakeMaterial sharedMaterial)
+        {
+            this.goName = goName;
+            this.sharedMaterial = sharedMaterial;
+            this.wasAssigned = false;
+        }
+    }
+
+    private static Type s_vector3Type;
+
+    private static object V3(float x, float y, float z)
+    {
+        return Activator.CreateInstance(s_vector3Type, new object[] { x, y, z });
+    }
+
+    private static int s_pass = 0;
+    private static int s_fail = 0;
+
+    private static void Check(bool cond, string label)
+    {
+        if (cond)
+        {
+            s_pass++;
+            Console.WriteLine("PASS: " + label);
+        }
+        else
+        {
+            s_fail++;
+            Console.WriteLine("FAIL: " + label);
+        }
+    }
+
+    // Real L1 sample sidecar (CRLF, exactly the pinned format). Positions
+    // from the first-door build report §4 / validator log; GUIDs from
+    // _det_guid_bytes("door_skin:PTMC Covert D") and ("door_skin:PTMC Covert 1").
+    private const string kGuidCovertD = "f016ff75-b1b2-5090-8398-f6dabfa35150";
+    private const string kGuidCovert1 = "1f3e8d03-15b4-5314-baee-2d74c773b939";
+
+    private static string SampleSidecar()
+    {
+        string[] lines = new string[]
+        {
+            "DOORSKIN_DATA",
+            "9",
+            "444.54,51.09,530.41|PTMC Covert D|FACTORY1|" + kGuidCovertD + "|metalbeam_01,metalbeam_01a,stripewarning_01",
+            "530.16,51.09,576.81|PTMC Covert D|FACTORY1|" + kGuidCovertD + "|metalbeam_01,metalbeam_01a,stripewarning_01",
+            "530.11,58.43,576.79|PTMC Covert 1|ALIEN2|" + kGuidCovert1 + "|alien_door_02,alien_door_01_glow",
+            "694.16,59.21,459.81|PTMC Covert 1|ALIEN2|" + kGuidCovert1 + "|alien_door_02,alien_door_01_glow",
+            "694.16,59.21,442.60|PTMC Covert 1|ALIEN2|" + kGuidCovert1 + "|alien_door_02,alien_door_01_glow",
+            "530.26,54.75,620.17|PTMC Covert 1|ALIEN2|" + kGuidCovert1 + "|alien_door_02,alien_door_01_glow",
+            "795.78,49.04,451.17|PTMC Covert 1|ALIEN2|" + kGuidCovert1 + "|alien_door_02,alien_door_01_glow",
+            "735.66,59.21,419.04|PTMC Covert 1|ALIEN2|" + kGuidCovert1 + "|alien_door_02,alien_door_01_glow",
+            "735.66,59.21,483.30|PTMC Covert 1|ALIEN2|" + kGuidCovert1 + "|alien_door_02,alien_door_01_glow"
+        };
+        return string.Join("\r\n", lines) + "\r\n";
+    }
+
+    public static int Main(string[] args)
+    {
+        if (args.Length < 2)
+        {
+            Console.WriteLine("usage: harness.exe <GameMod.dll> <Overload_Managed_Dir> [Extra_Dep_Dir]");
+            return 1;
+        }
+        string dllPath = Path.GetFullPath(args[0]);
+        string managedDir = Path.GetFullPath(args[1]);
+        string extraDir = (args.Length >= 3) ? Path.GetFullPath(args[2]) : null;
+        string dllDir = Path.GetDirectoryName(dllPath);
+
+        AppDomain.CurrentDomain.AssemblyResolve += delegate(object sender, ResolveEventArgs e)
+        {
+            string shortName = new AssemblyName(e.Name).Name + ".dll";
+            string[] dirs = new string[] { managedDir, dllDir, extraDir };
+            for (int d = 0; d < dirs.Length; d++)
+            {
+                if (string.IsNullOrEmpty(dirs[d]))
+                    continue;
+                string cand = Path.Combine(dirs[d], shortName);
+                if (File.Exists(cand))
+                    return Assembly.LoadFrom(cand);
+            }
+            return null;
+        };
+
+        Assembly gameMod = Assembly.LoadFrom(dllPath);
+        Assembly acs = Assembly.LoadFrom(Path.Combine(managedDir, "Assembly-CSharp.dll"));
+        Assembly unityEngine = Assembly.LoadFrom(Path.Combine(managedDir, "UnityEngine.dll"));
+        Type vector3Type = unityEngine.GetType("UnityEngine.Vector3");
+        s_vector3Type = vector3Type;
+
+        // --- Part 1: Reflection & Target Binding against REAL Assembly-CSharp.dll ---
+        Type fixType = gameMod.GetType("GameMod.DoorSkinFix");
+        Check(fixType != null, "type GameMod.DoorSkinFix exists");
+        if (fixType == null)
+            return 1;
+
+        Type ullType = acs.GetType("UserLevelLoader");
+        Check(ullType != null, "Assembly-CSharp UserLevelLoader exists");
+        MethodInfo targetPostLoad = (ullType != null)
+            ? ullType.GetMethod("PostLoadCleanup", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)
+            : null;
+        Check(targetPostLoad != null, "Assembly-CSharp UserLevelLoader.PostLoadCleanup resolves");
+        Check(targetPostLoad != null && targetPostLoad.ReturnType == typeof(void) && targetPostLoad.GetParameters().Length == 0,
+            "UserLevelLoader.PostLoadCleanup is void() (private, no args)");
+
+        string[,] patches = new string[,] {
+            { "GameMod.DoorSkinFix+SnapshotClonesPatch", "Prefix" },
+            { "GameMod.DoorSkinFix+ApplyDoorSkinsPatch", "Postfix" },
+        };
+        for (int i = 0; i < patches.GetLength(0); i++)
+        {
+            string patchClassName = patches[i, 0];
+            string hookMethodName = patches[i, 1];
+            Type pt = gameMod.GetType(patchClassName);
+            Check(pt != null, "patch class " + patchClassName + " exists");
+            if (pt == null) continue;
+            MethodInfo hook = pt.GetMethod(hookMethodName, BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+            Check(hook != null, patchClassName + "." + hookMethodName + " exists");
+            bool attrMatches = false;
+            foreach (CustomAttributeData cad in CustomAttributeData.GetCustomAttributes(pt))
+            {
+                if (cad.AttributeType.Name == "HarmonyPatch" && cad.ConstructorArguments.Count >= 2)
+                {
+                    string arg0 = cad.ConstructorArguments[0].Value != null ? cad.ConstructorArguments[0].Value.ToString() : "";
+                    string arg1 = cad.ConstructorArguments[1].Value != null ? cad.ConstructorArguments[1].Value.ToString() : "";
+                    if (arg0 == "UserLevelLoader" && arg1 == "PostLoadCleanup")
+                        attrMatches = true;
+                }
+            }
+            Check(attrMatches, patchClassName + " [HarmonyPatch(typeof(UserLevelLoader), \"PostLoadCleanup\")] verified");
+            if (hook != null)
+            {
+                foreach (ParameterInfo hp in hook.GetParameters())
+                {
+                    if (hp.Name == "__instance")
+                    {
+                        Check(hp.ParameterType.FullName == "UserLevelLoader",
+                            patchClassName + "." + hookMethodName + " __instance type == UserLevelLoader");
+                    }
+                    else if (hp.Name.StartsWith("___"))
+                    {
+                        string fieldName = hp.Name.Substring(3);
+                        FieldInfo fi = ullType.GetField(fieldName, BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+                        Check(fi != null && fi.FieldType.FullName == hp.ParameterType.FullName,
+                            patchClassName + "." + hookMethodName + " injected field " + fieldName + " matches UserLevelLoader." + fieldName + " (" + (fi != null ? fi.FieldType.FullName : "MISSING") + ")");
+                    }
+                }
+            }
+        }
+
+        // The Prefix MUST inject ___m_assetDatabaseAssets: the Postfix alone
+        // could never read the clone, because PostLoadCleanup's body clears
+        // that dictionary (decompile L152769) before any Postfix runs.
+        Type snapPatch = gameMod.GetType("GameMod.DoorSkinFix+SnapshotClonesPatch");
+        MethodInfo snapPrefix = (snapPatch != null)
+            ? snapPatch.GetMethod("Prefix", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public)
+            : null;
+        bool snapInjectsAssets = false;
+        if (snapPrefix != null)
+        {
+            foreach (ParameterInfo hp in snapPrefix.GetParameters())
+            {
+                if (hp.Name == "___m_assetDatabaseAssets")
+                    snapInjectsAssets = true;
+            }
+        }
+        Check(snapInjectsAssets, "SnapshotClonesPatch.Prefix injects ___m_assetDatabaseAssets (clone snapshot before the clear)");
+
+        // Regression checks on existing fixes in GameMod.dll
+        Check(gameMod.GetType("GameMod.CustomMaterialCloneFix") != null, "regression: CustomMaterialCloneFix intact");
+        Check(gameMod.GetType("GameMod.TextureMotionManager") != null, "regression: TextureMotionManager intact");
+        Check(gameMod.GetType("GameMod.ScreenProbePatch+StartLevelPatch") != null, "regression: ScreenProbePatch+StartLevelPatch intact");
+        Check(gameMod.GetType("GameMod.BlackSteamDoubleManager") != null, "regression: BlackSteamDoubleManager intact");
+
+        // --- Part 2: Invoke shipped pure static methods from REAL GameMod.dll ---
+        BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public;
+        MethodInfo mParse = fixType.GetMethod("ParseSidecar", flags);
+        MethodInfo mFind = fixType.GetMethod("FindMatch", flags);
+        MethodInfo mDecide = fixType.GetMethod("DecideRenderer", flags);
+        MethodInfo mTryResolveGeneric = fixType.GetMethod("TryResolveClone", flags);
+        MethodInfo mSnapshotGeneric = fixType.GetMethod("SnapshotCloneMaterials", flags);
+        MethodInfo mFmt = fixType.GetMethod("FormatSummaryLine", flags);
+        Check(mParse != null && mFind != null && mDecide != null && mTryResolveGeneric != null && mSnapshotGeneric != null && mFmt != null,
+            "all 6 pure helpers found on GameMod.DoorSkinFix");
+        if (mParse == null || mFind == null || mDecide == null || mTryResolveGeneric == null || mSnapshotGeneric == null || mFmt == null)
+            return 1;
+
+        MethodInfo mTryResolve = mTryResolveGeneric.MakeGenericMethod(typeof(FakeMaterial));
+        MethodInfo mSnapshot = mSnapshotGeneric.MakeGenericMethod(typeof(FakeMaterial), typeof(FakeMaterial));
+        Func<FakeMaterial, FakeMaterial> asFakeMat = delegate(FakeMaterial o) { return (o != null && o.isMaterial) ? o : null; };
+
+        // ParseSidecar: valid 9-entry sample
+        IList entries = (IList)mParse.Invoke(null, new object[] { SampleSidecar() });
+        Check(entries != null && entries.Count == 9, "ParseSidecar(valid L1 sample) == 9 entries");
+        Guid gD = new Guid(kGuidCovertD);
+        Guid g1 = new Guid(kGuidCovert1);
+        int covertDCount = 0, covert1Count = 0;
+        bool guidsOk = true;
+        bool stocksOk = true;
+        bool positionsOk = true;
+        float[,] expectedPos = new float[,] {
+            { 444.54f, 51.09f, 530.41f }, { 530.16f, 51.09f, 576.81f },
+            { 530.11f, 58.43f, 576.79f }, { 694.16f, 59.21f, 459.81f },
+            { 694.16f, 59.21f, 442.60f }, { 530.26f, 54.75f, 620.17f },
+            { 795.78f, 49.04f, 451.17f }, { 735.66f, 59.21f, 419.04f },
+            { 735.66f, 59.21f, 483.30f }
+        };
+        if (entries != null)
+        {
+            for (int i = 0; i < entries.Count; i++)
+            {
+                object e = entries[i];
+                Type et = e.GetType();
+                Guid cg = (Guid)et.GetField("cloneGuid").GetValue(e);
+                string dt = (string)et.GetField("d3Type").GetValue(e);
+                string pf = (string)et.GetField("prefab").GetValue(e);
+                IList stocks = (IList)et.GetField("stockMaterials").GetValue(e);
+                object pos = et.GetField("position").GetValue(e);
+                float px = (float)vector3Type.GetField("x").GetValue(pos);
+                float py = (float)vector3Type.GetField("y").GetValue(pos);
+                float pz = (float)vector3Type.GetField("z").GetValue(pos);
+                if (dt == "PTMC Covert D")
+                {
+                    covertDCount++;
+                    if (cg != gD || pf != "FACTORY1") guidsOk = false;
+                    if (stocks.Count != 3 || (string)stocks[0] != "metalbeam_01" || (string)stocks[1] != "metalbeam_01a" || (string)stocks[2] != "stripewarning_01") stocksOk = false;
+                }
+                else if (dt == "PTMC Covert 1")
+                {
+                    covert1Count++;
+                    if (cg != g1 || pf != "ALIEN2") guidsOk = false;
+                    if (stocks.Count != 2 || (string)stocks[0] != "alien_door_02" || (string)stocks[1] != "alien_door_01_glow") stocksOk = false;
+                }
+                else
+                {
+                    guidsOk = false;
+                }
+                if (Math.Abs(px - expectedPos[i, 0]) > 0.001f || Math.Abs(py - expectedPos[i, 1]) > 0.001f || Math.Abs(pz - expectedPos[i, 2]) > 0.001f)
+                    positionsOk = false;
+            }
+        }
+        Check(covertDCount == 2 && covert1Count == 7, "sample: 2x Covert D + 7x Covert 1");
+        Check(guidsOk, "sample: clone GUIDs resolve to _det_guid_bytes values (both types), prefabs FACTORY1/ALIEN2");
+        Check(stocksOk, "sample: stock lists in table order (Covert D 3, Covert 1 2 incl. glow)");
+        Check(positionsOk, "sample: all 9 positions parse exactly");
+
+        // ParseSidecar: failure modes
+        Check(((IList)mParse.Invoke(null, new object[] { null })).Count == 0, "ParseSidecar(null) == 0 entries (fail-open)");
+        Check(((IList)mParse.Invoke(null, new object[] { "" })).Count == 0, "ParseSidecar('') == 0 entries");
+        Check(((IList)mParse.Invoke(null, new object[] { "WRONG_HEADER\r\n9\r\n444.54,51.09,530.41|PTMC Covert D|FACTORY1|" + kGuidCovertD + "|metalbeam_01\r\n" })).Count == 0,
+            "ParseSidecar(bad header) == 0 entries");
+        Check(((IList)mParse.Invoke(null, new object[] { "DOORSKIN_DATA\r\nnotanumber\r\n444.54,51.09,530.41|PTMC Covert D|FACTORY1|" + kGuidCovertD + "|metalbeam_01\r\n" })).Count == 0,
+            "ParseSidecar(bad count) == 0 entries");
+        Check(((IList)mParse.Invoke(null, new object[] { "DOORSKIN_DATA\r\n3\r\n444.54,51.09,530.41|PTMC Covert D|FACTORY1|" + kGuidCovertD + "|metalbeam_01\r\nMALFORMED LINE\r\n530.16,51.09,576.81|PTMC Covert D|FACTORY1|not-a-guid|metalbeam_01\r\n" })).Count == 1,
+            "ParseSidecar(malformed lines skipped, 1 valid kept)");
+        Check(((IList)mParse.Invoke(null, new object[] { "DOORSKIN_DATA\n2\n444.54,51.09,530.41|PTMC Covert D|FACTORY1|" + kGuidCovertD + "|metalbeam_01\n530.16,51.09,576.81|PTMC Covert D|FACTORY1|" + kGuidCovertD + "|metalbeam_01\n" })).Count == 2,
+            "ParseSidecar(LF-only line endings) == 2 entries");
+
+        // FindMatch: tolerance behavior on the real parsed entries
+        Check((int)mFind.Invoke(null, new object[] { V3(444.54f, 51.09f, 530.41f), entries, 0.05f }) == 0,
+            "FindMatch(exact room-20 position) == entry 0");
+        Check((int)mFind.Invoke(null, new object[] { V3(444.58f, 51.09f, 530.41f), entries, 0.05f }) == 0,
+            "FindMatch(0.04 m off) == entry 0 (within tolerance)");
+        Check((int)mFind.Invoke(null, new object[] { V3(444.60f, 51.09f, 530.41f), entries, 0.05f }) == -1,
+            "FindMatch(0.06 m off) == -1 (outside tolerance)");
+        Check((int)mFind.Invoke(null, new object[] { V3(0f, 0f, 0f), entries, 0.05f }) == -1,
+            "FindMatch(origin) == -1 (no door there)");
+        Check((int)mFind.Invoke(null, new object[] { V3(795.78f, 49.04f, 451.17f), entries, 0.05f }) == 6,
+            "FindMatch(SRAD door) == entry 6");
+
+        // DecideRenderer cases (Skin=0, SkipAutomap=1, SkipNullMaterial=2, SkipGlow=3, SkipNotStock=4)
+        List<string> stocksD = new List<string> { "metalbeam_01", "metalbeam_01a", "stripewarning_01" };
+        List<string> stocks1 = new List<string> { "alien_door_02", "alien_door_01_glow" };
+        Check((int)mDecide.Invoke(null, new object[] { "_frame", "metalbeam_01", stocksD }) == 0, "DecideRenderer(_frame, metalbeam_01) == Skin");
+        Check((int)mDecide.Invoke(null, new object[] { "panel", "metalbeam_01a", stocksD }) == 0, "DecideRenderer(panel, metalbeam_01a) == Skin");
+        Check((int)mDecide.Invoke(null, new object[] { "panel", "stripewarning_01", stocksD }) == 0, "DecideRenderer(panel, stripewarning_01) == Skin");
+        Check((int)mDecide.Invoke(null, new object[] { "_automap", "alien_door_02", stocks1 }) == 1, "DecideRenderer(_automap, alien_door_02) == SkipAutomap");
+        Check((int)mDecide.Invoke(null, new object[] { "_automap", "_glow_bright1", stocks1 }) == 1, "DecideRenderer(_automap, _glow_bright1) == SkipAutomap");
+        Check((int)mDecide.Invoke(null, new object[] { "panel", null, stocksD }) == 2, "DecideRenderer(panel, null material) == SkipNullMaterial (factory1 null slot)");
+        Check((int)mDecide.Invoke(null, new object[] { "panel", "alien_door_01_glow", stocks1 }) == 3, "DecideRenderer(panel, alien_door_01_glow) == SkipGlow");
+        Check((int)mDecide.Invoke(null, new object[] { "panel", "alien_door_01_glow", new List<string> { "alien_door_01_glow" } }) == 3,
+            "DecideRenderer(glow) == SkipGlow EVEN WHEN the sidecar lists it as stock (precedence)");
+        Check((int)mDecide.Invoke(null, new object[] { "panel", "mat_om_door_hatch_01", stocksD }) == 4, "DecideRenderer(panel, unrelated stock) == SkipNotStock");
+        Check((int)mDecide.Invoke(null, new object[] { "panel", "metalbeam_01", null }) == 4, "DecideRenderer(null stock list) == SkipNotStock");
+
+        // SnapshotCloneMaterials + TryResolveClone (generic, FakeMaterial)
+        Dictionary<Guid, FakeMaterial> assets = new Dictionary<Guid, FakeMaterial>();
+        assets[gD] = new FakeMaterial("metalbeam_01", true);
+        assets[g1] = new FakeMaterial("alien_door_02", true);
+        assets[Guid.NewGuid()] = new FakeMaterial("covertd_tex", false); // texture, not a Material
+        Dictionary<Guid, FakeMaterial> snapshot = new Dictionary<Guid, FakeMaterial>();
+        int snapCount = (int)mSnapshot.Invoke(null, new object[] { assets, asFakeMat, snapshot });
+        Check(snapCount == 2 && snapshot.Count == 2, "SnapshotCloneMaterials copies only Materials (2 of 3 entries)");
+        Check(snapshot.ContainsKey(gD) && snapshot.ContainsKey(g1), "snapshot holds both door-skin clone GUIDs");
+        object[] resolveArgs = new object[] { gD, snapshot, null };
+        Check((bool)mTryResolve.Invoke(null, resolveArgs) == true && ((FakeMaterial)resolveArgs[2]).name == "metalbeam_01",
+            "TryResolveClone(Covert D GUID) returns the clone");
+        object[] resolveArgs2 = new object[] { Guid.NewGuid(), snapshot, null };
+        Check((bool)mTryResolve.Invoke(null, resolveArgs2) == false && resolveArgs2[2] == null,
+            "TryResolveClone(unknown GUID) == false (fail-open)");
+        object[] resolveArgs3 = new object[] { Guid.Empty, snapshot, null };
+        Check((bool)mTryResolve.Invoke(null, resolveArgs3) == false, "TryResolveClone(Guid.Empty) == false");
+
+        // FormatSummaryLine exact output
+        Type countsType = gameMod.GetType("GameMod.DoorSkinFix+SkinCounts");
+        object counts = Activator.CreateInstance(countsType, new object[] { 10 });
+        countsType.GetField("doorsMatched").SetValue(counts, 9);
+        countsType.GetField("doorsUnmatched").SetValue(counts, 1);
+        countsType.GetField("doorsMissingClone").SetValue(counts, 0);
+        countsType.GetField("renderersSkinned").SetValue(counts, 23);
+        countsType.GetField("skippedAutomap").SetValue(counts, 9);
+        countsType.GetField("skippedNull").SetValue(counts, 2);
+        countsType.GetField("skippedGlow").SetValue(counts, 14);
+        countsType.GetField("skippedNotStock").SetValue(counts, 0);
+        countsType.GetField("typesApplied").SetValue(counts, new List<string> { "PTMC Covert D", "PTMC Covert 1" });
+        string line = (string)mFmt.Invoke(null, new object[] { counts });
+        string expected = "[DoorSkin] doors=10 matched=9 unmatched=1 missing_clone=0 skinned=23 skipped_automap=9 skipped_null=2 skipped_glow=14 skipped_other=0 types=[PTMC Covert D, PTMC Covert 1]";
+        Check(line == expected, "FormatSummaryLine exact match");
+
+        // --- Part 3: Mock sidecar/door test ---
+        // Fake doors: (root position, D3 type, renderers). Renderer model:
+        // FACTORY1 root: _frame(metalbeam_01), panel(metalbeam_01a),
+        // panel(stripewarning_01), panel(null = null slot), _automap(_glow_bright1).
+        // ALIEN2 root: _automap(_glow_bright1), 9x alien_door_02, 2x alien_door_01_glow.
+        FakeMaterial cloneD = new FakeMaterial("metalbeam_01", true);
+        FakeMaterial clone1 = new FakeMaterial("alien_door_02", true);
+        Dictionary<Guid, FakeMaterial> mockSnapshot = new Dictionary<Guid, FakeMaterial>();
+        mockSnapshot[gD] = cloneD;
+        mockSnapshot[g1] = clone1;
+
+        int mockDoors = 0, mockMatched = 0, mockSkinned = 0, mockAuto = 0, mockNull = 0, mockGlow = 0, mockOther = 0;
+        List<FakeRenderer> allRenderers = new List<FakeRenderer>();
+        float[,] doorPos = new float[,] {
+            { 444.54f, 51.09f, 530.41f }, { 530.16f, 51.09f, 576.81f },
+            { 530.11f, 58.43f, 576.79f }, { 694.16f, 59.21f, 459.81f },
+            { 694.16f, 59.21f, 442.60f }, { 530.26f, 54.75f, 620.17f },
+            { 795.78f, 49.04f, 451.17f }, { 735.66f, 59.21f, 419.04f },
+            { 735.66f, 59.21f, 483.30f }
+        };
+        for (int di = 0; di < 9; di++)
+        {
+            mockDoors++;
+            int mi = (int)mFind.Invoke(null, new object[] { V3(doorPos[di, 0], doorPos[di, 1], doorPos[di, 2]), entries, 0.05f });
+            Check(mi == di, "mock door " + di + " matches sidecar entry " + di);
+            if (mi < 0) continue;
+            mockMatched++;
+            object e = entries[mi];
+            Type et = e.GetType();
+            Guid cg = (Guid)et.GetField("cloneGuid").GetValue(e);
+            IList stocks = (IList)et.GetField("stockMaterials").GetValue(e);
+            List<string> stockList = new List<string>();
+            foreach (string s in stocks) stockList.Add(s);
+            object[] ra = new object[] { cg, mockSnapshot, null };
+            Check((bool)mTryResolve.Invoke(null, ra) == true, "mock door " + di + " clone GUID resolves");
+            FakeMaterial clone = (FakeMaterial)ra[2];
+
+            List<FakeRenderer> renderers = new List<FakeRenderer>();
+            if (di < 2)
+            {
+                renderers.Add(new FakeRenderer("_frame", new FakeMaterial("metalbeam_01", true)));
+                renderers.Add(new FakeRenderer("panel_L", new FakeMaterial("metalbeam_01a", true)));
+                renderers.Add(new FakeRenderer("panel_R", new FakeMaterial("stripewarning_01", true)));
+                renderers.Add(new FakeRenderer("panel_null", null));
+                renderers.Add(new FakeRenderer("_automap", new FakeMaterial("_glow_bright1", true)));
+            }
+            else
+            {
+                renderers.Add(new FakeRenderer("_automap", new FakeMaterial("_glow_bright1", true)));
+                for (int r = 0; r < 9; r++)
+                    renderers.Add(new FakeRenderer("door_leaf_" + r, new FakeMaterial("alien_door_02", true)));
+                renderers.Add(new FakeRenderer("glow_panel_0", new FakeMaterial("alien_door_01_glow", true)));
+                renderers.Add(new FakeRenderer("glow_panel_1", new FakeMaterial("alien_door_01_glow", true)));
+            }
+            foreach (FakeRenderer fr in renderers)
+            {
+                allRenderers.Add(fr);
+                string matName = (fr.sharedMaterial != null) ? fr.sharedMaterial.name : null;
+                int dec = (int)mDecide.Invoke(null, new object[] { fr.goName, matName, stockList });
+                if (dec == 0)
+                {
+                    // Per-renderer sharedMaterial assignment ONLY -- the
+                    // harness has no array to write, mirroring the hook.
+                    fr.sharedMaterial = clone;
+                    fr.wasAssigned = true;
+                    mockSkinned++;
+                }
+                else if (dec == 1) mockAuto++;
+                else if (dec == 2) mockNull++;
+                else if (dec == 3) mockGlow++;
+                else mockOther++;
+            }
+        }
+        Check(mockDoors == 9 && mockMatched == 9, "mock: all 9 doors matched (2 Covert D + 7 Covert 1)");
+        // 2 factory1 doors x 3 stock renderers + 7 alien2 doors x 9 stock renderers
+        Check(mockSkinned == 2 * 3 + 7 * 9, "mock: skinned == 69 renderers (6 factory1 + 63 alien2)");
+        Check(mockAuto == 9, "mock: _automap skipped on all 9 doors (untouched)");
+        Check(mockNull == 2, "mock: factory1 null slot skipped on both Covert D doors (untouched)");
+        Check(mockGlow == 14, "mock: alien_door_01_glow skipped on all 7 Covert 1 doors (untouched)");
+        Check(mockOther == 0, "mock: no other skips");
+
+        bool automapUntouched = true, nullUntouched = true, glowUntouched = true, skinnedAreClones = true;
+        foreach (FakeRenderer fr in allRenderers)
+        {
+            if (fr.goName == "_automap" && fr.wasAssigned) automapUntouched = false;
+            if (fr.goName == "panel_null" && (fr.wasAssigned || fr.sharedMaterial != null)) nullUntouched = false;
+            if (fr.goName.StartsWith("glow_panel_") && fr.wasAssigned) glowUntouched = false;
+            if (fr.wasAssigned && !(ReferenceEquals(fr.sharedMaterial, cloneD) || ReferenceEquals(fr.sharedMaterial, clone1))) skinnedAreClones = false;
+        }
+        Check(automapUntouched, "mock: every _automap renderer still holds its stock material (never assigned)");
+        Check(nullUntouched, "mock: every null-slot renderer still null (never assigned, no array write)");
+        Check(glowUntouched, "mock: every glow renderer still holds alien_door_01_glow (never assigned)");
+        Check(skinnedAreClones, "mock: every skinned renderer holds exactly its type clone (ReferenceEquals)");
+
+        // Fail-open without the sidecar: 0 entries -> 0 doors processed.
+        IList noEntries = (IList)mParse.Invoke(null, new object[] { null });
+        int processedWithoutSidecar = 0;
+        if (noEntries.Count > 0)
+        {
+            for (int di = 0; di < 9; di++)
+            {
+                if ((int)mFind.Invoke(null, new object[] { V3(doorPos[di, 0], doorPos[di, 1], doorPos[di, 2]), noEntries, 0.05f }) >= 0)
+                    processedWithoutSidecar++;
+            }
+        }
+        Check(noEntries.Count == 0 && processedWithoutSidecar == 0,
+            "fail-open without sidecar: 0 entries -> 0 doors processed, 0 renderers touched");
+
+        // Tolerance edge in the mock: 0.04 m off matches, 0.06 m off does not.
+        Check((int)mFind.Invoke(null, new object[] { V3(444.54f, 51.13f, 530.41f), entries, 0.05f }) == 0,
+            "mock tolerance: door 0.04 m off in Y still matches entry 0");
+        Check((int)mFind.Invoke(null, new object[] { V3(444.54f, 51.15f, 530.41f), entries, 0.05f }) == -1,
+            "mock tolerance: door 0.06 m off in Y does not match");
+
+        Console.WriteLine("SUMMARY: pass=" + s_pass + " fail=" + s_fail);
+        return (s_fail == 0) ? 0 : 1;
+    }
+}

@@ -139,6 +139,7 @@
     <Compile Include="CustomDoorAutomap.cs" />
     <Compile Include="CustomLevelResources.cs" />
     <Compile Include="CustomMaterialCloneFix.cs" />
+    <Compile Include="DoorSkinFix.cs" />
     <Compile Include="DisableTimeCheat.cs" />
     <Compile Include="ExtendedConfig.cs" />
     <Compile Include="FastLoad.cs" />
