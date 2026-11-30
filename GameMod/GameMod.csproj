@@ -146,6 +146,7 @@
     <Compile Include="DataClawMotion.cs" />
     <Compile Include="RotatingLights.cs" />
     <Compile Include="Room79PokeFix.cs" />
+    <Compile Include="TrapdoorMotion.cs" />
     <Compile Include="FrameTime.cs" />
     <Compile Include="GameMod.cs" />
     <Compile Include="GSyncFix.cs" />
