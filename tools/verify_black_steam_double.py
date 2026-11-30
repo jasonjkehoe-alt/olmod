@@ -1,16 +1,20 @@
-"""Verify the black steam double (DLL-only: rate 10 -> 20 AND cap 31 -> 62
-on the 4 black mine_7 steam systems; the 6 white mine_4 systems untouched).
+"""Verify the black steam double GATE FIX (DLL-only: the scan now matches
+the runtime GameObject name "entity_prop_n0000_mine" -- Contains("mine")
+-- and separates black/white/flame by startColor; rate 10 -> 20 AND cap
+31 -> 62 on the 4 black systems only; white + flame untouched).
 Usage (DarkCort, full run):
-  C:\\Python314\\python.exe D:\\black-steam-double-wt\\tools\\verify_black_steam_double.py
+  C:\\Python314\\python.exe D:\\black-steam-gate-fix-wt\\tools\\verify_black_steam_double.py
 Usage (VM, sim-only -- §3 + §6A against a downloaded DLL):
   python3 verify_black_steam_double.py --sim-only --dll <path>
 
 §1 build (MSBuild Restore + Rebuild, Release) -- DarkCort only.
-§2 source markers in GameMod/BlackSteamDouble.cs.
+§2 source markers in GameMod/BlackSteamDouble.cs (gate proven at the
+    source level: Contains("mine"), no mine_7/mine_4 name-gate, MIN-RGB
+    white test, flame branch, doubling inside the dark branch).
 §3 built-DLL strings + constants (UTF-16LE user strings, UTF-8
     type/method names, float32 literals -- byte search, never a
     decoded-string substring match, which is alignment-dependent).
-§4 git scope vs baseline 1bc6294 -- DarkCort only.
+§4 git scope vs baseline 4e333f2 -- DarkCort only.
 §5 staged DLL == built DLL; live DLL/.sp/poc untouched -- DarkCort only.
 §6 INDEPENDENT check (the decisive one): (A) the new values are exactly
     2x the poc-measured old values (rate 10.0, cap 31 -- UnityPy dump of
@@ -19,8 +23,14 @@ Usage (VM, sim-only -- §3 + §6A against a downloaded DLL):
     positions present as float32 triples in the live .sp, 4 BLACK / 6
     WHITE, entity_mine_7 / entity_mine_4 each referenced exactly once
     (prefab table); (C) the log lines' expected counts (4 doubled, 6
-    skipped) equal the census counts -- so the gate's 4/6 comes from D3
-    data, not from the fix.
+    skipped-white, 4 skipped-flame) match the census + the flame
+    carrier count; (D) THE GATE: the runtime name census in the live
+    .sp (entity_prop_n0000_mine x129, mine_7/mine_4 x1 each -- prefab
+    table only) plus a Python mirror of the classification predicate
+    run against the poc-measured startColor ranges for mine_3/4/7 and
+    edge cases -- including the decisive discriminator (the flame's
+    brightest draw, max RGB 1.0, must classify as flame, NOT white,
+    which is what the old max-based bright test got wrong).
 
 Run it unmodified; on failure fix the build, never edit the verifier.
 """
@@ -32,8 +42,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-BASELINE = "1bc6294"
-LIVE_DLL_MD5 = "03a6f0fabed736fe02c584effbd2ee6e"
+BASELINE = "4e333f2"
+LIVE_DLL_MD5 = "a64cdb0eb968206f410fee8a811b9d7f"
 LIVE_SP_MD5 = "5884ce649e5a28706068d706c31b577e"
 LIVE_POC_MD5 = "bb4d6f235b6c64991f0946eef68bec5a"
 MSBUILD = r"C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\MSBuild\Current\Bin\MSBuild.exe"
@@ -45,6 +55,24 @@ POC_OLD_RATE = 10.0
 POC_OLD_CAP = 31
 NEW_RATE = 20.0
 NEW_CAP = 62
+
+# Poc-measured startColor ranges (live poc bb4d6f23, UnityPy dump
+# black-steam-gate-fix-work/dump_mine_colors2.py, Nov 30 -- min/max of the
+# random-between-two-colours range for each mine prefab).
+POC_BLACK_MIN = (0.04, 0.04, 0.04)
+POC_BLACK_MAX = (0.08, 0.08, 0.08)
+POC_WHITE_MIN = (0.75, 0.78, 0.82)
+POC_WHITE_MAX = (0.92, 0.94, 0.96)
+POC_FLAME_MIN = (1.0, 0.35, 0.05)
+POC_FLAME_MAX = (1.0, 0.85, 0.15)
+# Gate thresholds (must equal the k* constants in BlackSteamDouble.cs --
+# §2 proves that). Flame carrier count from the investigation §2 (4 flame
+# carriers at exact D3 positions) + the atmospherics audit (4 flame jets).
+DARK_MAX = 0.2
+BRIGHT_MIN = 0.75
+FLAME_MIN_RED = 0.9
+FLAME_MAX_BLUE = 0.2
+EXPECTED_FLAME = 4
 
 FAILURES = []
 PASSES = []
@@ -107,32 +135,57 @@ def section1(worktree):
 # ---------------------------------------------------------------- §2 source
 def section2(worktree):
     print("== §2 source markers ==")
-    src = (worktree / "GameMod" / "BlackSteamDouble.cs").read_text(encoding="utf-8-sig")
+    src_path = worktree / "GameMod" / "BlackSteamDouble.cs"
+    src = src_path.read_text(encoding="utf-8-sig")
     # Strip // line comments before counting (the header documents the
-    # poc/.sp, which must not count as code references).
+    # poc/.sp and the OLD gate by name, which must not count as code).
     code = "\n".join(ln.split("//")[0] for ln in src.splitlines())
-    if code.count("mine_7") != 2:
-        fail("source 'mine_7' count is %d, expected 2 (gate + doubled-log)" % code.count("mine_7"))
+    # The fix documents the real runtime name in the header.
+    if "entity_prop_n0000_mine" not in src:
+        fail("source header does not document the runtime name entity_prop_n0000_mine")
     else:
-        ok("source 'mine_7' appears exactly twice (gate + doubled-log)")
-    if code.count("mine_4") != 2:
-        fail("source 'mine_4' count is %d, expected 2 (gate + skipped-log)" % code.count("mine_4"))
+        ok("source header documents the runtime name entity_prop_n0000_mine")
+    # The OLD name-gate must be gone from the code entirely: no mine_7 /
+    # mine_4 anywhere outside comments (gate, log, or otherwise).
+    for bad in ("mine_7", "mine_4"):
+        if bad in code:
+            fail("source still uses '%s' in code (the old name-gate must be gone)" % bad)
+        else:
+            ok("source has no '%s' in code (old name-gate gone)" % bad)
+    # The NEW name-gate: Contains("mine"), exactly once.
+    if code.count('Contains("mine")') != 1:
+        fail("source 'Contains(\"mine\")' count is %d, expected 1 (the name gate)"
+             % code.count('Contains("mine")'))
     else:
-        ok("source 'mine_4' appears exactly twice (gate + skipped-log)")
-    for ln in code.splitlines():
-        if "mine_7" in ln and 'Contains("mine_7")' not in ln and "mine_7 particle system(s)" not in ln:
-            fail("source line uses 'mine_7' outside the gate/log: %s" % ln.strip())
-            break
+        ok("source name gate is exactly one Contains(\"mine\")")
+    # Colour gates: MIN channel for bright (the discriminator), MAX for dark.
+    if "Mathf.Min" not in code:
+        fail("source missing Mathf.Min (the white test must use MIN RGB)")
     else:
-        ok("every 'mine_7' line is the gate or the doubled-log line")
-    for ln in code.splitlines():
-        if "mine_4" in ln and 'Contains("mine_4")' not in ln and "mine_4 particle system(s)" not in ln:
-            fail("source line uses 'mine_4' outside the gate/log: %s" % ln.strip())
-            break
-    else:
-        ok("every 'mine_4' line is the gate or the skipped-log line")
-    # The doubling assignments: exactly one site each, and it sits inside
-    # the black branch (after the black if, before the white else-if).
+        ok("source uses Mathf.Min (white test is MIN RGB, not max)")
+    for token in ("Mathf.Max", "minChannel", "maxChannel", "isDark",
+                  "isBright", "isFlameLike", "skippedFlame"):
+        if token not in code:
+            fail("source missing token: %s" % token)
+    ok("dark / bright / flame-like classification variables present")
+    # Threshold constants in source must equal the verifier's (the §6D
+    # mirror uses these values -- this check closes the loop).
+    import re
+    consts = dict(re.findall(r"private const float (k\w+) = ([\d.]+)f;", code))
+    expect = {"kDarkMaxChannel": DARK_MAX, "kBrightMinChannel": BRIGHT_MIN,
+              "kFlameMinRed": FLAME_MIN_RED, "kFlameMaxBlue": FLAME_MAX_BLUE}
+    consts_ok = True
+    for name, val in expect.items():
+        if name not in consts:
+            fail("source missing threshold constant %s" % name)
+            consts_ok = False
+        elif float(consts[name]) != val:
+            fail("source %s is %s, expected %s" % (name, consts[name], val))
+            consts_ok = False
+    if consts_ok:
+        ok("source threshold constants match the verifier's: %s" % expect)
+    # The doubling assignments: exactly one site each, and they sit inside
+    # the dark branch (after the dark if, before the bright else-if).
     if code.count("rateOverTime") != 1:
         fail("source 'rateOverTime' count is %d, expected 1 (the doubling assignment)" % code.count("rateOverTime"))
     else:
@@ -149,20 +202,30 @@ def section2(worktree):
         fail("source missing the doubled constants (kNewRate = 20f, kNewMaxParticles = 62)")
     else:
         ok("doubled constants present (kNewRate = 20f, kNewMaxParticles = 62)")
-    i_black = code.find("if (nameBlack && isDark)")
+    i_dark = code.find("if (isDark)")
     i_rate = code.find("rateOverTime = kNewRate")
     i_cap = code.find("maxParticles = kNewMaxParticles")
-    i_white = code.find("else if (nameWhite && isBright)")
-    if not (0 <= i_black < i_rate < i_white and 0 <= i_black < i_cap < i_white):
-        fail("doubling assignments are not inside the black branch (black-if=%d rate=%d cap=%d white-else-if=%d)"
-             % (i_black, i_rate, i_cap, i_white))
+    i_bright = code.find("else if (isBright)")
+    i_flame = code.find("else if (isFlameLike)")
+    if not (0 <= i_dark < i_rate < i_bright and 0 <= i_dark < i_cap < i_bright):
+        fail("doubling assignments are not inside the dark branch (dark-if=%d rate=%d cap=%d bright-else-if=%d)"
+             % (i_dark, i_rate, i_cap, i_bright))
     else:
-        ok("both doubling assignments sit inside the black branch, before the white branch")
+        ok("both doubling assignments sit inside the dark branch, before the bright branch")
+    if not (0 <= i_bright < i_flame):
+        fail("flame branch is not after the bright branch (bright=%d flame=%d)" % (i_bright, i_flame))
+    else:
+        ok("flame branch sits after the bright branch (dark -> bright -> flame -> mismatch)")
     for token in ("GameplayManager", "StartLevel", "FindObjectsOfType<ParticleSystem>",
-                  "startColor", "0.2f", "0.75f"):
+                  "startColor", "0.2f", "0.75f", "0.9f"):
         if token not in code:
             fail("source missing token: %s" % token)
     ok("StartLevel postfix, ParticleSystem scan, startColor gates present")
+    for lit in ("black mine particle system(s)", "white mine particle system(s)",
+                "flame/other mine particle system(s)"):
+        if lit not in code:
+            fail("source missing log literal: %s" % lit)
+    ok("doubled / skipped-white / skipped-flame log literals present")
     if "rateOverTime = 10" in code or "maxParticles = 31" in code:
         fail("source sets an old value (rate 10 / cap 31) somewhere")
     else:
@@ -191,21 +254,27 @@ def section3(dll_path):
     def count16(s):
         return data.count(s.encode("utf-16-le"))
 
-    if count16("mine_7") != 2:
-        fail("built DLL 'mine_7' utf-16le count is %d, expected 2 (gate + doubled-log)" % count16("mine_7"))
+    # The old name-gate strings must be GONE from the DLL entirely.
+    for bad in ("mine_7", "mine_4"):
+        if count16(bad) != 0:
+            fail("built DLL still contains utf-16le string '%s' (%d times) -- old name-gate not gone"
+                 % (bad, count16(bad)))
+        else:
+            ok("built DLL has no '%s' string (old name-gate gone)" % bad)
+    if not has16("mine"):
+        fail("built DLL missing utf-16le string: mine (the new name gate)")
     else:
-        ok("'mine_7' present exactly twice in the DLL (gate + doubled-log)")
-    if count16("mine_4") != 2:
-        fail("built DLL 'mine_4' utf-16le count is %d, expected 2 (gate + skipped-log)" % count16("mine_4"))
-    else:
-        ok("'mine_4' present exactly twice in the DLL (gate + skipped-log)")
-    for s in ("[BlackSteam] doubled: ", "mine_7 particle system(s)",
+        ok("'mine' gate string present in the DLL")
+    for s in ("[BlackSteam] doubled: ", "black mine particle system(s)",
               "rate 10 -> 20, maxParticles 31 -> 62",
               "[BlackSteam] skipped (white, unchanged): ",
-              "mine_4 particle system(s)"):
+              "white mine particle system(s)",
+              "[BlackSteam] skipped (flame/other, unchanged): ",
+              "flame/other mine particle system(s)",
+              "[BlackSteam] MISMATCH (not doubled): "):
         if not has16(s):
             fail("built DLL missing utf-16le string: %s" % s)
-    ok("doubled + skipped log literals present (with the 10->20 / 31->62 values)")
+    ok("doubled + skipped-white + skipped-flame + MISMATCH log literals present")
     if not has16("BlackSteam"):
         fail("built DLL missing utf-16le string: BlackSteam")
     else:
@@ -215,10 +284,13 @@ def section3(dll_path):
         if not has8(s):
             fail("built DLL missing utf-8 name: %s" % s)
     ok("manager / postfix / retry type names present")
-    if struct.pack("<f", NEW_RATE) not in data:
-        fail("built DLL missing float32 constant 20.0 (the new rate)")
-    else:
-        ok("float32 constant 20.0 (new rate) present in the DLL binary")
+    for val, name in ((NEW_RATE, "20.0 (new rate)"), (DARK_MAX, "0.2 (dark threshold)"),
+                      (BRIGHT_MIN, "0.75 (bright threshold)"),
+                      (FLAME_MIN_RED, "0.9 (flame red threshold)")):
+        if struct.pack("<f", val) not in data:
+            fail("built DLL missing float32 constant %s" % name)
+        else:
+            ok("float32 constant %s present in the DLL binary" % name)
     if has8("HostageBillboard") or has16("HostageBillboard"):
         fail("HostageBillboard present (WIP leak)")
     else:
@@ -244,8 +316,8 @@ def section4(worktree):
     rc2, out2, _ = git("ls-files", "--others", "--exclude-standard")
     touched = set(out.splitlines()) if out else set()
     touched |= set(out2.splitlines()) if out2 else set()
-    allowed = {"GameMod/BlackSteamDouble.cs", "GameMod/GameMod.csproj",
-               "docs/reports/black-steam-double-2026-11-29.md",
+    allowed = {"GameMod/BlackSteamDouble.cs",
+               "docs/reports/black-steam-gate-fix-2026-11-30.md",
                "tools/verify_black_steam_double.py"}
     extra = touched - allowed
     if extra:
@@ -296,8 +368,24 @@ def section5(built_dll, staged_dll):
 
 
 # ---------------------------------------------------------------- §6 independent
+def classify_gate(name, rgb):
+    """Python mirror of BlackSteamDoubleManager.ScanAndApply's
+    classification. Returns 'double' / 'white' / 'flame' / 'mismatch',
+    or None when the name is not a mine system at all."""
+    if "mine" not in name:
+        return None
+    r, g, b = rgb
+    if max(rgb) <= DARK_MAX:
+        return "double"
+    if min(rgb) >= BRIGHT_MIN:
+        return "white"
+    if r >= FLAME_MIN_RED and b <= FLAME_MAX_BLUE:
+        return "flame"
+    return "mismatch"
+
+
 def section6(sp_path, census_path):
-    print("== §6 INDEPENDENT check (poc values + .sp + census) ==")
+    print("== §6 INDEPENDENT check (poc values + .sp + census + gate) ==")
     # ---- Part A: the new values are exactly 2x the poc-measured old
     # values (investigation §3, UnityPy dump of the live poc bb4d6f23).
     # This ties the fix to measured poc data, not to the coder's say-so.
@@ -334,19 +422,76 @@ def section6(sp_path, census_path):
              % (sp_bytes.count(b"entity_mine_7"), sp_bytes.count(b"entity_mine_4")))
     else:
         ok("Part B: .sp references entity_mine_7 and entity_mine_4 exactly once each")
-    # ---- Part C: the log lines' expected counts (4 doubled, 6 skipped)
-    # equal the census counts -- the gate's 4/6 comes from D3 data.
-    if len(black) == 4 and len(white) == 6:
-        ok("Part C: expected log counts (doubled 4 / skipped-white 6) match the census")
+    # ---- Part C: the log lines' expected counts (4 doubled, 6
+    # skipped-white, 4 skipped-flame) match the census + the flame
+    # carrier count -- the gate's 4/6/4 comes from D3 data, not the fix.
+    if len(black) == 4 and len(white) == 6 and EXPECTED_FLAME == 4:
+        ok("Part C: expected log counts (doubled 4 / skipped-white 6 / skipped-flame 4) match census + flame carriers")
     else:
-        fail("Part C: expected log counts do not match the census")
+        fail("Part C: expected log counts do not match the census / flame carriers")
+    # ---- Part D: THE GATE, against the real runtime names + poc
+    # colours. The .sp's runtime-name census: entity_prop_n0000_mine
+    # x129 (the name the scan must match), mine_7/mine_4 x1 each (the
+    # prefab table -- NOT GameObject names, so the old gate could never
+    # match), mine_3 x4 (the flame prefab, corroborating 4 flames).
+    n_runtime = sp_bytes.count(b"entity_prop_n0000_mine")
+    if n_runtime != 129:
+        fail("Part D: .sp 'entity_prop_n0000_mine' count is %d, expected 129 (the runtime name)" % n_runtime)
+    else:
+        ok("Part D: .sp runtime name 'entity_prop_n0000_mine' occurs 129 times")
+    for tok, want in ((b"mine_7", 1), (b"mine_4", 1), (b"mine_3", 4)):
+        got = sp_bytes.count(tok)
+        if got != want:
+            fail("Part D: .sp '%s' count is %d, expected %d" % (tok.decode(), got, want))
+        else:
+            ok("Part D: .sp '%s' occurs %d time(s) (prefab table, not a GameObject name)" % (tok.decode(), want))
+    # The classification predicate, mirrored from the C# and run over the
+    # poc-measured colour ranges (both ends) plus edge cases.
+    cases = [
+        ("entity_prop_n0000_mine", POC_BLACK_MIN, "double"),
+        ("entity_prop_n0000_mine", POC_BLACK_MAX, "double"),
+        ("entity_prop_n0000_mine", POC_WHITE_MIN, "white"),
+        ("entity_prop_n0000_mine", POC_WHITE_MAX, "white"),
+        ("entity_prop_n0000_mine", POC_FLAME_MIN, "flame"),
+        ("entity_prop_n0000_mine", POC_FLAME_MAX, "flame"),
+        # Decisive discriminator: the flame's brightest draw has max RGB
+        # 1.0 -- under the OLD max-based bright test it counted as white.
+        ("entity_prop_n0000_mine", (1.0, 0.85, 0.15), "flame"),
+        ("entity_prop_n0000_mine", (0.5, 0.5, 0.5), "mismatch"),
+        ("entity_prop_n0000_mine", (0.8, 0.8, 0.8), "white"),
+        ("entity_prop_n0000_mine", (0.1, 0.1, 0.1), "double"),
+        ("entity_prop_n0000_mine", (1.0, 0.6, 0.1), "flame"),
+        ("sm_0136_006", (0.04, 0.04, 0.04), None),
+        ("entity_mine_7", (0.04, 0.04, 0.04), "double"),
+        ("entity_mine_7(Clone)", (0.08, 0.08, 0.08), "double"),
+    ]
+    bad = [(n, c, got, want) for (n, c, want) in cases
+           for got in [classify_gate(n, c)] if got != want]
+    if bad:
+        for n, c, got, want in bad:
+            fail("Part D: classify %r %s -> %r, expected %r" % (n, c, got, want))
+    else:
+        ok("Part D: gate predicate classifies all %d cases correctly "
+           "(poc black/white/flame ranges + edge cases + non-mine name)" % len(cases))
+    # The OLD gate, run over the same inputs, must FAIL the black cases:
+    # it matched nothing in the real level (that is the bug).
+    def old_gate(name, rgb):
+        if "mine_7" in name and max(rgb) <= 0.2:
+            return "double"
+        if "mine_4" in name and max(rgb) >= 0.75:
+            return "white"
+        return None
+    if old_gate("entity_prop_n0000_mine", POC_BLACK_MIN) is not None:
+        fail("Part D: old gate unexpectedly matches the runtime name (control broken)")
+    else:
+        ok("Part D: old gate matches NOTHING on the runtime name (the bug, reproduced)")
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--sim-only", action="store_true")
-    ap.add_argument("--worktree", default=r"D:\black-steam-double-wt")
-    ap.add_argument("--dll", default=r"C:\Users\admin\staging\black-steam-double\GameMod.dll")
+    ap.add_argument("--worktree", default=r"D:\black-steam-gate-fix-wt")
+    ap.add_argument("--dll", default=r"C:\Users\admin\staging\black-steam-gate-fix\GameMod.dll")
     ap.add_argument("--sp", default=r"C:\ProgramData\Revival\Overload\d3_sp_level01.sp")
     ap.add_argument("--census", default=r"C:\Users\admin\spewer_census.json")
     args = ap.parse_args()
