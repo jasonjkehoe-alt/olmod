@@ -1,16 +1,16 @@
-"""Verify the room-79 poke fix (DLL room-gated visibility).
+﻿"""Verify the room-79 poke fix (DLL room-gated visibility).
 Usage (DarkCort, full run):
-  C:\\Python314\\python.exe D:\\room79-wt\\tools\\verify_room79_poke_fix.py
-Usage (VM, sim-only — §3 + §6 against downloaded files):
+  C:\\Python314\\python.exe D:\\room79-mgr-fix-wt\\tools\\verify_room79_poke_fix.py
+Usage (VM, sim-only — §3 + §6 + §7 against downloaded files):
   python3 verify_room79_poke_fix.py --sim-only --dll <path> --sp <path>
-      --faces <path> --phase0 <path> --spjson <path>
+      --faces <path> --phase0 <path>
 
 §1 build (MSBuild Restore + Rebuild, Release) — DarkCort only.
 §2 source markers in GameMod/Room79PokeFix.cs.
 §3 built-DLL strings + gate-constant bytes (UTF-16LE user strings,
     UTF-8 type/method names, float32 literals — byte search, never a
     decoded-string substring match, which is alignment-dependent).
-§4 git scope vs baseline b4235ea — DarkCort only.
+§4 git scope vs baseline b2d22db — DarkCort only.
 §5 staged DLL == built DLL; live DLL/.sp untouched — DarkCort only.
 §6 INDEPENDENT visibility check (the decisive one): the gate rule is
     re-implemented from the constants EXTRACTED FROM THE DLL BINARY
@@ -21,26 +21,33 @@ Usage (VM, sim-only — §3 + §6 against downloaded files):
     (SHOW iff ray-cast room in {78,79,80}). Part B: line-of-sight from
     tube viewpoints to the poke faces is clear (the poke WOULD render
     without the gate — the fix is necessary). Part C: the DLL's mesh
-    list == the .sp-derived room-79 mesh set (Phase 0, live .sp
-    28ed89b3) minus the shared glass mesh.
+    list == the .sp-derived room-79 INSTANCE set (live .sp 05ea2bd8,
+    extracted from the .sp binary) minus the shared glass instance.
+§7 instance-name bridge (NEW, this job): the DLL's match strings ==
+    the .sp's per-mesh INSTANCE names (sm_0065_*), extracted from the
+    live .sp binary; the old asset names (RenderMesh0065_*) are absent
+    from the DLL; the .sp contains BOTH name sets, so the check is not
+    vacuous.
 
 Run it unmodified; on failure fix the build, never edit the verifier.
 """
 import argparse
 import hashlib
 import json
+import re
 import struct
 import subprocess
 import sys
 from collections import Counter
 from pathlib import Path
 
-BASELINE = "b4235ea"
-LIVE_DLL_MD5 = "058718dec83634d5fa2501581897d23e"
-LIVE_SP_MD5 = "28ed89b315efa54709b936f49c3e8aea"
+BASELINE = "b2d22db"
+LIVE_DLL_MD5 = "fda28fff1eb3bf736eae2c71aa2c58cc"
+LIVE_SP_MD5 = "05ea2bd80cbc3b18f1bb9dbeaf3567d8"
 MSBUILD = r"C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\MSBuild\Current\Bin\MSBuild.exe"
 
-MESH_SUFFIXES = ["RenderMesh0065_%03d" % i for i in range(1, 16)]
+MESH_SUFFIXES = ["sm_0065_%03d" % i for i in range(1, 16)]
+OLD_MESH_SUFFIXES = ["RenderMesh0065_%03d" % i for i in range(1, 16)]
 # Gate constants (D3 data): room 78 AABB, room 79 AABB + ceiling + shaft,
 # room 80 AABB. The verifier checks these values are IN THE DLL BINARY
 # and re-implements the rule from the extracted values.
@@ -198,7 +205,7 @@ def section4(worktree):
     touched = set(out.splitlines()) if out else set()
     touched |= set(out2.splitlines()) if out2 else set()
     allowed = {"GameMod/Room79PokeFix.cs", "GameMod/GameMod.csproj",
-               "docs/reports/room79-poke-fix-2026-11-29.md",
+               "docs/reports/room79-poke-manager-fix-2026-11-29.md",
                "tools/verify_room79_poke_fix.py"}
     extra = touched - allowed
     if extra:
@@ -248,7 +255,7 @@ def dll_gate_rule(p):
     return in78 or in79 or in80
 
 
-def section6(dll_path, faces_path, phase0_path, spjson_path):
+def section6(dll_path, faces_path, phase0_path, sp_path):
     # NOTE on method: a parity ray-cast point-in-room test was tried and
     # REJECTED for this cluster. Room 79 contains interior solid
     # geometry (a central stepped platform, faces 112/118/258/355-376,
@@ -391,36 +398,93 @@ def section6(dll_path, faces_path, phase0_path, spjson_path):
     else:
         ok("Part B: all 5 poke faces protrude into flyable volumes; Phase 0 matched %d rendered .sp tris on the poke meshes (fix is necessary)" % n_render)
 
-    # ---- Part C: DLL mesh list == .sp-derived room-79 mesh set
-    # (Phase 0 re-ran the position match against the live .sp 28ed89b3;
-    # the mesh list lives in the _sp JSON, not the Phase 0 JSON.)
-    spjson = json.loads(Path(spjson_path).read_text())
-    sp_meshes = set(spjson["room79_meshes"])
-    sp_suffixes = {m.split("__")[-1] for m in sp_meshes}
+    # ---- Part C: DLL mesh list == .sp-derived room-79 INSTANCE set.
+    # The .sp stores TWO names per mesh (asset RenderMesh0065_* and
+    # instance sm_0065_*); the loader names the runtime GameObject from
+    # the INSTANCE name, so the DLL list must equal the instance set
+    # extracted from the live .sp binary (NOT the asset set -- comparing
+    # against the asset set was the Nov 29 bug: Part C could not see
+    # the mismatch). The shared glass instance (sm_0064_016) is in the
+    # .sp but must NOT be in the DLL list.
+    sp_bytes = Path(sp_path).read_bytes()
+    sp_instance = {m.decode() for m in set(re.findall(rb"sm_0065_\d{3}", sp_bytes))}
     dll_suffixes = set(MESH_SUFFIXES)
-    if sp_suffixes - {"RenderMesh0064_016"} != dll_suffixes:
-        fail("Part C: DLL mesh list %s != .sp room-79 set minus glass %s"
-             % (sorted(dll_suffixes), sorted(sp_suffixes - {"RenderMesh0064_016"})))
+    if sp_instance != dll_suffixes:
+        fail("Part C: DLL mesh list %s != .sp room-79 instance set %s"
+             % (sorted(dll_suffixes), sorted(sp_instance)))
     else:
-        ok("Part C: DLL mesh list == .sp room-79 mesh set minus shared glass (%d meshes)" % len(dll_suffixes))
+        ok("Part C: DLL mesh list == .sp room-79 instance set (%d meshes)" % len(dll_suffixes))
+    if "sm_0064_016" in dll_suffixes:
+        fail("Part C: DLL gate list contains the shared glass instance sm_0064_016")
+    else:
+        ok("Part C: shared glass instance sm_0064_016 not in the DLL gate list")
     phase0 = json.loads(Path(phase0_path).read_text())
     poke_meshes = set(phase0.get("poke_meshes", {}).keys())
-    poke_suffixes = {m.split("__")[-1] for m in poke_meshes}
+    # poke_meshes keys are asset names (d3_sp_level01__RenderMesh0065_NNN);
+    # map them to instance names by number for the comparison.
+    poke_suffixes = {"sm_0065_" + m.split("RenderMesh0065_")[1] for m in poke_meshes}
     if not poke_suffixes <= dll_suffixes:
         fail("Part C: poke meshes %s not all in the DLL gate list" % sorted(poke_suffixes))
     else:
         ok("Part C: all 4 poke meshes (%s) are in the DLL gate list" % sorted(poke_suffixes))
 
 
+# ---------------------------------------------------------------- §7 instance-name bridge (NEW)
+def section7(dll_path, sp_path):
+    # The Nov 29 bug: the manager matched the .sp's Mesh-ASSET names
+    # (RenderMesh0065_*) while the level loader names the runtime
+    # GameObject from the per-mesh INSTANCE name (sm_0065_*). This
+    # section verifies the bridge directly from the binaries: the
+    # DLL's match strings (UTF-16LE, as C# stores them) must equal the
+    # .sp's instance names (raw bytes), and the old asset names must
+    # be absent from the DLL. The .sp contains BOTH name sets, so the
+    # distinction is real and the check is not vacuous.
+    print("== §7 instance-name bridge (DLL match == .sp instance names) ==")
+    dll = Path(dll_path).read_bytes()
+    sp = Path(sp_path).read_bytes()
+
+    def dll_has16(s):
+        return s.encode("utf-16-le") in dll
+
+    dll_match = {s for s in MESH_SUFFIXES if dll_has16(s)}
+    if dll_match != set(MESH_SUFFIXES):
+        fail("§7: DLL is missing match strings as utf-16le: %s"
+             % sorted(set(MESH_SUFFIXES) - dll_match))
+    else:
+        ok("§7: all 15 match strings present in the DLL as utf-16le")
+    old_in_dll = [s for s in OLD_MESH_SUFFIXES if dll_has16(s)]
+    if old_in_dll:
+        fail("§7: DLL still contains the old asset-name match strings: %s" % old_in_dll)
+    else:
+        ok("§7: old asset-name match strings (RenderMesh0065_*) absent from the DLL")
+    sp_instance = {m.decode() for m in set(re.findall(rb"sm_0065_\d{3}", sp))}
+    sp_asset = {m.decode() for m in set(re.findall(rb"RenderMesh0065_\d{3}", sp))}
+    if sp_instance != set(MESH_SUFFIXES):
+        fail("§7: .sp instance set %s != expected %s" % (sorted(sp_instance), sorted(MESH_SUFFIXES)))
+    else:
+        ok("§7: .sp contains exactly the 15 instance names sm_0065_001..015")
+    if sp_asset != set(OLD_MESH_SUFFIXES):
+        fail("§7: .sp asset set %s != expected %s" % (sorted(sp_asset), sorted(OLD_MESH_SUFFIXES)))
+    else:
+        ok("§7: .sp also contains the 15 asset names RenderMesh0065_001..015 (both name sets present — the distinction is real)")
+    if dll_match != sp_instance:
+        fail("§7: DLL match strings %s != .sp instance names %s" % (sorted(dll_match), sorted(sp_instance)))
+    else:
+        ok("§7: DLL match strings == .sp per-mesh instance names (bridge verified)")
+    if "sm_0064_016".encode("utf-16-le") in dll:
+        fail("§7: DLL contains the shared glass instance sm_0064_016")
+    else:
+        ok("§7: shared glass instance sm_0064_016 absent from the DLL")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--sim-only", action="store_true")
-    ap.add_argument("--worktree", default=r"D:\room79-wt")
-    ap.add_argument("--dll", default=r"C:\Users\admin\staging\room79-poke-fix\GameMod.dll")
+    ap.add_argument("--worktree", default=r"D:\room79-mgr-fix-wt")
+    ap.add_argument("--dll", default=r"C:\Users\admin\staging\room79-poke-manager-fix\GameMod.dll")
     ap.add_argument("--sp", default=r"C:\ProgramData\Revival\Overload\d3_sp_level01.sp")
     ap.add_argument("--faces", default=r"C:\Users\admin\room79_poke_faces.json")
     ap.add_argument("--phase0", default=r"C:\Users\admin\room79-poke-phase0.json")
-    ap.add_argument("--spjson", default=r"C:\Users\admin\matcen_tube_slab_room79_sp_28ed89b3.json")
     args = ap.parse_args()
 
     worktree = Path(args.worktree)
@@ -433,7 +497,8 @@ def main():
         section4(worktree)
         if built is not None:
             section5(built, args.dll)
-    section6(args.dll, args.faces, args.phase0, args.spjson)
+    section6(args.dll, args.faces, args.phase0, args.sp)
+    section7(args.dll, args.sp)
 
     print("=" * 60)
     print("PASS: %d  FAIL: %d" % (len(PASSES), len(FAILURES)))

@@ -1,4 +1,4 @@
-using HarmonyLib;
+﻿using HarmonyLib;
 using Overload;
 using System.Collections.Generic;
 using UnityEngine;
@@ -27,7 +27,7 @@ namespace GameMod
     //   touched by this patch.
     //
     // Approach (a) DLL room-gated visibility (Phase 0 recommendation):
-    //   the 15 room-79 render meshes (RenderMesh0065_001-015, one per
+    //   the 15 room-79 render meshes (sm_0065_001-015, one per
     //   material, verified by position matching D3 room-79 dmesh tris
     //   to .sp tris: 799/876 at 0.05 m, same in 04d7de88 and 28ed89b3)
     //   are shown only while the player is in D3 rooms 78, 79 or 80 —
@@ -39,7 +39,7 @@ namespace GameMod
     //   of the 15 meshes (0065_002 P-NovStripes, 0065_003 P-She Pan2,
     //   0065_005 P-CovPlain3, 0065_012 C-SSFloor2; 79 tris); gating all
     //   15 is the uniform rule and is robust to .sp changes.
-    //   RenderMesh0064_016 (glass, shared across rooms by design, 1
+    //   sm_0064_016 (glass, shared across rooms by design, 1
     //   room-79 tri) is deliberately NOT gated: hiding it would hide
     //   glass in other rooms.
     //
@@ -95,16 +95,20 @@ namespace GameMod
         private const string kManagerObjectName = "Room79PokeFixManager";
         private static GameObject s_manager;
 
-        // The 15 room-79 render meshes in the live .sp (28ed89b3).
-        // Matched by name SUFFIX: the .sp mesh names are
-        // "d3_sp_level01__RenderMesh0065_001" etc.; the scene
-        // GameObject names carry the same suffix.
+        // The 15 room-79 render meshes in the live .sp (05ea2bd8).
+        // Matched by name SUFFIX on the runtime GameObject name.
+        // The level loader names the scene GameObject from the
+        // per-mesh INSTANCE name ("sm_0065_001" etc., parented
+        // under chunk Chunk0065) -- NOT the shared Mesh asset
+        // name. (Nov 29 fix: the original suffixes matched the
+        // asset names and never matched a runtime GameObject, so
+        // the manager never started.)
         private static readonly string[] kMeshSuffixes = {
-            "RenderMesh0065_001", "RenderMesh0065_002", "RenderMesh0065_003",
-            "RenderMesh0065_004", "RenderMesh0065_005", "RenderMesh0065_006",
-            "RenderMesh0065_007", "RenderMesh0065_008", "RenderMesh0065_009",
-            "RenderMesh0065_010", "RenderMesh0065_011", "RenderMesh0065_012",
-            "RenderMesh0065_013", "RenderMesh0065_014", "RenderMesh0065_015",
+            "sm_0065_001", "sm_0065_002", "sm_0065_003",
+            "sm_0065_004", "sm_0065_005", "sm_0065_006",
+            "sm_0065_007", "sm_0065_008", "sm_0065_009",
+            "sm_0065_010", "sm_0065_011", "sm_0065_012",
+            "sm_0065_013", "sm_0065_014", "sm_0065_015",
         };
 
         public static void Start()
@@ -116,20 +120,44 @@ namespace GameMod
             s_manager = null;
 
             List<Renderer> renderers = Scan();
-            if (renderers.Count == 0)
+            if (renderers.Count > 0)
             {
-                Debug.Log("[Room79Poke] no room-79 render meshes in the scene (not D3 L1); manager not started.");
+                StartGating(new GameObject(kManagerObjectName), renderers);
                 return;
             }
 
+            // No meshes on the first scan: do NOT conclude "not D3 L1"
+            // yet. A one-shot scan at StartLevel is fragile (the scene
+            // may still be settling), so retry for a few seconds and
+            // only give up after the retry window expires.
             GameObject go = new GameObject(kManagerObjectName);
+            Room79PokeFixRetryBehaviour retry = go.AddComponent<Room79PokeFixRetryBehaviour>();
+            retry.Init();
+            s_manager = go;
+            Debug.Log("[Room79Poke] no room-79 render meshes on first scan; retrying for a few seconds.");
+        }
+
+        // Adds the gating behaviour to the given GameObject (which
+        // becomes the manager) and logs the "started" line. Used by
+        // Start() for the first-scan path and by the retry behaviour
+        // when the meshes appear after StartLevel.
+        public static void StartGating(GameObject go, List<Renderer> renderers)
+        {
             Room79PokeFixBehaviour behaviour = go.AddComponent<Room79PokeFixBehaviour>();
             behaviour.Init(renderers);
             s_manager = go;
             Debug.Log("[Room79Poke] started: " + renderers.Count + " room-79 mesh renderer(s) gated.");
         }
 
-        private static List<Renderer> Scan()
+        // Called by the retry behaviour when the retry window expires
+        // with no meshes found: clear the manager slot (the retry
+        // GameObject destroys itself).
+        public static void Abandon()
+        {
+            s_manager = null;
+        }
+
+        internal static List<Renderer> Scan()
         {
             List<Renderer> found = new List<Renderer>();
             MeshRenderer[] all = Object.FindObjectsOfType<MeshRenderer>();
@@ -148,6 +176,47 @@ namespace GameMod
                 }
             }
             return found;
+        }
+    }
+
+    // Retries the mesh scan for a few seconds after StartLevel when the
+    // first scan finds nothing. The scene may still be settling at
+    // StartLevel; concluding "not D3 L1" on a single attempt is fragile
+    // by construction. Uses wall-clock time (realtimeSinceStartup) so a
+    // paused timeScale cannot stall the retry. Fail-open: the meshes
+    // stay visible until the manager starts and the gate decides.
+    public class Room79PokeFixRetryBehaviour : MonoBehaviour
+    {
+        private const float kRetryWindowSeconds = 5.0f;
+        private const float kRetryIntervalSeconds = 0.5f;
+        private float m_deadline;
+        private float m_nextScan;
+
+        public void Init()
+        {
+            m_deadline = Time.realtimeSinceStartup + kRetryWindowSeconds;
+            m_nextScan = Time.realtimeSinceStartup + kRetryIntervalSeconds;
+        }
+
+        void Update()
+        {
+            if (Time.realtimeSinceStartup < m_nextScan)
+                return;
+            m_nextScan = Time.realtimeSinceStartup + kRetryIntervalSeconds;
+            List<Renderer> renderers = Room79PokeFixManager.Scan();
+            if (renderers.Count > 0)
+            {
+                Debug.Log("[Room79Poke] room-79 render meshes found on retry.");
+                Room79PokeFixManager.StartGating(gameObject, renderers);
+                Destroy(this);
+                return;
+            }
+            if (Time.realtimeSinceStartup >= m_deadline)
+            {
+                Debug.Log("[Room79Poke] no room-79 render meshes in the scene (not D3 L1); manager not started.");
+                Room79PokeFixManager.Abandon();
+                Destroy(gameObject);
+            }
         }
     }
 
