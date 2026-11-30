@@ -156,6 +156,7 @@
     <Compile Include="SwitchRotateOnce.cs" />
     <Compile Include="HatchHandlePress.cs" />
     <Compile Include="CircularDoor.cs" />
+    <Compile Include="CombinedProbe.cs" />
     <Compile Include="SkyProbe.cs" />
     <Compile Include="ScreenProbe.cs" />
     <Compile Include="SkyFarClip.cs" />
