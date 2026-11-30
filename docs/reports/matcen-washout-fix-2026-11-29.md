@@ -129,7 +129,7 @@ was not changed to make the verifier pass.
   - SHA-256 `0d1e7e6ba579bfac50eff9ac901a66f7e7d64639478baaf05b809925fd4b7222`
   - 1,964,032 bytes. Staged == built by hash; the staged DLL's harness
     output agrees with the built DLL on all 5 cases.
-- **Branch:** `matcen-washout-fix`, commit `c92ac7c`, on top of
+- **Branch:** `matcen-washout-fix`, commit `2caae3a`, on top of
   `3db8e19` (room79-poke-manager-fix). **LOCAL ONLY on DarkCort —
   not pushed.**
 - **Live state (unchanged):** DLL `e5b62abf` (MD5
