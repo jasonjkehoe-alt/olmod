@@ -489,6 +489,10 @@ namespace GameMod
         // counts, so a silent stall still leaves evidence.
         private static int s_lastStuckWatchFrame = -1000000;
 
+        // P0 (Nov 29, seg-87 job): throttle frame for the seg-87 Case B
+        // gate log in HoldPortalLine (once per 50 frames, ~1 s).
+        private static int s_lastSeg87CaseBLogFrame = -1000000;
+
         static void Prefix(Robot __instance)
         {
             try { PrefixInner(__instance); }
@@ -624,6 +628,16 @@ namespace GameMod
             if (TryChuteDestination(fromSeg, toSeg, botPos, out chuteDest))
             {
                 SetDestination(__instance, chuteDest, "seg8-chute " + fromSeg + "->" + toSeg);
+                return;
+            }
+            // ---- seg-87 chute (Nov 29): route the bot east around the
+            // protruding west-wall rib face in room 26, then north
+            // through the 87->88 portal's east side into seg 89. See
+            // TrySeg87ChuteDestination. ----
+            Vector3 seg87Dest;
+            if (TrySeg87ChuteDestination(fromSeg, toSeg, botPos, out seg87Dest))
+            {
+                SetDestination(__instance, seg87Dest, "seg87-chute " + fromSeg + "->" + toSeg);
                 return;
             }
             // ---- descent chute (Nov 29, seg-1389 job): route the bot
@@ -1541,6 +1555,31 @@ namespace GameMod
                 else
                 {
                     // Case B -- cycle-break (non-doorway legs only).
+                    // P0 (Nov 29, seg-87 job): instrument the Case B
+                    // gate on the 87->88 leg -- log GetPortalCentre's
+                    // result (pc; reaching here proves it returned
+                    // true), the four gate inputs, and the verdict,
+                    // throttled to once per 50 frames (~1 s) so a
+                    // stall does not spam the log. Disk finding it
+                    // must confirm in flight: MaybeAdvanceSegment has
+                    // already moved the dest to seg 89's centre
+                    // (444.4, 54.9, 505.8) by the time this runs, so
+                    // the dest~toCentre gate fails (4.34 m) and Case
+                    // C fires instead -- Case B never fires, and the
+                    // flip is portal-centre <-> Case C clamp point
+                    // (440.1, 54.9, 505.6), not portal-centre <->
+                    // seg-88-centre as the pin-down claimed.
+                    if (fromSeg == 87 && toSeg == 88 &&
+                        Time.frameCount - s_lastSeg87CaseBLogFrame >= 50)
+                    {
+                        s_lastSeg87CaseBLogFrame = Time.frameCount;
+                        Debug.Log("[GuidebotSteering] seg87 Case B gate: dest " + dest.ToString() +
+                            " toCentre " + (haveToCentre ? toCentre.ToString() : "n/a") +
+                            " d(dest,toCentre)=" + (haveToCentre ? Vector3.Distance(dest, toCentre).ToString("F2", CultureInfo.InvariantCulture) : "n/a") +
+                            " portal=" + GetTargetIsPortal(bot) +
+                            " d(bot,pc)=" + Vector3.Distance(botPos, pc).ToString("F2", CultureInfo.InvariantCulture) +
+                            " pc=" + pc.ToString());
+                    }
                     if (haveToCentre &&
                         Vector3.Distance(dest, toCentre) < 0.5f &&
                         !GetTargetIsPortal(bot) &&
@@ -2055,6 +2094,80 @@ namespace GameMod
                 // doorway guard), so the guard keeps the bot's
                 // current height and pushes 8 m ahead along the
                 // chute direction instead of back toward the blade.
+                float ahead = Vector3.Dot(dest - botPos, dir);
+                if (ahead <= 0f)
+                {
+                    dest = botPos + dir * 8f;
+                }
+                return true;
+            }
+            // Past all waypoints: resume stock pathing.
+            return false;
+        }
+
+        // Seg-87 chute waypoints (Nov 29, seg-87 job): stage east
+        // first (the bot's entry direction), then north through
+        // the 87->88 portal's east side into seg 89, around the
+        // protruding west-wall rib face. The stock destination
+        // flips portal-centre <-> Case C clamp point (pc + 1.5 m)
+        // 50/50 every frame while the bot is pinned against the
+        // chunk-129 rib face (min_tri_dist 0.563 m < 0.60 m
+        // radius) -- and neither pole is reachable: the direct
+        // stall->88-centre sweep is BLOCKED at 0.019 m, and Case B
+        // never fires because MaybeAdvanceSegment has already moved
+        // the dest to seg 89's centre by the time HoldPortalLine
+        // runs. A single held destination cannot work here: every
+        // held point north of the stall (portal centre, seg 88
+        // centre, portal+3 m north, seg 89 centre) is sweep-
+        // BLOCKED from seg 87. Waypoints verified against the LIVE
+        // .sp collision mesh (05ea2bd8, 83,373 tris): entry
+        // (438.6,55.0,502.0) -> W1 0.736 m, W1->W2 0.708 m,
+        // W2->W3 0.916 m (all > 0.60 m radius). W3 is seg 89's
+        // centre, the descent chute's precedent (ends at 1711's
+        // centre). Forward leg 87->88 only; the return leg keeps
+        // stock behaviour. Reuses the seg-8 TryChuteDestination /
+        // IsPassed / forward-guard pattern. Hard-coded here
+        // (DLL-only job -- the crossings table is baked by the
+        // converter, which this job must not touch).
+        private static readonly Vector3[] kSeg87ChuteWaypoints = new Vector3[]
+        {
+            new Vector3(441.2f, 54.9f, 503.75f),
+            new Vector3(442.45f, 54.9f, 505.0f),
+            new Vector3(444.43f, 54.9f, 505.84f),
+        };
+
+        static bool TrySeg87ChuteDestination(int fromSeg, int toSeg,
+            Vector3 botPos, out Vector3 dest)
+        {
+            dest = Vector3.zero;
+            // Forward leg only: 87->88. Any other leg (including
+            // the return 88->87) falls through to stock.
+            if (fromSeg != 87 || toSeg != 88)
+                return false;
+
+            // Route direction (horizontal) from first to last waypoint.
+            Vector3 first = kSeg87ChuteWaypoints[0];
+            Vector3 last = kSeg87ChuteWaypoints[kSeg87ChuteWaypoints.Length - 1];
+            Vector3 dir = new Vector3(last.x - first.x, 0f, last.z - first.z);
+            if (dir.sqrMagnitude < 1e-6f)
+                return false;
+            dir.Normalize();
+
+            // Next unpassed waypoint in travel order. The waypoints
+            // are 1.77 m and 2.15 m apart -- closer than the
+            // standard kWaypointReach (2.0 m), which would skip W2
+            // outright -- so the reach here is kCrossingReach
+            // (0.75 m): a waypoint is passed when the bot is
+            // within 0.75 m of it or beyond it along the route
+            // direction (same IsPassed as the seg-8 chute).
+            for (int i = 0; i < kSeg87ChuteWaypoints.Length; i++)
+            {
+                Vector3 wp = kSeg87ChuteWaypoints[i];
+                if (IsPassed(wp, botPos, dir, true, kCrossingReach))
+                    continue;
+                dest = wp;
+                // Forward guard: never aim behind the bot along the
+                // route direction (prevents turning back / hovering).
                 float ahead = Vector3.Dot(dest - botPos, dir);
                 if (ahead <= 0f)
                 {
