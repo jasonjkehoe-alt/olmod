@@ -10,13 +10,14 @@ Sections:
      DLL line descends from), branch has NO upstream,
      only allowed files modified, CustomMaterialCloneFix.cs byte-unchanged.
   3. Staging & Live-Untouched Parity: built DLL == staged DLL (MD5 + SHA-256),
-     live DLL == bfaec733 (the white-steam-halve DLL, deployed Dec 1
+     live DLL == 63115940 (the covertd-prop-door-2 DLL, deployed Dec 1
      ~16:49),
-     live L1.sp == 2e44b6f4 (both ProgramData & Steam DLC),
-     live .zip in-zip .sp == 2e44b6f4 (zip MD5 31cec28d). NOTE Dec 1 ~16:50:
-     live moved 6ae1ee39 -> bfaec733 by the white-steam-halve deploy
-     (DLL only); this verifier guards the CURRENT live state, i.e. live
-     must still be 2e44b6f4 / bfaec733 after this job runs.
+     live L1.sp == 4602311a (both ProgramData & Steam DLC),
+     live .zip in-zip .sp == 4602311a (zip MD5 58e9e74a). NOTE Dec 1 ~17:05:
+     live moved bfaec733 / 2e44b6f4 -> 63115940 / 4602311a by the
+     covertd-prop-door-2 deploy (DLL + .sp together, Dec 1 ~16:49);
+     this verifier guards the CURRENT live state, i.e. live must
+     still be 4602311a / 63115940 after this job runs.
   4. C# Reflection + Runtime Harness on REAL built AND staged GameMod.dll vs REAL
      Assembly-CSharp.dll: sidecar parsing (9 entries), GUID resolution, _automap /
      null-slot / glow untouched, fail-open without the sidecar, position matching,
@@ -26,7 +27,11 @@ Sections:
      Animator-normalizedTime open fraction, D3 timing constants, hide
      atomic on the prop existing, covdlock latch lookup + 3.97 m slide
      on the same fraction (3.54 m inherited from the leaf + 0.43 m of
-     its own).
+     its own), AND the Covert 1 mirror: first Covert 1 door position
+     gate, PTMC Covert 1 type gate, door1sean leaf lookup
+     Door_1..Door_4, simultaneous 4-way split distances, per-state
+     Animator speed open 1.38x / close 1.0x, center leaf Door_5 never
+     moved independently).
   5. Sample Sidecar: generated in the pinned format; GUIDs match
      _det_guid_bytes("door_skin:PTMC Covert D") / ("door_skin:PTMC Covert 1").
      Source-shape guards: per-renderer sharedMaterial assignment for the
@@ -42,9 +47,13 @@ Sections:
      Prop-mirror guards: the mirror never writes materials (no
      sharedMaterials write in DoorPropMirror.cs); renderer.enabled=false
      appears exactly twice (HideDoorRenderers + the KeepHidden
-     SetDoorRenderers Postfix) and enabled=true never appears there;
+     SetDoorRenderers Postfix) and enabled=true appears exactly twice
+     (one setup-failure rollback per door type -- Covert D + Covert 1,
+     each 'stock door restored');
      the hide is atomic on the prop being found; the stock Animator is
-     slowed to 0.5 (0.5 s clip -> 1.0 s D3 open/close); the [DoorSkin]
+     slowed to 0.5 (0.5 s clip -> 1.0 s D3 open/close) for the Covert D
+     doors (the Covert 1 door gets per-state speed open 1.38x / close
+     1.0x instead); the [DoorSkin]
      summary line is unchanged.
   6. Regression: existing sign-clone harness (verify_sign_custom_mat_clone_harness.cs)
      PASS on the NEW staged DLL (CustomMaterialCloneFix still works).
@@ -62,14 +71,14 @@ import zipfile
 
 BASELINE = "3147715"
 BRANCH = "door-skin-hook"
-# Live state at job start (Dec 1 ~16:50, verified on disk by certutil):
-# DLL bfaec733 (white-steam halve, deployed Dec 1 ~16:49),
-# .sp 2e44b6f4 (covertd-prop-door reconvert, deployed Dec 1 ~15:56, zip 31cec28d).
-# Updated from 6ae1ee39 -- a disclosed update; live was
+# Live state at job start (Dec 1 ~17:05, verified on disk by certutil):
+# DLL 63115940 (covertd-prop-door-2, deployed Dec 1 ~16:49),
+# .sp 4602311a (covertd-prop-door-2 reconvert, deployed Dec 1 ~16:49, zip 58e9e74a).
+# Updated from bfaec733 / 2e44b6f4 -- a disclosed update; live was
 # verified on disk (certutil MD5 + SHA-256) before this job ran.
-LIVE_DLL_MD5 = "bfaec733255a0815f1af8abc4f266457"
-LIVE_DLL_SHA256 = "e800342e0aaaef8c30d02c23dbe2711e40bc37fc7a0bf34a1e6eea0d37615985"
-LIVE_L1_SP_MD5 = "2e44b6f40668d15b1523b06908858c5c"
+LIVE_DLL_MD5 = "63115940c61bbc8ccb1e127a84f2bbd5"
+LIVE_DLL_SHA256 = "ff1be6949198ada38a697ef8b6aeec1c3732960687893ff1e03ea352affac306"
+LIVE_L1_SP_MD5 = "4602311a06701ad7794186d7912d6445"
 
 OVERLOAD_DIR = r"C:\Program Files (x86)\Steam\steamapps\common\Overload"
 MANAGED_DIR = os.path.join(OVERLOAD_DIR, "Overload_Data", "Managed")
@@ -91,7 +100,7 @@ CSC_CANDIDATES = [
 ]
 ALLOWED_WARNINGS = {"CS0162", "CS0414"}
 
-STAGING_DIR = r"C:\Users\admin\staging\covertd-prop-door-2"
+STAGING_DIR = r"C:\Users\admin\staging\covertd-prop-door-covert1-1"
 STAGED_DLL = os.path.join(STAGING_DIR, "GameMod.dll")
 SIGN_WORKTREE = r"D:\sign-custom-mat-clone-wt"
 ALLOWED_DIFF = {
@@ -104,6 +113,7 @@ ALLOWED_DIFF = {
     "tools/verify_black_steam_double.py",
     "docs/reports/white-steam-halve-2026-12-01.md",
     "docs/reports/covertd-prop-door-2-dll-2026-12-01.md",
+    "docs/reports/covertd-prop-door-covert1-1-dll-2026-12-01.md",
     "GameMod/DoorSkinFix.cs",
     "GameMod/DoorPropMirror.cs",
     "GameMod/DoorProbe.cs",
@@ -495,8 +505,19 @@ def main():
     # stock door left visible); the stock Animator is slowed to 0.5
     # (0.5 s clip -> 1.0 s D3 open/close); the Postfix calls
     # TrySetupForFirstDoor after the skin loop; the [DoorSkin]
-    # summary line is unchanged (FormatSummaryLine exact match is
-    # covered by the harness, Part 2).
+    # summary line is unchanged. Covert 1 guards (Dec 1, first Covert 1
+    # door, room 22): the mirror pins the first Covert 1 door position
+    # (530.11, 58.43, 576.79) + mine 27 + the D3 split distances (top
+    # +2.551 / bottom -1.477 / left -1.603 / right +1.738 m, simultaneous,
+    # same fraction) + the per-state speeds (open 1.38x / close 1.0x,
+    # open 0.75 s / close 1.0 s); the center leaf Door_5 is NEVER moved
+    # independently (no Covert1CenterOffset, no m_center -- it rides
+    # Door_1); TrySetupForDoor looks the Covert 1 prop up FIRST
+    # (FindPropCovert1 before the Covert D FindProp, so the Covert D
+    # fallback leaf lookup can never claim a Covert 1 prop); the
+    # Covert D guards (leaf 3.54, latch 3.97, Animator 0.5x) still
+    # hold; ApplySkinToDoor hands a door to the mirror on
+    # IsCovert1PropDoor(entry.d3Type) as well as IsPropDoor(matchPos).
     mirror_path = os.path.join(repo, "GameMod", "DoorPropMirror.cs")
     mirror_txt = open(mirror_path, "r", encoding="utf-8-sig").read()
     if "444.54f, 51.09f, 530.41f" in mirror_txt and "kTravelM = 3.54f" in mirror_txt:
@@ -537,10 +558,11 @@ def main():
         fail("source-shape guard failed: DoorPropMirror.cs must not write materials")
     n_disable = len(re.findall(r"\.enabled\s*=\s*false", mirror_txt))
     n_enable = len(re.findall(r"\.enabled\s*=\s*true", mirror_txt))
-    if n_disable == 2 and n_enable == 1 and "stock door restored" in mirror_txt:
-        ok("renderer.enabled=false appears exactly twice in DoorPropMirror.cs (HideDoorRenderers + KeepHidden Postfix); the single enabled=true is the setup-failure rollback (stock door restored)")
+    n_restored = mirror_txt.count("stock door restored")
+    if n_disable == 2 and n_enable == 2 and n_restored == 2:
+        ok("renderer.enabled=false appears exactly twice in DoorPropMirror.cs (HideDoorRenderers + KeepHidden Postfix); enabled=true appears exactly twice -- one setup-failure rollback per door type (Covert D TrySetupForDoor + Covert 1 SetupCovert1Door, each 'stock door restored')")
     else:
-        fail("source-shape guard failed: expected exactly 2x enabled=false and 1x enabled=true (rollback only) in DoorPropMirror.cs, got %d / %d" % (n_disable, n_enable))
+        fail("source-shape guard failed: expected exactly 2x enabled=false and 2x enabled=true (one rollback per setup path) in DoorPropMirror.cs, got %d / %d (restored=%d)" % (n_disable, n_enable, n_restored))
     if "prop NOT found" in mirror_txt and "stock door left visible" in mirror_txt:
         ok("prop mirror is atomic on the prop existing (no prop -> stock door left visible, no hide, no mirror)")
     else:
@@ -573,6 +595,65 @@ def main():
         ok("prop mirror logs the latch in the setup line (found: latch '...' slide +X 3.97 m (3.54 leaf + 0.43 own); absent: latch NOT found, leaf mirror only)")
     else:
         fail("source-shape guard failed: prop mirror must log the latch status in the [DoorPropMirror] setup line")
+
+    # COVERT 1 MIRROR guards (Dec 1, first Covert 1 door, room 22,
+    # Portal 102 -- Jason's go Dec 1 ~16:58, one door at a time,
+    # simultaneous 4-way split, per-state Animator speed). The
+    # contract is fixed: mine 27 (door1sean.OOF), first-door position
+    # (530.11, 58.43, 576.79), D3 split distances top +2.551 /
+    # bottom -1.477 / left -1.603 / right +1.738 m on the SAME
+    # fraction, per-state speeds open 1.38x / close 1.0x (open
+    # 0.75 s / close 1.0 s, stay 3.0 s shared), center leaf Door_5
+    # nested under Door_1 and NEVER moved independently.
+    if "530.11f, 58.43f, 576.79f" in mirror_txt and "kCovert1FirstDoorPos" in mirror_txt and "kCovert1MineIndex = 27" in mirror_txt:
+        ok("Covert 1 mirror pins the first Covert 1 door position (530.11, 58.43, 576.79) as kCovert1FirstDoorPos and the prop mine index 27 (door1sean.OOF)")
+    else:
+        fail("source-shape guard failed: Covert 1 mirror must pin the first-door position (530.11, 58.43, 576.79) + mine 27")
+    if "IsCovert1FirstDoor" in mirror_txt and "IsCovert1PropDoor" in mirror_txt and 'kCovert1TypeName = "PTMC Covert 1"' in mirror_txt:
+        ok("Covert 1 mirror keys by prop type, not by room (IsCovert1FirstDoor + IsCovert1PropDoor on sidecar type \"PTMC Covert 1\" -- any Covert 1 door with a door1sean prop gets mirrored)")
+    else:
+        fail("source-shape guard failed: Covert 1 mirror must key by prop type (IsCovert1FirstDoor + IsCovert1PropDoor(\"PTMC Covert 1\"))")
+    if "kCovert1TopTravelM = 2.551f" in mirror_txt and "kCovert1BottomTravelM = 1.477f" in mirror_txt and "kCovert1LeftTravelM = 1.603f" in mirror_txt and "kCovert1RightTravelM = 1.738f" in mirror_txt:
+        ok("Covert 1 mirror pins the D3 split distances (top +2.551 / bottom -1.477 / left -1.603 / right +1.738 m, simultaneous, same fraction)")
+    else:
+        fail("source-shape guard failed: Covert 1 mirror must pin the split distances +2.551 / -1.477 / -1.603 / +1.738 m")
+    if "kCovert1OpenSpeed = 1.38f" in mirror_txt and "kCovert1CloseSpeed = 1.0f" in mirror_txt and "kCovert1OpenDurationS = 0.75f" in mirror_txt and "kCovert1CloseDurationS = 1.0f" in mirror_txt:
+        ok("Covert 1 mirror pins the per-state Animator speeds (open 1.38x -> 0.75 s open, close 1.0x -> 1.0 s close; stay 3.0 s shared)")
+    else:
+        fail("source-shape guard failed: Covert 1 mirror must pin per-state speeds open 1.38x / close 1.0x (open 0.75 s / close 1.0 s)")
+    if "Covert1AnimatorSpeed" in mirror_txt and "Covert1DoorPropMirrorMotion" in mirror_txt:
+        ok("Covert 1 mirror sets the Animator speed per state every frame (Covert1AnimatorSpeed, driven by the Covert1DoorPropMirrorMotion Update)")
+    else:
+        fail("source-shape guard failed: Covert 1 mirror must set the Animator speed per state (Covert1AnimatorSpeed + Covert1DoorPropMirrorMotion)")
+    if "Covert1TopOffset" in mirror_txt and "Covert1BottomOffset" in mirror_txt and "Covert1LeftOffset" in mirror_txt and "Covert1RightOffset" in mirror_txt:
+        ok("Covert 1 mirror slides the four leaves in local space (Covert1Top/Bottom/Left/RightOffset -- localPosition + local axes, yaw-180 safe)")
+    else:
+        fail("source-shape guard failed: Covert 1 mirror must offset all four leaves in local space (Covert1Top/Bottom/Left/RightOffset)")
+    if "FindCovert1LeafIndices" in mirror_txt and "FindPropCovert1" in mirror_txt and "Door_1" in mirror_txt and "Door_4" in mirror_txt:
+        ok("Covert 1 mirror finds the prop by its door1sean leaves (FindPropCovert1 + FindCovert1LeafIndices over Door_1..Door_4)")
+    else:
+        fail("source-shape guard failed: Covert 1 mirror must find the prop by its Door_1..Door_4 leaves (FindPropCovert1 + FindCovert1LeafIndices)")
+    if "FindPropCovert1(doorPos" in mirror_txt and "SetupCovert1Door" in mirror_txt:
+        ok("TrySetupForDoor looks the Covert 1 prop up FIRST (FindPropCovert1 before the Covert D FindProp -- the Covert D fallback leaf lookup can never claim a Covert 1 prop)")
+    else:
+        fail("source-shape guard failed: TrySetupForDoor must dispatch Covert 1 first (FindPropCovert1 + SetupCovert1Door)")
+    if "Covert1CenterOffset" not in mirror_txt and "m_center" not in mirror_txt and "Door_5" in mirror_txt:
+        ok("center leaf Door_5 is NEVER moved independently (no Covert1CenterOffset, no m_center -- it rides Door_1 nested; Door_5 appears only in the nesting check + log)")
+    else:
+        fail("source-shape guard failed: the center leaf Door_5 must never be moved independently (no Covert1CenterOffset / m_center allowed)")
+    c1_door5_local = [ln for ln in mirror_txt.splitlines() if "Door_5" in ln and "localPosition" in ln]
+    if not c1_door5_local:
+        ok("no Door_5 line touches localPosition (the center leaf has no offset of its own anywhere in the source)")
+    else:
+        fail("source-shape guard failed: a Door_5 line writes localPosition: %s" % c1_door5_local[:1])
+    if "IsCovert1PropDoor(entry.d3Type)" in src_txt:
+        ok("ApplySkinToDoor hands a door to the mirror on its Covert 1 TYPE as well as its position (IsCovert1PropDoor(entry.d3Type) -- the mirror is keyed by prop type, not by room)")
+    else:
+        fail("source-shape guard failed: ApplySkinToDoor must gate the mirror root on IsCovert1PropDoor(entry.d3Type) as well as IsPropDoor(matchPos)")
+    if "anim.speed = kCovert1OpenSpeed" in mirror_txt and "anim.speed = kAnimatorSpeed" in mirror_txt:
+        ok("Covert D setup still sets the single 0.5x speed (anim.speed = kAnimatorSpeed) -- per-state speed is Covert 1 only, never applied to the Covert D doors")
+    else:
+        fail("source-shape guard failed: Covert D setup must keep its single 0.5x speed (anim.speed = kAnimatorSpeed) alongside the Covert 1 per-state speed")
 
     # ---------------------------------------------- §6 Sign-Fix Regression
     print("\n== §6 Regression: Existing Sign-Clone Harness on NEW Staged DLL ==")

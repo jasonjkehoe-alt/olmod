@@ -126,13 +126,19 @@ namespace GameMod
     //     body is wrapped in try/catch and falls back to stock behavior.
     //
     // PROP-DOOR MIRROR (Dec 1, benchmark, first door only;
-    // GENERALIZED Dec 1 to ALL Covert D prop doors -- see
+    // GENERALIZED Dec 1 to ALL Covert D prop doors, EXTENDED Dec 1
+    // to the first Covert 1 door (room 22) -- see
     // DoorPropMirror.cs): after the skin loop, the Postfix hands
     // every prop door (first, room 20, (444.54, 51.09, 530.41);
-    // second, room 21, (530.16, 51.09, 576.81)) to
+    // second, room 21, (530.16, 51.09, 576.81); first Covert 1,
+    // room 22, (530.11, 58.43, 576.79) -- plus ANY Covert 1 door by
+    // sidecar type, PTMC Covert 1) to
     // DoorPropMirror.TrySetupForDoor, which hides that door's stock
-    // FACTORY1 renderers and animates the visible D3 Covert D prop to
-    // mirror the stock door with D3 timing. The mirror runs AFTER the
+    // renderers and animates the visible D3 prop to mirror the stock
+    // door with D3 timing (Covert D: leaf +X 3.54 m, latch +X 3.97 m,
+    // Animator 0.5x; Covert 1: 4-way split +Y 2.551 / -Y 1.477 /
+    // -X 1.603 / +X 1.738 m, per-state Animator speed open 1.38x /
+    // close 1.0x). The mirror runs AFTER the
     // skin loop and never touches the counts above, so the [DoorSkin]
     // line is unchanged (matched=9 skinned=69 filled_null=4
     // filled_stock=4). If the prop is absent (a .sp with no prop at
@@ -783,10 +789,13 @@ namespace GameMod
                     }
                     // D3 PROP-DOOR MIRROR (Dec 1, benchmark, first door
                     // only; GENERALIZED Dec 1 to ALL Covert D prop
-                    // doors -- see DoorPropMirror.cs): hide each prop
-                    // door's stock FACTORY1 renderers and animate the
-                    // visible D3 Covert D prop to mirror it, with D3
-                    // timing. Runs AFTER the skin loop so the [DoorSkin]
+                    // doors, EXTENDED Dec 1 to the first Covert 1 door
+                    // (room 22) -- see DoorPropMirror.cs): hide each prop
+                    // door's stock renderers and animate the visible
+                    // D3 prop to mirror it, with D3 timing (Covert D:
+                    // leaf +X 3.54 m, latch +X 3.97 m, Animator 0.5x;
+                    // Covert 1: 4-way split, per-state Animator speed
+                    // open 1.38x / close 1.0x). Runs AFTER the skin loop so the [DoorSkin]
                     // counts below are final and unchanged; a missing
                     // prop leaves that stock door visible (fail-open
                     // per door -- the live .sp has no second prop yet).
@@ -989,9 +998,18 @@ namespace GameMod
 
                 // Prop doors only: the prop-door mirror takes this
                 // root iff a covertd prop may sit at this door's
-                // position (first or second Covert D door). Any other
+                // position (first or second Covert D door, or the
+                // first Covert 1 door -- DoorPropMirror.IsPropDoor)
+                // OR this is a Covert 1 door by TYPE (PTMC Covert 1
+                // -- DoorPropMirror.IsCovert1PropDoor). The Covert 1
+                // mirror is keyed by prop type, not by room: any
+                // Covert 1 door with a door1sean prop at its position
+                // gets mirrored (room 22 first), and a Covert 1 door
+                // with no prop yet fails open in TrySetupForDoor, so
+                // the other six Covert 1 doors need no DLL change
+                // when the converter emits their props. Any other
                 // door returns null -- the mirror never sees it.
-                return DoorPropMirror.IsPropDoor(matchPos) ? root : null;
+                return (DoorPropMirror.IsPropDoor(matchPos) || DoorPropMirror.IsCovert1PropDoor(entry.d3Type)) ? root : null;
             }
 
             // Runtime wrapper for IsFallbackCloneDesc: extracts the

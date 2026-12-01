@@ -184,6 +184,40 @@ namespace GameMod
     // keeps its skin exactly as today (fail-open per door).
     // The [DoorSkin] summary line is unchanged by this feature (the
     // mirror runs after the skin loop and never touches the counts).
+    //
+    // COVERT 1 (Dec 1, first door only -- room 22, Portal 102;
+    // Jason's go Dec 1 ~16:58, one door at a time; see
+    // docs/reports/covertd-prop-door-covert1-1-dll-2026-12-01.md and
+    // ~/workspace/flight-video/covert1-door-investigation-2026-12-01.md):
+    // the same pattern with a different mechanism. The stock door is
+    // ALIEN2 (4-way split, clips door_open ~1.033 s / door_close
+    // 1.0 s); the visible prop is built from door1sean.OOF (mine 27)
+    // with five leaves -- Door_1 (top), Door_4 (bottom), Door_2
+    // (left), Door_3 (right), and Door_5 (center, NESTED under
+    // Door_1, so it rides the top leaf for free -- the DLL moves
+    // FOUR leaves only and never moves Door_5 independently; that
+    // was the covdlock latch mistake, see LATCH2 above). D3's
+    // distances, simultaneous split (Jason's phasing call -- NOT
+    // D3's two-phase vertical-then-horizontal): all four leaves ride
+    // the SAME stock Animator normalizedTime fraction f, so the door
+    // opens all at once like ALIEN2 instead of vertical-then-
+    // horizontal like D3. Per-state Animator speed (a single speed
+    // cannot match both: open 1.38x so the ~1.033 s clip becomes
+    // D3's 0.75 s; close 1.0x so it stays 1.0 s; stay 3.0 s needs
+    // no change). The Covert 1 mirror is keyed by PROP TYPE, not by
+    // room: DoorSkinFix hands a door to the mirror iff it is a
+    // Covert D prop door by position OR its sidecar type is
+    // "PTMC Covert 1" (IsCovert1PropDoor), and TrySetupForDoor
+    // dispatches on WHICH prop it finds at the door's position
+    // (door1sean leaves Door_1..Door_4 first, covertd COB_DOOR
+    // second). Room 22 is the FIRST Covert 1 door (its position is
+    // pinned for the log label + the contract check), but the other
+    // six Covert 1 doors need no DLL change when the converter
+    // emits their props -- a door with no prop fails open, as
+    // always. The prop is yaw-180 at room 22, so ALL leaf offsets
+    // are applied in the prop's LOCAL space (localPosition + local
+    // axes), exactly like the Covert D slide -- a world-space
+    // offset would split the door the wrong way for this door.
     public static class DoorPropMirror
     {
         public const string kTag = "[DoorPropMirror]";
@@ -208,6 +242,55 @@ namespace GameMod
         public const float kLatchTravelM = kTravelM + kLatchOwnTravelM;
         public const float kStockClipS = 0.5f;
         public const float kAnimatorSpeed = 0.5f;
+
+        // ---- Covert 1 (Dec 1, first door room 22, Portal 102) ----
+        // D3 Covert 1 (door1sean.OOF, mine 27) timing + distances
+        // (covert1-door-investigation-2026-12-01.md §2-§4: PANI
+        // keyframes, audit line 43): open 0.75 s, close 1.0 s, stay
+        // 3.0 s (the stay is the shared kStayOpenS -- DoorAnimating's
+        // default, no change needed). Stock ALIEN2 clips (same
+        // report §4): door_open 32 frames @ 30 fps ≈ 1.033 s,
+        // door_close 31 frames @ 30 fps ≈ 1.0 s.
+        //
+        // Per-state Animator speed (investigation §6.2 -- a single
+        // speed cannot match both): open 1.38x (1.033 / 0.75 =
+        // 1.377, pinned 1.38) so the open clip becomes D3's 0.75 s;
+        // close 1.0x so the close clip stays 1.0 s. The Covert D
+        // doors keep their single 0.5x speed -- per-state speed is
+        // NEVER applied to them.
+        //
+        // Split distances (D3 PANI, absolute -- investigation §3):
+        // top +Y 2.551 m, bottom -Y 1.477 m, left -X 1.603 m, right
+        // +X 1.738 m, all on the SAME fraction f (simultaneous --
+        // Jason's phasing call, investigation §6.1 option (a), NOT
+        // D3's two-phase vertical-then-horizontal). The center leaf
+        // Door_5 has zero PANI of its own: it is NESTED under Door_1
+        // in the .oof (parent = 2), so it rides the top leaf up
+        // 2.551 m for free. The DLL moves FOUR leaves only and
+        // never moves Door_5 independently.
+        public static readonly Vector3 kCovert1FirstDoorPos = new Vector3(530.11f, 58.43f, 576.79f);
+        public const string kCovert1TypeName = "PTMC Covert 1";
+        public const int kCovert1MineIndex = 27;
+        public const float kCovert1OpenDurationS = 0.75f;
+        public const float kCovert1CloseDurationS = 1.0f;
+        public const float kCovert1OpenClipS = 1.033f;
+        public const float kCovert1CloseClipS = 1.0f;
+        public const float kCovert1OpenSpeed = 1.38f;
+        public const float kCovert1CloseSpeed = 1.0f;
+        public const float kCovert1TopTravelM = 2.551f;
+        public const float kCovert1BottomTravelM = 1.477f;
+        public const float kCovert1LeftTravelM = 1.603f;
+        public const float kCovert1RightTravelM = 1.738f;
+
+        // Covert 1 leaf names (contract): the moving leaves are named
+        // after the .oof submodels Door_1..Door_4 (case-insensitive
+        // contains, like COB_DOOR). Door_5 is the center leaf --
+        // nested under Door_1, never moved independently (see above).
+        public const string kCovert1TopLeafName = "Door_1";
+        public const string kCovert1LeftLeafName = "Door_2";
+        public const string kCovert1RightLeafName = "Door_3";
+        public const string kCovert1BottomLeafName = "Door_4";
+        public const string kCovert1CenterLeafName = "Door_5";
 
         // Leaf name (contract): the moving leaf is named after the .oof
         // submodel COB_DOOR (case-insensitive contains).
@@ -272,24 +355,53 @@ namespace GameMod
             return d.sqrMagnitude <= kMatchToleranceM * kMatchToleranceM;
         }
 
-        // True iff pos is ANY prop door (first or second) within
-        // tolerance. The door-skin Postfix hands a door to the mirror
-        // iff this is true, so every Covert D door with a prop gets
+        // True iff pos is ANY prop door (first or second Covert D,
+        // or the first Covert 1 door) within tolerance. The
+        // door-skin Postfix hands a door to the mirror iff this is
+        // true (or its sidecar type is PTMC Covert 1 -- see
+        // IsCovert1PropDoor), so every prop door with a prop gets
         // mirrored and every other door is never touched.
         internal static bool IsPropDoor(Vector3 pos)
         {
-            return IsFirstDoor(pos) || IsSecondDoor(pos);
+            return IsFirstDoor(pos) || IsSecondDoor(pos) || IsCovert1FirstDoor(pos);
+        }
+
+        // True iff pos is the first Covert 1 door (room 22, Portal
+        // 102) within tolerance. Room 22 is the FIRST Covert 1
+        // door -- its position is pinned for the log label + the
+        // contract check -- but the mirror is NOT keyed by room
+        // (see IsCovert1PropDoor): any Covert 1 door with a
+        // door1sean prop gets mirrored.
+        internal static bool IsCovert1FirstDoor(Vector3 pos)
+        {
+            Vector3 d = pos - kCovert1FirstDoorPos;
+            return d.sqrMagnitude <= kMatchToleranceM * kMatchToleranceM;
+        }
+
+        // True iff the sidecar D3 type is PTMC Covert 1 -- the
+        // TYPE-keyed gate for the Covert 1 mirror (the mirror is
+        // keyed by prop type, not by room: DoorSkinFix hands ANY
+        // Covert 1 door to TrySetupForDoor, which mirrors it iff a
+        // door1sean prop sits at that door's position and fails open
+        // otherwise, so the other six Covert 1 doors need no DLL
+        // change when the converter emits their props).
+        internal static bool IsCovert1PropDoor(string d3Type)
+        {
+            return string.Equals(d3Type, kCovert1TypeName, StringComparison.Ordinal);
         }
 
         // Log label for a prop door position: "first door" (room 20),
-        // "second door" (room 21), or "prop door" (any other position
-        // -- a future Covert D door the table does not name yet).
+        // "second door" (room 21), "first Covert 1 door" (room 22),
+        // or "prop door" (any other position -- a future Covert D or
+        // Covert 1 door the table does not name yet).
         internal static string DoorLabel(Vector3 pos)
         {
             if (IsFirstDoor(pos))
                 return "first door";
             if (IsSecondDoor(pos))
                 return "second door";
+            if (IsCovert1FirstDoor(pos))
+                return "first Covert 1 door";
             return "prop door";
         }
 
@@ -450,6 +562,103 @@ namespace GameMod
             return Vector3.right * kLatchTravelM * fraction;
         }
 
+        // ---- Covert 1 pure helpers (no Unity engine calls, except
+        // the Vector3 value type) so the C# harness can drive the
+        // exact compiled DLL logic directly. ----
+
+        // Index of the first direct-child name containing the given
+        // text (case-insensitive), or -1. The Covert 1 leaf lookup
+        // below uses it once per leaf name.
+        private static int FindNameIndex(IList<string> childNames, string contains)
+        {
+            if (childNames == null || string.IsNullOrEmpty(contains))
+                return -1;
+            for (int i = 0; i < childNames.Count; i++)
+            {
+                string n = childNames[i];
+                if (!string.IsNullOrEmpty(n) &&
+                    n.IndexOf(contains, StringComparison.OrdinalIgnoreCase) >= 0)
+                    return i;
+            }
+            return -1;
+        }
+
+        // Indices of the four moving Covert 1 leaves among a
+        // carrier's direct-child names (top Door_1, left Door_2,
+        // right Door_3, bottom Door_4), or false. ALL FOUR must be
+        // present -- a partial set is a fail-open, never a half
+        // mirror. Door_5 (center) is deliberately NOT looked up
+        // here: it is nested under Door_1 in the prop and rides the
+        // top leaf for free, so it is never moved independently. A
+        // carrier whose children contain COB_DOOR is a Covert D
+        // prop, not a Covert 1 prop -- false, so the two prop types
+        // can never be confused.
+        internal static bool FindCovert1LeafIndices(IList<string> childNames, out int top, out int left, out int right, out int bottom)
+        {
+            top = -1;
+            left = -1;
+            right = -1;
+            bottom = -1;
+            if (childNames == null || childNames.Count == 0)
+                return false;
+            if (FindNameIndex(childNames, kLeafNameContains) >= 0)
+                return false;
+            top = FindNameIndex(childNames, kCovert1TopLeafName);
+            left = FindNameIndex(childNames, kCovert1LeftLeafName);
+            right = FindNameIndex(childNames, kCovert1RightLeafName);
+            bottom = FindNameIndex(childNames, kCovert1BottomLeafName);
+            return top >= 0 && left >= 0 && right >= 0 && bottom >= 0;
+        }
+
+        // Covert 1 leaf-local slides for a fraction, all in the
+        // leaf's LOCAL space (the .oof frame -- see the file header).
+        // The prop is yaw-180 at room 22, so local +Y is still
+        // world +Y but local +X is world -X: applying these in
+        // localPosition splits the door the right way for a door
+        // facing the opposite way; a world-space offset would not.
+        // Simultaneous split (Jason's phasing call): all four ride
+        // the SAME fraction f.
+        internal static Vector3 Covert1TopOffset(float fraction)
+        {
+            return Vector3.up * kCovert1TopTravelM * fraction;
+        }
+
+        internal static Vector3 Covert1BottomOffset(float fraction)
+        {
+            return Vector3.down * kCovert1BottomTravelM * fraction;
+        }
+
+        internal static Vector3 Covert1LeftOffset(float fraction)
+        {
+            return Vector3.left * kCovert1LeftTravelM * fraction;
+        }
+
+        internal static Vector3 Covert1RightOffset(float fraction)
+        {
+            return Vector3.right * kCovert1RightTravelM * fraction;
+        }
+
+        // Per-state Animator speed for a Covert 1 door (see the
+        // constants above): opening -> 1.38x (the ~1.033 s open clip
+        // becomes D3's 0.75 s), closing -> 1.0x (the 1.0 s close clip
+        // stays 1.0 s). Any other motion name (settled OPEN/CLOSED,
+        // unknown) returns currentSpeed unchanged -- the speed is
+        // only ever set while a clip is actually playing, so a
+        // settled door is never re-timed. "door_close_rev" is a
+        // closing state (the close clip played backwards), so it
+        // takes the close speed like "door_close".
+        internal static float Covert1AnimatorSpeed(string motionName, float currentSpeed)
+        {
+            if (!string.IsNullOrEmpty(motionName))
+            {
+                if (motionName.IndexOf("close", StringComparison.OrdinalIgnoreCase) >= 0)
+                    return kCovert1CloseSpeed;
+                if (motionName.IndexOf("open", StringComparison.OrdinalIgnoreCase) >= 0)
+                    return kCovert1OpenSpeed;
+            }
+            return currentSpeed;
+        }
+
         // Animator speed that stretches a clip of clipSeconds to
         // targetSeconds (0.5 s stock clip -> 1.0 s D3 timing = 0.5).
         internal static float AnimatorSpeedFor(float clipSeconds, float targetSeconds)
@@ -467,7 +676,17 @@ namespace GameMod
         // door is hidden only if the prop exists; anything else
         // leaves the stock door exactly as the skin loop left it
         // (fail-open). A door with no prop (the second door against
-        // a .sp that has no second prop yet) is never hidden.
+        // a .sp that has no second prop yet, or a Covert 1 door
+        // against a .sp with no door1sean prop yet) is never hidden.
+        //
+        // PROP-TYPE DISPATCH: the Covert 1 prop is looked up FIRST
+        // (door1sean leaves Door_1..Door_4). A Covert 1 prop at this
+        // door means Covert 1 mode (4-way split, per-state speed);
+        // otherwise the Covert D prop is looked up (COB_DOOR leaf +
+        // covdlock latch, 0.5x). The order matters: the Covert D
+        // fallback leaf lookup (FindLeafIndex rule 2, contains
+        // "DOOR") would match a Covert 1 leaf name, so the Covert 1
+        // check must run before the Covert D check can see the prop.
         internal static bool TrySetupForDoor(DoorBase door, GameObject doorRoot)
         {
             if (door == null || doorRoot == null)
@@ -478,6 +697,16 @@ namespace GameMod
 
             string label = DoorLabel(doorRoot.transform.position);
             Vector3 doorPos = doorRoot.transform.position;
+
+            Transform c1Carrier;
+            Transform c1Top;
+            Transform c1Bottom;
+            Transform c1Left;
+            Transform c1Right;
+            Transform c1Center;
+            string c1Rule;
+            if (FindPropCovert1(doorPos, out c1Carrier, out c1Top, out c1Bottom, out c1Left, out c1Right, out c1Center, out c1Rule))
+                return SetupCovert1Door(door, doorRoot, label, doorPos, c1Carrier, c1Top, c1Bottom, c1Left, c1Right, c1Center, c1Rule);
 
             Transform carrier;
             Transform leaf;
@@ -566,6 +795,202 @@ namespace GameMod
             catch (Exception) { }
             Debug.Log(kTag + " " + label + " " + doorPos + ": prop found (leaf '" + leaf.name + "' via " + rule + "), " + hidden.Length + " renderers hidden (_automap kept), stock Animator speed " + oldSpeed + " -> " + kAnimatorSpeed + " (" + kStockClipS + " s clip -> " + kOpenDurationS + " s open/close, D3 timing), slide +X " + kTravelM + " m, " + latchNote + ", stay " + kStayOpenS + " s, lights on door: " + lightCount + " (left enabled).");
             return true;
+        }
+
+        // Hide + mirror ONE Covert 1 prop door (the door1sean prop
+        // was already found at this door's position by
+        // FindPropCovert1). Same atomicity as the Covert D setup:
+        // the stock ALIEN2 door is hidden only now that the prop
+        // exists; a failure rolls the stock door back to exactly
+        // how the skin loop left it. The Animator starts at the
+        // OPEN speed (1.38x -- the door is closed at setup, so its
+        // first motion is an open); the motion component then sets
+        // the speed per state every frame (open 1.38x, close 1.0x).
+        // The Covert D doors keep their single 0.5x speed -- this
+        // per-state speed is never applied to them.
+        internal static bool SetupCovert1Door(DoorBase door, GameObject doorRoot, string label, Vector3 doorPos, Transform carrier, Transform top, Transform bottom, Transform left, Transform right, Transform centerNested, string rule)
+        {
+            DoorAnimating doorAnim = door as DoorAnimating;
+            if (doorAnim == null)
+            {
+                Debug.Log(kTag + " " + label + " is not a DoorAnimating (cannot mirror its motion) -- stock door left visible.");
+                return false;
+            }
+            Animator anim = door.GetComponent<Animator>();
+            if (anim == null)
+            {
+                Debug.Log(kTag + " " + label + " has no Animator (stock door cannot animate) -- stock door left visible.");
+                return false;
+            }
+
+            Renderer[] hidden = null;
+            float oldSpeed = -1f;
+            HiddenDoorEntry entry = null;
+            try
+            {
+                hidden = HideDoorRenderers(doorRoot);
+
+                // Replace any existing entry for this door (a re-setup
+                // can never double-hide), then register the hide so
+                // the KeepHidden patch keeps it across chunk
+                // re-activation.
+                RemoveEntryFor(door);
+                entry = new HiddenDoorEntry();
+                entry.door = door;
+                entry.renderers = hidden;
+                entry.label = label;
+                entry.rehideLogged = false;
+                s_hiddenDoors.Add(entry);
+
+                oldSpeed = anim.speed;
+                anim.speed = kCovert1OpenSpeed;
+
+                if (carrier.gameObject.GetComponent<Covert1DoorPropMirrorMotion>() != null)
+                {
+                    Debug.Log(kTag + " Covert 1 mirror already attached to the prop carrier; keeping the existing one.");
+                }
+                else
+                {
+                    Covert1DoorPropMirrorMotion motion = carrier.gameObject.AddComponent<Covert1DoorPropMirrorMotion>();
+                    motion.Init(doorAnim, anim, top, bottom, left, right);
+                }
+            }
+            catch (Exception ex)
+            {
+                // Rollback: restore exactly the renderers this setup
+                // disabled, so a failed setup leaves the stock door
+                // exactly as the skin loop left it.
+                if (hidden != null)
+                {
+                    for (int i = 0; i < hidden.Length; i++)
+                    {
+                        try { if (hidden[i] != null) hidden[i].enabled = true; } catch { }
+                    }
+                }
+                RemoveEntryFor(door);
+                Debug.Log(kTag + " Covert 1 setup failed (fail open, stock door restored): " + ex.Message);
+                return false;
+            }
+
+            string centerNote;
+            if (centerNested != null)
+                centerNote = "center leaf '" + centerNested.name + "' nested under Door_1 -- rides free (never moved independently)";
+            else
+                centerNote = "center leaf 'Door_5' NOT found nested under Door_1 (prop may predate nesting) -- leaves mirror without it";
+
+            int lightCount = 0;
+            try
+            {
+                Light[] lights = doorRoot.GetComponentsInChildren<Light>(true);
+                lightCount = (lights != null) ? lights.Length : 0;
+            }
+            catch (Exception) { }
+            Debug.Log(kTag + " " + label + " " + doorPos + ": prop found (mine " + kCovert1MineIndex + " door1sean leaves '" + top.name + "'/'" + left.name + "'/'" + right.name + "'/'" + bottom.name + "' via " + rule + "), " + hidden.Length + " renderers hidden (_automap kept), stock Animator speed " + oldSpeed + " -> " + kCovert1OpenSpeed + " opening / " + kCovert1CloseSpeed + " closing (per-state: " + kCovert1OpenClipS + " s open clip -> " + kCovert1OpenDurationS + " s open, " + kCovert1CloseClipS + " s close clip -> " + kCovert1CloseDurationS + " s close, D3 timing), split +Y " + kCovert1TopTravelM + " / -Y " + kCovert1BottomTravelM + " / -X " + kCovert1LeftTravelM + " / +X " + kCovert1RightTravelM + " m (simultaneous, same fraction), " + centerNote + ", stay " + kStayOpenS + " s, lights on door: " + lightCount + " (left enabled).");
+            return true;
+        }
+
+        // Find the Covert 1 prop (carrier + four moving leaves) by
+        // the contract: the carrier sits at exactly targetPos -- the
+        // door's own position -- (0.05 m tolerance). Pass 1: top
+        // leaf by name (contains Door_1), carrier = its parent, the
+        // other three leaves by name among the carrier's children.
+        // Pass 2 (fallback): carrier at the target position, leaves
+        // by FindCovert1LeafIndices over its direct children.
+        // Door-side candidates (the stock door root sits at the same
+        // position) are excluded in both passes. The center leaf
+        // Door_5 is looked up ONLY as a child of Door_1 (the
+        // nesting check -- it is never a setup requirement and never
+        // moved); a missing nested center leaf is logged by the
+        // caller, never a setup failure.
+        private static bool FindPropCovert1(Vector3 targetPos, out Transform carrier, out Transform top, out Transform bottom, out Transform left, out Transform right, out Transform centerNested, out string rule)
+        {
+            carrier = null;
+            top = null;
+            bottom = null;
+            left = null;
+            right = null;
+            centerNested = null;
+            rule = null;
+            Transform[] all;
+            try
+            {
+                all = UnityEngine.Object.FindObjectsOfType<Transform>();
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " Covert 1 prop search failed (fail open): " + ex.Message);
+                return false;
+            }
+            if (all == null)
+                return false;
+
+            for (int i = 0; i < all.Length; i++)
+            {
+                Transform t = all[i];
+                if (t == null || string.IsNullOrEmpty(t.name))
+                    continue;
+                if (t.name.IndexOf(kCovert1TopLeafName, StringComparison.OrdinalIgnoreCase) < 0)
+                    continue;
+                Transform c = t.parent;
+                if (c == null)
+                    continue;
+                if (!IsWithinTolerance(c.position, targetPos))
+                    continue;
+                if (IsDoorSide(c))
+                    continue;
+                Transform l = FindChildByName(c, kCovert1LeftLeafName);
+                Transform r = FindChildByName(c, kCovert1RightLeafName);
+                Transform b = FindChildByName(c, kCovert1BottomLeafName);
+                if (l == null || r == null || b == null)
+                    continue;
+                carrier = c;
+                top = t;
+                left = l;
+                right = r;
+                bottom = b;
+                centerNested = FindChildByName(t, kCovert1CenterLeafName);
+                rule = "name contains Door_1";
+                return true;
+            }
+
+            for (int i = 0; i < all.Length; i++)
+            {
+                Transform t = all[i];
+                if (t == null)
+                    continue;
+                if (!IsWithinTolerance(t.position, targetPos))
+                    continue;
+                if (IsDoorSide(t))
+                    continue;
+                int n = t.childCount;
+                if (n == 0)
+                    continue;
+                List<string> names = new List<string>(n);
+                List<Transform> children = new List<Transform>(n);
+                for (int k = 0; k < n; k++)
+                {
+                    Transform ch = t.GetChild(k);
+                    if (ch == null)
+                        continue;
+                    children.Add(ch);
+                    names.Add(ch.name);
+                }
+                int topIdx;
+                int leftIdx;
+                int rightIdx;
+                int bottomIdx;
+                if (!FindCovert1LeafIndices(names, out topIdx, out leftIdx, out rightIdx, out bottomIdx))
+                    continue;
+                carrier = t;
+                top = children[topIdx];
+                left = children[leftIdx];
+                right = children[rightIdx];
+                bottom = children[bottomIdx];
+                centerNested = FindChildByName(top, kCovert1CenterLeafName);
+                rule = "fallback (children '" + names[topIdx] + "'/'" + names[leftIdx] + "'/'" + names[rightIdx] + "'/'" + names[bottomIdx] + "')";
+                return true;
+            }
+            return false;
         }
 
         // Drop any registry entry for this door (re-setup safety --
@@ -881,6 +1306,130 @@ namespace GameMod
             catch (Exception ex)
             {
                 Debug.Log(DoorPropMirror.kTag + " Update failed (fail open, prop frozen): " + ex.Message);
+                enabled = false;
+            }
+        }
+    }
+
+    // Per-frame Covert 1 prop animator. Attached to the prop CARRIER
+    // at setup (same pattern as DoorPropMirrorMotion above). Slaves
+    // the FOUR leaves' simultaneous split -- top +Y 2.551 m, bottom
+    // -Y 1.477 m, left -X 1.603 m, right +X 1.738 m, all on the SAME
+    // stock Animator normalizedTime fraction -- to the stock ALIEN2
+    // door's motion, and sets the Animator speed per state every
+    // frame (opening 1.38x, closing 1.0x). All offsets are applied
+    // in the leaves' LOCAL space (localPosition + local axes): the
+    // prop is yaw-180 at room 22, so local +X is world -X and a
+    // world-space offset would split the door the wrong way.
+    //
+    // The center leaf Door_5 is NOT a field here and is NEVER moved:
+    // it is nested under Door_1 in the prop, so it rides the top
+    // leaf for free (the covdlock lesson: a nested child's motion
+    // is inherited, never driven independently).
+    public class Covert1DoorPropMirrorMotion : MonoBehaviour
+    {
+        private DoorAnimating m_door;
+        private Animator m_anim;
+        private Transform m_top;
+        private Transform m_bottom;
+        private Transform m_left;
+        private Transform m_right;
+        private Vector3 m_topClosedLocalPos;
+        private Vector3 m_bottomClosedLocalPos;
+        private Vector3 m_leftClosedLocalPos;
+        private Vector3 m_rightClosedLocalPos;
+        private float m_lastFraction;
+        private bool m_init;
+
+        public void Init(DoorAnimating door, Animator anim, Transform top, Transform bottom, Transform left, Transform right)
+        {
+            if (door == null)
+                throw new ArgumentNullException("door");
+            if (anim == null)
+                throw new ArgumentNullException("anim");
+            if (top == null)
+                throw new ArgumentNullException("top");
+            if (bottom == null)
+                throw new ArgumentNullException("bottom");
+            if (left == null)
+                throw new ArgumentNullException("left");
+            if (right == null)
+                throw new ArgumentNullException("right");
+            m_door = door;
+            m_anim = anim;
+            m_top = top;
+            m_bottom = bottom;
+            m_left = left;
+            m_right = right;
+            m_topClosedLocalPos = top.localPosition;
+            m_bottomClosedLocalPos = bottom.localPosition;
+            m_leftClosedLocalPos = left.localPosition;
+            m_rightClosedLocalPos = right.localPosition;
+            m_lastFraction = 0f;
+            m_init = true;
+        }
+
+        void Update()
+        {
+            if (!m_init)
+                return;
+            try
+            {
+                if (m_door == null || m_top == null || m_bottom == null || m_left == null || m_right == null)
+                {
+                    enabled = false;
+                    return;
+                }
+                int animState = (int)m_door.m_anim_state;
+                string motionName = null;
+                float t = 0f;
+                // CLOSED needs no Animator read: the fraction is 0 by
+                // definition (and at load, before any clip has played,
+                // the Animator's default state name/time mean nothing).
+                // Otherwise read the current state name, falling back
+                // to the clip name (door_open / door_close -- the
+                // ALIEN2 clips carry the same names as the FACTORY1
+                // ones) when no state name matches.
+                if (animState != DoorPropMirror.kAnimClosed && m_anim != null)
+                {
+                    AnimatorStateInfo st = m_anim.GetCurrentAnimatorStateInfo(0);
+                    if (st.IsName(DoorAnimating.ANIM_OPEN))
+                        motionName = DoorAnimating.ANIM_OPEN;
+                    else if (st.IsName(DoorAnimating.ANIM_CLOSE))
+                        motionName = DoorAnimating.ANIM_CLOSE;
+                    else if (st.IsName(DoorAnimating.ANIM_CLOSE_REV))
+                        motionName = DoorAnimating.ANIM_CLOSE_REV;
+                    else
+                    {
+                        AnimatorClipInfo[] clips = m_anim.GetCurrentAnimatorClipInfo(0);
+                        if (clips != null && clips.Length > 0 && clips[0].clip != null)
+                            motionName = clips[0].clip.name;
+                    }
+                    t = st.normalizedTime;
+                    // Per-state speed (Covert 1 only -- the Covert D
+                    // doors keep their single 0.5x): while a clip is
+                    // playing, the Animator runs at the speed that
+                    // makes that clip D3-timed (open 1.38x, close
+                    // 1.0x). Covert1AnimatorSpeed returns the current
+                    // speed unchanged for an unknown motion name, so
+                    // a settled door is never re-timed. The fraction
+                    // below is read from normalizedTime either way,
+                    // so the prop stays in sync with the stock visual
+                    // regardless of the speed.
+                    m_anim.speed = DoorPropMirror.Covert1AnimatorSpeed(motionName, m_anim.speed);
+                }
+                float f = DoorPropMirror.OpenFraction(motionName, t, animState, m_lastFraction);
+                m_lastFraction = f;
+                // Simultaneous split, local space: every leaf rides
+                // the same fraction f from its own closed position.
+                m_top.localPosition = m_topClosedLocalPos + DoorPropMirror.Covert1TopOffset(f);
+                m_bottom.localPosition = m_bottomClosedLocalPos + DoorPropMirror.Covert1BottomOffset(f);
+                m_left.localPosition = m_leftClosedLocalPos + DoorPropMirror.Covert1LeftOffset(f);
+                m_right.localPosition = m_rightClosedLocalPos + DoorPropMirror.Covert1RightOffset(f);
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(DoorPropMirror.kTag + " Covert 1 Update failed (fail open, prop frozen): " + ex.Message);
                 enabled = false;
             }
         }
