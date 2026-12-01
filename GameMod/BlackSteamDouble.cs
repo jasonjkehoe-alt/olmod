@@ -1,5 +1,6 @@
 using HarmonyLib;
 using Overload;
+using System.Collections.Generic;
 using UnityEngine;
 
 namespace GameMod
@@ -92,6 +93,22 @@ namespace GameMod
     // at StartLevel is fragile (the scene may still be settling), so
     // when the first scan finds no mine system at all it retries for a
     // few seconds, exactly like Room79PokeFixManager.
+    //
+    // RE-SCAN (Dec 1, 2026 -- the fire-room white steam stayed full
+    // strength, Jason Dec 1 ~17:15: "Is only the white steam at the
+    // beginning"): the gate was one-shot at StartLevel -- if the first
+    // scan found ANY mine system it returned and never looked again.
+    // The start-area whites (2, room 27) exist at load and were halved,
+    // but the fire-room whites (4, room 45) live in a chunk unloaded at
+    // spawn, so they were never scanned (flight log Dec 1 ~17:07:
+    // halved (white): 2, not 6). The manager now re-scans every 5 s
+    // for the whole level, and every system it has already processed
+    // is remembered by instance ID so it is never doubled/halved (or
+    // re-counted) a second time. Instance IDs, not names: every spewer
+    // shares the runtime name "entity_prop_n0000_mine", so a name
+    // cannot tell them apart. The re-scan is silent when it finds
+    // nothing new, and logs one re-scan line (with cumulative totals)
+    // when it catches late systems.
     [HarmonyPatch(typeof(GameplayManager), "StartLevel")]
     public class GameplayManager_StartLevel_BlackSteamDouble
     {
@@ -109,6 +126,23 @@ namespace GameMod
     {
         private const string kManagerObjectName = "BlackSteamDoubleManager";
         private static GameObject s_manager;
+
+        // Processed-system registry (re-scan, Dec 1): every mine-named
+        // ParticleSystem this gate has ever seen this level, by instance
+        // ID -- never by name (all spewers share one runtime name).
+        // A re-scan skips every ID in this set, so a system is doubled /
+        // halved / counted exactly once no matter how many scans see it.
+        // A chunk that unloads and reloads creates NEW instances with
+        // new IDs, so its systems are (correctly) processed again --
+        // they are back at their poc defaults.
+        private static readonly HashSet<int> s_processedIds = new HashSet<int>();
+        // Cumulative totals across all scans this level (the log's
+        // "doubled: 4 / halved (white): 6 / skipped (flame): 4" is the
+        // whole level, not one scan -- the fire-room whites arrive late).
+        private static int s_totalDoubled;
+        private static int s_totalHalvedWhite;
+        private static int s_totalSkippedFlame;
+        private static int s_totalMismatched;
 
         // Poc-measured old values (live poc bb4d6f23, entity_mine_7;
         // re-verified Dec 1 on the live poc 71dcc478: entity_mine_4
@@ -143,12 +177,23 @@ namespace GameMod
             if (s_manager != null)
                 GameObject.Destroy(s_manager);
             s_manager = null;
+            // A new level means new particle-system instances: forget
+            // every processed ID and every total from the last level.
+            s_processedIds.Clear();
+            s_totalDoubled = 0;
+            s_totalHalvedWhite = 0;
+            s_totalSkippedFlame = 0;
+            s_totalMismatched = 0;
 
             // If any mine system is in the scene, the scan applies the
             // fix (doubles black, halves white, counts flames) and logs
-            // the result.
-            if (ScanAndApply())
+            // the result -- then the re-scan behaviour keeps watching
+            // for mine systems that load later (other chunks).
+            if (ScanAndApply(false))
+            {
+                StartRescan();
                 return;
+            }
 
             // No mine systems on the first scan: do NOT conclude
             // "not D3 L1" yet. Retry for a few seconds and only give up
@@ -168,6 +213,50 @@ namespace GameMod
             s_manager = null;
         }
 
+        // Starts the periodic re-scan after mine systems have been
+        // found (first scan or retry): late-loading chunks are caught
+        // as the player reaches them. The re-scan GameObject takes the
+        // manager slot, so the next StartLevel destroys it with the
+        // old manager.
+        public static void StartRescan()
+        {
+            GameObject go = new GameObject(kManagerObjectName);
+            BlackSteamDoubleRescanBehaviour rescan = go.AddComponent<BlackSteamDoubleRescanBehaviour>();
+            rescan.Init();
+            s_manager = go;
+            Debug.Log("[BlackSteam] re-scan started: mine systems in late-loading chunks will be caught as they appear.");
+        }
+
+        // Dedup primitive (pure -- harness-tested): claim an instance
+        // ID for processing. Returns false when this exact system was
+        // already claimed, so a re-scan never touches it (or counts it)
+        // a second time. The set is keyed by instance ID, never by
+        // name: all spewers share one runtime name.
+        internal static bool ClaimSystemId(HashSet<int> processedIds, int instanceId)
+        {
+            if (processedIds.Contains(instanceId))
+                return false;
+            processedIds.Add(instanceId);
+            return true;
+        }
+
+        // Value-level idempotency (pure -- harness-tested): a dark /
+        // bright system already sitting at its target values was
+        // already processed (e.g. the processed set was rebuilt) --
+        // applying again would be a no-op in value but would inflate
+        // the log counts, so it counts as already done. A half-state
+        // (rate changed, cap not, or vice versa) is NOT done: it still
+        // gets the full fix. Flame / mismatch systems are never
+        // "already done" (the gate never modifies them).
+        internal static bool IsAlreadyAtTarget(bool isDark, bool isBright, float curRate, int curCap)
+        {
+            if (isDark && curRate == kNewRate && curCap == kNewMaxParticles)
+                return true;
+            if (isBright && curRate == kWhiteNewRate && curCap == kWhiteNewMaxParticles)
+                return true;
+            return false;
+        }
+
         // Scans every ParticleSystem in the scene, doubles the black
         // steam (mine name + dark colour), HALVES the white steam (mine
         // name + bright colour) and counts the flame jets (mine name +
@@ -175,7 +264,14 @@ namespace GameMod
         // least one mine-named particle system was found (black, white,
         // flame, or mismatched); false means the scene has no mine
         // systems at all and the caller should retry / give up.
-        internal static bool ScanAndApply()
+        // isRescan: true when called by the periodic re-scan (logs one
+        // re-scan line with cumulative totals when it catches new
+        // systems, and nothing at all when it finds nothing new);
+        // false for the first scan / retry (logs the three summary
+        // lines). Systems already processed (by instance ID, or already
+        // at their target values) are skipped, never modified and never
+        // re-counted -- a re-scan can only ADD to the totals.
+        internal static bool ScanAndApply(bool isRescan)
         {
             int doubled = 0;
             int halvedWhite = 0;
@@ -198,6 +294,14 @@ namespace GameMod
                     continue; // Not a steam-pipe / flame mine system.
                 foundAnyMine = true;
 
+                // First idempotency layer: this exact instance was
+                // already seen (first scan or an earlier re-scan) --
+                // skip it entirely, do not count it again.
+                if (!ClaimSystemId(s_processedIds, ps.GetInstanceID()))
+                {
+                    continue;
+                }
+
                 ParticleSystem.MainModule main = ps.main;
                 Color c = main.startColor.color;
                 float maxChannel = Mathf.Max(c.r, Mathf.Max(c.g, c.b));
@@ -207,6 +311,19 @@ namespace GameMod
                 // a max-based bright test would count flames as white.
                 bool isBright = minChannel >= kBrightMinChannel;
                 bool isFlameLike = c.r >= kFlameMinRed && c.b <= kFlameMaxBlue;
+
+                // Second idempotency layer: a dark / bright system
+                // already sitting at its target values was processed
+                // before the registry was (re)built. Leave it alone
+                // and do not count it again. (The poc systems use
+                // constant rates, so .constant is the rate; the gate
+                // only ever writes constant rates, so a system WE
+                // processed always reads back its target here.)
+                if ((isDark || isBright) && IsAlreadyAtTarget(isDark, isBright,
+                        ps.emission.rateOverTime.constant, (int)ps.main.maxParticles))
+                {
+                    continue;
+                }
 
                 if (isDark)
                 {
@@ -219,6 +336,7 @@ namespace GameMod
                     var mainModule = ps.main;
                     mainModule.maxParticles = kNewMaxParticles;
                     doubled++;
+                    s_totalDoubled++;
                 }
                 else if (isBright)
                 {
@@ -232,18 +350,21 @@ namespace GameMod
                     var mainModule = ps.main;
                     mainModule.maxParticles = kWhiteNewMaxParticles;
                     halvedWhite++;
+                    s_totalHalvedWhite++;
                 }
                 else if (isFlameLike)
                 {
                     // Flame jet (entity_mine_3): counted separately,
                     // never modified.
                     skippedFlame++;
+                    s_totalSkippedFlame++;
                 }
                 else
                 {
                     // Mine-named but matches no known mine colour:
                     // log it and leave it alone, never double or halve it.
                     mismatched++;
+                    s_totalMismatched++;
                     Debug.Log("[BlackSteam] MISMATCH (not doubled): '" + n +
                         "' isDark=" + isDark + " isBright=" + isBright +
                         " isFlameLike=" + isFlameLike +
@@ -255,14 +376,33 @@ namespace GameMod
             if (!foundAnyMine)
                 return false;
 
-            Debug.Log("[BlackSteam] doubled: " + doubled +
+            // Nothing new this scan (a re-scan that only re-saw
+            // already-processed systems): stay silent, do not re-log
+            // the totals.
+            if (doubled == 0 && halvedWhite == 0 && skippedFlame == 0 && mismatched == 0)
+                return true;
+
+            if (isRescan)
+            {
+                // One line, with the cumulative totals -- this is the
+                // line the flight check greps for ("halved (white): 6"
+                // once the fire-room whites have loaded).
+                Debug.Log("[BlackSteam] re-scan: " + doubled + " black doubled, " +
+                    halvedWhite + " white halved, " + skippedFlame +
+                    " flame skipped (late chunk load); totals doubled: " + s_totalDoubled +
+                    ", halved (white): " + s_totalHalvedWhite + ", skipped (flame): " +
+                    s_totalSkippedFlame + ", mismatched: " + s_totalMismatched + ".");
+                return true;
+            }
+
+            Debug.Log("[BlackSteam] doubled: " + s_totalDoubled +
                 " black mine particle system(s): rate 10 -> 20, maxParticles 31 -> 62.");
-            Debug.Log("[BlackSteam] halved (white): " + halvedWhite +
+            Debug.Log("[BlackSteam] halved (white): " + s_totalHalvedWhite +
                 " white mine particle system(s): rate 10 -> 5, maxParticles 31 -> 15.");
-            Debug.Log("[BlackSteam] skipped (flame/other, unchanged): " + skippedFlame +
+            Debug.Log("[BlackSteam] skipped (flame/other, unchanged): " + s_totalSkippedFlame +
                 " flame/other mine particle system(s).");
-            if (mismatched > 0)
-                Debug.Log("[BlackSteam] mismatched (not doubled): " + mismatched + " system(s).");
+            if (s_totalMismatched > 0)
+                Debug.Log("[BlackSteam] mismatched (not doubled): " + s_totalMismatched + " system(s).");
             return true;
         }
     }
@@ -291,10 +431,11 @@ namespace GameMod
             if (Time.realtimeSinceStartup < m_nextScan)
                 return;
             m_nextScan = Time.realtimeSinceStartup + kRetryIntervalSeconds;
-            if (BlackSteamDoubleManager.ScanAndApply())
+            if (BlackSteamDoubleManager.ScanAndApply(false))
             {
                 Debug.Log("[BlackSteam] mine particle systems found on retry.");
-                Destroy(this);
+                BlackSteamDoubleManager.StartRescan();
+                Destroy(gameObject);
                 return;
             }
             if (Time.realtimeSinceStartup >= m_deadline)
@@ -303,6 +444,36 @@ namespace GameMod
                 BlackSteamDoubleManager.Abandon();
                 Destroy(gameObject);
             }
+        }
+    }
+
+    // Re-scans the mine gate every few seconds for the whole level
+    // (Dec 1, 2026 -- the fire-room white steam stayed full strength):
+    // chunks load as the player moves, so mine systems appear long
+    // after StartLevel. Each re-scan only touches systems it has never
+    // seen (the manager's processed-ID set); a re-scan that finds
+    // nothing new logs nothing. Uses wall-clock time (realtimeSinceStartup)
+    // so a paused timeScale cannot stall it. Fail-open: if it never
+    // runs, the first-scan systems are still fixed; only late chunks
+    // stay full strength (today's behaviour). The behaviour lives on
+    // the manager GameObject, so the next StartLevel destroys it with
+    // the old manager.
+    public class BlackSteamDoubleRescanBehaviour : MonoBehaviour
+    {
+        private const float kRescanIntervalSeconds = 5.0f;
+        private float m_nextScan;
+
+        public void Init()
+        {
+            m_nextScan = Time.realtimeSinceStartup + kRescanIntervalSeconds;
+        }
+
+        void Update()
+        {
+            if (Time.realtimeSinceStartup < m_nextScan)
+                return;
+            m_nextScan = Time.realtimeSinceStartup + kRescanIntervalSeconds;
+            BlackSteamDoubleManager.ScanAndApply(true);
         }
     }
 }

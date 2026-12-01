@@ -15,11 +15,13 @@ Usage (VM, sim-only -- §3 + §6A against a downloaded DLL):
 §1 build (MSBuild Restore + Rebuild, Release) -- DarkCort only.
 §2 source markers in GameMod/BlackSteamDouble.cs (gate proven at the
     source level: Contains("mine"), no mine_7/mine_4 name-gate, MIN-RGB
-    white test, flame branch, doubling inside the dark branch).
+    white test, flame branch, doubling inside the dark branch; Dec 1
+    re-scan: processed-ID registry, value-level idempotency, periodic
+    re-scan behaviour, cumulative totals, re-scan log line).
 §3 built-DLL strings + constants (UTF-16LE user strings, UTF-8
     type/method names, float32 literals -- byte search, never a
     decoded-string substring match, which is alignment-dependent).
-§4 git scope vs baseline 4e333f2 -- DarkCort only.
+§4 git scope vs baseline de1ff18 -- DarkCort only.
 §5 staged DLL == built DLL; live DLL/.sp/poc untouched -- DarkCort only.
 §6 INDEPENDENT check (the decisive one): (A) the new values are exactly
     2x the poc-measured old values for black (rate 10.0, cap 31) and
@@ -31,13 +33,22 @@ Usage (VM, sim-only -- §3 + §6A against a downloaded DLL):
     referenced exactly once (prefab table); (C) the log lines' expected
     counts (4 doubled, 6 halved-white, 4 skipped-flame) match the
     census + the flame carrier count; (D) THE GATE: the runtime name
-    census in the live .sp (entity_prop_n0000_mine x130, mine_7/mine_4
+    census in the live .sp (entity_prop_n0000_mine x132, mine_7/mine_4
     x1 each -- prefab table only) plus a Python mirror of the
     classification predicate run against the poc-measured startColor
     ranges for mine_3/4/7 and edge cases -- including the decisive
     discriminator (the flame's brightest draw, max RGB 1.0, must
     classify as flame, NOT white, which is what the old max-based
     bright test got wrong).
+§7 RE-SCAN (Dec 1): a Python mirror of the manager's registry +
+    cumulative-counter logic over a three-scan sequence (start-area
+    systems only, then the fire-room whites appear with new instance
+    IDs, then everything again) -- proves a late white is halved
+    exactly once, an already-halved / already-doubled system is never
+    touched again, and the totals end at doubled 4 / halved-white 6 /
+    skipped-flame 4. The OLD one-shot gate run over the same sequence
+    must reproduce the Dec 1 ~17:07 flight log (halved: 2) -- the bug,
+    reproduced as a control.
 
 Run it unmodified; on failure fix the build, never edit the verifier.
 """
@@ -49,16 +60,17 @@ import subprocess
 import sys
 from pathlib import Path
 
-# Baseline = the HEAD this job starts from (the live DLL 6ae1ee39 source:
-# latch correction c74ce74). Live state at job start (Dec 1 ~16:45,
-# verified on disk by certutil): DLL 6ae1ee39 (latch correction, deployed
-# Dec 1 ~16:32), .sp 2e44b6f4 (prop-door reconvert, zip 31cec28d),
-# poc windows 71dcc478. Updated from the Nov 30 gate-fix constants --
-# a disclosed update; live was verified on disk before this job ran.
-BASELINE = "c74ce74"
-LIVE_DLL_MD5 = "6ae1ee396388f9dd32a20cdefe8c1faa"
-LIVE_SP_MD5 = "2e44b6f40668d15b1523b06908858c5c"
-LIVE_POC_MD5 = "71dcc4786486768010e6ffb2baf06a29"
+# Baseline = the HEAD this job starts from (the live DLL a47c45d6 source:
+# Covert 1 first door (room 22) de1ff18). Live state at job start (Dec 1
+# ~17:25, verified on disk by certutil): DLL a47c45d6 (Covert 1 room-22
+# mirror, deployed Dec 1), .sp 24d7ba46 (Covert 1 room-22 reconvert, zip
+# 2404faef), poc windows 7b107853. Updated from the white-steam-halve
+# constants (6ae1ee39 / 2e44b6f4 / 71dcc478) -- a disclosed update; live
+# was verified on disk before this job ran.
+BASELINE = "de1ff18"
+LIVE_DLL_MD5 = "a47c45d60fe04d96c89bf3d8e1f4a664"
+LIVE_SP_MD5 = "24d7ba468ab6365b2ff02c9f9a225db3"
+LIVE_POC_MD5 = "7b10785370b978cb8573dbb427218e3c"
 MSBUILD = r"C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\MSBuild\Current\Bin\MSBuild.exe"
 
 # Poc-measured OLD values (live poc bb4d6f23, entity_mine_7 -- UnityPy dump
@@ -205,15 +217,19 @@ def section2(worktree):
     # The doubling assignments (dark branch) and the halving assignments
     # (bright branch): exactly one site each, and they sit inside their
     # branch (dark: after the dark if, before the bright else-if; bright:
-    # after the bright else-if, before the flame else-if).
-    if code.count("rateOverTime") != 2:
-        fail("source 'rateOverTime' count is %d, expected 2 (doubling + halving assignments)" % code.count("rateOverTime"))
+    # after the bright else-if, before the flame else-if). rateOverTime
+    # appears 3x total (2 assignments + the IsAlreadyAtTarget call-site
+    # read); maxParticles 5x (2 assignments + 2 log literals + the same
+    # call-site read). The call-site read is the second idempotency
+    # layer -- it must NOT be a third assignment site.
+    if code.count("rateOverTime") != 3:
+        fail("source 'rateOverTime' count is %d, expected 3 (2 assignments + 1 IsAlreadyAtTarget read)" % code.count("rateOverTime"))
     else:
-        ok("source has exactly two rateOverTime assignments (double + halve)")
-    if code.count("maxParticles") != 4:
-        fail("source 'maxParticles' count is %d, expected 4 (2 assignments + 2 log literals)" % code.count("maxParticles"))
+        ok("source has exactly three rateOverTime occurrences (2 assignments + 1 idempotency read, no third assignment)")
+    if code.count("maxParticles") != 5:
+        fail("source 'maxParticles' count is %d, expected 5 (2 assignments + 2 log literals + 1 IsAlreadyAtTarget read)" % code.count("maxParticles"))
     else:
-        ok("source 'maxParticles' appears four times (2 assignments + 2 log literals)")
+        ok("source 'maxParticles' appears five times (2 assignments + 2 log literals + 1 idempotency read)")
     if "rateOverTime = kNewRate" not in code:
         fail("source missing 'rateOverTime = kNewRate'")
     if "maxParticles = kNewMaxParticles" not in code:
@@ -273,6 +289,34 @@ def section2(worktree):
         fail("source sets an old value (rate 10 / cap 31) somewhere")
     else:
         ok("no old-value assignment (rate 10 / cap 31) in source")
+    # RE-SCAN (Dec 1): the processed-ID registry, the value-level
+    # idempotency check, the periodic re-scan behaviour, and the
+    # cumulative totals. Each marker is load-bearing: without the set
+    # a re-scan would double/halve (and re-count) every system again;
+    # without the cumulative totals the log could never show the
+    # whole-level 4 / 6 / 4.
+    for token in ("HashSet<int> s_processedIds", "s_processedIds.Clear()",
+                  "ps.GetInstanceID()", "ClaimSystemId", "IsAlreadyAtTarget",
+                  "StartRescan", "BlackSteamDoubleRescanBehaviour",
+                  "ScanAndApply(bool isRescan)", "ScanAndApply(true)",
+                  "ScanAndApply(false)", "s_totalDoubled",
+                  "s_totalHalvedWhite", "s_totalSkippedFlame",
+                  "kRescanIntervalSeconds"):
+        if token not in code:
+            fail("source missing re-scan marker: %s" % token)
+    ok("re-scan markers present (processed-ID registry + ClaimSystemId + IsAlreadyAtTarget + StartRescan + rescan behaviour + cumulative totals)")
+    if "rateOverTime.constant" not in code:
+        fail("source missing the rate read for the idempotency check (emission.rateOverTime.constant)")
+    else:
+        ok("idempotency check reads the current rate (emission.rateOverTime.constant)")
+    if "[BlackSteam] re-scan: " not in code:
+        fail("source missing the re-scan log line literal")
+    else:
+        ok("re-scan log line literal present ('[BlackSteam] re-scan: ' with cumulative totals)")
+    if "BlackSteamDoubleRescanBehaviour" not in src or "kRescanIntervalSeconds = 5.0f" not in code:
+        fail("source missing the rescan behaviour type or its 5.0 s interval")
+    else:
+        ok("rescan behaviour present with a 5.0 s interval")
     if "SetActive(" in code:
         fail("source deactivates GameObjects -- must only touch particle fields")
     else:
@@ -314,10 +358,14 @@ def section3(dll_path):
               "rate 10 -> 5, maxParticles 31 -> 15",
               "[BlackSteam] skipped (flame/other, unchanged): ",
               "flame/other mine particle system(s)",
-              "[BlackSteam] MISMATCH (not doubled): "):
+              "[BlackSteam] MISMATCH (not doubled): ",
+              # Re-scan line (Dec 1): the flight check greps this line
+              # for the cumulative "halved (white): 6".
+              "[BlackSteam] re-scan: ",
+              "[BlackSteam] re-scan started: "):
         if not has16(s):
             fail("built DLL missing utf-16le string: %s" % s)
-    ok("doubled + halved-white + skipped-flame + MISMATCH log literals present")
+    ok("doubled + halved-white + skipped-flame + MISMATCH + re-scan log literals present")
     if has16("[BlackSteam] skipped (white, unchanged): "):
         fail("built DLL still contains the old skipped-white log line")
     if not has16("BlackSteam"):
@@ -325,10 +373,11 @@ def section3(dll_path):
     else:
         ok("'BlackSteam' log tag present")
     for s in ("BlackSteamDoubleManager", "GameplayManager_StartLevel_BlackSteamDouble",
-              "BlackSteamDoubleRetryBehaviour"):
+              "BlackSteamDoubleRetryBehaviour", "BlackSteamDoubleRescanBehaviour",
+              "ClaimSystemId", "IsAlreadyAtTarget", "StartRescan"):
         if not has8(s):
             fail("built DLL missing utf-8 name: %s" % s)
-    ok("manager / postfix / retry type names present")
+    ok("manager / postfix / retry / rescan / ClaimSystemId / IsAlreadyAtTarget / StartRescan type names present")
     for val, name in ((NEW_RATE, "20.0 (new black rate)"), (WHITE_NEW_RATE, "5.0 (new white rate)"),
                       (DARK_MAX, "0.2 (dark threshold)"),
                       (BRIGHT_MIN, "0.75 (bright threshold)"),
@@ -364,12 +413,17 @@ def section4(worktree):
     touched |= set(out2.splitlines()) if out2 else set()
     allowed = {"GameMod/BlackSteamDouble.cs",
                "docs/reports/white-steam-halve-2026-12-01.md",
+               "docs/reports/white-steam-rescan-2026-12-01.md",
                "tools/verify_black_steam_double.py",
                # The door-skin regression verifier's live constants +
                # staging dir move to this job's live state (disclosed
                # update, same pattern as the latch job) -- it is the
-               # verifier that re-runs the 47/47 + 227/227 regression.
-               "tools/verify_door_skin_hook.py"}
+               # verifier that re-runs the 65/65 + 322/322 regression.
+               "tools/verify_door_skin_hook.py",
+               # The door-skin harness gains the re-scan guards
+               # (ClaimSystemId + IsAlreadyAtTarget, Dec 1) -- it is
+               # the harness the door-skin verifier runs on the new DLL.
+               "tools/verify_door_skin_hook_harness.cs"}
     extra = touched - allowed
     if extra:
         fail("diff vs %s touches unexpected files: %s" % (BASELINE, sorted(extra)))
@@ -488,17 +542,19 @@ def section6(sp_path, census_path):
         fail("Part C: expected log counts do not match the census / flame carriers")
     # ---- Part D: THE GATE, against the real runtime names + poc
     # colours. The .sp's runtime-name census: entity_prop_n0000_mine
-    # x130 (the name the scan must match -- was 129 in the Nov 30 .sp;
-    # the prop-door .sp 2e44b6f4 added one: the mine-9 prop door entity
-    # itself, which has no ParticleSystem and so does not affect the
-    # scan counts), mine_7/mine_4 x1 each (the prefab table -- NOT
+    # x132 (was 130 in the Nov 30 .sp 2e44b6f4; the second Covert D
+    # prop-door reconvert 4602311a added one -- verified 131 on disk --
+    # and the Covert 1 room-22 prop-door reconvert 24d7ba46 added one
+    # more -- verified 132 on disk. Each prop-door entity is a mine
+    # prefab instance with no ParticleSystem, so the scan counts are
+    # unaffected), mine_7/mine_4 x1 each (the prefab table -- NOT
     # GameObject names, so the old gate could never match), mine_3 x4
     # (the flame prefab, corroborating 4 flames).
     n_runtime = sp_bytes.count(b"entity_prop_n0000_mine")
-    if n_runtime != 130:
-        fail("Part D: .sp 'entity_prop_n0000_mine' count is %d, expected 130 (the runtime name)" % n_runtime)
+    if n_runtime != 132:
+        fail("Part D: .sp 'entity_prop_n0000_mine' count is %d, expected 132 (the runtime name)" % n_runtime)
     else:
-        ok("Part D: .sp runtime name 'entity_prop_n0000_mine' occurs 130 times")
+        ok("Part D: .sp runtime name 'entity_prop_n0000_mine' occurs 132 times")
     for tok, want in ((b"mine_7", 1), (b"mine_4", 1), (b"mine_3", 4)):
         got = sp_bytes.count(tok)
         if got != want:
@@ -547,11 +603,142 @@ def section6(sp_path, census_path):
         ok("Part D: old gate matches NOTHING on the runtime name (the bug, reproduced)")
 
 
+# ---------------------------------------------------------------- §7 re-scan
+def section7():
+    print("== §7 RE-SCAN (Dec 1): late chunks + idempotency (three-scan simulation) ==")
+    # Python mirror of BlackSteamDoubleManager's registry + cumulative
+    # counters + IsAlreadyAtTarget, driven by the SPEC (investigation
+    # §7 + the Dec 1 ~17:07 flight log), not by the C# text. Systems
+    # are (instance_id, kind, rate, cap); kind black/white/flame/
+    # mismatch; black/white start at the poc defaults (10/31), flames
+    # at (45/90, never modified). Scan 1 sees only the start-area
+    # chunks (the fire-room chunk is unloaded at spawn); scan 2 sees
+    # the fire-room whites appear (NEW instance IDs) plus every scan-1
+    # system again; scan 3 sees everything again.
+    processed = set()
+    totals = {"doubled": 0, "halved": 0, "skipped": 0, "mismatched": 0}
+    actions = {}  # id -> list of actions applied (each id: at most one)
+
+    def already_at_target(kind, rate, cap):
+        # Mirror of IsAlreadyAtTarget.
+        if kind == "black" and rate == NEW_RATE and cap == NEW_CAP:
+            return True
+        if kind == "white" and rate == WHITE_NEW_RATE and cap == WHITE_NEW_CAP:
+            return True
+        return False
+
+    def scan(systems):
+        new = {"doubled": 0, "halved": 0, "skipped": 0, "mismatched": 0}
+        found = False
+        for (iid, kind, rate, cap) in systems:
+            found = True
+            if iid in processed:
+                continue  # ClaimSystemId: already claimed, skip.
+            processed.add(iid)
+            if already_at_target(kind, rate, cap):
+                continue  # IsAlreadyAtTarget: already at target values.
+            if kind == "black":
+                actions.setdefault(iid, []).append("double")
+                new["doubled"] += 1
+                totals["doubled"] += 1
+            elif kind == "white":
+                actions.setdefault(iid, []).append("halve")
+                new["halved"] += 1
+                totals["halved"] += 1
+            elif kind == "flame":
+                actions.setdefault(iid, []).append("skip")
+                new["skipped"] += 1
+                totals["skipped"] += 1
+            else:
+                actions.setdefault(iid, []).append("mismatch")
+                new["mismatched"] += 1
+                totals["mismatched"] += 1
+        return found, new
+
+    start_area = [(1, "black", 10.0, 31), (2, "black", 10.0, 31),
+                  (3, "black", 10.0, 31), (4, "black", 10.0, 31),
+                  (5, "white", 10.0, 31), (6, "white", 10.0, 31),
+                  (7, "flame", 45.0, 90), (8, "flame", 45.0, 90),
+                  (9, "flame", 45.0, 90), (10, "flame", 45.0, 90)]
+    fire_room_whites = [(11, "white", 10.0, 31), (12, "white", 10.0, 31),
+                        (13, "white", 10.0, 31), (14, "white", 10.0, 31)]
+
+    found1, new1 = scan(start_area)
+    if not found1:
+        fail("§7: scan 1 found no mine systems (expected 10)")
+    elif (totals["doubled"], totals["halved"], totals["skipped"]) != (4, 2, 4):
+        fail("§7: after scan 1 totals are doubled %d / halved %d / skipped %d, expected 4 / 2 / 4"
+             % (totals["doubled"], totals["halved"], totals["skipped"]))
+    else:
+        ok("§7: scan 1 (start area only) totals doubled 4 / halved (white) 2 / skipped (flame) 4 -- exactly the Dec 1 ~17:07 flight log")
+    found2, new2 = scan(start_area + fire_room_whites)
+    if new2["halved"] != 4 or totals["halved"] != 6:
+        fail("§7: scan 2 caught %d new whites (cumulative halved %d), expected 4 new / 6 total"
+             % (new2["halved"], totals["halved"]))
+    elif new2["doubled"] != 0 or new2["skipped"] != 0:
+        fail("§7: scan 2 re-counted old systems (new doubled %d / skipped %d, expected 0 / 0)"
+             % (new2["doubled"], new2["skipped"]))
+    else:
+        ok("§7: scan 2 (fire-room whites appear) catches exactly 4 new whites, re-counts nothing old -- cumulative halved (white): 6")
+    if (totals["doubled"], totals["halved"], totals["skipped"]) != (4, 6, 4):
+        fail("§7: after scan 2 totals are doubled %d / halved %d / skipped %d, expected 4 / 6 / 4"
+             % (totals["doubled"], totals["halved"], totals["skipped"]))
+    else:
+        ok("§7: cumulative totals after scan 2 are doubled 4 / halved (white) 6 / skipped (flame) 4 (the whole level)")
+    found3, new3 = scan(start_area + fire_room_whites)
+    if new3 != {"doubled": 0, "halved": 0, "skipped": 0, "mismatched": 0}:
+        fail("§7: scan 3 found new systems %s (a re-scan with nothing new must be silent)" % new3)
+    elif (totals["doubled"], totals["halved"], totals["skipped"]) != (4, 6, 4):
+        fail("§7: scan 3 changed the totals to doubled %d / halved %d / skipped %d"
+             % (totals["doubled"], totals["halved"], totals["skipped"]))
+    else:
+        ok("§7: scan 3 (everything again) finds nothing new -- totals stay 4 / 6 / 4, re-scan stays silent")
+    # Each system acted on exactly once.
+    bad = [(iid, acts) for iid, acts in actions.items() if len(acts) != 1]
+    if bad:
+        fail("§7: systems acted on more than once: %s" % bad)
+    else:
+        ok("§7: every one of the 14 systems was doubled / halved / skipped exactly once")
+    if sorted(i for i, a in actions.items() if a == ["halve"]) != [5, 6, 11, 12, 13, 14]:
+        fail("§7: halved IDs are %s, expected [5, 6, 11, 12, 13, 14]"
+             % sorted(i for i, a in actions.items() if a == ["halve"]))
+    else:
+        ok("§7: halved IDs are exactly the 2 start-area + 4 fire-room whites")
+    # OLD-gate control: one-shot (scan 1 only, no re-scan) must
+    # reproduce the Dec 1 ~17:07 flight log (halved: 2) -- the bug.
+    old_totals = {"doubled": 0, "halved": 0, "skipped": 0}
+    for (iid, kind, rate, cap) in start_area:
+        if kind == "black":
+            old_totals["doubled"] += 1
+        elif kind == "white":
+            old_totals["halved"] += 1
+        elif kind == "flame":
+            old_totals["skipped"] += 1
+    if old_totals["halved"] != 2:
+        fail("§7: old one-shot gate control gives halved %d, expected 2 (control broken)" % old_totals["halved"])
+    else:
+        ok("§7: old one-shot gate over scan 1 only gives halved (white): 2 -- the Dec 1 flight log, bug reproduced as a control")
+    # IsAlreadyAtTarget mirror cases (pure function).
+    cases = [(("black", 20.0, 62), True), (("black", 10.0, 31), False),
+             (("black", 20.0, 31), False), (("black", 5.0, 15), False),
+             (("white", 5.0, 15), True), (("white", 10.0, 31), False),
+             (("white", 5.0, 31), False), (("white", 20.0, 62), False),
+             (("flame", 20.0, 62), False), (("flame", 5.0, 15), False),
+             (("mismatch", 5.0, 15), False)]
+    bad = [(c, got, want) for (c, want) in cases
+           for got in [already_at_target(*c)] if got != want]
+    if bad:
+        for c, got, want in bad:
+            fail("§7: IsAlreadyAtTarget %s -> %r, expected %r" % (c, got, want))
+    else:
+        ok("§7: IsAlreadyAtTarget classifies all %d cases correctly (already-doubled / already-halved / half-states / flame / mismatch)" % len(cases))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--sim-only", action="store_true")
     ap.add_argument("--worktree", default=r"D:\door-skin-hook-olmod-wt")
-    ap.add_argument("--dll", default=r"C:\Users\admin\staging\white-steam-halve\GameMod.dll")
+    ap.add_argument("--dll", default=r"C:\Users\admin\staging\white-steam-rescan\GameMod.dll")
     ap.add_argument("--sp", default=r"C:\ProgramData\Revival\Overload\d3_sp_level01.sp")
     ap.add_argument("--census", default=r"C:\Users\admin\spewer_census.json")
     args = ap.parse_args()
@@ -572,6 +759,7 @@ def main():
         if built is not None:
             section5(built, args.dll)
         section6(args.sp, args.census)
+        section7()
     else:
         # Sim-only: the arithmetic half of §6 needs no files.
         print("== §6A (sim-only) ==")
@@ -585,6 +773,7 @@ def main():
         else:
             ok("Part A: new white rate %s == poc-measured %s / 2; new white cap %s == poc-measured %s // 2"
                % (WHITE_NEW_RATE, POC_OLD_RATE, WHITE_NEW_CAP, POC_OLD_CAP))
+        section7()
 
     print("=" * 60)
     print("PASS: %d  FAIL: %d" % (len(PASSES), len(FAILURES)))

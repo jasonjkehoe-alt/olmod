@@ -109,6 +109,23 @@
 //        never moved independently (no center offset exists); skin
 //        counts unchanged (skinned=69 filled_null=4 filled_stock=4).
 //
+//   5. Black steam re-scan (Dec 1, 2026 -- the fire-room white steam
+//      stayed full strength because the gate was one-shot at
+//      StartLevel):
+//      - Reflection: GameMod.BlackSteamDoubleRescanBehaviour exists;
+//        BlackSteamDoubleManager.StartRescan exists.
+//      - Pure helpers on the REAL compiled GameMod.dll:
+//        ClaimSystemId (first claim succeeds, second claim of the same
+//        ID fails, a different ID succeeds); IsAlreadyAtTarget (dark
+//        at (20, 62) done, dark at (10, 31) or half-state (20, 31)
+//        not; bright at (5, 15) done, bright at (10, 31) or
+//        half-state (5, 31) not; non-dark/non-bright never done).
+//      - Two-scan sequence through ClaimSystemId: scan 1 claims the
+//        10 start-area systems; scan 2 claims 0 old systems and
+//        exactly the 4 late fire-room whites; scan 3 claims nothing
+//        (silent re-scan); 14 claimed in total -- each system halved /
+//        doubled / skipped exactly once.
+//
 // Exit code 0 on all PASS, 1 on any FAIL.
 using System;
 using System.Collections;
@@ -1612,6 +1629,66 @@ public static class DoorSkinHookHarness
         int gOtherHidden = 0;
         if (gOtherPropFound) { gOtherHidden = 9; }
         Check(gOtherPropFound == false && gOtherHidden == 0, "mock G: no prop at the second Covert 1 door (room 23, current .sp) -> 0 renderers hidden (fail-open per door; room 22 still mirrors)");
+        // --- Part 5: Black steam re-scan (Dec 1) ---
+        // The gate was one-shot at StartLevel: the first scan found the
+        // start-area systems and returned, so the fire-room whites (in
+        // a chunk unloaded at spawn) were never halved (flight log Dec
+        // 1 ~17:07: halved (white): 2, not 6). The manager now re-scans
+        // every 5 s and remembers processed systems by instance ID.
+        Type steamType = gameMod.GetType("GameMod.BlackSteamDoubleManager");
+        Check(steamType != null, "type GameMod.BlackSteamDoubleManager exists");
+        Check(gameMod.GetType("GameMod.BlackSteamDoubleRescanBehaviour") != null,
+            "re-scan behaviour type GameMod.BlackSteamDoubleRescanBehaviour exists");
+        Check(steamType != null && steamType.GetMethod("StartRescan", flags) != null,
+            "BlackSteamDoubleManager.StartRescan exists (starts the periodic re-scan after mine systems are found)");
+        MethodInfo mClaim = (steamType != null) ? steamType.GetMethod("ClaimSystemId", flags) : null;
+        MethodInfo mAlready = (steamType != null) ? steamType.GetMethod("IsAlreadyAtTarget", flags) : null;
+        Check(mClaim != null && mAlready != null,
+            "steam re-scan pure helpers found on GameMod.BlackSteamDoubleManager (ClaimSystemId + IsAlreadyAtTarget)");
+        if (mClaim == null || mAlready == null)
+            return 1;
+        HashSet<int> seen = new HashSet<int>();
+        bool cFirst = (bool)mClaim.Invoke(null, new object[] { seen, 42 });
+        bool cAgain = (bool)mClaim.Invoke(null, new object[] { seen, 42 });
+        bool cOther = (bool)mClaim.Invoke(null, new object[] { seen, 43 });
+        Check(cFirst == true && cAgain == false && cOther == true,
+            "ClaimSystemId: first claim of an instance ID succeeds, second claim of the same ID fails, a different ID succeeds");
+        bool aDarkDone = (bool)mAlready.Invoke(null, new object[] { true, false, 20f, 62 });
+        bool aDarkNew = (bool)mAlready.Invoke(null, new object[] { true, false, 10f, 31 });
+        bool aDarkHalf = (bool)mAlready.Invoke(null, new object[] { true, false, 20f, 31 });
+        Check(aDarkDone == true && aDarkNew == false && aDarkHalf == false,
+            "IsAlreadyAtTarget: dark at (20, 62) is already done; dark at (10, 31) or half-state (20, 31) is not");
+        bool aWhiteDone = (bool)mAlready.Invoke(null, new object[] { false, true, 5f, 15 });
+        bool aWhiteNew = (bool)mAlready.Invoke(null, new object[] { false, true, 10f, 31 });
+        bool aWhiteHalf = (bool)mAlready.Invoke(null, new object[] { false, true, 5f, 31 });
+        Check(aWhiteDone == true && aWhiteNew == false && aWhiteHalf == false,
+            "IsAlreadyAtTarget: bright at (5, 15) is already done; bright at (10, 31) or half-state (5, 31) is not");
+        bool aFlame = (bool)mAlready.Invoke(null, new object[] { false, false, 20f, 62 });
+        Check(aFlame == false,
+            "IsAlreadyAtTarget: a non-dark/non-bright system is never already done (flames are never modified)");
+        // Two-scan sequence through the real ClaimSystemId: scan 1
+        // claims the 10 start-area systems (4 black + 2 white + 4
+        // flame); scan 2 re-presents them and adds the 4 late
+        // fire-room whites (new instance IDs); scan 3 re-presents
+        // everything. Each system must be claimed exactly once.
+        HashSet<int> seq = new HashSet<int>();
+        int[] scan1 = new int[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 };
+        int[] scan2new = new int[] { 11, 12, 13, 14 };
+        int claimed1 = 0;
+        foreach (int id in scan1) { if ((bool)mClaim.Invoke(null, new object[] { seq, id })) claimed1++; }
+        Check(claimed1 == 10,
+            "re-scan seq: scan 1 claims all 10 start-area systems (4 black + 2 white + 4 flame)");
+        int claimed2old = 0;
+        foreach (int id in scan1) { if ((bool)mClaim.Invoke(null, new object[] { seq, id })) claimed2old++; }
+        int claimed2new = 0;
+        foreach (int id in scan2new) { if ((bool)mClaim.Invoke(null, new object[] { seq, id })) claimed2new++; }
+        Check(claimed2old == 0 && claimed2new == 4,
+            "re-scan seq: scan 2 claims 0 old systems and exactly the 4 late fire-room whites (each white halved exactly once)");
+        int claimed3 = 0;
+        foreach (int id in scan1) { if ((bool)mClaim.Invoke(null, new object[] { seq, id })) claimed3++; }
+        foreach (int id in scan2new) { if ((bool)mClaim.Invoke(null, new object[] { seq, id })) claimed3++; }
+        Check(claimed3 == 0 && seq.Count == 14,
+            "re-scan seq: scan 3 claims nothing (silent re-scan); 14 systems claimed in total");
         // The mirror never touches the skin counts: the Part 3 mock
         // totals stand (skinned=69, filled_null=4, filled_stock=4).
         Check(mockSkinned == 69 && mockFilledNull == 4 && mockFilledStock == 4,

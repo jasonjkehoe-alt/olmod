@@ -71,14 +71,14 @@ import zipfile
 
 BASELINE = "3147715"
 BRANCH = "door-skin-hook"
-# Live state at job start (Dec 1 ~17:05, verified on disk by certutil):
-# DLL 63115940 (covertd-prop-door-2, deployed Dec 1 ~16:49),
-# .sp 4602311a (covertd-prop-door-2 reconvert, deployed Dec 1 ~16:49, zip 58e9e74a).
-# Updated from bfaec733 / 2e44b6f4 -- a disclosed update; live was
+# Live state at job start (Dec 1 ~17:25, verified on disk by certutil):
+# DLL a47c45d6 (covertd-prop-door-covert1-1, deployed Dec 1),
+# .sp 24d7ba46 (covertd-prop-door-covert1-1 reconvert, deployed Dec 1, zip 2404faef).
+# Updated from 63115940 / 4602311a -- a disclosed update; live was
 # verified on disk (certutil MD5 + SHA-256) before this job ran.
-LIVE_DLL_MD5 = "63115940c61bbc8ccb1e127a84f2bbd5"
-LIVE_DLL_SHA256 = "ff1be6949198ada38a697ef8b6aeec1c3732960687893ff1e03ea352affac306"
-LIVE_L1_SP_MD5 = "4602311a06701ad7794186d7912d6445"
+LIVE_DLL_MD5 = "a47c45d60fe04d96c89bf3d8e1f4a664"
+LIVE_DLL_SHA256 = "8878259fa7fec79ede81745e21e1c50cf3e34000e5c95aea1fe1829ae4b75dcb"
+LIVE_L1_SP_MD5 = "24d7ba468ab6365b2ff02c9f9a225db3"
 
 OVERLOAD_DIR = r"C:\Program Files (x86)\Steam\steamapps\common\Overload"
 MANAGED_DIR = os.path.join(OVERLOAD_DIR, "Overload_Data", "Managed")
@@ -100,7 +100,7 @@ CSC_CANDIDATES = [
 ]
 ALLOWED_WARNINGS = {"CS0162", "CS0414"}
 
-STAGING_DIR = r"C:\Users\admin\staging\covertd-prop-door-covert1-1"
+STAGING_DIR = r"C:\Users\admin\staging\white-steam-rescan"
 STAGED_DLL = os.path.join(STAGING_DIR, "GameMod.dll")
 SIGN_WORKTREE = r"D:\sign-custom-mat-clone-wt"
 ALLOWED_DIFF = {
@@ -112,6 +112,7 @@ ALLOWED_DIFF = {
     "GameMod/BlackSteamDouble.cs",
     "tools/verify_black_steam_double.py",
     "docs/reports/white-steam-halve-2026-12-01.md",
+    "docs/reports/white-steam-rescan-2026-12-01.md",
     "docs/reports/covertd-prop-door-2-dll-2026-12-01.md",
     "docs/reports/covertd-prop-door-covert1-1-dll-2026-12-01.md",
     "GameMod/DoorSkinFix.cs",
