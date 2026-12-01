@@ -67,10 +67,14 @@
 //        never match); OpenFraction (door_open / door_close /
 //        door_close_rev / clip names / unknown name + CLOSED/OPEN/
 //        CLOSING fallbacks, clamping); LeafOffset (0 / 0.5 / 1 ->
-//        0 / 1.77 / 3.54 m); AnimatorSpeedFor + D3 timing constants.
+//        0 / 1.77 / 3.54 m); FindLatchIndex (covdlock, case-
+//        insensitive, missing -> -1); LatchOffset (0 / 0.5 / 1 ->
+//        0 / 0.215 / 0.43 m); AnimatorSpeedFor + D3 timing constants.
 //      - Mock setup: prop present at the first door -> 3 renderers
 //        hidden (_automap kept), stock open takes 1.0 s at speed 0.5,
-//        leaf at +3.54 m when fully open; renamed leaf via rule 2; no
+//        leaf at +3.54 m when fully open, latch at +0.43 m on the same
+//        fraction; renamed leaf via rule 2; latch absent -> leaf still
+//        mirrors (fail-safe); no
 //        prop (live .sp) -> 0 hidden (atomicity); prop at the second
 //        Covert D door -> not the first door; skin counts unchanged
 //        (skinned=69 filled_null=4 filled_stock=4).
@@ -990,10 +994,12 @@ public static class DoorSkinHookHarness
         MethodInfo mOpenFrac = mirrorType.GetMethod("OpenFraction", flags);
         MethodInfo mClamp = mirrorType.GetMethod("Clamp01", flags);
         MethodInfo mLeafOff = mirrorType.GetMethod("LeafOffset", flags);
+        MethodInfo mLatchIdx = mirrorType.GetMethod("FindLatchIndex", flags);
+        MethodInfo mLatchOff = mirrorType.GetMethod("LatchOffset", flags);
         MethodInfo mAnimSpeed = mirrorType.GetMethod("AnimatorSpeedFor", flags);
-        Check(mIsFirst != null && mLeafIdx != null && mOpenFrac != null && mClamp != null && mLeafOff != null && mAnimSpeed != null,
-            "all 6 prop-mirror pure helpers found on GameMod.DoorPropMirror");
-        if (mIsFirst == null || mLeafIdx == null || mOpenFrac == null || mClamp == null || mLeafOff == null || mAnimSpeed == null)
+        Check(mIsFirst != null && mLeafIdx != null && mOpenFrac != null && mClamp != null && mLeafOff != null && mLatchIdx != null && mLatchOff != null && mAnimSpeed != null,
+            "all 8 prop-mirror pure helpers found on GameMod.DoorPropMirror");
+        if (mIsFirst == null || mLeafIdx == null || mOpenFrac == null || mClamp == null || mLeafOff == null || mLatchIdx == null || mLatchOff == null || mAnimSpeed == null)
             return 1;
 
         // IsFirstDoor: the first door only, same 0.05 m tolerance as
@@ -1036,6 +1042,24 @@ public static class DoorSkinHookHarness
             "FindLeafIndex(null) == -1");
         Check((int)mLeafIdx.Invoke(null, new object[] { new List<string> { "_frame", "rust_door1_sliding2", "rust_door1_sliding1", "_automap" } }) == -1,
             "FindLeafIndex(stock FACTORY1 children) == -1 (sliding panels excluded from rule 2, rule 3 sees 2+ candidates)");
+
+        // FindLatchIndex: the covdlock latch by name (case-insensitive
+        // contains "COVDLOCK"), -1 when the prop has no latch child --
+        // fail-safe, the leaf mirror still works.
+        Check((int)mLatchIdx.Invoke(null, new object[] { new List<string> { "shell", "COB_DOOR", "covdlock" } }) == 2,
+            "FindLatchIndex([shell, COB_DOOR, covdlock]) == 2 (latch by name)");
+        Check((int)mLatchIdx.Invoke(null, new object[] { new List<string> { "shell", "moving_COB_DOOR", "COVDLOCK" } }) == 2,
+            "FindLatchIndex([shell, moving_COB_DOOR, COVDLOCK]) == 2 (case-insensitive)");
+        Check((int)mLatchIdx.Invoke(null, new object[] { new List<string> { "shell", "covdlock" } }) == 1,
+            "FindLatchIndex([shell, covdlock]) == 1 (latch alone still found)");
+        Check((int)mLatchIdx.Invoke(null, new object[] { new List<string> { "shell", "COB_DOOR" } }) == -1,
+            "FindLatchIndex([shell, COB_DOOR]) == -1 (no latch -- fail-safe, leaf mirror unaffected)");
+        Check((int)mLatchIdx.Invoke(null, new object[] { new List<string> { "shell", "COB_DOOR", "frontface" } }) == -1,
+            "FindLatchIndex([shell, COB_DOOR, frontface]) == -1 (no latch)");
+        Check((int)mLatchIdx.Invoke(null, new object[] { new List<string>() }) == -1,
+            "FindLatchIndex(empty) == -1");
+        Check((int)mLatchIdx.Invoke(null, new object[] { null }) == -1,
+            "FindLatchIndex(null) == -1");
 
         // OpenFraction(motionName, normalizedTime, animState, lastFraction).
         Check(Math.Abs((float)mOpenFrac.Invoke(null, new object[] { "door_open", 0.0f, 1, 0f }) - 0f) < 0.001f,
@@ -1086,6 +1110,15 @@ public static class DoorSkinHookHarness
         object off1 = mLeafOff.Invoke(null, new object[] { 1f });
         Check(Math.Abs((float)vector3Type.GetField("x").GetValue(off1) - 3.54f) < 0.001f && Math.Abs((float)vector3Type.GetField("y").GetValue(off1) - 0f) < 0.001f && Math.Abs((float)vector3Type.GetField("z").GetValue(off1) - 0f) < 0.001f,
             "LeafOffset(1) == (3.54, 0, 0) (fully open: D3 slide +X 3.54 m)");
+        object latch0 = mLatchOff.Invoke(null, new object[] { 0f });
+        Check(Math.Abs((float)vector3Type.GetField("x").GetValue(latch0) - 0f) < 0.001f && Math.Abs((float)vector3Type.GetField("y").GetValue(latch0) - 0f) < 0.001f && Math.Abs((float)vector3Type.GetField("z").GetValue(latch0) - 0f) < 0.001f,
+            "LatchOffset(0) == (0, 0, 0) (latch at its closed position)");
+        object latchHalf = mLatchOff.Invoke(null, new object[] { 0.5f });
+        Check(Math.Abs((float)vector3Type.GetField("x").GetValue(latchHalf) - 0.215f) < 0.001f && Math.Abs((float)vector3Type.GetField("y").GetValue(latchHalf) - 0f) < 0.001f && Math.Abs((float)vector3Type.GetField("z").GetValue(latchHalf) - 0f) < 0.001f,
+            "LatchOffset(0.5) == (0.215, 0, 0) (half open, +X only -- same fraction as the leaf)");
+        object latch1 = mLatchOff.Invoke(null, new object[] { 1f });
+        Check(Math.Abs((float)vector3Type.GetField("x").GetValue(latch1) - 0.43f) < 0.001f && Math.Abs((float)vector3Type.GetField("y").GetValue(latch1) - 0f) < 0.001f && Math.Abs((float)vector3Type.GetField("z").GetValue(latch1) - 0f) < 0.001f,
+            "LatchOffset(1) == (0.43, 0, 0) (fully open: D3 latch slide +X 0.43 m)");
         Check(Math.Abs((float)mAnimSpeed.Invoke(null, new object[] { 0.5f, 1.0f }) - 0.5f) < 0.001f,
             "AnimatorSpeedFor(0.5 s clip, 1.0 s target) == 0.5 (stock clip stretched to D3 open/close)");
         Check(Math.Abs((float)mAnimSpeed.Invoke(null, new object[] { 0.5f, 0.5f }) - 1.0f) < 0.001f,
@@ -1098,6 +1131,7 @@ public static class DoorSkinHookHarness
         Check(Math.Abs((float)mirrorType.GetField("kStayOpenS").GetValue(null) - 3.0f) < 0.001f, "kStayOpenS == 3.0 s (D3 stay)");
         Check(Math.Abs((float)mirrorType.GetField("kAnimatorSpeed").GetValue(null) - 0.5f) < 0.001f, "kAnimatorSpeed == 0.5 (0.5 s stock clip -> 1.0 s)");
         Check(Math.Abs((float)mirrorType.GetField("kStockClipS").GetValue(null) - 0.5f) < 0.001f, "kStockClipS == 0.5 s (FACTORY1 clip, audit-measured)");
+        Check(Math.Abs((float)mirrorType.GetField("kLatchTravelM").GetValue(null) - 0.43f) < 0.001f, "kLatchTravelM == 0.43 m (D3 latch slide +X)");
 
         // --- Mock prop-mirror setup (drives the pure helpers end to end) ---
         // The runtime setup is: prop found (carrier at the first-door
@@ -1141,6 +1175,24 @@ public static class DoorSkinHookHarness
         object aOff = mLeafOff.Invoke(null, new object[] { (float)mOpenFrac.Invoke(null, new object[] { "door_open", 1.0f, 1, 0f }) });
         Check(Math.Abs((float)vector3Type.GetField("x").GetValue(aOff) - 3.54f) < 0.001f,
             "mock A: leaf at +3.54 m when fully open (fraction 1)");
+        // The latch moves with the leaf on the SAME fraction: at
+        // fraction 0.5 the leaf is at +1.77 m and the latch at
+        // +0.215 m; at fraction 1 the latch is at +0.43 m.
+        float aFracHalf = (float)mOpenFrac.Invoke(null, new object[] { "door_open", 0.5f, 1, 0f });
+        object aLeafHalf = mLeafOff.Invoke(null, new object[] { aFracHalf });
+        object aLatchHalf = mLatchOff.Invoke(null, new object[] { aFracHalf });
+        Check(Math.Abs((float)vector3Type.GetField("x").GetValue(aLeafHalf) - 1.77f) < 0.001f && Math.Abs((float)vector3Type.GetField("x").GetValue(aLatchHalf) - 0.215f) < 0.001f,
+            "mock A: at fraction 0.5 leaf +1.77 m and latch +0.215 m (same fraction drives both -- latch tracks the leaf)");
+        object aLatch1 = mLatchOff.Invoke(null, new object[] { 1f });
+        Check(Math.Abs((float)vector3Type.GetField("x").GetValue(aLatch1) - 0.43f) < 0.001f,
+            "mock A: latch at +0.43 m when fully open (fraction 1)");
+        // Latch absent (a prop with no covdlock child): the leaf
+        // lookup still fires and the mirror still proceeds -- the
+        // latch is optional, never a setup failure.
+        int aLatchAbsent = (int)mLatchIdx.Invoke(null, new object[] { new List<string> { "shell", "moving_COB_DOOR" } });
+        int aLeafPresent = (int)mLeafIdx.Invoke(null, new object[] { new List<string> { "shell", "moving_COB_DOOR" } });
+        Check(aLatchAbsent == -1 && aLeafPresent == 1,
+            "mock A: latch absent ([shell, moving_COB_DOOR] -> -1) but leaf still found (== 1) -- leaf mirror proceeds, latch logged only");
         // Case B: prop present but the leaf is renamed (rule 2).
         int bLeaf = (int)mLeafIdx.Invoke(null, new object[] { new List<string> { "shell", "door_leaf", "covdlock" } });
         Check(bLeaf == 1, "mock B: renamed leaf found via rule 2 (door_leaf)");

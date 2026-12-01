@@ -10,13 +10,13 @@ Sections:
      DLL line descends from), branch has NO upstream,
      only allowed files modified, CustomMaterialCloneFix.cs byte-unchanged.
   3. Staging & Live-Untouched Parity: built DLL == staged DLL (MD5 + SHA-256),
-     live DLL == 1fc4acc0 (the covertd-no-stripes DLL, deployed Dec 1 after the
-     previous job ran),
-     live L1.sp == e2c98714 (both ProgramData & Steam DLC),
-     live .zip in-zip .sp == e2c98714 (zip MD5 8dda2d1b). NOTE Dec 1 ~15:20:
-     live moved 704c1368 -> 1fc4acc0 by the covertd-no-stripes deploy (DLL only,
-     .sp e2c98714 unchanged); this verifier guards the
-     CURRENT live state, i.e. live must still be e2c98714 / 1fc4acc0 after
+     live DLL == 5fed3650 (the covertd-prop-door benchmark DLL, deployed Dec 1
+     ~15:56),
+     live L1.sp == 2e44b6f4 (both ProgramData & Steam DLC),
+     live .zip in-zip .sp == 2e44b6f4 (zip MD5 31cec28d). NOTE Dec 1 ~16:14:
+     live moved 1fc4acc0 / e2c98714 -> 5fed3650 / 2e44b6f4 by the covertd-
+     prop-door benchmark deploy (DLL + .sp + poc); this verifier guards the
+     CURRENT live state, i.e. live must still be 2e44b6f4 / 5fed3650 after
      this job runs.
   4. C# Reflection + Runtime Harness on REAL built AND staged GameMod.dll vs REAL
      Assembly-CSharp.dll: sidecar parsing (9 entries), GUID resolution, _automap /
@@ -24,7 +24,8 @@ Sections:
      trans-panel multi-material re-skin (ShouldSkinGlowRenderer), AND the
      prop-door mirror (DoorPropMirror pure helpers: first-door position gate,
      COB_DOOR leaf lookup with fallbacks, Animator-normalizedTime open
-     fraction, D3 timing constants, hide atomic on the prop existing).
+     fraction, D3 timing constants, hide atomic on the prop existing,
+     covdlock latch lookup + 0.43 m slide on the same fraction).
   5. Sample Sidecar: generated in the pinned format; GUIDs match
      _det_guid_bytes("door_skin:PTMC Covert D") / ("door_skin:PTMC Covert 1").
      Source-shape guards: per-renderer sharedMaterial assignment for the
@@ -60,14 +61,14 @@ import zipfile
 
 BASELINE = "3147715"
 BRANCH = "door-skin-hook"
-# Live state at job start (Dec 1 ~15:20, verified on disk by Bob via certutil):
-# DLL 1fc4acc0 (covertd-no-stripes fix, deployed Dec 1 after the previous job ran),
-# .sp e2c98714 (secrets-merge reconvert, deployed Nov 30 ~18:40).
-# Updated from 704c1368 -- a disclosed update; live was verified
-# on disk (certutil MD5 + SHA-256) before this job ran.
-LIVE_DLL_MD5 = "1fc4acc0dcfe6b2e572899b48d0c88b3"
-LIVE_DLL_SHA256 = "9efc0ec538d7a9d5547bd7d85290ed8bd10de5403c6721de0d9480b420ddc6f5"
-LIVE_L1_SP_MD5 = "e2c98714c7cf6898fbba17f562adf946"
+# Live state at job start (Dec 1 ~16:14, verified on disk by Bob via certutil):
+# DLL 5fed3650 (covertd-prop-door benchmark, deployed Dec 1 ~15:56),
+# .sp 2e44b6f4 (covertd-prop-door reconvert, deployed Dec 1 ~15:56, zip 31cec28d).
+# Updated from 1fc4acc0 / e2c98714 -- a disclosed update; live was
+# verified on disk (certutil MD5 + SHA-256) before this job ran.
+LIVE_DLL_MD5 = "5fed365095beeb673a382451ddd2964e"
+LIVE_DLL_SHA256 = "3dd5c16903bf3a048bb03c80d21fce213e6478ac9e8b03b12bc2cc4247688cd5"
+LIVE_L1_SP_MD5 = "2e44b6f40668d15b1523b06908858c5c"
 
 OVERLOAD_DIR = r"C:\Program Files (x86)\Steam\steamapps\common\Overload"
 MANAGED_DIR = os.path.join(OVERLOAD_DIR, "Overload_Data", "Managed")
@@ -89,7 +90,7 @@ CSC_CANDIDATES = [
 ]
 ALLOWED_WARNINGS = {"CS0162", "CS0414"}
 
-STAGING_DIR = r"C:\Users\admin\staging\covertd-prop-door"
+STAGING_DIR = r"C:\Users\admin\staging\covertd-prop-door-latch"
 STAGED_DLL = os.path.join(STAGING_DIR, "GameMod.dll")
 SIGN_WORKTREE = r"D:\sign-custom-mat-clone-wt"
 ALLOWED_DIFF = {
@@ -101,6 +102,7 @@ ALLOWED_DIFF = {
     "tools/verify_door_skin_hook.py",
     "tools/verify_door_skin_hook_harness.cs",
     "docs/reports/covertd-prop-door-dll-2026-12-01.md",
+    "docs/reports/covertd-prop-door-latch-2026-12-01.md",
     "docs/reports/door-skin-hook-dll-2026-11-30.md",
     "docs/reports/door-skin-alien2-fix-2026-11-30.md",
     "docs/reports/door-skin-pink-investigation-2026-11-30.md",
@@ -225,7 +227,7 @@ def main():
 
     r_anc = run(["git", "-C", repo, "merge-base", "--is-ancestor", BASELINE, "HEAD"])
     if r_anc.returncode == 0:
-        ok("baseline %s (sign-fix commit, ancestor of live DLL 1fc4acc0) is an ancestor" % BASELINE)
+        ok("baseline %s (sign-fix commit, ancestor of live DLL 5fed3650) is an ancestor" % BASELINE)
     else:
         fail("baseline %s is NOT an ancestor" % BASELINE)
 
@@ -519,6 +521,18 @@ def main():
         ok("prop mirror finds the moving leaf by name (COB_DOOR, with fallbacks via FindLeafIndex)")
     else:
         fail("source-shape guard failed: prop mirror must find the leaf by COB_DOOR name + FindLeafIndex fallbacks")
+    if "kLatchTravelM = 0.43f" in mirror_txt and "COVDLOCK" in mirror_txt:
+        ok("prop mirror pins the D3 latch slide (covdlock +X 0.43 m)")
+    else:
+        fail("source-shape guard failed: prop mirror must pin the latch slide 0.43 m (covdlock)")
+    if "FindLatchIndex" in mirror_txt and "LatchOffset" in mirror_txt:
+        ok("prop mirror finds the latch by name (FindLatchIndex) and slides it with the leaf (LatchOffset)")
+    else:
+        fail("source-shape guard failed: prop mirror must find the latch (FindLatchIndex) and slide it (LatchOffset)")
+    if "latch '" in mirror_txt and "latch NOT found" in mirror_txt:
+        ok("prop mirror logs the latch in the setup line (found: latch '...' slide +X 0.43 m; absent: latch NOT found, leaf mirror only)")
+    else:
+        fail("source-shape guard failed: prop mirror must log the latch status in the [DoorPropMirror] setup line")
 
     # ---------------------------------------------- §6 Sign-Fix Regression
     print("\n== §6 Regression: Existing Sign-Clone Harness on NEW Staged DLL ==")

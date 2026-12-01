@@ -124,6 +124,22 @@ namespace GameMod
     //     rotation, RANI rotations about .oof axes). D3's slide is +X
     //     in that frame (audit line 47). The closed local position is
     //     recorded at attach time, so any chain offset is honored.
+    //   - The latch (covdlock) is a SIBLING of the leaf, found by
+    //     name (case-insensitive contains "COVDLOCK") at setup and
+    //     slid +X 0.43 m x the same fraction. Its closed local
+    //     position is recorded at attach time, like the leaf's. A
+    //     missing latch is logged and the leaf mirror still works.
+    //
+    // LATCH (Dec 1, Jason's flight follow-up -- the benchmark flight
+    // passed but the covdlock latch stayed frozen while the leaf
+    // slid: in D3 the latch slides +X 0.43 m with the leaf (audit
+    // line 47 + door-type-mismatch report lines 80-81). The latch
+    // is a SIBLING of the leaf (not nested under it), so the mirror
+    // slides it by the SAME Animator fraction: latch offset =
+    // 0.43 m x fraction, leaf offset = 3.54 m x fraction, both from
+    // the same Update, so they can never desync. If the latch
+    // child is not found the leaf mirror still works (fail-safe --
+    // a missing latch is logged, not fatal).
     //
     // Scope: FIRST DOOR ONLY (room 20, Portal 91). The second Covert D
     // door (room 21, (530.16, 51.09, 576.81)) has no prop and is never
@@ -142,12 +158,17 @@ namespace GameMod
         public const float kCloseDurationS = 1.0f;
         public const float kStayOpenS = 3.0f;
         public const float kTravelM = 3.54f;
+        public const float kLatchTravelM = 0.43f;
         public const float kStockClipS = 0.5f;
         public const float kAnimatorSpeed = 0.5f;
 
         // Leaf name (contract): the moving leaf is named after the .oof
         // submodel COB_DOOR (case-insensitive contains).
         public const string kLeafNameContains = "COB_DOOR";
+
+        // Latch name (contract): the small latch is named after the
+        // .oof submodel covdlock (case-insensitive contains).
+        public const string kLatchNameContains = "COVDLOCK";
 
         // DoorAnimating.DoorAnimState values (decompile L45229-45236):
         // CLOSED = 0, OPEN = 1, CLOSING = 2.
@@ -301,6 +322,33 @@ namespace GameMod
             return Vector3.right * kTravelM * fraction;
         }
 
+        // Index of the covdlock latch among a carrier's direct-child
+        // names, or -1. The latch is named after the .oof submodel
+        // covdlock (case-insensitive contains -- covers a "moving_"
+        // prefix the same way the leaf lookup does). A missing latch
+        // returns -1: fail-safe, the leaf mirror still works.
+        internal static int FindLatchIndex(IList<string> childNames)
+        {
+            if (childNames == null || childNames.Count == 0)
+                return -1;
+            for (int i = 0; i < childNames.Count; i++)
+            {
+                string n = childNames[i];
+                if (!string.IsNullOrEmpty(n) &&
+                    n.IndexOf(kLatchNameContains, StringComparison.OrdinalIgnoreCase) >= 0)
+                    return i;
+            }
+            return -1;
+        }
+
+        // Latch-local slide for a fraction: +X in the latch's local
+        // frame, 0.43 m at full open (D3, audit line 47). Same
+        // fraction as the leaf, so the two can never desync.
+        internal static Vector3 LatchOffset(float fraction)
+        {
+            return Vector3.right * kLatchTravelM * fraction;
+        }
+
         // Animator speed that stretches a clip of clipSeconds to
         // targetSeconds (0.5 s stock clip -> 1.0 s D3 timing = 0.5).
         internal static float AnimatorSpeedFor(float clipSeconds, float targetSeconds)
@@ -332,8 +380,9 @@ namespace GameMod
 
             Transform carrier;
             Transform leaf;
+            Transform latch;
             string rule;
-            if (!FindProp(out carrier, out leaf, out rule))
+            if (!FindProp(out carrier, out leaf, out latch, out rule))
             {
                 Debug.Log(kTag + " prop NOT found at " + kFirstDoorPos + " (live .sp has no prop yet) -- stock door left visible: no hide, no mirror.");
                 return false;
@@ -370,7 +419,7 @@ namespace GameMod
                 else
                 {
                     DoorPropMirrorMotion motion = carrier.gameObject.AddComponent<DoorPropMirrorMotion>();
-                    motion.Init(doorAnim, anim, leaf);
+                    motion.Init(doorAnim, anim, leaf, latch);
                 }
             }
             catch (Exception ex)
@@ -391,6 +440,12 @@ namespace GameMod
                 return false;
             }
 
+            string latchNote;
+            if (latch != null)
+                latchNote = "latch '" + latch.name + "' slide +X " + kLatchTravelM + " m";
+            else
+                latchNote = "latch NOT found -- leaf mirror only (D3 latch absent)";
+
             int lightCount = 0;
             try
             {
@@ -398,7 +453,7 @@ namespace GameMod
                 lightCount = (lights != null) ? lights.Length : 0;
             }
             catch (Exception) { }
-            Debug.Log(kTag + " first door " + kFirstDoorPos + ": prop found (leaf '" + leaf.name + "' via " + rule + "), " + hidden.Length + " renderers hidden (_automap kept), stock Animator speed " + oldSpeed + " -> " + kAnimatorSpeed + " (" + kStockClipS + " s clip -> " + kOpenDurationS + " s open/close, D3 timing), slide +X " + kTravelM + " m, stay " + kStayOpenS + " s, lights on door: " + lightCount + " (left enabled).");
+            Debug.Log(kTag + " first door " + kFirstDoorPos + ": prop found (leaf '" + leaf.name + "' via " + rule + "), " + hidden.Length + " renderers hidden (_automap kept), stock Animator speed " + oldSpeed + " -> " + kAnimatorSpeed + " (" + kStockClipS + " s clip -> " + kOpenDurationS + " s open/close, D3 timing), slide +X " + kTravelM + " m, " + latchNote + ", stay " + kStayOpenS + " s, lights on door: " + lightCount + " (left enabled).");
             return true;
         }
 
@@ -408,11 +463,30 @@ namespace GameMod
         // parent. Pass 2 (fallback): carrier at the target position,
         // leaf by FindLeafIndex over its direct children. Door-side
         // candidates (the stock door root sits at the same position)
-        // are excluded in both passes.
-        private static bool FindProp(out Transform carrier, out Transform leaf, out string rule)
+        // are excluded in both passes. The latch is a sibling of the
+        // leaf in both passes (found by name, may be null -- a
+        // missing latch never fails the setup).
+        // First direct child of parent whose name contains the given
+        // text (case-insensitive), or null.
+        private static Transform FindChildByName(Transform parent, string contains)
+        {
+            if (parent == null || string.IsNullOrEmpty(contains))
+                return null;
+            for (int i = 0; i < parent.childCount; i++)
+            {
+                Transform ch = parent.GetChild(i);
+                if (ch != null && !string.IsNullOrEmpty(ch.name) &&
+                    ch.name.IndexOf(contains, StringComparison.OrdinalIgnoreCase) >= 0)
+                    return ch;
+            }
+            return null;
+        }
+
+        private static bool FindProp(out Transform carrier, out Transform leaf, out Transform latch, out string rule)
         {
             carrier = null;
             leaf = null;
+            latch = null;
             rule = null;
             Transform[] all;
             try
@@ -443,6 +517,7 @@ namespace GameMod
                     continue;
                 carrier = c;
                 leaf = t;
+                latch = FindChildByName(c, kLatchNameContains);
                 rule = "name contains COB_DOOR";
                 return true;
             }
@@ -474,6 +549,8 @@ namespace GameMod
                     continue;
                 carrier = t;
                 leaf = children[idx];
+                int latchIdx = FindLatchIndex(names);
+                latch = (latchIdx >= 0 && latchIdx < children.Count) ? children[latchIdx] : null;
                 rule = "fallback (child #" + idx + " '" + names[idx] + "')";
                 return true;
             }
@@ -585,8 +662,9 @@ namespace GameMod
 
     // Per-frame prop animator. Attached to the prop CARRIER at setup
     // (trapdoor precedent: TrapdoorMotion is added to the pit carrier
-    // at StartLevel). Slaves the leaf's slide to the stock door's
-    // Animator normalizedTime (see the file header for why): the prop
+    // at StartLevel). Slaves the leaf's slide -- and the covdlock
+    // latch's slide, same fraction -- to the stock door's Animator
+    // normalizedTime (see the file header for why): the prop
     // fraction equals the stock fraction at every frame, so blocking
     // (the stock colliders, moving with the same clip) can never be
     // ahead of -- or behind -- the visible prop.
@@ -595,11 +673,13 @@ namespace GameMod
         private DoorAnimating m_door;
         private Animator m_anim;
         private Transform m_leaf;
+        private Transform m_latch;
         private Vector3 m_closedLocalPos;
+        private Vector3 m_latchClosedLocalPos;
         private float m_lastFraction;
         private bool m_init;
 
-        public void Init(DoorAnimating door, Animator anim, Transform leaf)
+        public void Init(DoorAnimating door, Animator anim, Transform leaf, Transform latch)
         {
             if (door == null)
                 throw new ArgumentNullException("door");
@@ -611,6 +691,11 @@ namespace GameMod
             m_anim = anim;
             m_leaf = leaf;
             m_closedLocalPos = leaf.localPosition;
+            // The latch is optional: a null latch means the prop has
+            // no covdlock child -- the leaf mirror still works.
+            m_latch = latch;
+            if (latch != null)
+                m_latchClosedLocalPos = latch.localPosition;
             m_lastFraction = 0f;
             m_init = true;
         }
@@ -655,6 +740,15 @@ namespace GameMod
                 float f = DoorPropMirror.OpenFraction(motionName, t, animState, m_lastFraction);
                 m_lastFraction = f;
                 m_leaf.localPosition = m_closedLocalPos + Vector3.right * DoorPropMirror.kTravelM * f;
+                // The latch slides with the leaf, same fraction,
+                // 0.43 m at full open (D3). A missing or destroyed
+                // latch never freezes the leaf: it is skipped and
+                // forgotten, and the leaf keeps mirroring.
+                if (m_latch != null)
+                {
+                    try { m_latch.localPosition = m_latchClosedLocalPos + DoorPropMirror.LatchOffset(f); }
+                    catch (Exception) { m_latch = null; }
+                }
             }
             catch (Exception ex)
             {
