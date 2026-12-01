@@ -94,11 +94,19 @@ namespace GameMod
     //     with a null sharedMaterial (the factory1 null slot) is NEVER
     //     touched; a renderer whose material is alien_door_01_glow is
     //     NEVER touched (checked BEFORE the stock-list test, so it stays
-    //     untouched even if the sidecar lists it as a stock material).
-    //     Only a renderer whose current material is in the entry's stock
-    //     list gets renderer.sharedMaterial = clone -- a per-renderer
-    //     assignment, NEVER a sharedMaterials array write (which is what
-    //     would write into the factory1 null slot).
+    //     untouched even if the sidecar lists it as a stock material)
+    //     -- EXCEPT a multi-material glow renderer (the ALIEN2
+    //     trans_panel: slot 0 = glow, slot 1 = alien_door_02) whose
+    //     later slot holds a stock material: that renderer IS re-skinned
+    //     with the clone (trans-panel fix, Nov 30 -- the stock slot
+    //     renders error-magenta, and the glow slot's custom shader also
+    //     fails here, so the whole panel is pink; a pure-glow renderer
+    //     with no stock slot is still untouched). Only a renderer whose
+    //     current material is in the entry's stock list gets
+    //     renderer.sharedMaterial = clone -- a per-renderer assignment,
+    //     NEVER a sharedMaterials array write (which is what would write
+    //     into the factory1 null slot) -- except the trans-panel helper,
+    //     whose array write preserves null slots as null.
     //   - One concise [DoorSkin] log line per level load; every patch
     //     body is wrapped in try/catch and falls back to stock behavior.
     public static class DoorSkinFix
@@ -373,6 +381,50 @@ namespace GameMod
                 }
             }
             return SkinDecision.SkipNotStock;
+        }
+
+        // TRANS-PANEL FIX (Nov 30, flight-proven): an ALIEN2 trans_panel
+        // renderer carries TWO materials -- slot 0 = alien_door_01_glow
+        // and slot 1 = alien_door_02 (a stock material). DecideRenderer
+        // looks at sharedMaterial (slot 0) only, so it returns SkipGlow
+        // and the whole renderer is skipped -- but slot 1 keeps the
+        // STOCK alien_door_02, which renders error-magenta in this
+        // level (flight 1: the whole stock ALIEN2 door was solid
+        // magenta (255,14,254); flight 2: only the 14 trans_panels are
+        // pink, the 49 skinned renderers are textured with the clone).
+        // The glow slot's custom shader (overload/lancer_fins2) also
+        // fails here, so the entire panel is pink. The fix: when a glow
+        // renderer has a stock material in a later slot, replace ALL of
+        // its materials with the clone (the panel becomes textured like
+        // the rest of the door). Null slots are preserved as null --
+        // the factory1 null slot is never written into (that is why the
+        // sharedMaterials array write is confined to the trans-panel
+        // helper and only fires for a glow renderer with a stock slot).
+        //
+        // Pure (no Unity engine calls), so the C# harness can drive it
+        // directly. materialNames is the renderer's full slot array
+        // (slot 0 first); returns true iff slot 0 is glow AND a later
+        // slot holds a stock material.
+        internal static bool ShouldSkinGlowRenderer(string[] materialNames, List<string> stockMaterials)
+        {
+            if (materialNames == null || materialNames.Length < 2)
+                return false;
+            if (!string.Equals(materialNames[0], kGlowMaterialName, StringComparison.Ordinal))
+                return false;
+            if (stockMaterials == null)
+                return false;
+            for (int i = 1; i < materialNames.Length; i++)
+            {
+                string n = materialNames[i];
+                if (string.IsNullOrEmpty(n))
+                    continue;
+                for (int s = 0; s < stockMaterials.Count; s++)
+                {
+                    if (string.Equals(n, stockMaterials[s], StringComparison.OrdinalIgnoreCase))
+                        return true;
+                }
+            }
+            return false;
         }
 
         internal static bool TryResolveClone<TMat>(Guid cloneGuid, IDictionary<Guid, TMat> snapshot, out TMat clone)
@@ -677,6 +729,14 @@ namespace GameMod
                             counts.skippedNull++;
                             break;
                         case SkinDecision.SkipGlow:
+                            // Trans-panel: slot 0 is glow, but a later
+                            // slot may be a stock material (alien_door_02)
+                            // that renders magenta. If so, skin the whole
+                            // renderer with the clone (see
+                            // TrySkinGlowRenderer -- null slots preserved).
+                            // Otherwise the glow renderer stays untouched.
+                            if (TrySkinGlowRenderer(renderer, entry.stockMaterials, clone, ref counts))
+                                break;
                             counts.skippedGlow++;
                             break;
                         default:
@@ -684,6 +744,34 @@ namespace GameMod
                             break;
                     }
                 }
+            }
+
+            // Replace a glow renderer's materials with the clone,
+            // preserving null slots. Returns true iff the renderer was
+            // re-skinned (it had a stock material in a later slot).
+            // Only called for a SkipGlow renderer (slot 0 is glow).
+            // The sharedMaterials array write is confined HERE and only
+            // fires for a glow renderer with a stock slot -- the
+            // factory1 null slot is never written into because null
+            // slots are preserved as null in the replacement array.
+            private static bool TrySkinGlowRenderer(MeshRenderer renderer, List<string> stockMaterials, Material clone, ref SkinCounts counts)
+            {
+                if (renderer == null || clone == null)
+                    return false;
+                Material[] mats = renderer.sharedMaterials;
+                if (mats == null || mats.Length < 2)
+                    return false;
+                string[] names = new string[mats.Length];
+                for (int i = 0; i < mats.Length; i++)
+                    names[i] = (mats[i] != null) ? mats[i].name : null;
+                if (!ShouldSkinGlowRenderer(names, stockMaterials))
+                    return false;
+                Material[] replacement = new Material[mats.Length];
+                for (int i = 0; i < mats.Length; i++)
+                    replacement[i] = (mats[i] != null) ? clone : null;
+                renderer.sharedMaterials = replacement;
+                counts.renderersSkinned++;
+                return true;
             }
         }
     }

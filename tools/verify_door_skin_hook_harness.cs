@@ -72,14 +72,46 @@ public static class DoorSkinHookHarness
     private class FakeRenderer
     {
         public string goName;
-        public FakeMaterial sharedMaterial; // per-renderer slot only; there is NO array here by design
+        // Full slot array. sharedMaterial == sharedMaterials[0] (the
+        // slot DecideRenderer looks at). Single-material renderers have
+        // a 1-element array; multi-material renderers (FACTORY1 sliding
+        // doors [metalbeam_01a, null, stripewarning_01], ALIEN2
+        // trans_panels [glow, alien_door_02]) have the real slot list,
+        // with null for an empty slot. wasArrayAssigned is set when the
+        // whole array was replaced (the trans-panel fix path).
+        public FakeMaterial[] sharedMaterials;
         public bool wasAssigned;
+        public bool wasArrayAssigned;
+
+        public FakeMaterial sharedMaterial
+        {
+            get { return (sharedMaterials != null && sharedMaterials.Length > 0) ? sharedMaterials[0] : null; }
+            set { if (sharedMaterials != null && sharedMaterials.Length > 0) sharedMaterials[0] = value; }
+        }
 
         public FakeRenderer(string goName, FakeMaterial sharedMaterial)
         {
             this.goName = goName;
-            this.sharedMaterial = sharedMaterial;
+            this.sharedMaterials = new FakeMaterial[] { sharedMaterial };
             this.wasAssigned = false;
+            this.wasArrayAssigned = false;
+        }
+
+        public FakeRenderer(string goName, FakeMaterial[] sharedMaterials)
+        {
+            this.goName = goName;
+            this.sharedMaterials = sharedMaterials;
+            this.wasAssigned = false;
+            this.wasArrayAssigned = false;
+        }
+
+        public string[] MaterialNames()
+        {
+            if (sharedMaterials == null) return new string[0];
+            string[] names = new string[sharedMaterials.Length];
+            for (int i = 0; i < sharedMaterials.Length; i++)
+                names[i] = (sharedMaterials[i] != null) ? sharedMaterials[i].name : null;
+            return names;
         }
     }
 
@@ -297,12 +329,13 @@ public static class DoorSkinHookHarness
         MethodInfo mFind = fixType.GetMethod("FindMatch", flags);
         MethodInfo mRoot = fixType.GetMethod("FindDoorRootIndex", flags);
         MethodInfo mDecide = fixType.GetMethod("DecideRenderer", flags);
+        MethodInfo mGlowSkin = fixType.GetMethod("ShouldSkinGlowRenderer", flags);
         MethodInfo mTryResolveGeneric = fixType.GetMethod("TryResolveClone", flags);
         MethodInfo mSnapshotGeneric = fixType.GetMethod("SnapshotCloneMaterials", flags);
         MethodInfo mFmt = fixType.GetMethod("FormatSummaryLine", flags);
-        Check(mParse != null && mFind != null && mRoot != null && mDecide != null && mTryResolveGeneric != null && mSnapshotGeneric != null && mFmt != null,
-            "all 7 pure helpers found on GameMod.DoorSkinFix");
-        if (mParse == null || mFind == null || mRoot == null || mDecide == null || mTryResolveGeneric == null || mSnapshotGeneric == null || mFmt == null)
+        Check(mParse != null && mFind != null && mRoot != null && mDecide != null && mGlowSkin != null && mTryResolveGeneric != null && mSnapshotGeneric != null && mFmt != null,
+            "all 8 pure helpers found on GameMod.DoorSkinFix");
+        if (mParse == null || mFind == null || mRoot == null || mDecide == null || mGlowSkin == null || mTryResolveGeneric == null || mSnapshotGeneric == null || mFmt == null)
             return 1;
 
         MethodInfo mTryResolve = mTryResolveGeneric.MakeGenericMethod(typeof(FakeMaterial));
@@ -525,6 +558,26 @@ public static class DoorSkinHookHarness
         Check((int)mDecide.Invoke(null, new object[] { "panel", "mat_om_door_hatch_01", stocksD }) == 4, "DecideRenderer(panel, unrelated stock) == SkipNotStock");
         Check((int)mDecide.Invoke(null, new object[] { "panel", "metalbeam_01", null }) == 4, "DecideRenderer(null stock list) == SkipNotStock");
 
+        // ShouldSkinGlowRenderer (trans-panel fix): slot 0 must be glow AND
+        // a later slot must hold a stock material. The ALIEN2 trans_panel
+        // is [alien_door_01_glow, alien_door_02] -> true; a pure-glow
+        // renderer (glow only, no stock slot) -> false (still skipped);
+        // a non-glow multi-material renderer -> false.
+        Check((bool)mGlowSkin.Invoke(null, new object[] { new string[] { "alien_door_01_glow", "alien_door_02" }, stocks1 }) == true,
+            "ShouldSkinGlowRenderer([glow, alien_door_02]) == true (trans-panel: stock slot present)");
+        Check((bool)mGlowSkin.Invoke(null, new object[] { new string[] { "alien_door_01_glow" }, stocks1 }) == false,
+            "ShouldSkinGlowRenderer([glow]) == false (pure glow, no stock slot -- still skipped)");
+        Check((bool)mGlowSkin.Invoke(null, new object[] { new string[] { "alien_door_01_glow", "mat_om_door_hatch_01" }, stocks1 }) == false,
+            "ShouldSkinGlowRenderer([glow, unrelated]) == false (later slot not stock)");
+        Check((bool)mGlowSkin.Invoke(null, new object[] { new string[] { "alien_door_02", "alien_door_01_glow" }, stocks1 }) == false,
+            "ShouldSkinGlowRenderer([alien_door_02, glow]) == false (slot 0 is not glow)");
+        Check((bool)mGlowSkin.Invoke(null, new object[] { new string[] { "alien_door_01_glow", null, "alien_door_02" }, stocks1 }) == true,
+            "ShouldSkinGlowRenderer([glow, null, alien_door_02]) == true (null slot skipped, stock slot found)");
+        Check((bool)mGlowSkin.Invoke(null, new object[] { null, stocks1 }) == false,
+            "ShouldSkinGlowRenderer(null) == false");
+        Check((bool)mGlowSkin.Invoke(null, new object[] { new string[] { "alien_door_01_glow", "alien_door_02" }, null }) == false,
+            "ShouldSkinGlowRenderer(null stock list) == false");
+
         // SnapshotCloneMaterials + TryResolveClone (generic, FakeMaterial)
         Dictionary<Guid, FakeMaterial> assets = new Dictionary<Guid, FakeMaterial>();
         assets[gD] = new FakeMaterial("metalbeam_01", true);
@@ -549,21 +602,31 @@ public static class DoorSkinHookHarness
         countsType.GetField("doorsMatched").SetValue(counts, 9);
         countsType.GetField("doorsUnmatched").SetValue(counts, 1);
         countsType.GetField("doorsMissingClone").SetValue(counts, 0);
-        countsType.GetField("renderersSkinned").SetValue(counts, 23);
+        countsType.GetField("renderersSkinned").SetValue(counts, 69);
         countsType.GetField("skippedAutomap").SetValue(counts, 9);
-        countsType.GetField("skippedNull").SetValue(counts, 2);
-        countsType.GetField("skippedGlow").SetValue(counts, 14);
+        countsType.GetField("skippedNull").SetValue(counts, 0);
+        countsType.GetField("skippedGlow").SetValue(counts, 0);
         countsType.GetField("skippedNotStock").SetValue(counts, 0);
         countsType.GetField("typesApplied").SetValue(counts, new List<string> { "PTMC Covert D", "PTMC Covert 1" });
         string line = (string)mFmt.Invoke(null, new object[] { counts });
-        string expected = "[DoorSkin] doors=10 matched=9 unmatched=1 missing_clone=0 skinned=23 skipped_automap=9 skipped_null=2 skipped_glow=14 skipped_other=0 types=[PTMC Covert D, PTMC Covert 1]";
+        string expected = "[DoorSkin] doors=10 matched=9 unmatched=1 missing_clone=0 skinned=69 skipped_automap=9 skipped_null=0 skipped_glow=0 skipped_other=0 types=[PTMC Covert D, PTMC Covert 1]";
         Check(line == expected, "FormatSummaryLine exact match");
 
         // --- Part 3: Mock sidecar/door test ---
-        // Fake doors: (root position, D3 type, renderers). Renderer model:
-        // FACTORY1 root: _frame(metalbeam_01), panel(metalbeam_01a),
-        // panel(stripewarning_01), panel(null = null slot), _automap(_glow_bright1).
-        // ALIEN2 root: _automap(_glow_bright1), 9x alien_door_02, 2x alien_door_01_glow.
+        // Fake doors: (root position, D3 type, renderers). Renderer model
+        // = the REAL prefab (UnityPy on resources.assets, Nov 30):
+        // FACTORY1 root: _frame [metalbeam_01], 2 sliding doors
+        // [metalbeam_01a, null, stripewarning_01] (the null is slot 1,
+        // never sharedMaterial), _automap. ALIEN2 root: _automap, 7
+        // single-material alien_door_02 leaves, 2 trans_panels
+        // [alien_door_01_glow, alien_door_02]. The OLD mock flattened
+        // multi-material renderers into separate single-material fakes
+        // (9 alien_door_02 + a phantom panel_null per door), which
+        // overcounted skinned (69 via the wrong path) and null (2).
+        // The trans-panel fix re-skins the 14 trans_panels, so the
+        // CORRECT expected line is skinned=69, automap=9, null=0,
+        // glow=0, other=0 -- the same skinned total, now via the real
+        // renderer model instead of phantom renderers.
         FakeMaterial cloneD = new FakeMaterial("metalbeam_01", true);
         FakeMaterial clone1 = new FakeMaterial("alien_door_02", true);
         Dictionary<Guid, FakeMaterial> mockSnapshot = new Dictionary<Guid, FakeMaterial>();
@@ -600,18 +663,22 @@ public static class DoorSkinHookHarness
             if (di < 2)
             {
                 renderers.Add(new FakeRenderer("_frame", new FakeMaterial("metalbeam_01", true)));
-                renderers.Add(new FakeRenderer("panel_L", new FakeMaterial("metalbeam_01a", true)));
-                renderers.Add(new FakeRenderer("panel_R", new FakeMaterial("stripewarning_01", true)));
-                renderers.Add(new FakeRenderer("panel_null", null));
-                renderers.Add(new FakeRenderer("_automap", new FakeMaterial("_glow_bright1", true)));
+                renderers.Add(new FakeRenderer("rust_door1_sliding2", new FakeMaterial[] { new FakeMaterial("metalbeam_01a", true), null, new FakeMaterial("stripewarning_01", true) }));
+                renderers.Add(new FakeRenderer("rust_door1_sliding1", new FakeMaterial[] { new FakeMaterial("metalbeam_01a", true), null, new FakeMaterial("stripewarning_01", true) }));
+                renderers.Add(new FakeRenderer("_automap", new FakeMaterial("automap_solid_door", true)));
             }
             else
             {
-                renderers.Add(new FakeRenderer("_automap", new FakeMaterial("_glow_bright1", true)));
-                for (int r = 0; r < 9; r++)
-                    renderers.Add(new FakeRenderer("door_leaf_" + r, new FakeMaterial("alien_door_02", true)));
-                renderers.Add(new FakeRenderer("glow_panel_0", new FakeMaterial("alien_door_01_glow", true)));
-                renderers.Add(new FakeRenderer("glow_panel_1", new FakeMaterial("alien_door_01_glow", true)));
+                renderers.Add(new FakeRenderer("_automap", new FakeMaterial("automap_solid_door", true)));
+                renderers.Add(new FakeRenderer("alien_door_4x6_Bot001", new FakeMaterial("alien_door_02", true)));
+                renderers.Add(new FakeRenderer("new004", new FakeMaterial("alien_door_02", true)));
+                renderers.Add(new FakeRenderer("alien_door_4x6_frame001", new FakeMaterial("alien_door_02", true)));
+                renderers.Add(new FakeRenderer("alien_door_4x6_L_side001", new FakeMaterial("alien_door_02", true)));
+                renderers.Add(new FakeRenderer("alien_door_4x6_R_side001", new FakeMaterial("alien_door_02", true)));
+                renderers.Add(new FakeRenderer("alien_door_4x6_Top001", new FakeMaterial("alien_door_02", true)));
+                renderers.Add(new FakeRenderer("new007", new FakeMaterial("alien_door_02", true)));
+                renderers.Add(new FakeRenderer("alien_door_4x6_trans_panel_R001", new FakeMaterial[] { new FakeMaterial("alien_door_01_glow", true), new FakeMaterial("alien_door_02", true) }));
+                renderers.Add(new FakeRenderer("alien_door_4x6_trans_panel_R002", new FakeMaterial[] { new FakeMaterial("alien_door_01_glow", true), new FakeMaterial("alien_door_02", true) }));
             }
             foreach (FakeRenderer fr in renderers)
             {
@@ -620,37 +687,75 @@ public static class DoorSkinHookHarness
                 int dec = (int)mDecide.Invoke(null, new object[] { fr.goName, matName, stockList });
                 if (dec == 0)
                 {
-                    // Per-renderer sharedMaterial assignment ONLY -- the
-                    // harness has no array to write, mirroring the hook.
                     fr.sharedMaterial = clone;
                     fr.wasAssigned = true;
                     mockSkinned++;
                 }
                 else if (dec == 1) mockAuto++;
                 else if (dec == 2) mockNull++;
-                else if (dec == 3) mockGlow++;
+                else if (dec == 3)
+                {
+                    // Trans-panel fix: a glow renderer with a stock slot
+                    // gets its whole array replaced with the clone.
+                    bool skinGlow = (bool)mGlowSkin.Invoke(null, new object[] { fr.MaterialNames(), stockList });
+                    if (skinGlow)
+                    {
+                        for (int si = 0; si < fr.sharedMaterials.Length; si++)
+                            if (fr.sharedMaterials[si] != null) fr.sharedMaterials[si] = clone;
+                        fr.wasArrayAssigned = true;
+                        mockSkinned++;
+                    }
+                    else mockGlow++;
+                }
                 else mockOther++;
             }
         }
         Check(mockDoors == 9 && mockMatched == 9, "mock: all 9 doors matched (2 Covert D + 7 Covert 1)");
-        // 2 factory1 doors x 3 stock renderers + 7 alien2 doors x 9 stock renderers
-        Check(mockSkinned == 2 * 3 + 7 * 9, "mock: skinned == 69 renderers (6 factory1 + 63 alien2)");
+        // 2 factory1 doors x 3 stock renderers + 7 alien2 doors x (7 leaves + 2 trans-panels)
+        Check(mockSkinned == 2 * 3 + 7 * 9, "mock: skinned == 69 renderers (6 factory1 + 63 alien2, incl. 14 trans-panels)");
         Check(mockAuto == 9, "mock: _automap skipped on all 9 doors (untouched)");
-        Check(mockNull == 2, "mock: factory1 null slot skipped on both Covert D doors (untouched)");
-        Check(mockGlow == 14, "mock: alien_door_01_glow skipped on all 7 Covert 1 doors (untouched)");
+        Check(mockNull == 0, "mock: no null sharedMaterial (factory1 null is slot 1, never the sharedMaterial)");
+        Check(mockGlow == 0, "mock: no glow renderer left skipped (all 14 trans-panels re-skinned with the clone)");
         Check(mockOther == 0, "mock: no other skips");
 
-        bool automapUntouched = true, nullUntouched = true, glowUntouched = true, skinnedAreClones = true;
+        bool automapUntouched = true, factoryNullPreserved = true, transPanelsSkinned = true, skinnedAreClones = true;
+        int transPanelCount = 0;
         foreach (FakeRenderer fr in allRenderers)
         {
-            if (fr.goName == "_automap" && fr.wasAssigned) automapUntouched = false;
-            if (fr.goName == "panel_null" && (fr.wasAssigned || fr.sharedMaterial != null)) nullUntouched = false;
-            if (fr.goName.StartsWith("glow_panel_") && fr.wasAssigned) glowUntouched = false;
+            if (fr.goName == "_automap" && (fr.wasAssigned || fr.wasArrayAssigned)) automapUntouched = false;
+            if (fr.goName.StartsWith("rust_door1_sliding"))
+            {
+                // Skinned via slot 0 (sharedMaterial) only, never
+                // array-written: slot 1 (the null slot) must still be null.
+                if (!fr.wasAssigned || fr.wasArrayAssigned) factoryNullPreserved = false;
+                if (fr.sharedMaterials == null || fr.sharedMaterials.Length != 3 || fr.sharedMaterials[1] != null) factoryNullPreserved = false;
+                if (fr.sharedMaterials[0] == null || fr.sharedMaterials[2] == null) factoryNullPreserved = false;
+            }
+            if (fr.goName.StartsWith("alien_door_4x6_trans_panel_"))
+            {
+                transPanelCount++;
+                if (!fr.wasArrayAssigned) transPanelsSkinned = false;
+                if (fr.sharedMaterials == null) transPanelsSkinned = false;
+                else
+                {
+                    foreach (FakeMaterial m in fr.sharedMaterials)
+                    {
+                        if (m == null || !ReferenceEquals(m, clone1)) transPanelsSkinned = false;
+                    }
+                }
+            }
             if (fr.wasAssigned && !(ReferenceEquals(fr.sharedMaterial, cloneD) || ReferenceEquals(fr.sharedMaterial, clone1))) skinnedAreClones = false;
+            if (fr.wasArrayAssigned)
+            {
+                foreach (FakeMaterial m in fr.sharedMaterials)
+                {
+                    if (m != null && !ReferenceEquals(m, clone1)) skinnedAreClones = false;
+                }
+            }
         }
         Check(automapUntouched, "mock: every _automap renderer still holds its stock material (never assigned)");
-        Check(nullUntouched, "mock: every null-slot renderer still null (never assigned, no array write)");
-        Check(glowUntouched, "mock: every glow renderer still holds alien_door_01_glow (never assigned)");
+        Check(factoryNullPreserved, "mock: factory1 sliding doors skinned via slot 0 only; slot-1 null preserved (never array-written)");
+        Check(transPanelCount == 14 && transPanelsSkinned, "mock: all 14 trans-panels array-assigned, every slot holds the Covert 1 clone");
         Check(skinnedAreClones, "mock: every skinned renderer holds exactly its type clone (ReferenceEquals)");
 
         // Fail-open without the sidecar: 0 entries -> 0 doors processed.

@@ -10,21 +10,24 @@ Sections:
      DLL line descends from), branch has NO upstream,
      only allowed files modified, CustomMaterialCloneFix.cs byte-unchanged.
   3. Staging & Live-Untouched Parity: built DLL == staged DLL (MD5 + SHA-256),
-     live DLL == 98eb5948 (the door-skin DLL, deployed Nov 30 ~16:45),
-     live L1.sp == fe3546ed (both ProgramData & Steam DLC),
-     live .zip in-zip .sp == fe3546ed (zip MD5 09c82336). NOTE Nov 30 ~16:45:
-     live moved 80ef4d55 -> fe3546ed by the door-skin-hook deploy (DLL
-     936599ca -> 98eb5948, .sp + hide re-applied, zip re-synced); this
-     verifier guards the CURRENT live state, i.e. live must still be
-     fe3546ed / 98eb5948 after this job runs.
+     live DLL == df099484 (the ALIEN2 root-finding DLL, deployed Nov 30 ~17:10),
+     live L1.sp == e2c98714 (both ProgramData & Steam DLC),
+     live .zip in-zip .sp == e2c98714 (zip MD5 8dda2d1b). NOTE Nov 30 ~18:40:
+     live moved fe3546ed -> e2c98714 by the secrets-merge deploy (.sp reconvert
+     from the merged trunk, DLL df099484 unchanged); this verifier guards the
+     CURRENT live state, i.e. live must still be e2c98714 / df099484 after
+     this job runs.
   4. C# Reflection + Runtime Harness on REAL built AND staged GameMod.dll vs REAL
      Assembly-CSharp.dll: sidecar parsing (9 entries), GUID resolution, _automap /
-     null-slot / glow untouched, fail-open without the sidecar, position matching.
+     null-slot / glow untouched, fail-open without the sidecar, position matching,
+     trans-panel multi-material re-skin (ShouldSkinGlowRenderer).
   5. Sample Sidecar: generated in the pinned format; GUIDs match
      _det_guid_bytes("door_skin:PTMC Covert D") / ("door_skin:PTMC Covert 1").
-     Source-shape guards: per-renderer sharedMaterial assignment only (no
-     sharedMaterials array write), _automap + glow guards present, snapshot
-     Prefix present (PostLoadCleanup clears m_assetDatabaseAssets, L152769).
+     Source-shape guards: per-renderer sharedMaterial assignment for the
+     normal case; the ONLY sharedMaterials array write allowed is inside
+     TrySkinGlowRenderer (trans-panel fix), and it must preserve null slots;
+     _automap + glow guards present, snapshot Prefix present
+     (PostLoadCleanup clears m_assetDatabaseAssets, L152769).
   6. Regression: existing sign-clone harness (verify_sign_custom_mat_clone_harness.cs)
      PASS on the NEW staged DLL (CustomMaterialCloneFix still works).
 
@@ -41,9 +44,14 @@ import zipfile
 
 BASELINE = "3147715"
 BRANCH = "door-skin-hook"
-LIVE_DLL_MD5 = "98eb5948f38603504ee050577a19b5e9"
-LIVE_DLL_SHA256 = "717991995214a117c32db46e09ffbdeb1896c8654657df958cfd09eeb16d50a0"
-LIVE_L1_SP_MD5 = "fe3546ed00cd554999fb1a106452557c"
+# Live state at job start (Nov 30 ~18:40, verified on disk by Bob):
+# DLL df099484 (ALIEN2 root-finding fix, deployed Nov 30 ~17:10),
+# .sp e2c98714 (secrets-merge reconvert, deployed Nov 30 ~18:40).
+# Updated from 98eb5948/fe3546ed -- a disclosed update; live was verified
+# on disk (certutil) before this job ran.
+LIVE_DLL_MD5 = "df0994849f016aa39ffc510fcb8d0723"
+LIVE_DLL_SHA256 = "1c7870efd67ff114edf02cfb417059f578dc7f9944d9c14d831b19f435a4557c"
+LIVE_L1_SP_MD5 = "e2c98714c7cf6898fbba17f562adf946"
 
 OVERLOAD_DIR = r"C:\Program Files (x86)\Steam\steamapps\common\Overload"
 MANAGED_DIR = os.path.join(OVERLOAD_DIR, "Overload_Data", "Managed")
@@ -65,7 +73,7 @@ CSC_CANDIDATES = [
 ]
 ALLOWED_WARNINGS = {"CS0162", "CS0414"}
 
-STAGING_DIR = r"C:\Users\admin\staging\door-skin-hook"
+STAGING_DIR = r"C:\Users\admin\staging\door-skin-pink-fix"
 STAGED_DLL = os.path.join(STAGING_DIR, "GameMod.dll")
 SIGN_WORKTREE = r"D:\sign-custom-mat-clone-wt"
 ALLOWED_DIFF = {
@@ -75,6 +83,7 @@ ALLOWED_DIFF = {
     "tools/verify_door_skin_hook_harness.cs",
     "docs/reports/door-skin-hook-dll-2026-11-30.md",
     "docs/reports/door-skin-alien2-fix-2026-11-30.md",
+    "docs/reports/door-skin-pink-investigation-2026-11-30.md",
 }
 
 # _det_guid_bytes("door_skin:<type>") -- uuid5, namespace d3a0b000-0000-5000-8000-000000000000
@@ -192,7 +201,7 @@ def main():
 
     r_anc = run(["git", "-C", repo, "merge-base", "--is-ancestor", BASELINE, "HEAD"])
     if r_anc.returncode == 0:
-        ok("baseline %s (sign-fix commit, ancestor of live DLL 98eb5948) is an ancestor" % BASELINE)
+        ok("baseline %s (sign-fix commit, ancestor of live DLL df099484) is an ancestor" % BASELINE)
     else:
         fail("baseline %s is NOT an ancestor" % BASELINE)
 
@@ -304,11 +313,36 @@ def main():
     else:
         fail("sample entries missing GUID: %s" % bad_guid)
 
-    # Source-shape guards: per-renderer assignment only, never an array write.
-    if "renderer.sharedMaterial = clone;" in src_txt and "sharedMaterials =" not in src_txt and "sharedMaterials[" not in src_txt:
-        ok("source assigns per-renderer sharedMaterial only; no sharedMaterials array write anywhere")
+    # Source-shape guards: per-renderer assignment for the normal case.
+    # The ONLY sharedMaterials array write allowed is inside
+    # TrySkinGlowRenderer (trans-panel fix, Nov 30), and it must preserve
+    # null slots (the factory1 null slot is never written into). Any
+    # array write outside that helper, or one that does not preserve
+    # nulls, fails the guard.
+    if "renderer.sharedMaterial = clone;" in src_txt:
+        ok("source assigns per-renderer sharedMaterial for the normal case")
     else:
-        fail("source-shape guard failed: array write present or per-renderer assignment missing")
+        fail("source-shape guard failed: per-renderer sharedMaterial assignment missing")
+    arr_writes = [m.start() for m in re.finditer(r"\.sharedMaterials\s*=", src_txt)]
+    # The array write must be exactly one, inside TrySkinGlowRenderer.
+    m_helper = re.search(r"private static bool TrySkinGlowRenderer\(.*?^        \}", src_txt, re.MULTILINE | re.DOTALL)
+    helper_ok = False
+    if len(arr_writes) == 1 and m_helper is not None:
+        h_start, h_end = m_helper.span()
+        if h_start <= arr_writes[0] <= h_end:
+            h_body = src_txt[h_start:h_end]
+            # Null preservation: the replacement array must keep null
+            # slots null (ternary on mats[i] != null).
+            if "(mats[i] != null) ? clone : null" in h_body:
+                helper_ok = True
+    if helper_ok:
+        ok("the ONLY sharedMaterials array write is inside TrySkinGlowRenderer and preserves null slots")
+    else:
+        fail("source-shape guard failed: sharedMaterials array write not confined to TrySkinGlowRenderer or nulls not preserved (writes=%d)" % len(arr_writes))
+    if "sharedMaterials[" not in src_txt:
+        ok("no sharedMaterials[...] index write anywhere (array is built, then assigned whole)")
+    else:
+        fail("source-shape guard failed: sharedMaterials[...] index write present")
     if '"_automap"' in src_txt and "alien_door_01_glow" in src_txt and "GetComponentsInChildren<MeshRenderer>(true)" in src_txt:
         ok("source has _automap + glow guards and GetComponentsInChildren<MeshRenderer>(true)")
     else:
