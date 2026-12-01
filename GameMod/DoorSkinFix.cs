@@ -650,6 +650,25 @@ namespace GameMod
                     {
                         Debug.Log(kTag + " door probe failed (fail open): " + ex.Message);
                     }
+                    // DOOR PROBE 2 (Nov 30): shared-vs-instance
+                    // materials + nearby non-door renderers.
+                    // The probe flight proved the clone sticks in
+                    // sharedMaterials, yet the panels render pink
+                    // -- and a green Diffuse clone cannot render
+                    // magenta (green zeroes red), so either the
+                    // renderer uses a stale instance or the pink
+                    // is on a non-door renderer. Read-only;
+                    // fail-open inside (reading .materials may
+                    // instantiate copies, never modified).
+                    try
+                    {
+                        DoorProbe2.LogAll("load");
+                        DoorProbe2.Arm();
+                    }
+                    catch (Exception ex)
+                    {
+                        Debug.Log(kTag + " door probe 2 failed (fail open): " + ex.Message);
+                    }
                 }
                 catch (Exception ex)
                 {

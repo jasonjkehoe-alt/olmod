@@ -163,6 +163,7 @@
     <Compile Include="SkyProbe.cs" />
     <Compile Include="ScreenProbe.cs" />
     <Compile Include="DoorProbe.cs" />
+    <Compile Include="DoorProbe2.cs" />
     <Compile Include="SkyFarClip.cs" />
     <Compile Include="SkyboxFix.cs" />
     <Compile Include="SwatterHp.cs" />
