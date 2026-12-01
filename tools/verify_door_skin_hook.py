@@ -25,7 +25,8 @@ Sections:
      prop-door mirror (DoorPropMirror pure helpers: first-door position gate,
      COB_DOOR leaf lookup with fallbacks, Animator-normalizedTime open
      fraction, D3 timing constants, hide atomic on the prop existing,
-     covdlock latch lookup + 0.43 m slide on the same fraction).
+     covdlock latch lookup + 3.97 m slide on the same fraction
+     (3.54 m inherited from the leaf + 0.43 m of its own).
   5. Sample Sidecar: generated in the pinned format; GUIDs match
      _det_guid_bytes("door_skin:PTMC Covert D") / ("door_skin:PTMC Covert 1").
      Source-shape guards: per-renderer sharedMaterial assignment for the
@@ -61,13 +62,13 @@ import zipfile
 
 BASELINE = "3147715"
 BRANCH = "door-skin-hook"
-# Live state at job start (Dec 1 ~16:14, verified on disk by Bob via certutil):
-# DLL 5fed3650 (covertd-prop-door benchmark, deployed Dec 1 ~15:56),
+# Live state at job start (Dec 1 ~16:30, verified on disk by the subagent via certutil):
+# DLL 7ef89245 (covertd-prop-door latch fix, deployed Dec 1 ~16:19),
 # .sp 2e44b6f4 (covertd-prop-door reconvert, deployed Dec 1 ~15:56, zip 31cec28d).
-# Updated from 1fc4acc0 / e2c98714 -- a disclosed update; live was
+# Updated from 5fed3650 -- a disclosed update; live was
 # verified on disk (certutil MD5 + SHA-256) before this job ran.
-LIVE_DLL_MD5 = "5fed365095beeb673a382451ddd2964e"
-LIVE_DLL_SHA256 = "3dd5c16903bf3a048bb03c80d21fce213e6478ac9e8b03b12bc2cc4247688cd5"
+LIVE_DLL_MD5 = "7ef89245de80e0e1ecd522fb3acc44be"
+LIVE_DLL_SHA256 = "1db950f78300aa8f0860e57a43f3710536222fd05eff990334ed8e85ab025b88"
 LIVE_L1_SP_MD5 = "2e44b6f40668d15b1523b06908858c5c"
 
 OVERLOAD_DIR = r"C:\Program Files (x86)\Steam\steamapps\common\Overload"
@@ -90,7 +91,7 @@ CSC_CANDIDATES = [
 ]
 ALLOWED_WARNINGS = {"CS0162", "CS0414"}
 
-STAGING_DIR = r"C:\Users\admin\staging\covertd-prop-door-latch"
+STAGING_DIR = r"C:\Users\admin\staging\covertd-prop-door-latch2"
 STAGED_DLL = os.path.join(STAGING_DIR, "GameMod.dll")
 SIGN_WORKTREE = r"D:\sign-custom-mat-clone-wt"
 ALLOWED_DIFF = {
@@ -103,6 +104,7 @@ ALLOWED_DIFF = {
     "tools/verify_door_skin_hook_harness.cs",
     "docs/reports/covertd-prop-door-dll-2026-12-01.md",
     "docs/reports/covertd-prop-door-latch-2026-12-01.md",
+    "docs/reports/covertd-prop-door-latch2-2026-12-01.md",
     "docs/reports/door-skin-hook-dll-2026-11-30.md",
     "docs/reports/door-skin-alien2-fix-2026-11-30.md",
     "docs/reports/door-skin-pink-investigation-2026-11-30.md",
@@ -521,16 +523,16 @@ def main():
         ok("prop mirror finds the moving leaf by name (COB_DOOR, with fallbacks via FindLeafIndex)")
     else:
         fail("source-shape guard failed: prop mirror must find the leaf by COB_DOOR name + FindLeafIndex fallbacks")
-    if "kLatchTravelM = 0.43f" in mirror_txt and "COVDLOCK" in mirror_txt:
-        ok("prop mirror pins the D3 latch slide (covdlock +X 0.43 m)")
+    if "kLatchTravelM = kTravelM + kLatchOwnTravelM" in mirror_txt and "kLatchOwnTravelM = 0.43f" in mirror_txt and "COVDLOCK" in mirror_txt:
+        ok("prop mirror pins the D3 latch slide (covdlock +X 3.97 m = 3.54 m leaf + 0.43 m own -- .oof parent is COB_DOOR)")
     else:
-        fail("source-shape guard failed: prop mirror must pin the latch slide 0.43 m (covdlock)")
+        fail("source-shape guard failed: prop mirror must pin the latch slide 3.97 m = 3.54 + 0.43 (covdlock)")
     if "FindLatchIndex" in mirror_txt and "LatchOffset" in mirror_txt:
         ok("prop mirror finds the latch by name (FindLatchIndex) and slides it with the leaf (LatchOffset)")
     else:
         fail("source-shape guard failed: prop mirror must find the latch (FindLatchIndex) and slide it (LatchOffset)")
-    if "latch '" in mirror_txt and "latch NOT found" in mirror_txt:
-        ok("prop mirror logs the latch in the setup line (found: latch '...' slide +X 0.43 m; absent: latch NOT found, leaf mirror only)")
+    if "latch '" in mirror_txt and "(\" + kTravelM + \" leaf + \" + kLatchOwnTravelM + \" own)" in mirror_txt and "latch NOT found" in mirror_txt:
+        ok("prop mirror logs the latch in the setup line (found: latch '...' slide +X 3.97 m (3.54 leaf + 0.43 own); absent: latch NOT found, leaf mirror only)")
     else:
         fail("source-shape guard failed: prop mirror must log the latch status in the [DoorPropMirror] setup line")
 

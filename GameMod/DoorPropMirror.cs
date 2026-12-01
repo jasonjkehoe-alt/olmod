@@ -124,22 +124,47 @@ namespace GameMod
     //     rotation, RANI rotations about .oof axes). D3's slide is +X
     //     in that frame (audit line 47). The closed local position is
     //     recorded at attach time, so any chain offset is honored.
-    //   - The latch (covdlock) is a SIBLING of the leaf, found by
-    //     name (case-insensitive contains "COVDLOCK") at setup and
-    //     slid +X 0.43 m x the same fraction. Its closed local
-    //     position is recorded at attach time, like the leaf's. A
-    //     missing latch is logged and the leaf mirror still works.
+    //   - The latch (covdlock) is a SIBLING of the leaf in OUR prop
+    //     (the converter emits it flat, not nested), found by name
+    //     (case-insensitive contains "COVDLOCK") at setup. In D3's
+    //     .oof it is NESTED under COB_DOOR (parent=2, proven by
+    //     D:\dump_parents.py Dec 1 -- see LATCH2 below), so it
+    //     inherits the leaf's 3.54 m slide and adds its own 0.43 m:
+    //     the mirror slides it +X 3.97 m x the same fraction, which
+    //     is exactly equivalent to nesting because the leaf only
+    //     translates (no rotation). Its closed local position is
+    //     recorded at attach time, like the leaf's. A missing latch
+    //     is logged and the leaf mirror still works.
     //
     // LATCH (Dec 1, Jason's flight follow-up -- the benchmark flight
     // passed but the covdlock latch stayed frozen while the leaf
     // slid: in D3 the latch slides +X 0.43 m with the leaf (audit
     // line 47 + door-type-mismatch report lines 80-81). The latch
-    // is a SIBLING of the leaf (not nested under it), so the mirror
-    // slides it by the SAME Animator fraction: latch offset =
-    // 0.43 m x fraction, leaf offset = 3.54 m x fraction, both from
-    // the same Update, so they can never desync. If the latch
-    // child is not found the leaf mirror still works (fail-safe --
-    // a missing latch is logged, not fatal).
+    // is a SIBLING of the leaf in our prop (not nested under it),
+    // so the mirror slides it by the SAME Animator fraction: latch
+    // offset = 3.97 m x fraction, leaf offset = 3.54 m x fraction,
+    // both from the same Update, so they can never desync. If the
+    // latch child is not found the leaf mirror still works
+    // (fail-safe -- a missing latch is logged, not fatal).
+    //
+    // LATCH2 (Dec 1, Jason's verdict "door is worse" -- the 0.43 m
+    // latch fix made it worse): the 0.43 m was misread as the
+    // latch's TOTAL motion. It is the latch's motion ON TOP of the
+    // leaf's. D3's covertd.OOF submodel tree (dumped from d3.hog
+    // with the converter's oof_parser.py, D:\dump_parents.py):
+    // covdlock's parent is 2 (COB_DOOR) -- the latch is NESTED
+    // under the leaf, so it inherits the leaf's 3.54 m slide and
+    // adds its own 0.43 m: total world motion +X 3.97 m. The
+    // converter report's nesting call ("nesting would drag it
+    // 3.54 m") treated 0.43 m as absolute, which the .oof
+    // hierarchy disproves. The D3 video confirms it: when the D3
+    // door opens the doorway is COMPLETELY clear -- leaf and
+    // latch both disappear behind the wall. Sliding the latch by
+    // the summed 3.97 m is exactly equivalent to nesting it
+    // under the leaf, because the leaf only translates (no
+    // rotation). The latch flight log confirmed the old code ran
+    // as written (latch +X 0.43 m, 0 NREs) -- the code was
+    // correct, the 0.43 m number was the wrong total.
     //
     // Scope: FIRST DOOR ONLY (room 20, Portal 91). The second Covert D
     // door (room 21, (530.16, 51.09, 576.81)) has no prop and is never
@@ -158,7 +183,12 @@ namespace GameMod
         public const float kCloseDurationS = 1.0f;
         public const float kStayOpenS = 3.0f;
         public const float kTravelM = 3.54f;
-        public const float kLatchTravelM = 0.43f;
+        // The latch's OWN relative slide (D3, audit line 47). Its
+        // TOTAL world slide is kTravelM + kLatchOwnTravelM = 3.97 m:
+        // covdlock's .oof parent is COB_DOOR, so it inherits the
+        // leaf's 3.54 m and adds its own 0.43 m (see LATCH2 above).
+        public const float kLatchOwnTravelM = 0.43f;
+        public const float kLatchTravelM = kTravelM + kLatchOwnTravelM;
         public const float kStockClipS = 0.5f;
         public const float kAnimatorSpeed = 0.5f;
 
@@ -341,9 +371,10 @@ namespace GameMod
             return -1;
         }
 
-        // Latch-local slide for a fraction: +X in the latch's local
-        // frame, 0.43 m at full open (D3, audit line 47). Same
-        // fraction as the leaf, so the two can never desync.
+        // Latch slide for a fraction: +X, 3.97 m at full open
+        // (3.54 m inherited from the leaf + 0.43 m of its own --
+        // covdlock's .oof parent is COB_DOOR, see LATCH2 above).
+        // Same fraction as the leaf, so the two can never desync.
         internal static Vector3 LatchOffset(float fraction)
         {
             return Vector3.right * kLatchTravelM * fraction;
@@ -442,7 +473,7 @@ namespace GameMod
 
             string latchNote;
             if (latch != null)
-                latchNote = "latch '" + latch.name + "' slide +X " + kLatchTravelM + " m";
+                latchNote = "latch '" + latch.name + "' slide +X " + kLatchTravelM + " m (" + kTravelM + " leaf + " + kLatchOwnTravelM + " own)";
             else
                 latchNote = "latch NOT found -- leaf mirror only (D3 latch absent)";
 
@@ -740,8 +771,8 @@ namespace GameMod
                 float f = DoorPropMirror.OpenFraction(motionName, t, animState, m_lastFraction);
                 m_lastFraction = f;
                 m_leaf.localPosition = m_closedLocalPos + Vector3.right * DoorPropMirror.kTravelM * f;
-                // The latch slides with the leaf, same fraction,
-                // 0.43 m at full open (D3). A missing or destroyed
+                // The latch rides the leaf, same fraction,
+                // 3.97 m at full open (3.54 leaf + 0.43 own, D3). A missing or destroyed
                 // latch never freezes the leaf: it is skipped and
                 // forgotten, and the leaf keeps mirroring.
                 if (m_latch != null)
