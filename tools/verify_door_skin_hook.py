@@ -10,23 +10,23 @@ Sections:
      DLL line descends from), branch has NO upstream,
      only allowed files modified, CustomMaterialCloneFix.cs byte-unchanged.
   3. Staging & Live-Untouched Parity: built DLL == staged DLL (MD5 + SHA-256),
-     live DLL == 5fed3650 (the covertd-prop-door benchmark DLL, deployed Dec 1
-     ~15:56),
+     live DLL == bfaec733 (the white-steam-halve DLL, deployed Dec 1
+     ~16:49),
      live L1.sp == 2e44b6f4 (both ProgramData & Steam DLC),
-     live .zip in-zip .sp == 2e44b6f4 (zip MD5 31cec28d). NOTE Dec 1 ~16:14:
-     live moved 1fc4acc0 / e2c98714 -> 5fed3650 / 2e44b6f4 by the covertd-
-     prop-door benchmark deploy (DLL + .sp + poc); this verifier guards the
-     CURRENT live state, i.e. live must still be 2e44b6f4 / 5fed3650 after
-     this job runs.
+     live .zip in-zip .sp == 2e44b6f4 (zip MD5 31cec28d). NOTE Dec 1 ~16:50:
+     live moved 6ae1ee39 -> bfaec733 by the white-steam-halve deploy
+     (DLL only); this verifier guards the CURRENT live state, i.e. live
+     must still be 2e44b6f4 / bfaec733 after this job runs.
   4. C# Reflection + Runtime Harness on REAL built AND staged GameMod.dll vs REAL
      Assembly-CSharp.dll: sidecar parsing (9 entries), GUID resolution, _automap /
      null-slot / glow untouched, fail-open without the sidecar, position matching,
      trans-panel multi-material re-skin (ShouldSkinGlowRenderer), AND the
-     prop-door mirror (DoorPropMirror pure helpers: first-door position gate,
-     COB_DOOR leaf lookup with fallbacks, Animator-normalizedTime open
-     fraction, D3 timing constants, hide atomic on the prop existing,
-     covdlock latch lookup + 3.97 m slide on the same fraction
-     (3.54 m inherited from the leaf + 0.43 m of its own).
+     prop-door mirror (DoorPropMirror pure helpers: first/second-door
+     position gates, COB_DOOR leaf lookup with fallbacks,
+     Animator-normalizedTime open fraction, D3 timing constants, hide
+     atomic on the prop existing, covdlock latch lookup + 3.97 m slide
+     on the same fraction (3.54 m inherited from the leaf + 0.43 m of
+     its own).
   5. Sample Sidecar: generated in the pinned format; GUIDs match
      _det_guid_bytes("door_skin:PTMC Covert D") / ("door_skin:PTMC Covert 1").
      Source-shape guards: per-renderer sharedMaterial assignment for the
@@ -62,13 +62,13 @@ import zipfile
 
 BASELINE = "3147715"
 BRANCH = "door-skin-hook"
-# Live state at job start (Dec 1 ~16:45, verified on disk by certutil):
-# DLL 6ae1ee39 (covertd-prop-door latch correction, deployed Dec 1 ~16:32),
+# Live state at job start (Dec 1 ~16:50, verified on disk by certutil):
+# DLL bfaec733 (white-steam halve, deployed Dec 1 ~16:49),
 # .sp 2e44b6f4 (covertd-prop-door reconvert, deployed Dec 1 ~15:56, zip 31cec28d).
-# Updated from 7ef89245 -- a disclosed update; live was
+# Updated from 6ae1ee39 -- a disclosed update; live was
 # verified on disk (certutil MD5 + SHA-256) before this job ran.
-LIVE_DLL_MD5 = "6ae1ee396388f9dd32a20cdefe8c1faa"
-LIVE_DLL_SHA256 = "85d5710b17c6b4bc2b77c9bf13b73e0fbb2b6886688612e1df2b324aa5abb225"
+LIVE_DLL_MD5 = "bfaec733255a0815f1af8abc4f266457"
+LIVE_DLL_SHA256 = "e800342e0aaaef8c30d02c23dbe2711e40bc37fc7a0bf34a1e6eea0d37615985"
 LIVE_L1_SP_MD5 = "2e44b6f40668d15b1523b06908858c5c"
 
 OVERLOAD_DIR = r"C:\Program Files (x86)\Steam\steamapps\common\Overload"
@@ -91,17 +91,19 @@ CSC_CANDIDATES = [
 ]
 ALLOWED_WARNINGS = {"CS0162", "CS0414"}
 
-STAGING_DIR = r"C:\Users\admin\staging\white-steam-halve"
+STAGING_DIR = r"C:\Users\admin\staging\covertd-prop-door-2"
 STAGED_DLL = os.path.join(STAGING_DIR, "GameMod.dll")
 SIGN_WORKTREE = r"D:\sign-custom-mat-clone-wt"
 ALLOWED_DIFF = {
-    # White-steam-halve job (Dec 1): BlackSteamDouble.cs is THIS job's
+    # White-steam-halve job (Dec 1): BlackSteamDouble.cs is THAT job's
     # intended change (the byte-unchanged guard below exempts it, with
-    # the reason stated there); the black-steam verifier + this job's
-    # report are part of the job's scope.
+    # the reason stated there); the black-steam verifier + that job's
+    # report stay in scope. THIS job (covertd-prop-door-2, Dec 1)
+    # adds its own report below.
     "GameMod/BlackSteamDouble.cs",
     "tools/verify_black_steam_double.py",
     "docs/reports/white-steam-halve-2026-12-01.md",
+    "docs/reports/covertd-prop-door-2-dll-2026-12-01.md",
     "GameMod/DoorSkinFix.cs",
     "GameMod/DoorPropMirror.cs",
     "GameMod/DoorProbe.cs",
@@ -236,7 +238,7 @@ def main():
 
     r_anc = run(["git", "-C", repo, "merge-base", "--is-ancestor", BASELINE, "HEAD"])
     if r_anc.returncode == 0:
-        ok("baseline %s (sign-fix commit, ancestor of live DLL 5fed3650) is an ancestor" % BASELINE)
+        ok("baseline %s (sign-fix commit, ancestor of live DLL bfaec733) is an ancestor" % BASELINE)
     else:
         fail("baseline %s is NOT an ancestor" % BASELINE)
 
@@ -262,13 +264,14 @@ def main():
     else:
         fail("source missing required safety markers")
 
-    # BlackSteamDouble.cs is EXEMPT here on purpose: this job's entire
-    # change is in that file (white halving in the steam gate). The other
-    # three must still be byte-unchanged vs the baseline.
+    # BlackSteamDouble.cs is EXEMPT here on purpose: the white-steam
+    # job's entire change is in that file (white halving in the steam
+    # gate). The other three must still be byte-unchanged vs the
+    # baseline.
     r_spdiff = run(["git", "-C", repo, "diff", BASELINE, "--", "GameMod/CustomMaterialCloneFix.cs",
                     "GameMod/TextureMotionManager.cs", "GameMod/ScreenProbe.cs"])
     if not r_spdiff.stdout.strip():
-        ok("CustomMaterialCloneFix.cs, TextureMotionManager.cs, ScreenProbe.cs byte-unchanged vs live baseline (BlackSteamDouble.cs exempt: this job's intended change)")
+        ok("CustomMaterialCloneFix.cs, TextureMotionManager.cs, ScreenProbe.cs byte-unchanged vs live baseline (BlackSteamDouble.cs exempt: the white-steam job's change, retained)")
     else:
         fail("existing fix/manager files were modified")
 
@@ -477,8 +480,9 @@ def main():
     else:
         fail("source-shape guard failed: DoorProbe2 must skip .materials on null-slot renderers")
 
-    # PROP-DOOR MIRROR guards (Dec 1, benchmark, first door only):
-    # the mirror hides the first door's stock FACTORY1 renderers and
+    # PROP-DOOR MIRROR guards (Dec 1, benchmark, first door only;
+    # GENERALIZED Dec 1 to ALL Covert D prop doors -- first + second):
+    # the mirror hides each prop door's stock FACTORY1 renderers and
     # animates the visible D3 Covert D prop (converter-built from
     # covertd.OOF) to mirror the stock door with D3 timing. The
     # guards pin the design: the mirror never writes materials (no
@@ -499,6 +503,26 @@ def main():
         ok("prop mirror pins the first-door position (444.54, 51.09, 530.41) and D3 travel 3.54 m")
     else:
         fail("source-shape guard failed: prop mirror must pin the first-door position + 3.54 m travel")
+    if "530.16f, 51.09f, 576.81f" in mirror_txt and "kSecondDoorPos" in mirror_txt:
+        ok("prop mirror pins the second-door position (530.16, 51.09, 576.81) as kSecondDoorPos")
+    else:
+        fail("source-shape guard failed: prop mirror must pin the second-door position (530.16, 51.09, 576.81)")
+    if "IsSecondDoor" in mirror_txt and "IsPropDoor" in mirror_txt and "DoorLabel" in mirror_txt:
+        ok("prop mirror generalizes the position gates (IsSecondDoor + IsPropDoor + DoorLabel -- first/second door identified separately in the log)")
+    else:
+        fail("source-shape guard failed: prop mirror must generalize the position gates (IsSecondDoor + IsPropDoor + DoorLabel)")
+    if "s_hiddenDoors" in mirror_txt and "HiddenDoorEntry" in mirror_txt and "RemoveEntryFor" in mirror_txt:
+        ok("prop mirror keeps one hide-registry entry per door (HiddenDoorEntry list s_hiddenDoors + RemoveEntryFor -- a re-setup can never double-hide)")
+    else:
+        fail("source-shape guard failed: prop mirror must keep one hide-registry entry per door (s_hiddenDoors / HiddenDoorEntry / RemoveEntryFor)")
+    if "FindProp(Vector3 targetPos" in mirror_txt and "IsWithinTolerance(c.position, targetPos)" in mirror_txt and "IsWithinTolerance(t.position, targetPos)" in mirror_txt:
+        ok("prop mirror looks the prop up at the door being set up (FindProp takes the door's target position -- each door finds only its own prop)")
+    else:
+        fail("source-shape guard failed: FindProp must take the door's target position (per-door lookup)")
+    if "TrySetupForDoor(DoorBase door, GameObject doorRoot)" in mirror_txt and "TrySetupForFirstDoor" not in mirror_txt:
+        ok("prop mirror setup is the generalized TrySetupForDoor (the first-door-only TrySetupForFirstDoor is gone -- the rename IS this job's generalization)")
+    else:
+        fail("source-shape guard failed: TrySetupForDoor must replace TrySetupForFirstDoor")
     if "kOpenDurationS = 1.0f" in mirror_txt and "kCloseDurationS = 1.0f" in mirror_txt and "kStayOpenS = 3.0f" in mirror_txt:
         ok("prop mirror pins D3 timing (open 1.0 s / close 1.0 s / stay 3.0 s)")
     else:
@@ -525,10 +549,14 @@ def main():
         ok("prop mirror patches RobotManager.SetDoorRenderers (hide persists across chunk re-activation)")
     else:
         fail("source-shape guard failed: prop mirror must patch RobotManager.SetDoorRenderers")
-    if "TrySetupForFirstDoor" in src_txt and "DoorPropMirror.TrySetupForFirstDoor(firstDoor, firstDoorRoot)" in src_txt:
-        ok("DoorSkinFix Postfix calls DoorPropMirror.TrySetupForFirstDoor after the skin loop")
+    if "DoorPropMirror.TrySetupForDoor(propDoors[i], propDoorRoots[i])" in src_txt and "DoorPropMirror.ClearRegistry()" in src_txt:
+        ok("DoorSkinFix Postfix clears the registry once per level load, then calls DoorPropMirror.TrySetupForDoor per prop door after the skin loop")
     else:
-        fail("source-shape guard failed: DoorSkinFix Postfix must call TrySetupForFirstDoor after the skin loop")
+        fail("source-shape guard failed: DoorSkinFix Postfix must ClearRegistry once, then call TrySetupForDoor per prop door after the skin loop")
+    if "DoorPropMirror.IsPropDoor(matchPos)" in src_txt:
+        ok("ApplySkinToDoor returns the root only for prop doors (DoorPropMirror.IsPropDoor(matchPos)) -- every other door returns null")
+    else:
+        fail("source-shape guard failed: ApplySkinToDoor must gate the mirror root on DoorPropMirror.IsPropDoor(matchPos)")
     if "COB_DOOR" in mirror_txt and "FindLeafIndex" in mirror_txt:
         ok("prop mirror finds the moving leaf by name (COB_DOOR, with fallbacks via FindLeafIndex)")
     else:

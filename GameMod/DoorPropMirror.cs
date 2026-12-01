@@ -7,8 +7,10 @@ using UnityEngine;
 namespace GameMod
 {
     // D3 Covert D prop-door mirror (Dec 1, 2026 -- BENCHMARK, first door
-    // only; Jason's go Dec 1 ~15:20; see
-    // docs/reports/covertd-prop-door-dll-2026-12-01.md and
+    // only; Jason's go Dec 1 ~15:20; GENERALIZED Dec 1 to ALL Covert D
+    // prop doors -- first (room 20) + second (room 21); see
+    // docs/reports/covertd-prop-door-dll-2026-12-01.md,
+    // docs/reports/covertd-prop-door-2-dll-2026-12-01.md and
     // ~/workspace/flight-video/door-type-mismatch-2026-12-01.md).
     //
     // The design (agreed with Jason): the stock FACTORY1 door stays in
@@ -18,7 +20,11 @@ namespace GameMod
     // is a D3 prop the converter builds from covertd.OOF (shell static
     // frame, COB_DOOR moving leaf, covdlock latch), placed at exactly
     // the same position. The DLL animates the prop leaf to mirror the
-    // stock door's motion with D3's timing.
+    // stock door's motion with D3's timing. The SAME treatment applies
+    // to the second Covert D door (room 21, (530.16, 51.09, 576.81)):
+    // its stock door is hidden and its prop mirrored, each door
+    // independently -- a door with no prop is never hidden (fail-open
+    // per door).
     //
     // Why the stock door must be slowed (TIMING INVESTIGATION, from
     // Assembly-CSharp.decompiled.cs + the Nov 30 door audit
@@ -89,12 +95,14 @@ namespace GameMod
     //     but a door hide does not.)
     //   - So KeepHiddenPatch (below) is a Postfix on
     //     RobotManager.SetDoorRenderers: whenever the game re-enables
-    //     the mirrored door's renderers, the patch re-disables exactly
+    //     a mirrored door's renderers, the patch re-disables exactly
     //     the renderers the setup hid, synchronously inside the same
-    //     call -- no flash frame possible. It touches ONLY the one
-    //     mirrored door (registry set by TrySetupForFirstDoor, cleared
-    //     at the start of every setup so a stale level can never
-    //     match).
+    //     call -- no flash frame possible. It touches ONLY the
+    //     mirrored doors (one registry entry per door, set by
+    //     TrySetupForDoor, cleared once per level load by
+    //     ClearRegistry so a stale level can never match). Each
+    //     door's first re-hide is logged once, with its own label
+    //     (`[DoorPropMirror] chunk manager re-enabled the hidden first door...`).
     //
     // Atomicity (fail-open): the stock door is hidden ONLY if the prop
     // is found. If the prop is absent (the live .sp has no prop yet --
@@ -103,10 +111,12 @@ namespace GameMod
     // prop can never produce an invisible doorway.
     //
     // Prop lookup (contract with the converter, fixed -- do not change):
-    //   - The prop is placed at EXACTLY (444.54, 51.09, 530.41); the
-    //     carrier is found by POSITION within 0.05 m (the same
-    //     tolerance the door-skin hook uses). The stock door root sits
-    //     at the same position, so door-side candidates are excluded
+    //   - The prop is placed at EXACTLY its door's position (first
+    //     door (444.54, 51.09, 530.41), second door
+    //     (530.16, 51.09, 576.81)); the carrier is found by POSITION
+    //     within 0.05 m of the door being set up (the same tolerance
+    //     the door-skin hook uses). The stock door root sits at the
+    //     same position, so door-side candidates are excluded
     //     (IsDoorSide: a DoorBase on the transform, in its subtree, or
     //     on any ancestor).
     //   - The moving leaf (COB_DOOR) is a DISTINCT child GameObject
@@ -166,9 +176,12 @@ namespace GameMod
     // as written (latch +X 0.43 m, 0 NREs) -- the code was
     // correct, the 0.43 m number was the wrong total.
     //
-    // Scope: FIRST DOOR ONLY (room 20, Portal 91). The second Covert D
-    // door (room 21, (530.16, 51.09, 576.81)) has no prop and is never
-    // hidden or mirrored -- it keeps its skin exactly as today.
+    // Scope (generalized Dec 1): ALL Covert D prop doors -- the first
+    // (room 20, Portal 91) and the second (room 21,
+    // (530.16, 51.09, 576.81)). Each door is set up independently:
+    // its stock renderers are hidden and its prop mirrored only if a
+    // covertd prop sits at that door's position; a door with no prop
+    // keeps its skin exactly as today (fail-open per door).
     // The [DoorSkin] summary line is unchanged by this feature (the
     // mirror runs after the skin loop and never touches the counts).
     public static class DoorPropMirror
@@ -176,6 +189,10 @@ namespace GameMod
         public const string kTag = "[DoorPropMirror]";
         public const float kMatchToleranceM = 0.05f;
         public static readonly Vector3 kFirstDoorPos = new Vector3(444.54f, 51.09f, 530.41f);
+
+        // Second Covert D door (room 21) -- same type, same prop
+        // (mine 9, covertd.OOF), same timing, same latch travel.
+        public static readonly Vector3 kSecondDoorPos = new Vector3(530.16f, 51.09f, 576.81f);
 
         // D3 Covert D timing (door audit line 47) + stock clip length
         // (audit 2.2: FACTORY1 door_factory1_open is 0.5 s).
@@ -206,13 +223,35 @@ namespace GameMod
         public const int kAnimOpen = 1;
         public const int kAnimClosing = 2;
 
-        // Hide registry for the KeepHiddenPatch Postfix: the door whose
-        // renderers were hidden + exactly the renderers the setup
-        // disabled (previously-enabled ones only, so a rollback can
-        // restore the exact prior state). Cleared at the start of
-        // every setup so a stale level can never match.
-        internal static DoorBase s_hiddenDoor;
-        internal static Renderer[] s_hiddenRenderers;
+        // Hide registry for the KeepHiddenPatch Postfix: one entry per
+        // mirrored door -- the door whose renderers were hidden +
+        // exactly the renderers the setup disabled
+        // (previously-enabled ones only, so a rollback can restore the
+        // exact prior state) + the log label for that door. Cleared
+        // once per level load by ClearRegistry (called by the
+        // door-skin Postfix before the setup loop) so a stale level
+        // can never match; a setup also replaces any existing entry
+        // for its own door, so a re-setup can never double-hide.
+        internal sealed class HiddenDoorEntry
+        {
+            internal DoorBase door;
+            internal Renderer[] renderers;
+            internal string label;
+            internal bool rehideLogged;
+        }
+
+        internal static List<HiddenDoorEntry> s_hiddenDoors = new List<HiddenDoorEntry>();
+
+        // Clear the hide registry (once per level load, before the
+        // setup loop -- see the header). Called by the door-skin
+        // Postfix, not by the per-door setup: clearing per door
+        // would wipe the first door's entry while setting up the
+        // second.
+        internal static void ClearRegistry()
+        {
+            if (s_hiddenDoors != null)
+                s_hiddenDoors.Clear();
+        }
 
         // ---- Pure helpers (no Unity engine calls, except the Vector3
         // value type) so an independent C# harness can drive the exact
@@ -226,9 +265,40 @@ namespace GameMod
             return d.sqrMagnitude <= kMatchToleranceM * kMatchToleranceM;
         }
 
-        internal static bool IsWithinTolerance(Vector3 pos)
+        // True iff pos is the second door (room 21) within tolerance.
+        internal static bool IsSecondDoor(Vector3 pos)
         {
-            return IsFirstDoor(pos);
+            Vector3 d = pos - kSecondDoorPos;
+            return d.sqrMagnitude <= kMatchToleranceM * kMatchToleranceM;
+        }
+
+        // True iff pos is ANY prop door (first or second) within
+        // tolerance. The door-skin Postfix hands a door to the mirror
+        // iff this is true, so every Covert D door with a prop gets
+        // mirrored and every other door is never touched.
+        internal static bool IsPropDoor(Vector3 pos)
+        {
+            return IsFirstDoor(pos) || IsSecondDoor(pos);
+        }
+
+        // Log label for a prop door position: "first door" (room 20),
+        // "second door" (room 21), or "prop door" (any other position
+        // -- a future Covert D door the table does not name yet).
+        internal static string DoorLabel(Vector3 pos)
+        {
+            if (IsFirstDoor(pos))
+                return "first door";
+            if (IsSecondDoor(pos))
+                return "second door";
+            return "prop door";
+        }
+
+        // True iff pos is within tolerance of the target position
+        // (the door whose prop is being looked up).
+        internal static bool IsWithinTolerance(Vector3 pos, Vector3 target)
+        {
+            Vector3 d = pos - target;
+            return d.sqrMagnitude <= kMatchToleranceM * kMatchToleranceM;
         }
 
         // Index of the moving leaf among a carrier's direct-child names,
@@ -389,56 +459,67 @@ namespace GameMod
             return clipSeconds / targetSeconds;
         }
 
-        // ---- Runtime setup (called once, from the door-skin Postfix
-        // after the skin loop, only for the first door) ----
+        // ---- Runtime setup (called once per prop door, from the
+        // door-skin Postfix after the skin loop) ----
 
-        // Hide + mirror the first door. Returns true iff the prop was
-        // found and the mirror attached. ATOMIC: the stock door is
-        // hidden only if the prop exists; anything else leaves the
-        // stock door exactly as the skin loop left it (fail-open).
-        internal static bool TrySetupForFirstDoor(DoorBase firstDoor, GameObject firstDoorRoot)
+        // Hide + mirror ONE prop door. Returns true iff the prop was
+        // found and the mirror attached. ATOMIC per door: the stock
+        // door is hidden only if the prop exists; anything else
+        // leaves the stock door exactly as the skin loop left it
+        // (fail-open). A door with no prop (the second door against
+        // a .sp that has no second prop yet) is never hidden.
+        internal static bool TrySetupForDoor(DoorBase door, GameObject doorRoot)
         {
-            // Clear any stale registry from a previous level first.
-            s_hiddenDoor = null;
-            s_hiddenRenderers = null;
-            KeepHiddenPatch.ResetRehideLog();
-
-            if (firstDoor == null || firstDoorRoot == null)
+            if (door == null || doorRoot == null)
             {
-                Debug.Log(kTag + " first door not matched in this level; nothing to mirror.");
+                Debug.Log(kTag + " prop door not matched in this level; nothing to mirror.");
                 return false;
             }
+
+            string label = DoorLabel(doorRoot.transform.position);
+            Vector3 doorPos = doorRoot.transform.position;
 
             Transform carrier;
             Transform leaf;
             Transform latch;
             string rule;
-            if (!FindProp(out carrier, out leaf, out latch, out rule))
+            if (!FindProp(doorPos, out carrier, out leaf, out latch, out rule))
             {
-                Debug.Log(kTag + " prop NOT found at " + kFirstDoorPos + " (live .sp has no prop yet) -- stock door left visible: no hide, no mirror.");
+                Debug.Log(kTag + " prop NOT found at " + doorPos + " (" + label + " -- live .sp has no prop yet) -- stock door left visible: no hide, no mirror.");
                 return false;
             }
 
-            DoorAnimating doorAnim = firstDoor as DoorAnimating;
+            DoorAnimating doorAnim = door as DoorAnimating;
             if (doorAnim == null)
             {
-                Debug.Log(kTag + " first door is not a DoorAnimating (cannot mirror its motion) -- stock door left visible.");
+                Debug.Log(kTag + " " + label + " is not a DoorAnimating (cannot mirror its motion) -- stock door left visible.");
                 return false;
             }
-            Animator anim = firstDoor.GetComponent<Animator>();
+            Animator anim = door.GetComponent<Animator>();
             if (anim == null)
             {
-                Debug.Log(kTag + " first door has no Animator (stock door cannot animate) -- stock door left visible.");
+                Debug.Log(kTag + " " + label + " has no Animator (stock door cannot animate) -- stock door left visible.");
                 return false;
             }
 
             Renderer[] hidden = null;
             float oldSpeed = -1f;
+            HiddenDoorEntry entry = null;
             try
             {
-                hidden = HideDoorRenderers(firstDoorRoot);
-                s_hiddenDoor = firstDoor;
-                s_hiddenRenderers = hidden;
+                hidden = HideDoorRenderers(doorRoot);
+
+                // Replace any existing entry for this door (a re-setup
+                // can never double-hide), then register the hide so
+                // the KeepHidden patch keeps it across chunk
+                // re-activation.
+                RemoveEntryFor(door);
+                entry = new HiddenDoorEntry();
+                entry.door = door;
+                entry.renderers = hidden;
+                entry.label = label;
+                entry.rehideLogged = false;
+                s_hiddenDoors.Add(entry);
 
                 oldSpeed = anim.speed;
                 anim.speed = kAnimatorSpeed;
@@ -465,8 +546,7 @@ namespace GameMod
                         try { if (hidden[i] != null) hidden[i].enabled = true; } catch { }
                     }
                 }
-                s_hiddenDoor = null;
-                s_hiddenRenderers = null;
+                RemoveEntryFor(door);
                 Debug.Log(kTag + " setup failed (fail open, stock door restored): " + ex.Message);
                 return false;
             }
@@ -480,23 +560,37 @@ namespace GameMod
             int lightCount = 0;
             try
             {
-                Light[] lights = firstDoorRoot.GetComponentsInChildren<Light>(true);
+                Light[] lights = doorRoot.GetComponentsInChildren<Light>(true);
                 lightCount = (lights != null) ? lights.Length : 0;
             }
             catch (Exception) { }
-            Debug.Log(kTag + " first door " + kFirstDoorPos + ": prop found (leaf '" + leaf.name + "' via " + rule + "), " + hidden.Length + " renderers hidden (_automap kept), stock Animator speed " + oldSpeed + " -> " + kAnimatorSpeed + " (" + kStockClipS + " s clip -> " + kOpenDurationS + " s open/close, D3 timing), slide +X " + kTravelM + " m, " + latchNote + ", stay " + kStayOpenS + " s, lights on door: " + lightCount + " (left enabled).");
+            Debug.Log(kTag + " " + label + " " + doorPos + ": prop found (leaf '" + leaf.name + "' via " + rule + "), " + hidden.Length + " renderers hidden (_automap kept), stock Animator speed " + oldSpeed + " -> " + kAnimatorSpeed + " (" + kStockClipS + " s clip -> " + kOpenDurationS + " s open/close, D3 timing), slide +X " + kTravelM + " m, " + latchNote + ", stay " + kStayOpenS + " s, lights on door: " + lightCount + " (left enabled).");
             return true;
         }
 
+        // Drop any registry entry for this door (re-setup safety --
+        // a door is never registered twice).
+        private static void RemoveEntryFor(DoorBase door)
+        {
+            if (s_hiddenDoors == null || door == null)
+                return;
+            for (int i = s_hiddenDoors.Count - 1; i >= 0; i--)
+            {
+                HiddenDoorEntry e = s_hiddenDoors[i];
+                if (e != null && ReferenceEquals(e.door, door))
+                    s_hiddenDoors.RemoveAt(i);
+            }
+        }
+
         // Find the prop (carrier + moving leaf) by the contract: the
-        // carrier sits at exactly kFirstDoorPos (0.05 m tolerance).
-        // Pass 1: leaf by name (contains COB_DOOR), carrier = its
-        // parent. Pass 2 (fallback): carrier at the target position,
-        // leaf by FindLeafIndex over its direct children. Door-side
-        // candidates (the stock door root sits at the same position)
-        // are excluded in both passes. The latch is a sibling of the
-        // leaf in both passes (found by name, may be null -- a
-        // missing latch never fails the setup).
+        // carrier sits at exactly targetPos -- the door's own position
+        // -- (0.05 m tolerance). Pass 1: leaf by name (contains
+        // COB_DOOR), carrier = its parent. Pass 2 (fallback): carrier
+        // at the target position, leaf by FindLeafIndex over its direct
+        // children. Door-side candidates (the stock door root sits at
+        // the same position) are excluded in both passes. The latch is
+        // a sibling of the leaf in both passes (found by name, may be
+        // null -- a missing latch never fails the setup).
         // First direct child of parent whose name contains the given
         // text (case-insensitive), or null.
         private static Transform FindChildByName(Transform parent, string contains)
@@ -513,7 +607,7 @@ namespace GameMod
             return null;
         }
 
-        private static bool FindProp(out Transform carrier, out Transform leaf, out Transform latch, out string rule)
+        private static bool FindProp(Vector3 targetPos, out Transform carrier, out Transform leaf, out Transform latch, out string rule)
         {
             carrier = null;
             leaf = null;
@@ -542,7 +636,7 @@ namespace GameMod
                 Transform c = t.parent;
                 if (c == null)
                     continue;
-                if (!IsWithinTolerance(c.position))
+                if (!IsWithinTolerance(c.position, targetPos))
                     continue;
                 if (IsDoorSide(c))
                     continue;
@@ -558,7 +652,7 @@ namespace GameMod
                 Transform t = all[i];
                 if (t == null)
                     continue;
-                if (!IsWithinTolerance(t.position))
+                if (!IsWithinTolerance(t.position, targetPos))
                     continue;
                 if (IsDoorSide(t))
                     continue;
@@ -648,39 +742,42 @@ namespace GameMod
         // whenever the player comes back into range. This Postfix
         // re-disables exactly the renderers the setup hid, synchronously
         // inside the same call -- no flash frame possible. It touches
-        // ONLY the one mirrored door; every other door is untouched.
+        // ONLY the mirrored doors (one registry entry each); every
+        // other door is untouched. Each door logs its first re-hide
+        // once, with its own label.
         [HarmonyPatch(typeof(RobotManager), "SetDoorRenderers")]
         public static class KeepHiddenPatch
         {
-            internal static bool s_rehideLogged;
-
-            internal static void ResetRehideLog()
-            {
-                s_rehideLogged = false;
-            }
-
             private static void Postfix(DoorBase door, bool state)
             {
                 try
                 {
                     if (door == null || !state)
                         return;
-                    if (s_hiddenDoor == null)
+                    List<HiddenDoorEntry> entries = s_hiddenDoors;
+                    if (entries == null)
                         return;
-                    if (!ReferenceEquals(door, s_hiddenDoor))
-                        return;
-                    Renderer[] rs = s_hiddenRenderers;
-                    if (rs == null || rs.Length == 0)
-                        return;
-                    for (int i = 0; i < rs.Length; i++)
+                    for (int i = 0; i < entries.Count; i++)
                     {
-                        if (rs[i] != null)
-                            rs[i].enabled = false;
-                    }
-                    if (!s_rehideLogged)
-                    {
-                        s_rehideLogged = true;
-                        Debug.Log(kTag + " chunk manager re-enabled the hidden first door; renderers re-hidden (hide persists across chunk re-activation).");
+                        HiddenDoorEntry e = entries[i];
+                        if (e == null || e.door == null)
+                            continue;
+                        if (!ReferenceEquals(door, e.door))
+                            continue;
+                        Renderer[] rs = e.renderers;
+                        if (rs == null || rs.Length == 0)
+                            return;
+                        for (int j = 0; j < rs.Length; j++)
+                        {
+                            if (rs[j] != null)
+                                rs[j].enabled = false;
+                        }
+                        if (!e.rehideLogged)
+                        {
+                            e.rehideLogged = true;
+                            Debug.Log(kTag + " chunk manager re-enabled the hidden " + e.label + "; renderers re-hidden (hide persists across chunk re-activation).");
+                        }
+                        return;
                     }
                 }
                 catch (Exception ex)

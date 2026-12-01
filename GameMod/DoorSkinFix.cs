@@ -125,19 +125,21 @@ namespace GameMod
     //   - One concise [DoorSkin] log line per level load; every patch
     //     body is wrapped in try/catch and falls back to stock behavior.
     //
-    // PROP-DOOR MIRROR (Dec 1, benchmark, first door only -- see
-    // DoorPropMirror.cs): after the skin loop, the Postfix hands the
-    // first door (room 20, (444.54, 51.09, 530.41)) to
-    // DoorPropMirror.TrySetupForFirstDoor, which hides the stock
+    // PROP-DOOR MIRROR (Dec 1, benchmark, first door only;
+    // GENERALIZED Dec 1 to ALL Covert D prop doors -- see
+    // DoorPropMirror.cs): after the skin loop, the Postfix hands
+    // every prop door (first, room 20, (444.54, 51.09, 530.41);
+    // second, room 21, (530.16, 51.09, 576.81)) to
+    // DoorPropMirror.TrySetupForDoor, which hides that door's stock
     // FACTORY1 renderers and animates the visible D3 Covert D prop to
     // mirror the stock door with D3 timing. The mirror runs AFTER the
     // skin loop and never touches the counts above, so the [DoorSkin]
     // line is unchanged (matched=9 skinned=69 filled_null=4
-    // filled_stock=4). If the prop is absent (the live .sp has no
-    // prop yet) the stock door is left exactly as skinned -- the hide
-    // is atomic on the prop existing. ApplySkinToDoor returns the
-    // door root only on the first-door happy path (matched + clone
-    // resolved + skinned); every other path returns null.
+    // filled_stock=4). If the prop is absent (a .sp with no prop at
+    // that door yet) the stock door is left exactly as skinned -- the
+    // hide is atomic on the prop existing, per door. ApplySkinToDoor
+    // returns the door root only on a prop-door happy path (matched +
+    // clone resolved + skinned); every other path returns null.
     public static class DoorSkinFix
     {
         public const string kTag = "[DoorSkin]";
@@ -758,8 +760,8 @@ namespace GameMod
                     }
 
                     SkinCounts counts = new SkinCounts((doors != null) ? doors.Length : 0);
-                    DoorBase firstDoor = null;
-                    GameObject firstDoorRoot = null;
+                    List<DoorBase> propDoors = new List<DoorBase>();
+                    List<GameObject> propDoorRoots = new List<GameObject>();
                     if (doors != null)
                     {
                         for (int d = 0; d < doors.Length; d++)
@@ -767,10 +769,10 @@ namespace GameMod
                             try
                             {
                                 GameObject root = ApplySkinToDoor(doors[d], entries, ref counts);
-                                if (root != null && firstDoorRoot == null)
+                                if (root != null)
                                 {
-                                    firstDoor = doors[d];
-                                    firstDoorRoot = root;
+                                    propDoors.Add(doors[d]);
+                                    propDoorRoots.Add(root);
                                 }
                             }
                             catch (Exception ex)
@@ -780,17 +782,23 @@ namespace GameMod
                         }
                     }
                     // D3 PROP-DOOR MIRROR (Dec 1, benchmark, first door
-                    // only -- see DoorPropMirror.cs): hide the first
+                    // only; GENERALIZED Dec 1 to ALL Covert D prop
+                    // doors -- see DoorPropMirror.cs): hide each prop
                     // door's stock FACTORY1 renderers and animate the
                     // visible D3 Covert D prop to mirror it, with D3
                     // timing. Runs AFTER the skin loop so the [DoorSkin]
                     // counts below are final and unchanged; a missing
-                    // prop leaves the stock door visible (fail-open --
-                    // the live .sp has no prop yet).
+                    // prop leaves that stock door visible (fail-open
+                    // per door -- the live .sp has no second prop yet).
+                    // The registry is cleared once per level load
+                    // before the loop (never per door -- clearing per
+                    // door would wipe the first door's entry while
+                    // setting up the second).
                     try
                     {
-                        if (firstDoor != null && firstDoorRoot != null)
-                            DoorPropMirror.TrySetupForFirstDoor(firstDoor, firstDoorRoot);
+                        DoorPropMirror.ClearRegistry();
+                        for (int i = 0; i < propDoors.Count; i++)
+                            DoorPropMirror.TrySetupForDoor(propDoors[i], propDoorRoots[i]);
                     }
                     catch (Exception ex)
                     {
@@ -842,11 +850,12 @@ namespace GameMod
                 }
             }
 
-            // Returns the door root iff this is the first door (room 20)
-            // AND it matched + resolved its clone + was skinned (the
-            // happy path) -- the Postfix hands that root to the
-            // prop-door mirror. Every other path returns null (no
-            // mirror without a successful skin).
+            // Returns the door root iff this is a prop door (first or
+            // second Covert D door -- DoorPropMirror.IsPropDoor) AND
+            // it matched + resolved its clone + was skinned (the happy
+            // path) -- the Postfix hands that root to the prop-door
+            // mirror. Every other path returns null (no mirror without
+            // a successful skin).
             private static GameObject ApplySkinToDoor(DoorBase door, List<DoorSkinEntry> entries, ref SkinCounts counts)
             {
                 if (door == null || door.transform == null)
@@ -978,10 +987,11 @@ namespace GameMod
                     }
                 }
 
-                // First door only (room 20): the prop-door mirror takes
-                // this root. Any other door returns null.
-                bool isFirstDoor = (matchPos - DoorPropMirror.kFirstDoorPos).sqrMagnitude <= kMatchToleranceM * kMatchToleranceM;
-                return isFirstDoor ? root : null;
+                // Prop doors only: the prop-door mirror takes this
+                // root iff a covertd prop may sit at this door's
+                // position (first or second Covert D door). Any other
+                // door returns null -- the mirror never sees it.
+                return DoorPropMirror.IsPropDoor(matchPos) ? root : null;
             }
 
             // Runtime wrapper for IsFallbackCloneDesc: extracts the
