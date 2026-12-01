@@ -10,12 +10,12 @@ Sections:
      DLL line descends from), branch has NO upstream,
      only allowed files modified, CustomMaterialCloneFix.cs byte-unchanged.
   3. Staging & Live-Untouched Parity: built DLL == staged DLL (MD5 + SHA-256),
-     live DLL == df099484 (the ALIEN2 root-finding DLL, deployed Nov 30 ~17:10),
+     live DLL == 59217bd4 (the trans-panel fix DLL, deployed Nov 30 ~19:08),
      live L1.sp == e2c98714 (both ProgramData & Steam DLC),
-     live .zip in-zip .sp == e2c98714 (zip MD5 8dda2d1b). NOTE Nov 30 ~18:40:
-     live moved fe3546ed -> e2c98714 by the secrets-merge deploy (.sp reconvert
-     from the merged trunk, DLL df099484 unchanged); this verifier guards the
-     CURRENT live state, i.e. live must still be e2c98714 / df099484 after
+     live .zip in-zip .sp == e2c98714 (zip MD5 8dda2d1b). NOTE Nov 30 ~19:08:
+     live moved df099484 -> 59217bd4 by the trans-panel fix deploy (DLL only,
+     .sp e2c98714 unchanged); this verifier guards the
+     CURRENT live state, i.e. live must still be e2c98714 / 59217bd4 after
      this job runs.
   4. C# Reflection + Runtime Harness on REAL built AND staged GameMod.dll vs REAL
      Assembly-CSharp.dll: sidecar parsing (9 entries), GUID resolution, _automap /
@@ -44,13 +44,13 @@ import zipfile
 
 BASELINE = "3147715"
 BRANCH = "door-skin-hook"
-# Live state at job start (Nov 30 ~18:40, verified on disk by Bob):
-# DLL df099484 (ALIEN2 root-finding fix, deployed Nov 30 ~17:10),
+# Live state at job start (Nov 30 ~19:22, verified on disk by Bob):
+# DLL 59217bd4 (trans-panel fix, deployed Nov 30 ~19:08),
 # .sp e2c98714 (secrets-merge reconvert, deployed Nov 30 ~18:40).
-# Updated from 98eb5948/fe3546ed -- a disclosed update; live was verified
+# Updated from df099484 -- a disclosed update; live was verified
 # on disk (certutil) before this job ran.
-LIVE_DLL_MD5 = "df0994849f016aa39ffc510fcb8d0723"
-LIVE_DLL_SHA256 = "1c7870efd67ff114edf02cfb417059f578dc7f9944d9c14d831b19f435a4557c"
+LIVE_DLL_MD5 = "59217bd469fe70b8740b9d851f7279fa"
+LIVE_DLL_SHA256 = "252fa8a38e987f27b47135a8ae0680155a382a23546cc7ffe73fdcc2f8ad4eb7"
 LIVE_L1_SP_MD5 = "e2c98714c7cf6898fbba17f562adf946"
 
 OVERLOAD_DIR = r"C:\Program Files (x86)\Steam\steamapps\common\Overload"
@@ -73,17 +73,19 @@ CSC_CANDIDATES = [
 ]
 ALLOWED_WARNINGS = {"CS0162", "CS0414"}
 
-STAGING_DIR = r"C:\Users\admin\staging\door-skin-pink-fix"
+STAGING_DIR = r"C:\Users\admin\staging\door-skin-pink-fix-2"
 STAGED_DLL = os.path.join(STAGING_DIR, "GameMod.dll")
 SIGN_WORKTREE = r"D:\sign-custom-mat-clone-wt"
 ALLOWED_DIFF = {
     "GameMod/DoorSkinFix.cs",
+    "GameMod/DoorProbe.cs",
     "GameMod/GameMod.csproj",
     "tools/verify_door_skin_hook.py",
     "tools/verify_door_skin_hook_harness.cs",
     "docs/reports/door-skin-hook-dll-2026-11-30.md",
     "docs/reports/door-skin-alien2-fix-2026-11-30.md",
     "docs/reports/door-skin-pink-investigation-2026-11-30.md",
+    "docs/reports/door-skin-pink-followup-2026-11-30.md",
 }
 
 # _det_guid_bytes("door_skin:<type>") -- uuid5, namespace d3a0b000-0000-5000-8000-000000000000

@@ -635,6 +635,21 @@ namespace GameMod
                         }
                     }
                     Debug.Log(FormatSummaryLine(counts));
+                    // DOOR PROBE (Nov 30): log per-renderer materials
+                    // at load, and arm the 30 s re-read. Read-only;
+                    // fail-open inside. The flight-3 log proves the
+                    // trans-panel assignment code ran (skinned=69) but
+                    // the pink persists -- this probe shows whether
+                    // the clone is still held at render time.
+                    try
+                    {
+                        DoorProbe.LogDoorMaterials("load");
+                        DoorProbe.Arm();
+                    }
+                    catch (Exception ex)
+                    {
+                        Debug.Log(kTag + " door probe failed (fail open): " + ex.Message);
+                    }
                 }
                 catch (Exception ex)
                 {
