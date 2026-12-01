@@ -62,13 +62,13 @@ import zipfile
 
 BASELINE = "3147715"
 BRANCH = "door-skin-hook"
-# Live state at job start (Dec 1 ~16:30, verified on disk by the subagent via certutil):
-# DLL 7ef89245 (covertd-prop-door latch fix, deployed Dec 1 ~16:19),
+# Live state at job start (Dec 1 ~16:45, verified on disk by certutil):
+# DLL 6ae1ee39 (covertd-prop-door latch correction, deployed Dec 1 ~16:32),
 # .sp 2e44b6f4 (covertd-prop-door reconvert, deployed Dec 1 ~15:56, zip 31cec28d).
-# Updated from 5fed3650 -- a disclosed update; live was
+# Updated from 7ef89245 -- a disclosed update; live was
 # verified on disk (certutil MD5 + SHA-256) before this job ran.
-LIVE_DLL_MD5 = "7ef89245de80e0e1ecd522fb3acc44be"
-LIVE_DLL_SHA256 = "1db950f78300aa8f0860e57a43f3710536222fd05eff990334ed8e85ab025b88"
+LIVE_DLL_MD5 = "6ae1ee396388f9dd32a20cdefe8c1faa"
+LIVE_DLL_SHA256 = "85d5710b17c6b4bc2b77c9bf13b73e0fbb2b6886688612e1df2b324aa5abb225"
 LIVE_L1_SP_MD5 = "2e44b6f40668d15b1523b06908858c5c"
 
 OVERLOAD_DIR = r"C:\Program Files (x86)\Steam\steamapps\common\Overload"
@@ -91,10 +91,17 @@ CSC_CANDIDATES = [
 ]
 ALLOWED_WARNINGS = {"CS0162", "CS0414"}
 
-STAGING_DIR = r"C:\Users\admin\staging\covertd-prop-door-latch2"
+STAGING_DIR = r"C:\Users\admin\staging\white-steam-halve"
 STAGED_DLL = os.path.join(STAGING_DIR, "GameMod.dll")
 SIGN_WORKTREE = r"D:\sign-custom-mat-clone-wt"
 ALLOWED_DIFF = {
+    # White-steam-halve job (Dec 1): BlackSteamDouble.cs is THIS job's
+    # intended change (the byte-unchanged guard below exempts it, with
+    # the reason stated there); the black-steam verifier + this job's
+    # report are part of the job's scope.
+    "GameMod/BlackSteamDouble.cs",
+    "tools/verify_black_steam_double.py",
+    "docs/reports/white-steam-halve-2026-12-01.md",
     "GameMod/DoorSkinFix.cs",
     "GameMod/DoorPropMirror.cs",
     "GameMod/DoorProbe.cs",
@@ -255,10 +262,13 @@ def main():
     else:
         fail("source missing required safety markers")
 
+    # BlackSteamDouble.cs is EXEMPT here on purpose: this job's entire
+    # change is in that file (white halving in the steam gate). The other
+    # three must still be byte-unchanged vs the baseline.
     r_spdiff = run(["git", "-C", repo, "diff", BASELINE, "--", "GameMod/CustomMaterialCloneFix.cs",
-                    "GameMod/TextureMotionManager.cs", "GameMod/ScreenProbe.cs", "GameMod/BlackSteamDouble.cs"])
+                    "GameMod/TextureMotionManager.cs", "GameMod/ScreenProbe.cs"])
     if not r_spdiff.stdout.strip():
-        ok("CustomMaterialCloneFix.cs, TextureMotionManager.cs, ScreenProbe.cs, BlackSteamDouble.cs byte-unchanged vs live baseline")
+        ok("CustomMaterialCloneFix.cs, TextureMotionManager.cs, ScreenProbe.cs byte-unchanged vs live baseline (BlackSteamDouble.cs exempt: this job's intended change)")
     else:
         fail("existing fix/manager files were modified")
 

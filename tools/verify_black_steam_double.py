@@ -1,11 +1,16 @@
-"""Verify the black steam double GATE FIX (DLL-only: the scan now matches
-the runtime GameObject name "entity_prop_n0000_mine" -- Contains("mine")
--- and separates black/white/flame by startColor; rate 10 -> 20 AND cap
-31 -> 62 on the 4 black systems only; white + flame untouched).
+"""Verify the black steam double + white steam halve (DLL-only: the scan
+matches the runtime GameObject name "entity_prop_n0000_mine" --
+Contains("mine") -- and separates black/white/flame by startColor;
+rate 10 -> 20 AND cap 31 -> 62 on the 4 black systems; rate 10 -> 5 AND
+cap 31 -> 15 on the 6 white systems; flame untouched).
+Dec 1, 2026 (Jason: "1/2 the white steam again. there is to much."):
+the white halving that used to be a poc edit (Nov 11/19/22) is now in
+this gate so it survives poc rebuilds.
 Usage (DarkCort, full run):
-  C:\\Python314\\python.exe D:\\black-steam-gate-fix-wt\\tools\\verify_black_steam_double.py
+  C:\\Python314\\python.exe D:\\door-skin-hook-olmod-wt\\tools\\verify_black_steam_double.py
 Usage (VM, sim-only -- §3 + §6A against a downloaded DLL):
   python3 verify_black_steam_double.py --sim-only --dll <path>
+  (the --dll default is the white-steam-halve staging dir on DarkCort)
 
 §1 build (MSBuild Restore + Rebuild, Release) -- DarkCort only.
 §2 source markers in GameMod/BlackSteamDouble.cs (gate proven at the
@@ -17,20 +22,22 @@ Usage (VM, sim-only -- §3 + §6A against a downloaded DLL):
 §4 git scope vs baseline 4e333f2 -- DarkCort only.
 §5 staged DLL == built DLL; live DLL/.sp/poc untouched -- DarkCort only.
 §6 INDEPENDENT check (the decisive one): (A) the new values are exactly
-    2x the poc-measured old values (rate 10.0, cap 31 -- UnityPy dump of
-    the live poc bb4d6f23 in the investigation, NOT the fix's own
-    claims); (B) the live .sp + the D3 spewer census: all 10 spewer D3
-    positions present as float32 triples in the live .sp, 4 BLACK / 6
-    WHITE, entity_mine_7 / entity_mine_4 each referenced exactly once
-    (prefab table); (C) the log lines' expected counts (4 doubled, 6
-    skipped-white, 4 skipped-flame) match the census + the flame
-    carrier count; (D) THE GATE: the runtime name census in the live
-    .sp (entity_prop_n0000_mine x129, mine_7/mine_4 x1 each -- prefab
-    table only) plus a Python mirror of the classification predicate
-    run against the poc-measured startColor ranges for mine_3/4/7 and
-    edge cases -- including the decisive discriminator (the flame's
-    brightest draw, max RGB 1.0, must classify as flame, NOT white,
-    which is what the old max-based bright test got wrong).
+    2x the poc-measured old values for black (rate 10.0, cap 31) and
+    exactly 1/2 for white (rate 5.0, cap 15) -- UnityPy dump of the
+    live poc 71dcc478 on Dec 1 (re-dump of the Nov 30 bb4d6f23 values),
+    NOT the fix's own claims; (B) the live .sp + the D3 spewer census:
+    all 10 spewer D3 positions present as float32 triples in the live
+    .sp, 4 BLACK / 6 WHITE, entity_mine_7 / entity_mine_4 each
+    referenced exactly once (prefab table); (C) the log lines' expected
+    counts (4 doubled, 6 halved-white, 4 skipped-flame) match the
+    census + the flame carrier count; (D) THE GATE: the runtime name
+    census in the live .sp (entity_prop_n0000_mine x130, mine_7/mine_4
+    x1 each -- prefab table only) plus a Python mirror of the
+    classification predicate run against the poc-measured startColor
+    ranges for mine_3/4/7 and edge cases -- including the decisive
+    discriminator (the flame's brightest draw, max RGB 1.0, must
+    classify as flame, NOT white, which is what the old max-based
+    bright test got wrong).
 
 Run it unmodified; on failure fix the build, never edit the verifier.
 """
@@ -42,19 +49,30 @@ import subprocess
 import sys
 from pathlib import Path
 
-BASELINE = "4e333f2"
-LIVE_DLL_MD5 = "a64cdb0eb968206f410fee8a811b9d7f"
-LIVE_SP_MD5 = "5884ce649e5a28706068d706c31b577e"
-LIVE_POC_MD5 = "bb4d6f235b6c64991f0946eef68bec5a"
+# Baseline = the HEAD this job starts from (the live DLL 6ae1ee39 source:
+# latch correction c74ce74). Live state at job start (Dec 1 ~16:45,
+# verified on disk by certutil): DLL 6ae1ee39 (latch correction, deployed
+# Dec 1 ~16:32), .sp 2e44b6f4 (prop-door reconvert, zip 31cec28d),
+# poc windows 71dcc478. Updated from the Nov 30 gate-fix constants --
+# a disclosed update; live was verified on disk before this job ran.
+BASELINE = "c74ce74"
+LIVE_DLL_MD5 = "6ae1ee396388f9dd32a20cdefe8c1faa"
+LIVE_SP_MD5 = "2e44b6f40668d15b1523b06908858c5c"
+LIVE_POC_MD5 = "71dcc4786486768010e6ffb2baf06a29"
 MSBUILD = r"C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\MSBuild\Current\Bin\MSBuild.exe"
 
 # Poc-measured OLD values (live poc bb4d6f23, entity_mine_7 -- UnityPy dump
-# in black-steam-double-investigation-2026-11-29.md §3). The fix must set
-# exactly 2x these.
+# in black-steam-double-investigation-2026-11-29.md §3; RE-VERIFIED Dec 1
+# on the live poc 71dcc478: entity_mine_7 black AND entity_mine_4 white
+# are both rate 10.0 cap 31 -- identical in every output-controlling
+# field, only startColor differs). The black fix must set exactly 2x
+# these; the white fix must set exactly 1/2 (cap rounded down: 31/2 = 15).
 POC_OLD_RATE = 10.0
 POC_OLD_CAP = 31
 NEW_RATE = 20.0
 NEW_CAP = 62
+WHITE_NEW_RATE = 5.0
+WHITE_NEW_CAP = 15
 
 # Poc-measured startColor ranges (live poc bb4d6f23, UnityPy dump
 # black-steam-gate-fix-work/dump_mine_colors2.py, Nov 30 -- min/max of the
@@ -184,16 +202,18 @@ def section2(worktree):
             consts_ok = False
     if consts_ok:
         ok("source threshold constants match the verifier's: %s" % expect)
-    # The doubling assignments: exactly one site each, and they sit inside
-    # the dark branch (after the dark if, before the bright else-if).
-    if code.count("rateOverTime") != 1:
-        fail("source 'rateOverTime' count is %d, expected 1 (the doubling assignment)" % code.count("rateOverTime"))
+    # The doubling assignments (dark branch) and the halving assignments
+    # (bright branch): exactly one site each, and they sit inside their
+    # branch (dark: after the dark if, before the bright else-if; bright:
+    # after the bright else-if, before the flame else-if).
+    if code.count("rateOverTime") != 2:
+        fail("source 'rateOverTime' count is %d, expected 2 (doubling + halving assignments)" % code.count("rateOverTime"))
     else:
-        ok("source has exactly one rateOverTime assignment")
-    if code.count("maxParticles") != 2:
-        fail("source 'maxParticles' count is %d, expected 2 (assignment + log literal)" % code.count("maxParticles"))
+        ok("source has exactly two rateOverTime assignments (double + halve)")
+    if code.count("maxParticles") != 4:
+        fail("source 'maxParticles' count is %d, expected 4 (2 assignments + 2 log literals)" % code.count("maxParticles"))
     else:
-        ok("source 'maxParticles' appears twice (assignment + log literal)")
+        ok("source 'maxParticles' appears four times (2 assignments + 2 log literals)")
     if "rateOverTime = kNewRate" not in code:
         fail("source missing 'rateOverTime = kNewRate'")
     if "maxParticles = kNewMaxParticles" not in code:
@@ -202,16 +222,31 @@ def section2(worktree):
         fail("source missing the doubled constants (kNewRate = 20f, kNewMaxParticles = 62)")
     else:
         ok("doubled constants present (kNewRate = 20f, kNewMaxParticles = 62)")
+    if "rateOverTime = kWhiteNewRate" not in code:
+        fail("source missing 'rateOverTime = kWhiteNewRate'")
+    if "maxParticles = kWhiteNewMaxParticles" not in code:
+        fail("source missing 'maxParticles = kWhiteNewMaxParticles'")
+    if "kWhiteNewRate = 5f" not in code or "kWhiteNewMaxParticles = 15" not in code:
+        fail("source missing the halved constants (kWhiteNewRate = 5f, kWhiteNewMaxParticles = 15)")
+    else:
+        ok("halved constants present (kWhiteNewRate = 5f, kWhiteNewMaxParticles = 15)")
     i_dark = code.find("if (isDark)")
     i_rate = code.find("rateOverTime = kNewRate")
     i_cap = code.find("maxParticles = kNewMaxParticles")
     i_bright = code.find("else if (isBright)")
     i_flame = code.find("else if (isFlameLike)")
+    i_wrate = code.find("rateOverTime = kWhiteNewRate")
+    i_wcap = code.find("maxParticles = kWhiteNewMaxParticles")
     if not (0 <= i_dark < i_rate < i_bright and 0 <= i_dark < i_cap < i_bright):
         fail("doubling assignments are not inside the dark branch (dark-if=%d rate=%d cap=%d bright-else-if=%d)"
              % (i_dark, i_rate, i_cap, i_bright))
     else:
         ok("both doubling assignments sit inside the dark branch, before the bright branch")
+    if not (0 <= i_bright < i_wrate < i_flame and 0 <= i_bright < i_wcap < i_flame):
+        fail("halving assignments are not inside the bright branch (bright-else-if=%d wrate=%d wcap=%d flame-else-if=%d)"
+             % (i_bright, i_wrate, i_wcap, i_flame))
+    else:
+        ok("both halving assignments sit inside the bright branch, before the flame branch")
     if not (0 <= i_bright < i_flame):
         fail("flame branch is not after the bright branch (bright=%d flame=%d)" % (i_bright, i_flame))
     else:
@@ -225,7 +260,15 @@ def section2(worktree):
                 "flame/other mine particle system(s)"):
         if lit not in code:
             fail("source missing log literal: %s" % lit)
-    ok("doubled / skipped-white / skipped-flame log literals present")
+    ok("doubled / halved-white / skipped-flame log literals present")
+    if "[BlackSteam] halved (white): " not in code:
+        fail("source missing the halved-white log line literal")
+    else:
+        ok("halved-white log line literal present")
+    if "[BlackSteam] skipped (white, unchanged): " in code:
+        fail("source still has the old skipped-white log line (white is halved now, not skipped)")
+    else:
+        ok("old skipped-white log line is gone (white is halved now)")
     if "rateOverTime = 10" in code or "maxParticles = 31" in code:
         fail("source sets an old value (rate 10 / cap 31) somewhere")
     else:
@@ -267,14 +310,16 @@ def section3(dll_path):
         ok("'mine' gate string present in the DLL")
     for s in ("[BlackSteam] doubled: ", "black mine particle system(s)",
               "rate 10 -> 20, maxParticles 31 -> 62",
-              "[BlackSteam] skipped (white, unchanged): ",
-              "white mine particle system(s)",
+              "[BlackSteam] halved (white): ", "white mine particle system(s)",
+              "rate 10 -> 5, maxParticles 31 -> 15",
               "[BlackSteam] skipped (flame/other, unchanged): ",
               "flame/other mine particle system(s)",
               "[BlackSteam] MISMATCH (not doubled): "):
         if not has16(s):
             fail("built DLL missing utf-16le string: %s" % s)
-    ok("doubled + skipped-white + skipped-flame + MISMATCH log literals present")
+    ok("doubled + halved-white + skipped-flame + MISMATCH log literals present")
+    if has16("[BlackSteam] skipped (white, unchanged): "):
+        fail("built DLL still contains the old skipped-white log line")
     if not has16("BlackSteam"):
         fail("built DLL missing utf-16le string: BlackSteam")
     else:
@@ -284,7 +329,8 @@ def section3(dll_path):
         if not has8(s):
             fail("built DLL missing utf-8 name: %s" % s)
     ok("manager / postfix / retry type names present")
-    for val, name in ((NEW_RATE, "20.0 (new rate)"), (DARK_MAX, "0.2 (dark threshold)"),
+    for val, name in ((NEW_RATE, "20.0 (new black rate)"), (WHITE_NEW_RATE, "5.0 (new white rate)"),
+                      (DARK_MAX, "0.2 (dark threshold)"),
                       (BRIGHT_MIN, "0.75 (bright threshold)"),
                       (FLAME_MIN_RED, "0.9 (flame red threshold)")):
         if struct.pack("<f", val) not in data:
@@ -317,8 +363,13 @@ def section4(worktree):
     touched = set(out.splitlines()) if out else set()
     touched |= set(out2.splitlines()) if out2 else set()
     allowed = {"GameMod/BlackSteamDouble.cs",
-               "docs/reports/black-steam-gate-fix-2026-11-30.md",
-               "tools/verify_black_steam_double.py"}
+               "docs/reports/white-steam-halve-2026-12-01.md",
+               "tools/verify_black_steam_double.py",
+               # The door-skin regression verifier's live constants +
+               # staging dir move to this job's live state (disclosed
+               # update, same pattern as the latch job) -- it is the
+               # verifier that re-runs the 47/47 + 227/227 regression.
+               "tools/verify_door_skin_hook.py"}
     extra = touched - allowed
     if extra:
         fail("diff vs %s touches unexpected files: %s" % (BASELINE, sorted(extra)))
@@ -370,7 +421,7 @@ def section5(built_dll, staged_dll):
 # ---------------------------------------------------------------- §6 independent
 def classify_gate(name, rgb):
     """Python mirror of BlackSteamDoubleManager.ScanAndApply's
-    classification. Returns 'double' / 'white' / 'flame' / 'mismatch',
+    classification. Returns 'double' / 'halve' / 'flame' / 'mismatch',
     or None when the name is not a mine system at all."""
     if "mine" not in name:
         return None
@@ -378,7 +429,7 @@ def classify_gate(name, rgb):
     if max(rgb) <= DARK_MAX:
         return "double"
     if min(rgb) >= BRIGHT_MIN:
-        return "white"
+        return "halve"
     if r >= FLAME_MIN_RED and b <= FLAME_MAX_BLUE:
         return "flame"
     return "mismatch"
@@ -390,11 +441,17 @@ def section6(sp_path, census_path):
     # values (investigation §3, UnityPy dump of the live poc bb4d6f23).
     # This ties the fix to measured poc data, not to the coder's say-so.
     if NEW_RATE != 2 * POC_OLD_RATE or NEW_CAP != 2 * POC_OLD_CAP:
-        fail("Part A: new values are not 2x the poc-measured old values "
+        fail("Part A: new black values are not 2x the poc-measured old values "
              "(rate %s vs 2x%s, cap %s vs 2x%s)" % (NEW_RATE, POC_OLD_RATE, NEW_CAP, POC_OLD_CAP))
     else:
-        ok("Part A: new rate %s == 2x poc-measured %s; new cap %s == 2x poc-measured %s"
+        ok("Part A: new black rate %s == 2x poc-measured %s; new black cap %s == 2x poc-measured %s"
            % (NEW_RATE, POC_OLD_RATE, NEW_CAP, POC_OLD_CAP))
+    if WHITE_NEW_RATE != POC_OLD_RATE / 2 or WHITE_NEW_CAP != POC_OLD_CAP // 2:
+        fail("Part A: new white values are not 1/2 the poc-measured old values "
+             "(rate %s vs %s/2, cap %s vs %s//2)" % (WHITE_NEW_RATE, POC_OLD_RATE, WHITE_NEW_CAP, POC_OLD_CAP))
+    else:
+        ok("Part A: new white rate %s == poc-measured %s / 2; new white cap %s == poc-measured %s // 2 (rounded down)"
+           % (WHITE_NEW_RATE, POC_OLD_RATE, WHITE_NEW_CAP, POC_OLD_CAP))
     # ---- Part B: the live .sp + the D3 spewer census. All 10 spewer D3
     # positions must be present in the .sp as float32 triples; the
     # census must say 4 BLACK / 6 WHITE; the .sp must reference each
@@ -423,22 +480,25 @@ def section6(sp_path, census_path):
     else:
         ok("Part B: .sp references entity_mine_7 and entity_mine_4 exactly once each")
     # ---- Part C: the log lines' expected counts (4 doubled, 6
-    # skipped-white, 4 skipped-flame) match the census + the flame
+    # halved-white, 4 skipped-flame) match the census + the flame
     # carrier count -- the gate's 4/6/4 comes from D3 data, not the fix.
     if len(black) == 4 and len(white) == 6 and EXPECTED_FLAME == 4:
-        ok("Part C: expected log counts (doubled 4 / skipped-white 6 / skipped-flame 4) match census + flame carriers")
+        ok("Part C: expected log counts (doubled 4 / halved-white 6 / skipped-flame 4) match census + flame carriers")
     else:
         fail("Part C: expected log counts do not match the census / flame carriers")
     # ---- Part D: THE GATE, against the real runtime names + poc
     # colours. The .sp's runtime-name census: entity_prop_n0000_mine
-    # x129 (the name the scan must match), mine_7/mine_4 x1 each (the
-    # prefab table -- NOT GameObject names, so the old gate could never
-    # match), mine_3 x4 (the flame prefab, corroborating 4 flames).
+    # x130 (the name the scan must match -- was 129 in the Nov 30 .sp;
+    # the prop-door .sp 2e44b6f4 added one: the mine-9 prop door entity
+    # itself, which has no ParticleSystem and so does not affect the
+    # scan counts), mine_7/mine_4 x1 each (the prefab table -- NOT
+    # GameObject names, so the old gate could never match), mine_3 x4
+    # (the flame prefab, corroborating 4 flames).
     n_runtime = sp_bytes.count(b"entity_prop_n0000_mine")
-    if n_runtime != 129:
-        fail("Part D: .sp 'entity_prop_n0000_mine' count is %d, expected 129 (the runtime name)" % n_runtime)
+    if n_runtime != 130:
+        fail("Part D: .sp 'entity_prop_n0000_mine' count is %d, expected 130 (the runtime name)" % n_runtime)
     else:
-        ok("Part D: .sp runtime name 'entity_prop_n0000_mine' occurs 129 times")
+        ok("Part D: .sp runtime name 'entity_prop_n0000_mine' occurs 130 times")
     for tok, want in ((b"mine_7", 1), (b"mine_4", 1), (b"mine_3", 4)):
         got = sp_bytes.count(tok)
         if got != want:
@@ -450,15 +510,15 @@ def section6(sp_path, census_path):
     cases = [
         ("entity_prop_n0000_mine", POC_BLACK_MIN, "double"),
         ("entity_prop_n0000_mine", POC_BLACK_MAX, "double"),
-        ("entity_prop_n0000_mine", POC_WHITE_MIN, "white"),
-        ("entity_prop_n0000_mine", POC_WHITE_MAX, "white"),
+        ("entity_prop_n0000_mine", POC_WHITE_MIN, "halve"),
+        ("entity_prop_n0000_mine", POC_WHITE_MAX, "halve"),
         ("entity_prop_n0000_mine", POC_FLAME_MIN, "flame"),
         ("entity_prop_n0000_mine", POC_FLAME_MAX, "flame"),
         # Decisive discriminator: the flame's brightest draw has max RGB
         # 1.0 -- under the OLD max-based bright test it counted as white.
         ("entity_prop_n0000_mine", (1.0, 0.85, 0.15), "flame"),
         ("entity_prop_n0000_mine", (0.5, 0.5, 0.5), "mismatch"),
-        ("entity_prop_n0000_mine", (0.8, 0.8, 0.8), "white"),
+        ("entity_prop_n0000_mine", (0.8, 0.8, 0.8), "halve"),
         ("entity_prop_n0000_mine", (0.1, 0.1, 0.1), "double"),
         ("entity_prop_n0000_mine", (1.0, 0.6, 0.1), "flame"),
         ("sm_0136_006", (0.04, 0.04, 0.04), None),
@@ -490,8 +550,8 @@ def section6(sp_path, census_path):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--sim-only", action="store_true")
-    ap.add_argument("--worktree", default=r"D:\black-steam-gate-fix-wt")
-    ap.add_argument("--dll", default=r"C:\Users\admin\staging\black-steam-gate-fix\GameMod.dll")
+    ap.add_argument("--worktree", default=r"D:\door-skin-hook-olmod-wt")
+    ap.add_argument("--dll", default=r"C:\Users\admin\staging\white-steam-halve\GameMod.dll")
     ap.add_argument("--sp", default=r"C:\ProgramData\Revival\Overload\d3_sp_level01.sp")
     ap.add_argument("--census", default=r"C:\Users\admin\spewer_census.json")
     args = ap.parse_args()
@@ -516,10 +576,15 @@ def main():
         # Sim-only: the arithmetic half of §6 needs no files.
         print("== §6A (sim-only) ==")
         if NEW_RATE != 2 * POC_OLD_RATE or NEW_CAP != 2 * POC_OLD_CAP:
-            fail("Part A: new values are not 2x the poc-measured old values")
+            fail("Part A: new black values are not 2x the poc-measured old values")
         else:
-            ok("Part A: new rate %s == 2x poc-measured %s; new cap %s == 2x poc-measured %s"
+            ok("Part A: new black rate %s == 2x poc-measured %s; new black cap %s == 2x poc-measured %s"
                % (NEW_RATE, POC_OLD_RATE, NEW_CAP, POC_OLD_CAP))
+        if WHITE_NEW_RATE != POC_OLD_RATE / 2 or WHITE_NEW_CAP != POC_OLD_CAP // 2:
+            fail("Part A: new white values are not 1/2 the poc-measured old values")
+        else:
+            ok("Part A: new white rate %s == poc-measured %s / 2; new white cap %s == poc-measured %s // 2"
+               % (WHITE_NEW_RATE, POC_OLD_RATE, WHITE_NEW_CAP, POC_OLD_CAP))
 
     print("=" * 60)
     print("PASS: %d  FAIL: %d" % (len(PASSES), len(FAILURES)))
