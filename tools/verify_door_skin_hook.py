@@ -10,12 +10,12 @@ Sections:
      DLL line descends from), branch has NO upstream,
      only allowed files modified, CustomMaterialCloneFix.cs byte-unchanged.
   3. Staging & Live-Untouched Parity: built DLL == staged DLL (MD5 + SHA-256),
-     live DLL == 15019fd4 (the DoorProbe DLL, deployed Nov 30 ~19:30),
+     live DLL == 1f330ed4 (the DoorProbe2 DLL, deployed Nov 30 ~20:01),
      live L1.sp == e2c98714 (both ProgramData & Steam DLC),
-     live .zip in-zip .sp == e2c98714 (zip MD5 8dda2d1b). NOTE Nov 30 ~19:30:
-     live moved 59217bd4 -> 15019fd4 by the DoorProbe deploy (DLL only,
+     live .zip in-zip .sp == e2c98714 (zip MD5 8dda2d1b). NOTE Nov 30 ~20:01:
+     live moved 15019fd4 -> 1f330ed4 by the DoorProbe2 deploy (DLL only,
      .sp e2c98714 unchanged); this verifier guards the
-     CURRENT live state, i.e. live must still be e2c98714 / 15019fd4 after
+     CURRENT live state, i.e. live must still be e2c98714 / 1f330ed4 after
      this job runs.
   4. C# Reflection + Runtime Harness on REAL built AND staged GameMod.dll vs REAL
      Assembly-CSharp.dll: sidecar parsing (9 entries), GUID resolution, _automap /
@@ -44,13 +44,13 @@ import zipfile
 
 BASELINE = "3147715"
 BRANCH = "door-skin-hook"
-# Live state at job start (Nov 30 ~19:46, verified on disk by Bob):
-# DLL 15019fd4 (DoorProbe, deployed Nov 30 ~19:30),
+# Live state at job start (Nov 30 ~20:24, verified on disk by Bob):
+# DLL 1f330ed4 (DoorProbe2, deployed Nov 30 ~20:01),
 # .sp e2c98714 (secrets-merge reconvert, deployed Nov 30 ~18:40).
-# Updated from 59217bd4 -- a disclosed update; live was verified
+# Updated from 15019fd4 -- a disclosed update; live was verified
 # on disk (certutil) before this job ran.
-LIVE_DLL_MD5 = "15019fd6013158040ca9b093de172823"
-LIVE_DLL_SHA256 = "b933d8a3c67e7c4dcc316d9b41fe33e5c8540fbb8f81bc7ccaf6542872442524"
+LIVE_DLL_MD5 = "1f330ed3d74958231bfdfc397d292ba4"
+LIVE_DLL_SHA256 = "843c2dbf908a176c31442b6667d4ba9fbf7a2d5f6e9b0a662ad91109215e93ea"
 LIVE_L1_SP_MD5 = "e2c98714c7cf6898fbba17f562adf946"
 
 OVERLOAD_DIR = r"C:\Program Files (x86)\Steam\steamapps\common\Overload"
@@ -73,7 +73,7 @@ CSC_CANDIDATES = [
 ]
 ALLOWED_WARNINGS = {"CS0162", "CS0414"}
 
-STAGING_DIR = r"C:\Users\admin\staging\door-skin-pink-fix-3"
+STAGING_DIR = r"C:\Users\admin\staging\door-skin-pink-fix-4"
 STAGED_DLL = os.path.join(STAGING_DIR, "GameMod.dll")
 SIGN_WORKTREE = r"D:\sign-custom-mat-clone-wt"
 ALLOWED_DIFF = {
@@ -88,6 +88,7 @@ ALLOWED_DIFF = {
     "docs/reports/door-skin-pink-investigation-2026-11-30.md",
     "docs/reports/door-skin-pink-followup-2026-11-30.md",
     "docs/reports/door-skin-pink-shader-2026-11-30.md",
+    "docs/reports/door-skin-pink-white-2026-11-30.md",
 }
 
 # _det_guid_bytes("door_skin:<type>") -- uuid5, namespace d3a0b000-0000-5000-8000-000000000000
@@ -359,6 +360,40 @@ def main():
         ok("source reads the sidecar via Mission.LoadAddonData (texturemotion precedent, FindAddonFile for loose)")
     else:
         fail("source missing LoadAddonData sidecar read")
+
+    # REAL-CLONE FIX guards (Nov 30): the Covert 1 clone from Cmd 11 is a
+    # green Diffuse fallback (alien_door_02 not in ResourceDatabase), so
+    # the hook must build a real Standard-shader copy from the stock
+    # material on the door. The fix is present iff: a pure fallback
+    # detector (IsFallbackCloneDesc) exists, a real-clone builder exists
+    # that copies the stock material (new Material(stock)) + pastes the
+    # D3 texture + resets _EmissionColor to black, and ApplySkinToDoor
+    # replaces the snapshot entry with the real clone. The builder must
+    # NOT add a sharedMaterials array write (the §5 guard above already
+    # enforces exactly one, inside TrySkinGlowRenderer).
+    if "IsFallbackCloneDesc" in src_txt and "BuildRealCloneFromStock" in src_txt:
+        ok("source has the real-clone fix (IsFallbackCloneDesc + BuildRealCloneFromStock)")
+    else:
+        fail("source-shape guard failed: real-clone fix helpers missing")
+    if "new Material(stock)" in src_txt and 'SetColor("_EmissionColor", Color.black)' in src_txt:
+        ok("real-clone builder copies the stock material (new Material(stock)) and resets _EmissionColor to black")
+    else:
+        fail("source-shape guard failed: real-clone builder must copy stock + reset _EmissionColor to black")
+    if "s_cloneSnapshot[entry.cloneGuid] = real;" in src_txt:
+        ok("real clone replaces the snapshot entry (later doors of the type resolve it directly)")
+    else:
+        fail("source-shape guard failed: snapshot entry not replaced with the real clone")
+
+    # PROBE NULL-SLOT guard (Nov 30): reading Renderer.materials
+    # instantiates a null shared slot into a white Standard material
+    # (the white FACTORY1 panels). DoorProbe2 must never read
+    # .materials on a renderer whose shared array has a null slot.
+    probe2_path = os.path.join(repo, "GameMod", "DoorProbe2.cs")
+    probe2_txt = open(probe2_path, "r", encoding="utf-8-sig").read()
+    if "sharedHasNull" in probe2_txt and "skipped (shared has null slot" in probe2_txt:
+        ok("DoorProbe2 skips the .materials read where shared has a null slot (truly read-only)")
+    else:
+        fail("source-shape guard failed: DoorProbe2 must skip .materials on null-slot renderers")
 
     # ---------------------------------------------- §6 Sign-Fix Regression
     print("\n== §6 Regression: Existing Sign-Clone Harness on NEW Staged DLL ==")

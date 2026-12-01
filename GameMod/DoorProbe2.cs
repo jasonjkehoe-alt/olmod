@@ -41,14 +41,23 @@
 //    shared materials (name/shader/tex). Names the pink renderer if
 //    it is not a door renderer at all.
 //
-// NOTE on .materials: reading Renderer.materials INSTANTIATES a copy
-// of every shared material if no instance exists yet. This probe
-// reads it but NEVER modifies the instances, so rendering is
-// unchanged (a fresh instance is a value-copy of the shared
-// material). The diagnostic signal is the VALUES: a stale instance
-// shows stock names/shader, a fresh one shows the clone. Read-only
-// apart from that Unity-mandated instantiation. Fail-open
-// throughout; logs once at load and once at 30 s.
+// NOTE on .materials (CORRECTED Nov 30 -- the original claim below
+// was WRONG): reading Renderer.materials INSTANTIATES a copy of every
+// shared material if no instance exists yet -- AND it instantiates a
+// NULL shared slot into a default WHITE Standard material (color
+// white, no texture) that PERSISTS and renders BRIGHT WHITE. That is
+// exactly what happened in the probe-2 flight (Nov 30 ~20:14): the
+// FACTORY1 sliding doors' middle slot is null in sharedMaterials,
+// the probe read .materials, and the white instance rendered -- the
+// white panels Jason reported ("instead of being pink, it's white").
+// The probe is therefore NOT read-only as originally claimed. The fix
+// (this file, LogDoorInstances): NEVER read .materials on a renderer
+// whose shared array has a null slot -- log inst as skipped instead.
+// For renderers with no null slot, reading .materials instantiates
+// value-copies of the shared materials (rendering unchanged). The
+// diagnostic signal is the VALUES: a stale instance shows stock
+// names/shader, a fresh one shows the clone. Fail-open throughout;
+// logs once at load and once at 30 s.
 //
 // Reading the verdict (for the report, not the code):
 // - trans_panel inst=[alien_door_01_glow / alien_door_02 ...] while
@@ -137,17 +146,37 @@ namespace GameMod
                         string goName = renderer.gameObject.name;
                         Material[] shared = null;
                         Material[] inst = null;
+                        bool sharedHasNull = false;
                         try { shared = renderer.sharedMaterials; }
                         catch (Exception ex)
                         {
                             Debug.Log(kTag + " when=" + when + " door=(" + F(pos) + ") renderer=" + goName + " sharedMaterials read failed: " + ex.Message);
                             continue;
                         }
-                        try { inst = renderer.materials; }
-                        catch (Exception ex)
+                        // NULL-SLOT GUARD (Nov 30 -- probe side-effect fix):
+                        // reading Renderer.materials INSTANTIATES a null
+                        // shared slot into a default WHITE Standard
+                        // material (color white, no texture) that persists
+                        // and renders BRIGHT WHITE (the white FACTORY1
+                        // panels in the probe-2 flight screenshot). NEVER
+                        // read .materials on a renderer whose shared array
+                        // has a null slot -- log inst as skipped instead.
+                        // This makes the probe truly read-only.
+                        if (shared != null)
                         {
-                            Debug.Log(kTag + " when=" + when + " door=(" + F(pos) + ") renderer=" + goName + " materials (instance) read failed: " + ex.Message);
-                            continue;
+                            for (int i = 0; i < shared.Length; i++)
+                            {
+                                if (shared[i] == null) { sharedHasNull = true; break; }
+                            }
+                        }
+                        if (!sharedHasNull)
+                        {
+                            try { inst = renderer.materials; }
+                            catch (Exception ex)
+                            {
+                                Debug.Log(kTag + " when=" + when + " door=(" + F(pos) + ") renderer=" + goName + " materials (instance) read failed: " + ex.Message);
+                                continue;
+                            }
                         }
                         StringBuilder sb = new StringBuilder();
                         sb.Append(kTag).Append(" when=").Append(when);
@@ -165,7 +194,9 @@ namespace GameMod
                             }
                         }
                         sb.Append("] inst=[");
-                        if (inst == null)
+                        if (sharedHasNull)
+                            sb.Append("skipped (shared has null slot -- .materials not read)");
+                        else if (inst == null)
                             sb.Append("null");
                         else
                         {

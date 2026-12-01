@@ -330,12 +330,13 @@ public static class DoorSkinHookHarness
         MethodInfo mRoot = fixType.GetMethod("FindDoorRootIndex", flags);
         MethodInfo mDecide = fixType.GetMethod("DecideRenderer", flags);
         MethodInfo mGlowSkin = fixType.GetMethod("ShouldSkinGlowRenderer", flags);
+        MethodInfo mFallback = fixType.GetMethod("IsFallbackCloneDesc", flags);
         MethodInfo mTryResolveGeneric = fixType.GetMethod("TryResolveClone", flags);
         MethodInfo mSnapshotGeneric = fixType.GetMethod("SnapshotCloneMaterials", flags);
         MethodInfo mFmt = fixType.GetMethod("FormatSummaryLine", flags);
-        Check(mParse != null && mFind != null && mRoot != null && mDecide != null && mGlowSkin != null && mTryResolveGeneric != null && mSnapshotGeneric != null && mFmt != null,
-            "all 8 pure helpers found on GameMod.DoorSkinFix");
-        if (mParse == null || mFind == null || mRoot == null || mDecide == null || mGlowSkin == null || mTryResolveGeneric == null || mSnapshotGeneric == null || mFmt == null)
+        Check(mParse != null && mFind != null && mRoot != null && mDecide != null && mGlowSkin != null && mFallback != null && mTryResolveGeneric != null && mSnapshotGeneric != null && mFmt != null,
+            "all 9 pure helpers found on GameMod.DoorSkinFix");
+        if (mParse == null || mFind == null || mRoot == null || mDecide == null || mGlowSkin == null || mFallback == null || mTryResolveGeneric == null || mSnapshotGeneric == null || mFmt == null)
             return 1;
 
         MethodInfo mTryResolve = mTryResolveGeneric.MakeGenericMethod(typeof(FakeMaterial));
@@ -577,6 +578,26 @@ public static class DoorSkinHookHarness
             "ShouldSkinGlowRenderer(null) == false");
         Check((bool)mGlowSkin.Invoke(null, new object[] { new string[] { "alien_door_01_glow", "alien_door_02" }, null }) == false,
             "ShouldSkinGlowRenderer(null stock list) == false");
+
+        // IsFallbackCloneDesc (real-clone fix): a Cmd 11 fallback clone is
+        // exactly Diffuse shader + green (0,1,0). True only when BOTH hold.
+        // The live Covert 1 clone is "Legacy Shaders/Diffuse" + (0,1,0).
+        Check((bool)mFallback.Invoke(null, new object[] { "Legacy Shaders/Diffuse", 0f, 1f, 0f }) == true,
+            "IsFallbackCloneDesc(Legacy Shaders/Diffuse, green) == true (the live Covert 1 fallback)");
+        Check((bool)mFallback.Invoke(null, new object[] { "Diffuse", 0f, 1f, 0f }) == true,
+            "IsFallbackCloneDesc(Diffuse, green) == true (bare shader name)");
+        Check((bool)mFallback.Invoke(null, new object[] { "Legacy Shaders/Diffuse", 1f, 1f, 1f }) == false,
+            "IsFallbackCloneDesc(Diffuse, white) == false (Diffuse but not green)");
+        Check((bool)mFallback.Invoke(null, new object[] { "Standard", 0f, 1f, 0f }) == false,
+            "IsFallbackCloneDesc(Standard, green) == false (green but Standard -- a real clone tinted green)");
+        Check((bool)mFallback.Invoke(null, new object[] { "Standard", 1f, 1f, 1f }) == false,
+            "IsFallbackCloneDesc(Standard, white) == false (a real clone, e.g. Covert D metalbeam_01)");
+        Check((bool)mFallback.Invoke(null, new object[] { null, 0f, 1f, 0f }) == false,
+            "IsFallbackCloneDesc(null shader, green) == false");
+        Check((bool)mFallback.Invoke(null, new object[] { "", 0f, 1f, 0f }) == false,
+            "IsFallbackCloneDesc(empty shader, green) == false");
+        Check((bool)mFallback.Invoke(null, new object[] { "Legacy Shaders/Diffuse", 0f, 0.5f, 0f }) == false,
+            "IsFallbackCloneDesc(Diffuse, half-green) == false (green channel must be ~1)");
 
         // SnapshotCloneMaterials + TryResolveClone (generic, FakeMaterial)
         Dictionary<Guid, FakeMaterial> assets = new Dictionary<Guid, FakeMaterial>();

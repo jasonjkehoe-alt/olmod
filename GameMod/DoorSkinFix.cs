@@ -29,7 +29,12 @@ namespace GameMod
     //     (CustomMaterialCloneFix.cs), the first Cmd 29 clones the stock
     //     material into m_assetDatabaseAssets[guid] -- a detached per-type
     //     clone this hook assigns to the door renderers. This hook builds
-    //     NO materials itself; it only reads the clone from the loader.
+    //     NO materials itself -- EXCEPT the real-clone fix (Nov 30, see
+    //     BuildRealCloneFromStock): when Cmd 11 falls back to a green
+    //     Diffuse material (the base stock name is not in
+    //     ResourceDatabase.m_materials -- alien_door_02 is not there),
+    //     the hook builds a real Standard-shader copy from the stock
+    //     material on the door itself and uses it instead.
     //   - The converter also emits <level_tag>-doorskin.txt (CRLF, loose
     //     next to the .sp): header DOORSKIN_DATA, count, then one line per
     //     native D3 door with route=stock:
@@ -427,6 +432,26 @@ namespace GameMod
             return false;
         }
 
+        // REAL-CLONE FIX (Nov 30): pure fallback detector, so the C#
+        // harness can drive it directly. A Cmd 11 fallback clone is
+        // exactly new Material(Shader.Find("Diffuse")) + color =
+        // Color.green (ExecuteCmdAssetRegisterMaterial, decompile
+        // L153303-153340, when the base stock name is not in
+        // ResourceDatabase.m_materials -- alien_door_02 is not there,
+        // 474 entries, metalbeam_01 present L157052). Its fingerprint
+        // is a Diffuse shader name AND green (0,1,0). A real clone
+        // (Standard shader, white) returns false. Takes the shader
+        // name + color channels (not a Material) so the harness can
+        // call it without a Unity runtime.
+        internal static bool IsFallbackCloneDesc(string shaderName, float r, float g, float b)
+        {
+            if (string.IsNullOrEmpty(shaderName))
+                return false;
+            if (shaderName.IndexOf("Diffuse", StringComparison.OrdinalIgnoreCase) < 0)
+                return false;
+            return r < 0.01f && g > 0.99f && b < 0.01f;
+        }
+
         internal static bool TryResolveClone<TMat>(Guid cloneGuid, IDictionary<Guid, TMat> snapshot, out TMat clone)
             where TMat : class
         {
@@ -739,6 +764,29 @@ namespace GameMod
                 MeshRenderer[] renderers = root.GetComponentsInChildren<MeshRenderer>(true);
                 if (renderers == null)
                     return;
+
+                // REAL-CLONE FIX (Nov 30): if the resolved clone is a
+                // Cmd 11 green-Diffuse fallback (the base stock name was
+                // not in ResourceDatabase.m_materials), build a real
+                // Standard-shader copy from the stock material on this
+                // door and use it instead. The snapshot entry is replaced
+                // so later doors of the type resolve the real clone
+                // directly. The renderers still hold stock here (the
+                // skinning loop below has not run yet). Fail-open: if the
+                // real clone cannot be built, the fallback stays in
+                // place (it renders dark metal on the leaves, just with
+                // a green tint).
+                if (IsFallbackClone(clone))
+                {
+                    Material real = BuildRealCloneFromStock(entry, clone, renderers);
+                    if (real != null)
+                    {
+                        s_cloneSnapshot[entry.cloneGuid] = real;
+                        clone = real;
+                        Debug.Log(kTag + " real-clone built for " + entry.d3Type + ": " + real.name + " shader=" + ((real.shader != null) ? real.shader.name : "?") + " tex=" + ((real.mainTexture != null) ? real.mainTexture.name : "null"));
+                    }
+                }
+
                 for (int i = 0; i < renderers.Length; i++)
                 {
                     MeshRenderer renderer = renderers[i];
@@ -778,6 +826,79 @@ namespace GameMod
                             break;
                     }
                 }
+            }
+
+            // Runtime wrapper for IsFallbackCloneDesc: extracts the
+            // shader name + color from a Material. Returns false if
+            // anything cannot be read (fail-open: not a fallback).
+            private static bool IsFallbackClone(Material clone)
+            {
+                if (clone == null || clone.shader == null)
+                    return false;
+                string shaderName = null;
+                try { shaderName = clone.shader.name; } catch { return false; }
+                Color c;
+                try { c = clone.color; } catch { return false; }
+                return IsFallbackCloneDesc(shaderName, c.r, c.g, c.b);
+            }
+
+            // Build a REAL Standard-shader copy of the base stock
+            // material for a fallback clone. The stock material is read
+            // off the door itself: the renderers still hold stock here
+            // (the skinning loop has not run yet), so the first renderer
+            // whose sharedMaterial is the entry's base stock
+            // (stockMaterials[0], e.g. alien_door_02) supplies it.
+            // Returns null on any failure (fail-open: caller keeps the
+            // fallback clone). The real clone is new Material(stock) --
+            // Standard shader, white, all stock maps (bump, metallic,
+            // emission) -- with the D3 texture pasted on from the
+            // fallback clone's _MainTex. _EmissionColor is reset to black
+            // as a safeguard: stock alien_door_02 carries (15, 3.84,
+            // 0.53) with a black emission map, so its emission is ~0 --
+            // but if the emission map ever failed to load, the Standard
+            // shader would emit that bright color; the Covert D clone's
+            // stock metalbeam_01 already has black emission, and the
+            // D_1top texture carries no emission, so black is correct.
+            private static Material BuildRealCloneFromStock(DoorSkinEntry entry, Material fallbackClone, MeshRenderer[] renderers)
+            {
+                if (entry.stockMaterials == null || entry.stockMaterials.Count == 0)
+                    return null;
+                if (fallbackClone == null || fallbackClone.mainTexture == null)
+                    return null;
+                Texture d3Texture = fallbackClone.mainTexture;
+                Material stock = null;
+                if (renderers != null)
+                {
+                    for (int i = 0; i < renderers.Length && stock == null; i++)
+                    {
+                        MeshRenderer r = renderers[i];
+                        if (r == null || r.sharedMaterial == null)
+                            continue;
+                        string n = r.sharedMaterial.name;
+                        if (string.IsNullOrEmpty(n))
+                            continue;
+                        // Only the BASE stock (stockMaterials[0]) is a
+                        // valid copy source -- never the glow (it has a
+                        // custom shader and is never the base).
+                        if (string.Equals(n, entry.stockMaterials[0], StringComparison.OrdinalIgnoreCase))
+                            stock = r.sharedMaterial;
+                    }
+                }
+                if (stock == null)
+                    return null;
+                Material real = null;
+                try
+                {
+                    real = new Material(stock);
+                    real.mainTexture = d3Texture;
+                    try { real.SetColor("_EmissionColor", Color.black); } catch { }
+                }
+                catch (Exception ex)
+                {
+                    Debug.Log(kTag + " real-clone build failed (fail open): " + ex.Message);
+                    return null;
+                }
+                return real;
             }
 
             // Replace a glow renderer's materials with the clone,
