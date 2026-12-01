@@ -111,14 +111,17 @@ namespace GameMod
     //     list gets renderer.sharedMaterial = clone -- a per-renderer
     //     assignment -- EXCEPT two confined sharedMaterials array writes:
     //     (a) the trans-panel helper, whose array write preserves null
-    //     slots as null; (b) the null-slot fill (Dec 1): a SKINNED
-    //     renderer with a null in a LATER slot (the FACTORY1 sliding
-    //     doors: slot 1 is null in the stock prefab -- UnityPy proves
-    //     its PPtr has m_PathID == 0 -- and a null slot renders
+    //     slots as null; (b) the slot fill (Dec 1, extended Dec 1 P0):
+    //     a SKINNED renderer with a null in a LATER slot (the FACTORY1
+    //     sliding doors: slot 1 is null in the stock prefab -- UnityPy
+    //     proves its PPtr has m_PathID == 0 -- and a null slot renders
     //     error-magenta, the 2.00 x 4.00 m face plate) gets its null
-    //     slot(s) FILLED with the clone. Only slot 0 and null slots are
-    //     replaced; every other slot (e.g. the stripewarning_01 hazard
-    //     trim) is preserved as-is.
+    //     slot(s) FILLED with the clone, and a later slot whose material
+    //     is in the entry's stock list (the sliding panels' slot-2
+    //     stripewarning_01 hazard trim -- the D3 door has no hazard
+    //     stripes on its panels) is REPLACED with the clone as well.
+    //     Only slot 0, null slots, and stock-listed slots are replaced;
+    //     every other slot is preserved as-is.
     //   - One concise [DoorSkin] log line per level load; every patch
     //     body is wrapped in try/catch and falls back to stock behavior.
     public static class DoorSkinFix
@@ -175,6 +178,7 @@ namespace GameMod
             public int doorsMissingClone;
             public int renderersSkinned;
             public int filledNull;
+            public int filledStock;
             public int skippedAutomap;
             public int skippedNull;
             public int skippedGlow;
@@ -189,6 +193,7 @@ namespace GameMod
                 this.doorsMissingClone = 0;
                 this.renderersSkinned = 0;
                 this.filledNull = 0;
+                this.filledStock = 0;
                 this.skippedAutomap = 0;
                 this.skippedNull = 0;
                 this.skippedGlow = 0;
@@ -413,7 +418,7 @@ namespace GameMod
         // the rest of the door). Null slots are preserved as null HERE
         // (this helper is for glow renderers only); a null slot on a
         // SKINNED renderer is filled with the clone instead, by
-        // TryFillNullSlots (Dec 1 -- the factory1 null slot renders
+        // TryFillSlots (Dec 1 -- the factory1 null slot renders
         // pink, so leaving it null is the bug, not the safeguard).
         //
         // Pure (no Unity engine calls), so the C# harness can drive it
@@ -442,52 +447,85 @@ namespace GameMod
             return false;
         }
 
-        // NULL-SLOT FILL FIX (Dec 1): the FACTORY1 sliding doors carry a
-        // null material in slot 1 -- UnityPy on resources.assets proves
-        // the stock prefab's slot-1 PPtr has m_PathID == 0 (the null is
-        // STOCK, not created by the hook or the converter). A null
-        // material slot renders error-magenta in this game -- proven by
-        // a controlled A/B on the same door: probe-2's .materials read
-        // instantiated the null into a white Standard material and the
-        // panels rendered WHITE (Nov 30 screenshot + video); the
-        // real-clone fix's skip left the null as null and the same
-        // panels render PINK (Dec 1 flight, Jason: "it has the hazard
-        // strips and everything, it's the panels that aren't
-        // rendering"). Submesh 1 is a 2.00 x 4.00 m face plate (the
-        // whole visible door face), so the null IS the pink Jason
-        // reports. The fix: when a SKINNED renderer has a null slot,
-        // fill the null(s) with the clone via a sharedMaterials array
-        // write (TryFillNullSlots). Only slot 0 (the decided stock slot)
-        // and null slots are replaced; every other slot is preserved --
-        // so the stripewarning_01 hazard trim (slot 2) stays, even
-        // though it is in the entry's stock list.
+        // SLOT FILL (Dec 1 null-fill, extended Dec 1 P0): the FACTORY1
+        // sliding doors carry [metalbeam_01a, null, stripewarning_01] --
+        // UnityPy on resources.assets proves the stock prefab's slot-1
+        // PPtr has m_PathID == 0 (the null is STOCK, not created by the
+        // hook or the converter). A null material slot renders
+        // error-magenta in this game -- proven by a controlled A/B on
+        // the same door: probe-2's .materials read instantiated the
+        // null into a white Standard material and the panels rendered
+        // WHITE (Nov 30 screenshot + video); the real-clone fix's skip
+        // left the null as null and the same panels render PINK (Dec 1
+        // flight, Jason: "it has the hazard strips and everything, it's
+        // the panels that aren't rendering"). Submesh 1 is a
+        // 2.00 x 4.00 m face plate (the whole visible door face), so
+        // the null IS the pink Jason reports. The Dec 1 fix: when a
+        // SKINNED renderer has a null slot, fill the null(s) with the
+        // clone via a sharedMaterials array write (TryFillSlots).
+        //
+        // P0 EXTENSION (Dec 1 -- strip the hazard stripes, travel gap
+        // accepted as-is): the D3 door has NO hazard stripes on its
+        // panels, but slot 2 of the sliding panels is the stock
+        // stripewarning_01 hazard trim, which the null-only fill
+        // preserved by design (BuildNullFillReplacement took ONLY the
+        // slot names and never consulted the stock list -- verified on
+        // disk by the converter half; no converter change is needed,
+        // and no reconvert: the sidecar ALREADY lists stripewarning_01
+        // in the Covert D stock list and the converter already emits
+        // the covertd clone). The fill now ALSO replaces a later slot
+        // whose material is in the entry's stock list -- mirroring the
+        // trans-panel precedent (TrySkinGlowRenderer already does a
+        // confined sharedMaterials array write replacing stock-listed
+        // later slots on glow renderers). Only slot 0 (the decided
+        // stock slot), null slots, and stock-listed slots are replaced;
+        // every other slot is preserved. In L1 the only stock-listed
+        // later slots are the 4 stripewarning_01 slots, so
+        // filled_stock == 4 and the first door's panels hold the clone
+        // in ALL THREE slots.
         //
         // Pure (no Unity engine calls), so the C# harness can drive
-        // them directly. ShouldFillNullSlots: true iff the array has
-        // >= 2 slots and at least one is null/empty. The replacement
-        // map: slot 0 always replaced, a later slot replaced only if
-        // null, everything else kept. Returns null when there is
-        // nothing to fill.
-        internal static bool ShouldFillNullSlots(string[] materialNames)
+        // them directly. ShouldFillSlots: true iff the array has
+        // >= 2 slots and at least one LATER slot is null/empty or
+        // holds a stock-listed material. The replacement map: slot 0
+        // always replaced, a later slot replaced only if null or
+        // stock-listed, everything else kept. Returns null when there
+        // is nothing to fill.
+        internal static bool IsStockMaterial(string materialName, List<string> stockMaterials)
         {
-            if (materialNames == null || materialNames.Length < 2)
+            if (string.IsNullOrEmpty(materialName) || stockMaterials == null)
                 return false;
-            for (int i = 0; i < materialNames.Length; i++)
+            for (int i = 0; i < stockMaterials.Count; i++)
             {
-                if (string.IsNullOrEmpty(materialNames[i]))
+                if (string.Equals(materialName, stockMaterials[i], StringComparison.OrdinalIgnoreCase))
                     return true;
             }
             return false;
         }
 
-        internal static bool[] BuildNullFillReplacement(string[] materialNames)
+        internal static bool ShouldFillSlots(string[] materialNames, List<string> stockMaterials)
         {
-            if (!ShouldFillNullSlots(materialNames))
+            if (materialNames == null || materialNames.Length < 2)
+                return false;
+            for (int i = 1; i < materialNames.Length; i++)
+            {
+                if (string.IsNullOrEmpty(materialNames[i]))
+                    return true;
+                if (IsStockMaterial(materialNames[i], stockMaterials))
+                    return true;
+            }
+            return false;
+        }
+
+        internal static bool[] BuildSlotFillReplacement(string[] materialNames, List<string> stockMaterials)
+        {
+            if (!ShouldFillSlots(materialNames, stockMaterials))
                 return null;
             bool[] replace = new bool[materialNames.Length];
             replace[0] = true;
             for (int i = 1; i < materialNames.Length; i++)
-                replace[i] = string.IsNullOrEmpty(materialNames[i]);
+                replace[i] = string.IsNullOrEmpty(materialNames[i]) ||
+                    IsStockMaterial(materialNames[i], stockMaterials);
             return replace;
         }
 
@@ -562,6 +600,7 @@ namespace GameMod
                 + " missing_clone=" + c.doorsMissingClone
                 + " skinned=" + c.renderersSkinned
                 + " filled_null=" + c.filledNull
+                + " filled_stock=" + c.filledStock
                 + " skipped_automap=" + c.skippedAutomap
                 + " skipped_null=" + c.skippedNull
                 + " skipped_glow=" + c.skippedGlow
@@ -859,13 +898,15 @@ namespace GameMod
                     {
                         case SkinDecision.Skin:
                             // Per-renderer sharedMaterial ONLY when the
-                            // renderer has no null slot. If it has one
-                            // (FACTORY1 sliding doors: slot 1 is null in
-                            // the stock prefab and renders pink -- see
-                            // TryFillNullSlots), fill the null(s) with
-                            // the clone via that helper's array write
-                            // instead; it counts the renderer itself.
-                            if (!TryFillNullSlots(renderer, clone, ref counts))
+                            // renderer has nothing to fill. If it has a
+                            // null slot (FACTORY1 sliding doors: slot 1
+                            // is null in the stock prefab and renders
+                            // pink) or a stock-listed later slot (slot 2
+                            // stripewarning_01 -- see TryFillSlots),
+                            // fill/replace those slots with the clone
+                            // via that helper's array write instead; it
+                            // counts the renderer itself.
+                            if (!TryFillSlots(renderer, entry.stockMaterials, clone, ref counts))
                             {
                                 renderer.sharedMaterial = clone;
                                 counts.renderersSkinned++;
@@ -973,7 +1014,7 @@ namespace GameMod
             // re-skinned (it had a stock material in a later slot).
             // Only called for a SkipGlow renderer (slot 0 is glow).
             // The sharedMaterials array write is confined to this helper
-            // and TryFillNullSlots (Dec 1 -- the null-fill for SKINNED
+            // and TryFillSlots (Dec 1 -- the slot fill for SKINNED
             // renderers); this helper preserves null slots as null,
             // because a glow renderer is never the factory1 null-slot
             // case.
@@ -997,17 +1038,23 @@ namespace GameMod
                 return true;
             }
 
-            // Fill the null slot(s) of a SKINNED renderer with the clone.
-            // Returns true iff it wrote (the caller then skips the
-            // single-slot sharedMaterial assignment). Counts the renderer
-            // as skinned once + one filledNull per null slot filled.
-            // Only fires when the renderer has a null slot; otherwise
-            // the caller falls back to the per-renderer assignment.
-            // This is the SECOND sharedMaterials array write in the file
-            // (the first is TrySkinGlowRenderer, which PRESERVES nulls
-            // for glow renderers); both are confined helpers, and this
-            // one is the only place a null slot is ever written into.
-            private static bool TryFillNullSlots(MeshRenderer renderer, Material clone, ref SkinCounts counts)
+            // Fill the null slot(s) of a SKINNED renderer with the clone
+            // and replace any later stock-listed slot (Dec 1 P0: the
+            // FACTORY1 sliding panels' slot-2 stripewarning_01 hazard
+            // trim) with the clone. Returns true iff it wrote (the
+            // caller then skips the single-slot sharedMaterial
+            // assignment). Counts the renderer as skinned once + one
+            // filledNull per null slot filled + one filledStock per
+            // later stock-listed slot replaced (slot 0 is the decided
+            // stock slot and is never counted as a fill). Only fires
+            // when the renderer has a null or stock-listed later slot;
+            // otherwise the caller falls back to the per-renderer
+            // assignment. This is the SECOND sharedMaterials array
+            // write in the file (the first is TrySkinGlowRenderer,
+            // which PRESERVES nulls for glow renderers); both are
+            // confined helpers, and this one is the only place a null
+            // slot is ever written into.
+            private static bool TryFillSlots(MeshRenderer renderer, List<string> stockMaterials, Material clone, ref SkinCounts counts)
             {
                 if (renderer == null || clone == null)
                     return false;
@@ -1017,17 +1064,20 @@ namespace GameMod
                 string[] names = new string[mats.Length];
                 for (int i = 0; i < mats.Length; i++)
                     names[i] = (mats[i] != null) ? mats[i].name : null;
-                bool[] replace = BuildNullFillReplacement(names);
+                bool[] replace = BuildSlotFillReplacement(names, stockMaterials);
                 if (replace == null)
                     return false;
                 Material[] replacement = new Material[mats.Length];
                 int filled = 0;
+                int filledStock = 0;
                 for (int i = 0; i < mats.Length; i++)
                 {
                     if (replace[i])
                     {
                         if (mats[i] == null)
                             filled++;
+                        else if (i > 0)
+                            filledStock++;
                         replacement[i] = clone;
                     }
                     else
@@ -1038,6 +1088,7 @@ namespace GameMod
                 renderer.sharedMaterials = replacement;
                 counts.renderersSkinned++;
                 counts.filledNull += filled;
+                counts.filledStock += filledStock;
                 return true;
             }
         }

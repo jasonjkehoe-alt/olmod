@@ -10,12 +10,12 @@ Sections:
      DLL line descends from), branch has NO upstream,
      only allowed files modified, CustomMaterialCloneFix.cs byte-unchanged.
   3. Staging & Live-Untouched Parity: built DLL == staged DLL (MD5 + SHA-256),
-     live DLL == b5d97b4a (the real-clone DLL, deployed Nov 30 ~20:36),
+     live DLL == 704c1368 (the null-fill DLL, deployed Dec 1 before this job ran),
      live L1.sp == e2c98714 (both ProgramData & Steam DLC),
-     live .zip in-zip .sp == e2c98714 (zip MD5 8dda2d1b). NOTE Nov 30 ~20:36:
-     live moved 1f330ed4 -> b5d97b4a by the real-clone deploy (DLL only,
+     live .zip in-zip .sp == e2c98714 (zip MD5 8dda2d1b). NOTE Dec 1 ~08:11:
+     live moved b5d97b4a -> 704c1368 by the null-fill deploy (DLL only,
      .sp e2c98714 unchanged); this verifier guards the
-     CURRENT live state, i.e. live must still be e2c98714 / b5d97b4a after
+     CURRENT live state, i.e. live must still be e2c98714 / 704c1368 after
      this job runs.
   4. C# Reflection + Runtime Harness on REAL built AND staged GameMod.dll vs REAL
      Assembly-CSharp.dll: sidecar parsing (9 entries), GUID resolution, _automap /
@@ -26,8 +26,11 @@ Sections:
      Source-shape guards: per-renderer sharedMaterial assignment for the
      normal case; the ONLY sharedMaterials array writes allowed are inside
      TrySkinGlowRenderer (trans-panel fix, nulls preserved) and
-     TryFillNullSlots (null-slot fill fix, Dec 1: nulls filled with the
-     clone, slot 0 + nulls only, stripewarning_01 preserved);
+     TryFillSlots (slot fill fix, Dec 1: nulls filled with the
+     clone + stock-listed later slots replaced with the clone, so the
+     FACTORY1 sliding panels' slot-2 stripewarning_01 hazard trim gets
+     the clone; slot 0 + nulls + stock-listed slots only, every other
+     slot preserved);
      _automap + glow guards present, snapshot Prefix present
      (PostLoadCleanup clears m_assetDatabaseAssets, L152769).
   6. Regression: existing sign-clone harness (verify_sign_custom_mat_clone_harness.cs)
@@ -46,13 +49,13 @@ import zipfile
 
 BASELINE = "3147715"
 BRANCH = "door-skin-hook"
-# Live state at job start (Dec 1 ~07:00, verified on disk by Bob):
-# DLL b5d97b4a (real-clone fix, deployed Nov 30 ~20:36),
+# Live state at job start (Dec 1 ~08:11, verified on disk by Bob):
+# DLL 704c1368 (null-fill fix, deployed Dec 1 before this job ran),
 # .sp e2c98714 (secrets-merge reconvert, deployed Nov 30 ~18:40).
-# Updated from 1f330ed4 -- a disclosed update; live was verified
+# Updated from b5d97b4a -- a disclosed update; live was verified
 # on disk (certutil) before this job ran.
-LIVE_DLL_MD5 = "b5d97b4ae9b2df0073bdbb3234e94955"
-LIVE_DLL_SHA256 = "9d00e336a7d9240e9a610585ffca0872cb92f424dcaa46fbf94a3b08b56447a8"
+LIVE_DLL_MD5 = "704c13685030ed40402be1a3597874b4"
+LIVE_DLL_SHA256 = "1056ad26cb9458b1cabb453e694bbda5a666717cb88ee13267ed82cbe02fa202"
 LIVE_L1_SP_MD5 = "e2c98714c7cf6898fbba17f562adf946"
 
 OVERLOAD_DIR = r"C:\Program Files (x86)\Steam\steamapps\common\Overload"
@@ -75,7 +78,7 @@ CSC_CANDIDATES = [
 ]
 ALLOWED_WARNINGS = {"CS0162", "CS0414"}
 
-STAGING_DIR = r"C:\Users\admin\staging\door-skin-pink-fix-5"
+STAGING_DIR = r"C:\Users\admin\staging\covertd-no-stripes"
 STAGED_DLL = os.path.join(STAGING_DIR, "GameMod.dll")
 SIGN_WORKTREE = r"D:\sign-custom-mat-clone-wt"
 ALLOWED_DIFF = {
@@ -209,7 +212,7 @@ def main():
 
     r_anc = run(["git", "-C", repo, "merge-base", "--is-ancestor", BASELINE, "HEAD"])
     if r_anc.returncode == 0:
-        ok("baseline %s (sign-fix commit, ancestor of live DLL df099484) is an ancestor" % BASELINE)
+        ok("baseline %s (sign-fix commit, ancestor of live DLL 704c1368) is an ancestor" % BASELINE)
     else:
         fail("baseline %s is NOT an ancestor" % BASELINE)
 
@@ -324,24 +327,25 @@ def main():
     # Source-shape guards: per-renderer assignment for the normal case.
     # The ONLY sharedMaterials array writes allowed are inside
     # TrySkinGlowRenderer (trans-panel fix, Nov 30 -- preserves null
-    # slots) and TryFillNullSlots (null-slot fill fix, Dec 1 -- fills
-    # null slots with the clone). Any array write outside those two
-    # helpers fails the guard. TrySkinGlowRenderer must preserve nulls
-    # (ternary on mats[i] != null); TryFillNullSlots must replace slot 0
-    # + null slots only (BuildNullFillReplacement) and preserve every
-    # other slot (the stripewarning_01 hazard trim).
+    # slots) and TryFillSlots (slot fill fix, Dec 1 -- fills null slots
+    # with the clone and replaces stock-listed later slots with the
+    # clone). Any array write outside those two helpers fails the
+    # guard. TrySkinGlowRenderer must preserve nulls (ternary on
+    # mats[i] != null); TryFillSlots must replace slot 0 + null slots
+    # + stock-listed later slots only (BuildSlotFillReplacement, which
+    # takes entry.stockMaterials) and preserve every other slot.
     if "renderer.sharedMaterial = clone;" in src_txt:
         ok("source assigns per-renderer sharedMaterial for the normal case")
     else:
         fail("source-shape guard failed: per-renderer sharedMaterial assignment missing")
     arr_writes = [m.start() for m in re.finditer(r"\.sharedMaterials\s*=", src_txt)]
     # The array writes must be exactly two: one inside
-    # TrySkinGlowRenderer, one inside TryFillNullSlots. Both helpers
+    # TrySkinGlowRenderer, one inside TryFillSlots. Both helpers
     # live in the nested ApplyDoorSkinsPatch class, so their methods
     # (and closing braces) sit at 12 spaces, not 8 -- the span regex
     # must use 12 spaces or the glow span swallows the fill helper too.
     m_glow = re.search(r"private static bool TrySkinGlowRenderer\(.*?^            \}", src_txt, re.MULTILINE | re.DOTALL)
-    m_fill = re.search(r"private static bool TryFillNullSlots\(.*?^            \}", src_txt, re.MULTILINE | re.DOTALL)
+    m_fill = re.search(r"private static bool TryFillSlots\(.*?^            \}", src_txt, re.MULTILINE | re.DOTALL)
     guards_ok = False
     if len(arr_writes) == 2 and m_glow is not None and m_fill is not None:
         g_start, g_end = m_glow.span()
@@ -352,13 +356,14 @@ def main():
             g_body = src_txt[g_start:g_end]
             f_body = src_txt[f_start:f_end]
             # Glow helper preserves nulls; fill helper uses the
-            # replacement map (slot 0 + nulls only).
-            if "(mats[i] != null) ? clone : null" in g_body and "BuildNullFillReplacement(names)" in f_body:
+            # replacement map (slot 0 + nulls + stock-listed later
+            # slots, via BuildSlotFillReplacement with the stock list).
+            if "(mats[i] != null) ? clone : null" in g_body and "BuildSlotFillReplacement(names, stockMaterials)" in f_body:
                 guards_ok = True
     if guards_ok:
-        ok("the ONLY sharedMaterials array writes are inside TrySkinGlowRenderer (nulls preserved) and TryFillNullSlots (nulls filled via BuildNullFillReplacement)")
+        ok("the ONLY sharedMaterials array writes are inside TrySkinGlowRenderer (nulls preserved) and TryFillSlots (nulls filled + stock-listed later slots replaced via BuildSlotFillReplacement)")
     else:
-        fail("source-shape guard failed: sharedMaterials array writes not confined to TrySkinGlowRenderer + TryFillNullSlots (writes=%d)" % len(arr_writes))
+        fail("source-shape guard failed: sharedMaterials array writes not confined to TrySkinGlowRenderer + TryFillSlots (writes=%d)" % len(arr_writes))
     if "sharedMaterials[" not in src_txt:
         ok("no sharedMaterials[...] index write anywhere (array is built, then assigned whole)")
     else:
@@ -399,26 +404,40 @@ def main():
     else:
         fail("source-shape guard failed: snapshot entry not replaced with the real clone")
 
-    # NULL-SLOT FILL FIX guards (Dec 1): the FACTORY1 sliding doors
-    # carry a null material in slot 1 (stock prefab, m_PathID == 0)
-    # and a null slot renders error-magenta. The hook must fill null
-    # slots with the clone on SKINNED renderers: pure helpers
-    # ShouldFillNullSlots + BuildNullFillReplacement, a runtime
-    # TryFillNullSlots called from the Skin case, a filledNull counter
-    # surfaced as filled_null= in the summary line. The fill replaces
-    # slot 0 + null slots ONLY (stripewarning_01 preserved).
-    if "ShouldFillNullSlots" in src_txt and "BuildNullFillReplacement" in src_txt and "TryFillNullSlots" in src_txt:
-        ok("source has the null-slot fill fix (ShouldFillNullSlots + BuildNullFillReplacement + TryFillNullSlots)")
+    # SLOT FILL FIX guards (Dec 1 null-fill, extended Dec 1 P0): the
+    # FACTORY1 sliding doors carry a null material in slot 1 (stock
+    # prefab, m_PathID == 0) and a null slot renders error-magenta. The
+    # hook must fill null slots with the clone on SKINNED renderers:
+    # pure helpers ShouldFillSlots + BuildSlotFillReplacement, a runtime
+    # TryFillSlots called from the Skin case with entry.stockMaterials,
+    # a filledNull counter surfaced as filled_null= in the summary line.
+    # P0: the fill ALSO replaces a later slot whose material is in the
+    # entry's stock list (the sliding panels' slot-2 stripewarning_01
+    # hazard trim -- the D3 door has no hazard stripes), counted by a
+    # filledStock counter surfaced as filled_stock= (expected 4 in L1).
+    # The fill replaces slot 0 + null slots + stock-listed slots ONLY;
+    # every other slot is preserved. No converter change: the sidecar
+    # ALREADY lists stripewarning_01 in the Covert D stock list.
+    if "ShouldFillSlots" in src_txt and "BuildSlotFillReplacement" in src_txt and "TryFillSlots" in src_txt:
+        ok("source has the slot fill fix (ShouldFillSlots + BuildSlotFillReplacement + TryFillSlots)")
     else:
-        fail("source-shape guard failed: null-slot fill helpers missing")
+        fail("source-shape guard failed: slot fill helpers missing")
     if "filledNull" in src_txt and "filled_null=" in src_txt:
         ok("null-fill counter (filledNull) surfaced as filled_null= in the summary line")
     else:
         fail("source-shape guard failed: filledNull counter / filled_null= summary field missing")
-    if "TryFillNullSlots(renderer, clone, ref counts)" in src_txt:
-        ok("Skin case calls TryFillNullSlots before falling back to the single-slot sharedMaterial assignment")
+    if "filledStock" in src_txt and "filled_stock=" in src_txt:
+        ok("stock-slot counter (filledStock) surfaced as filled_stock= in the summary line (stripe slots replaced)")
     else:
-        fail("source-shape guard failed: Skin case must call TryFillNullSlots")
+        fail("source-shape guard failed: filledStock counter / filled_stock= summary field missing")
+    if "IsStockMaterial" in src_txt and "BuildSlotFillReplacement(string[] materialNames, List<string> stockMaterials)" in src_txt:
+        ok("slot fill builder takes the entry stock list (BuildSlotFillReplacement names + stockMaterials, via IsStockMaterial)")
+    else:
+        fail("source-shape guard failed: slot fill builder must take the stock list (stock-listed later slots drive the stripe replacement)")
+    if "TryFillSlots(renderer, entry.stockMaterials, clone, ref counts)" in src_txt:
+        ok("Skin case calls TryFillSlots(renderer, entry.stockMaterials, clone, ref counts) before falling back to the single-slot sharedMaterial assignment")
+    else:
+        fail("source-shape guard failed: Skin case must call TryFillSlots with entry.stockMaterials")
 
     # PROBE NULL-SLOT guard (Nov 30): reading Renderer.materials
     # instantiates a null shared slot into a white Standard material

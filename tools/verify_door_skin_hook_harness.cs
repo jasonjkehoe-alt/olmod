@@ -43,9 +43,11 @@
 //        renderers untouched; stock renderers get the clone via a
 //        per-renderer sharedMaterial assignment, except the FACTORY1
 //        sliding doors, whose slot-1 null is FILLED with the Covert D
-//        clone via the null-fill replacement map (Dec 1 -- the null
-//        renders error-magenta; slot-2 hazard trim preserved).
-//        filled_null == 4.
+//        clone and whose slot-2 stripewarning_01 hazard trim is
+//        REPLACED with the clone via the slot-fill replacement map
+//        (Dec 1 -- the null renders error-magenta; Dec 1 P0 -- the D3
+//        door has no hazard stripes). filled_null == 4,
+//        filled_stock == 4.
 //      - Fail-open without the sidecar: ParseSidecar(null) -> 0 entries
 //        -> zero doors processed, zero renderers touched.
 //      - Position matching within tolerance: a door 0.04 m off matches,
@@ -334,8 +336,8 @@ public static class DoorSkinHookHarness
         MethodInfo mDecide = fixType.GetMethod("DecideRenderer", flags);
         MethodInfo mGlowSkin = fixType.GetMethod("ShouldSkinGlowRenderer", flags);
         MethodInfo mFallback = fixType.GetMethod("IsFallbackCloneDesc", flags);
-        MethodInfo mNullFill = fixType.GetMethod("ShouldFillNullSlots", flags);
-        MethodInfo mNullFillMap = fixType.GetMethod("BuildNullFillReplacement", flags);
+        MethodInfo mNullFill = fixType.GetMethod("ShouldFillSlots", flags);
+        MethodInfo mNullFillMap = fixType.GetMethod("BuildSlotFillReplacement", flags);
         MethodInfo mTryResolveGeneric = fixType.GetMethod("TryResolveClone", flags);
         MethodInfo mSnapshotGeneric = fixType.GetMethod("SnapshotCloneMaterials", flags);
         MethodInfo mFmt = fixType.GetMethod("FormatSummaryLine", flags);
@@ -604,30 +606,43 @@ public static class DoorSkinHookHarness
         Check((bool)mFallback.Invoke(null, new object[] { "Legacy Shaders/Diffuse", 0f, 0.5f, 0f }) == false,
             "IsFallbackCloneDesc(Diffuse, half-green) == false (green channel must be ~1)");
 
-        // ShouldFillNullSlots + BuildNullFillReplacement (null-slot fill
-        // fix, Dec 1): the FACTORY1 sliding doors are
-        // [metalbeam_01a, null, stripewarning_01] -- slot 1 is null in
-        // the stock prefab and renders error-magenta. A skinned renderer
-        // with a null slot gets the null filled with the clone; slot 0
-        // (the decided stock slot) is replaced, every other non-null
-        // slot (the stripewarning_01 hazard trim) is preserved.
-        Check((bool)mNullFill.Invoke(null, new object[] { new string[] { "metalbeam_01a", null, "stripewarning_01" } }) == true,
-            "ShouldFillNullSlots([metalbeam_01a, null, stripewarning_01]) == true (FACTORY1 sliding door)");
-        Check((bool)mNullFill.Invoke(null, new object[] { new string[] { "metalbeam_01" } }) == false,
-            "ShouldFillNullSlots([metalbeam_01]) == false (single slot, no null)");
-        Check((bool)mNullFill.Invoke(null, new object[] { new string[] { "metalbeam_01a", "stripewarning_01" } }) == false,
-            "ShouldFillNullSlots([metalbeam_01a, stripewarning_01]) == false (multi, no null)");
-        Check((bool)mNullFill.Invoke(null, new object[] { null }) == false,
-            "ShouldFillNullSlots(null) == false");
-        Check((bool)mNullFill.Invoke(null, new object[] { new string[] { null } }) == false,
-            "ShouldFillNullSlots([null]) == false (single null slot, length < 2)");
-        bool[] fillMap = (bool[])mNullFillMap.Invoke(null, new object[] { new string[] { "metalbeam_01a", null, "stripewarning_01" } });
-        Check(fillMap != null && fillMap.Length == 3 && fillMap[0] == true && fillMap[1] == true && fillMap[2] == false,
-            "BuildNullFillReplacement([metalbeam_01a, null, stripewarning_01]) == [true, true, false] (slot 0 + null filled, hazard trim kept)");
-        Check((bool[])mNullFillMap.Invoke(null, new object[] { new string[] { "metalbeam_01a", "stripewarning_01" } }) == null,
-            "BuildNullFillReplacement([metalbeam_01a, stripewarning_01]) == null (nothing to fill)");
-        Check((bool[])mNullFillMap.Invoke(null, new object[] { null }) == null,
-            "BuildNullFillReplacement(null) == null");
+        // ShouldFillSlots + BuildSlotFillReplacement (slot fill fix,
+        // Dec 1 null-fill, extended Dec 1 P0): the FACTORY1 sliding
+        // doors are [metalbeam_01a, null, stripewarning_01] -- slot 1
+        // is null in the stock prefab and renders error-magenta, slot 2
+        // is the stripewarning_01 hazard trim. A skinned renderer with
+        // a null slot gets the null filled with the clone; a later slot
+        // whose material is in the entry's stock list ALSO gets the
+        // clone (Dec 1 P0 -- the D3 door has no hazard stripes, and the
+        // sidecar already lists stripewarning_01 in the Covert D stock
+        // list, so no converter change). Slot 0 (the decided stock
+        // slot) is replaced, every other non-null non-stock slot is
+        // preserved. The stock list drives it: with no stock list the
+        // stripe slot is NOT replaced.
+        Check((bool)mNullFill.Invoke(null, new object[] { new string[] { "metalbeam_01a", null, "stripewarning_01" }, stocksD }) == true,
+            "ShouldFillSlots([metalbeam_01a, null, stripewarning_01], stocksD) == true (FACTORY1 sliding door)");
+        Check((bool)mNullFill.Invoke(null, new object[] { new string[] { "metalbeam_01a", "stripewarning_01" }, stocksD }) == true,
+            "ShouldFillSlots([metalbeam_01a, stripewarning_01], stocksD) == true (stripe-only, P0 -- stock-listed later slot)");
+        Check((bool)mNullFill.Invoke(null, new object[] { new string[] { "metalbeam_01a", "stripewarning_01" }, null }) == false,
+            "ShouldFillSlots([metalbeam_01a, stripewarning_01], null stock list) == false (the stock list drives the stripe replacement)");
+        Check((bool)mNullFill.Invoke(null, new object[] { new string[] { "metalbeam_01a", "mat_om_door_hatch_01" }, stocksD }) == false,
+            "ShouldFillSlots([metalbeam_01a, unrelated], stocksD) == false (later slot not stock, no null)");
+        Check((bool)mNullFill.Invoke(null, new object[] { new string[] { "metalbeam_01" }, stocksD }) == false,
+            "ShouldFillSlots([metalbeam_01], stocksD) == false (single slot, no null)");
+        Check((bool)mNullFill.Invoke(null, new object[] { null, stocksD }) == false,
+            "ShouldFillSlots(null, stocksD) == false");
+        Check((bool)mNullFill.Invoke(null, new object[] { new string[] { null }, stocksD }) == false,
+            "ShouldFillSlots([null], stocksD) == false (single null slot, length < 2)");
+        bool[] fillMap = (bool[])mNullFillMap.Invoke(null, new object[] { new string[] { "metalbeam_01a", null, "stripewarning_01" }, stocksD });
+        Check(fillMap != null && fillMap.Length == 3 && fillMap[0] == true && fillMap[1] == true && fillMap[2] == true,
+            "BuildSlotFillReplacement([metalbeam_01a, null, stripewarning_01], stocksD) == [true, true, true] (slot 0 + null filled + hazard trim replaced with the clone)");
+        bool[] stripeMap = (bool[])mNullFillMap.Invoke(null, new object[] { new string[] { "metalbeam_01a", "stripewarning_01" }, stocksD });
+        Check(stripeMap != null && stripeMap.Length == 2 && stripeMap[0] == true && stripeMap[1] == true,
+            "BuildSlotFillReplacement([metalbeam_01a, stripewarning_01], stocksD) == [true, true] (stripe-only still fills)");
+        Check((bool[])mNullFillMap.Invoke(null, new object[] { new string[] { "metalbeam_01a", "mat_om_door_hatch_01" }, stocksD }) == null,
+            "BuildSlotFillReplacement([metalbeam_01a, unrelated], stocksD) == null (nothing to fill -- unrelated slot preserved)");
+        Check((bool[])mNullFillMap.Invoke(null, new object[] { null, stocksD }) == null,
+            "BuildSlotFillReplacement(null, stocksD) == null");
 
         // SnapshotCloneMaterials + TryResolveClone (generic, FakeMaterial)
         Dictionary<Guid, FakeMaterial> assets = new Dictionary<Guid, FakeMaterial>();
@@ -655,13 +670,14 @@ public static class DoorSkinHookHarness
         countsType.GetField("doorsMissingClone").SetValue(counts, 0);
         countsType.GetField("renderersSkinned").SetValue(counts, 69);
         countsType.GetField("filledNull").SetValue(counts, 4);
+        countsType.GetField("filledStock").SetValue(counts, 4);
         countsType.GetField("skippedAutomap").SetValue(counts, 9);
         countsType.GetField("skippedNull").SetValue(counts, 0);
         countsType.GetField("skippedGlow").SetValue(counts, 0);
         countsType.GetField("skippedNotStock").SetValue(counts, 0);
         countsType.GetField("typesApplied").SetValue(counts, new List<string> { "PTMC Covert D", "PTMC Covert 1" });
         string line = (string)mFmt.Invoke(null, new object[] { counts });
-        string expected = "[DoorSkin] doors=10 matched=9 unmatched=1 missing_clone=0 skinned=69 filled_null=4 skipped_automap=9 skipped_null=0 skipped_glow=0 skipped_other=0 types=[PTMC Covert D, PTMC Covert 1]";
+        string expected = "[DoorSkin] doors=10 matched=9 unmatched=1 missing_clone=0 skinned=69 filled_null=4 filled_stock=4 skipped_automap=9 skipped_null=0 skipped_glow=0 skipped_other=0 types=[PTMC Covert D, PTMC Covert 1]";
         Check(line == expected, "FormatSummaryLine exact match");
 
         // --- Part 3: Mock sidecar/door test ---
@@ -680,14 +696,17 @@ public static class DoorSkinHookHarness
         // glow=0, other=0 -- the same skinned total, now via the real
         // renderer model instead of phantom renderers. The null-fill
         // fix (Dec 1) fills the 4 FACTORY1 sliding-door null slots
-        // with the Covert D clone, so filled_null=4 as well.
+        // with the Covert D clone, so filled_null=4 as well. The P0
+        // stripe fix (Dec 1) replaces the 4 slot-2 stripewarning_01
+        // hazard trims with the Covert D clone as well, so
+        // filled_stock=4 and every sliding-panel slot holds the clone.
         FakeMaterial cloneD = new FakeMaterial("metalbeam_01", true);
         FakeMaterial clone1 = new FakeMaterial("alien_door_02", true);
         Dictionary<Guid, FakeMaterial> mockSnapshot = new Dictionary<Guid, FakeMaterial>();
         mockSnapshot[gD] = cloneD;
         mockSnapshot[g1] = clone1;
 
-        int mockDoors = 0, mockMatched = 0, mockSkinned = 0, mockFilledNull = 0, mockAuto = 0, mockNull = 0, mockGlow = 0, mockOther = 0;
+        int mockDoors = 0, mockMatched = 0, mockSkinned = 0, mockFilledNull = 0, mockFilledStock = 0, mockAuto = 0, mockNull = 0, mockGlow = 0, mockOther = 0;
         List<FakeRenderer> allRenderers = new List<FakeRenderer>();
         float[,] doorPos = new float[,] {
             { 444.54f, 51.09f, 530.41f }, { 530.16f, 51.09f, 576.81f },
@@ -741,12 +760,15 @@ public static class DoorSkinHookHarness
                 int dec = (int)mDecide.Invoke(null, new object[] { fr.goName, matName, stockList });
                 if (dec == 0)
                 {
-                    // Null-fill fix (Dec 1): a skinned renderer with a
-                    // null slot gets the null(s) filled with the clone
-                    // via the replacement map (slot 0 + nulls only,
-                    // other slots preserved). Otherwise the single-slot
+                    // Slot-fill fix (Dec 1 null-fill, Dec 1 P0 stripe):
+                    // a skinned renderer with a null slot gets the
+                    // null(s) filled with the clone, and a later
+                    // stock-listed slot (the stripewarning_01 hazard
+                    // trim) gets the clone too, via the replacement
+                    // map (slot 0 + nulls + stock-listed slots, other
+                    // slots preserved). Otherwise the single-slot
                     // sharedMaterial assignment, as before.
-                    bool[] mockFillMap = (bool[])mNullFillMap.Invoke(null, new object[] { fr.MaterialNames() });
+                    bool[] mockFillMap = (bool[])mNullFillMap.Invoke(null, new object[] { fr.MaterialNames(), stockList });
                     if (mockFillMap != null)
                     {
                         for (int si = 0; si < fr.sharedMaterials.Length; si++)
@@ -754,6 +776,7 @@ public static class DoorSkinHookHarness
                             if (mockFillMap[si])
                             {
                                 if (fr.sharedMaterials[si] == null) mockFilledNull++;
+                                else if (si > 0) mockFilledStock++;
                                 fr.sharedMaterials[si] = clone;
                             }
                         }
@@ -790,28 +813,31 @@ public static class DoorSkinHookHarness
         // 2 factory1 doors x 3 stock renderers + 7 alien2 doors x (7 leaves + 2 trans-panels)
         Check(mockSkinned == 2 * 3 + 7 * 9, "mock: skinned == 69 renderers (6 factory1 + 63 alien2, incl. 14 trans-panels)");
         Check(mockFilledNull == 4, "mock: filled_null == 4 (4 FACTORY1 sliding doors x 1 null slot each, filled with the Covert D clone)");
+        Check(mockFilledStock == 4, "mock: filled_stock == 4 (4 FACTORY1 sliding doors x 1 stripewarning_01 slot each, replaced with the Covert D clone)");
         Check(mockAuto == 9, "mock: _automap skipped on all 9 doors (untouched)");
         Check(mockNull == 0, "mock: no null sharedMaterial (factory1 null is slot 1, never the sharedMaterial)");
         Check(mockGlow == 0, "mock: no glow renderer left skipped (all 14 trans-panels re-skinned with the clone)");
         Check(mockOther == 0, "mock: no other skips");
 
-        bool automapUntouched = true, factoryNullFilled = true, transPanelsSkinned = true, skinnedAreClones = true;
+        bool automapUntouched = true, factorySlotsFilled = true, transPanelsSkinned = true, skinnedAreClones = true;
         int transPanelCount = 0;
         foreach (FakeRenderer fr in allRenderers)
         {
             if (fr.goName == "_automap" && (fr.wasAssigned || fr.wasArrayAssigned)) automapUntouched = false;
             if (fr.goName.StartsWith("rust_door1_sliding"))
             {
-                // Null-fill fix (Dec 1): array-written; slot 0 + the
-                // slot-1 null filled with the Covert D clone; slot 2
-                // (stripewarning_01 hazard trim) preserved as stock.
-                if (!fr.wasArrayAssigned || fr.wasAssigned) factoryNullFilled = false;
-                if (fr.sharedMaterials == null || fr.sharedMaterials.Length != 3) factoryNullFilled = false;
+                // Slot-fill fix (Dec 1 null-fill + Dec 1 P0 stripe):
+                // array-written; slot 0 + the slot-1 null filled with
+                // the Covert D clone; slot 2 (stripewarning_01 hazard
+                // trim) REPLACED with the Covert D clone -- all three
+                // slots hold the clone, no stripes left.
+                if (!fr.wasArrayAssigned || fr.wasAssigned) factorySlotsFilled = false;
+                if (fr.sharedMaterials == null || fr.sharedMaterials.Length != 3) factorySlotsFilled = false;
                 else
                 {
-                    if (!ReferenceEquals(fr.sharedMaterials[0], cloneD)) factoryNullFilled = false;
-                    if (!ReferenceEquals(fr.sharedMaterials[1], cloneD)) factoryNullFilled = false;
-                    if (fr.sharedMaterials[2] == null || fr.sharedMaterials[2].name != "stripewarning_01") factoryNullFilled = false;
+                    if (!ReferenceEquals(fr.sharedMaterials[0], cloneD)) factorySlotsFilled = false;
+                    if (!ReferenceEquals(fr.sharedMaterials[1], cloneD)) factorySlotsFilled = false;
+                    if (!ReferenceEquals(fr.sharedMaterials[2], cloneD)) factorySlotsFilled = false;
                 }
             }
             if (fr.goName.StartsWith("alien_door_4x6_trans_panel_"))
@@ -839,14 +865,14 @@ public static class DoorSkinHookHarness
                 }
                 else if (fr.goName.StartsWith("rust_door1_sliding"))
                 {
-                    // Slots 0+1 are the Covert D clone; slot 2 is the
-                    // preserved stock stripewarning_01 (not a clone).
+                    // All 3 slots are the Covert D clone (slot 2 stripe
+                    // replaced, Dec 1 P0 -- no hazard trim left).
                     if (fr.sharedMaterials == null || fr.sharedMaterials.Length != 3) skinnedAreClones = false;
                     else
                     {
                         if (!ReferenceEquals(fr.sharedMaterials[0], cloneD)) skinnedAreClones = false;
                         if (!ReferenceEquals(fr.sharedMaterials[1], cloneD)) skinnedAreClones = false;
-                        if (fr.sharedMaterials[2] == null || fr.sharedMaterials[2].name != "stripewarning_01") skinnedAreClones = false;
+                        if (!ReferenceEquals(fr.sharedMaterials[2], cloneD)) skinnedAreClones = false;
                     }
                 }
                 else
@@ -856,7 +882,7 @@ public static class DoorSkinHookHarness
             }
         }
         Check(automapUntouched, "mock: every _automap renderer still holds its stock material (never assigned)");
-        Check(factoryNullFilled, "mock: factory1 sliding doors array-written; slot-1 null FILLED with the Covert D clone, slot-2 hazard trim preserved");
+        Check(factorySlotsFilled, "mock: factory1 sliding doors array-written; slot-1 null FILLED with the Covert D clone, slot-2 hazard trim REPLACED with the Covert D clone (all 3 slots clone)");
         Check(transPanelCount == 14 && transPanelsSkinned, "mock: all 14 trans-panels array-assigned, every slot holds the Covert 1 clone");
         Check(skinnedAreClones, "mock: every skinned renderer holds exactly its type clone (ReferenceEquals)");
 
