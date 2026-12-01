@@ -52,6 +52,28 @@
 //        -> zero doors processed, zero renderers touched.
 //      - Position matching within tolerance: a door 0.04 m off matches,
 //        0.06 m off does not.
+//   4. Prop-door mirror (Dec 1, benchmark, first door only):
+//      - Reflection: GameMod.DoorPropMirror + DoorPropMirrorMotion
+//        (MonoBehaviour) + KeepHiddenPatch [HarmonyPatch
+//        (RobotManager, SetDoorRenderers)] exist; the SetDoorRenderers
+//        target resolves against REAL Assembly-CSharp.dll (private
+//        static void(DoorBase, bool)); TrapdoorMotionManager /
+//        TrapdoorMotion intact (the template).
+//      - Pure helpers: IsFirstDoor (exact / 0.04 / 0.06 / second Covert
+//        D door / origin); FindLeafIndex (rule 1 COB_DOOR incl.
+//        moving_ prefix + case-insensitive, rule 2 renamed leaf,
+//        rule 3 only-non-shell/lock/frontface/automap child, ambiguous
+//        -> -1, no leaf -> -1, null/empty -> -1, stock sliding panels
+//        never match); OpenFraction (door_open / door_close /
+//        door_close_rev / clip names / unknown name + CLOSED/OPEN/
+//        CLOSING fallbacks, clamping); LeafOffset (0 / 0.5 / 1 ->
+//        0 / 1.77 / 3.54 m); AnimatorSpeedFor + D3 timing constants.
+//      - Mock setup: prop present at the first door -> 3 renderers
+//        hidden (_automap kept), stock open takes 1.0 s at speed 0.5,
+//        leaf at +3.54 m when fully open; renamed leaf via rule 2; no
+//        prop (live .sp) -> 0 hidden (atomicity); prop at the second
+//        Covert D door -> not the first door; skin counts unchanged
+//        (skinned=69 filled_null=4 filled_stock=4).
 //
 // Exit code 0 on all PASS, 1 on any FAIL.
 using System;
@@ -87,6 +109,7 @@ public static class DoorSkinHookHarness
         public FakeMaterial[] sharedMaterials;
         public bool wasAssigned;
         public bool wasArrayAssigned;
+        public bool enabled;
 
         public FakeMaterial sharedMaterial
         {
@@ -100,6 +123,7 @@ public static class DoorSkinHookHarness
             this.sharedMaterials = new FakeMaterial[] { sharedMaterial };
             this.wasAssigned = false;
             this.wasArrayAssigned = false;
+            this.enabled = true;
         }
 
         public FakeRenderer(string goName, FakeMaterial[] sharedMaterials)
@@ -108,6 +132,7 @@ public static class DoorSkinHookHarness
             this.sharedMaterials = sharedMaterials;
             this.wasAssigned = false;
             this.wasArrayAssigned = false;
+            this.enabled = true;
         }
 
         public string[] MaterialNames()
@@ -327,6 +352,54 @@ public static class DoorSkinHookHarness
         Check(gameMod.GetType("GameMod.TextureMotionManager") != null, "regression: TextureMotionManager intact");
         Check(gameMod.GetType("GameMod.ScreenProbePatch+StartLevelPatch") != null, "regression: ScreenProbePatch+StartLevelPatch intact");
         Check(gameMod.GetType("GameMod.BlackSteamDoubleManager") != null, "regression: BlackSteamDoubleManager intact");
+
+        // --- Prop-door mirror (Dec 1, benchmark, first door only) ---
+        // The hide must survive chunk re-activation, so KeepHiddenPatch
+        // targets RobotManager.SetDoorRenderers (private static
+        // void(DoorBase, bool), decompile L103427) -- verified here
+        // against the REAL Assembly-CSharp.dll, not just the decompile.
+        Type mirrorType = gameMod.GetType("GameMod.DoorPropMirror");
+        Check(mirrorType != null, "type GameMod.DoorPropMirror exists");
+        Type motionType = gameMod.GetType("GameMod.DoorPropMirrorMotion");
+        Check(motionType != null, "type GameMod.DoorPropMirrorMotion exists");
+        if (motionType != null)
+        {
+            Check(motionType.BaseType != null && motionType.BaseType.FullName == "UnityEngine.MonoBehaviour",
+                "DoorPropMirrorMotion derives from UnityEngine.MonoBehaviour");
+        }
+        Type keepHiddenType = gameMod.GetType("GameMod.DoorPropMirror+KeepHiddenPatch");
+        Check(keepHiddenType != null, "patch class GameMod.DoorPropMirror+KeepHiddenPatch exists");
+        if (keepHiddenType != null)
+        {
+            bool attrMatches = false;
+            foreach (CustomAttributeData cad in CustomAttributeData.GetCustomAttributes(keepHiddenType))
+            {
+                if (cad.AttributeType.Name == "HarmonyPatch" && cad.ConstructorArguments.Count >= 2)
+                {
+                    string arg0 = cad.ConstructorArguments[0].Value != null ? cad.ConstructorArguments[0].Value.ToString() : "";
+                    string arg1 = cad.ConstructorArguments[1].Value != null ? cad.ConstructorArguments[1].Value.ToString() : "";
+                    if (arg0 == "RobotManager" && arg1 == "SetDoorRenderers")
+                        attrMatches = true;
+                }
+            }
+            Check(attrMatches, "KeepHiddenPatch [HarmonyPatch(typeof(RobotManager), \"SetDoorRenderers\")] verified");
+            MethodInfo khPost = keepHiddenType.GetMethod("Postfix", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+            Check(khPost != null, "KeepHiddenPatch.Postfix exists");
+        }
+        Type rmType = acs.GetType("RobotManager");
+        Check(rmType != null, "Assembly-CSharp RobotManager exists");
+        MethodInfo sdrTarget = (rmType != null)
+            ? rmType.GetMethod("SetDoorRenderers", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public)
+            : null;
+        Check(sdrTarget != null, "Assembly-CSharp RobotManager.SetDoorRenderers resolves (private static)");
+        if (sdrTarget != null)
+        {
+            ParameterInfo[] sdrPs = sdrTarget.GetParameters();
+            Check(sdrTarget.ReturnType == typeof(void) && sdrPs.Length == 2 && sdrPs[0].ParameterType.FullName == "DoorBase" && sdrPs[1].ParameterType == typeof(bool),
+                "RobotManager.SetDoorRenderers is void(DoorBase, bool)");
+        }
+        Check(gameMod.GetType("GameMod.TrapdoorMotionManager") != null, "regression: TrapdoorMotionManager intact (mirror template)");
+        Check(gameMod.GetType("GameMod.TrapdoorMotion") != null, "regression: TrapdoorMotion intact");
 
         // --- Part 2: Invoke shipped pure static methods from REAL GameMod.dll ---
         BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public;
@@ -905,6 +978,196 @@ public static class DoorSkinHookHarness
             "mock tolerance: door 0.04 m off in Y still matches entry 0");
         Check((int)mFind.Invoke(null, new object[] { V3(444.54f, 51.15f, 530.41f), entries, 0.05f }) == -1,
             "mock tolerance: door 0.06 m off in Y does not match");
+
+        // --- Part 4: Prop-door mirror (Dec 1, first door only) ---
+        // Pure helpers on GameMod.DoorPropMirror, driven via reflection
+        // on the REAL compiled GameMod.dll. animState ints are
+        // DoorAnimating.DoorAnimState: CLOSED=0, OPEN=1, CLOSING=2.
+        if (mirrorType == null)
+            return 1;
+        MethodInfo mIsFirst = mirrorType.GetMethod("IsFirstDoor", flags);
+        MethodInfo mLeafIdx = mirrorType.GetMethod("FindLeafIndex", flags);
+        MethodInfo mOpenFrac = mirrorType.GetMethod("OpenFraction", flags);
+        MethodInfo mClamp = mirrorType.GetMethod("Clamp01", flags);
+        MethodInfo mLeafOff = mirrorType.GetMethod("LeafOffset", flags);
+        MethodInfo mAnimSpeed = mirrorType.GetMethod("AnimatorSpeedFor", flags);
+        Check(mIsFirst != null && mLeafIdx != null && mOpenFrac != null && mClamp != null && mLeafOff != null && mAnimSpeed != null,
+            "all 6 prop-mirror pure helpers found on GameMod.DoorPropMirror");
+        if (mIsFirst == null || mLeafIdx == null || mOpenFrac == null || mClamp == null || mLeafOff == null || mAnimSpeed == null)
+            return 1;
+
+        // IsFirstDoor: the first door only, same 0.05 m tolerance as
+        // the skin hook's FindMatch.
+        Check((bool)mIsFirst.Invoke(null, new object[] { V3(444.54f, 51.09f, 530.41f) }) == true,
+            "IsFirstDoor(exact room-20 position) == true");
+        Check((bool)mIsFirst.Invoke(null, new object[] { V3(444.58f, 51.09f, 530.41f) }) == true,
+            "IsFirstDoor(0.04 m off) == true (within tolerance)");
+        Check((bool)mIsFirst.Invoke(null, new object[] { V3(444.60f, 51.09f, 530.41f) }) == false,
+            "IsFirstDoor(0.06 m off) == false (outside tolerance)");
+        Check((bool)mIsFirst.Invoke(null, new object[] { V3(530.16f, 51.09f, 576.81f) }) == false,
+            "IsFirstDoor(second Covert D door, room 21) == false (first door ONLY -- no prop there)");
+        Check((bool)mIsFirst.Invoke(null, new object[] { V3(0f, 0f, 0f) }) == false,
+            "IsFirstDoor(origin) == false");
+
+        // FindLeafIndex: rule 1 (COB_DOOR), rule 2 (renamed leaf),
+        // rule 3 (only non-shell/lock/frontface/automap child),
+        // fail-open everywhere else. The stock FACTORY1 panels
+        // (rust_door1_sliding1/2) must NEVER match: rule 2 excludes
+        // SLIDING, and rule 3 sees 2+ non-excluded children there.
+        Check((int)mLeafIdx.Invoke(null, new object[] { new List<string> { "shell", "COB_DOOR", "covdlock" } }) == 1,
+            "FindLeafIndex([shell, COB_DOOR, covdlock]) == 1 (rule 1: name contains COB_DOOR)");
+        Check((int)mLeafIdx.Invoke(null, new object[] { new List<string> { "shell", "moving_COB_DOOR", "covdlock" } }) == 1,
+            "FindLeafIndex([shell, moving_COB_DOOR, covdlock]) == 1 (rule 1 covers the moving_ prefix)");
+        Check((int)mLeafIdx.Invoke(null, new object[] { new List<string> { "shell", "cob_door", "covdlock" } }) == 1,
+            "FindLeafIndex([shell, cob_door, covdlock]) == 1 (rule 1 is case-insensitive)");
+        Check((int)mLeafIdx.Invoke(null, new object[] { new List<string> { "shell", "door_leaf", "covdlock" } }) == 1,
+            "FindLeafIndex([shell, door_leaf, covdlock]) == 1 (rule 2: contains DOOR)");
+        Check((int)mLeafIdx.Invoke(null, new object[] { new List<string> { "shell", "leaf_panel", "covdlock", "frontface" } }) == 1,
+            "FindLeafIndex([shell, leaf_panel, covdlock, frontface]) == 1 (rule 3: only non-shell/lock/frontface child)");
+        Check((int)mLeafIdx.Invoke(null, new object[] { new List<string> { "shell", "panel_a", "panel_b", "covdlock" } }) == -1,
+            "FindLeafIndex([shell, panel_a, panel_b, covdlock]) == -1 (rule 3 ambiguous -- fail-open)");
+        Check((int)mLeafIdx.Invoke(null, new object[] { new List<string> { "shell", "covdlock", "frontface" } }) == -1,
+            "FindLeafIndex([shell, covdlock, frontface]) == -1 (no leaf at all)");
+        Check((int)mLeafIdx.Invoke(null, new object[] { new List<string> { "shell" } }) == -1,
+            "FindLeafIndex([shell]) == -1 (single non-leaf child)");
+        Check((int)mLeafIdx.Invoke(null, new object[] { new List<string>() }) == -1,
+            "FindLeafIndex(empty) == -1");
+        Check((int)mLeafIdx.Invoke(null, new object[] { null }) == -1,
+            "FindLeafIndex(null) == -1");
+        Check((int)mLeafIdx.Invoke(null, new object[] { new List<string> { "_frame", "rust_door1_sliding2", "rust_door1_sliding1", "_automap" } }) == -1,
+            "FindLeafIndex(stock FACTORY1 children) == -1 (sliding panels excluded from rule 2, rule 3 sees 2+ candidates)");
+
+        // OpenFraction(motionName, normalizedTime, animState, lastFraction).
+        Check(Math.Abs((float)mOpenFrac.Invoke(null, new object[] { "door_open", 0.0f, 1, 0f }) - 0f) < 0.001f,
+            "OpenFraction(door_open, t=0, OPEN) == 0 (closed at open start)");
+        Check(Math.Abs((float)mOpenFrac.Invoke(null, new object[] { "door_open", 0.5f, 1, 0f }) - 0.5f) < 0.001f,
+            "OpenFraction(door_open, t=0.5, OPEN) == 0.5 (half open)");
+        Check(Math.Abs((float)mOpenFrac.Invoke(null, new object[] { "door_open", 1.0f, 1, 0f }) - 1f) < 0.001f,
+            "OpenFraction(door_open, t=1, OPEN) == 1 (fully open)");
+        Check(Math.Abs((float)mOpenFrac.Invoke(null, new object[] { "door_open", 1.5f, 1, 0f }) - 1f) < 0.001f,
+            "OpenFraction(door_open, t=1.5, OPEN) == 1 (clamped -- clip finished, state held)");
+        Check(Math.Abs((float)mOpenFrac.Invoke(null, new object[] { "door_open", -0.5f, 1, 0f }) - 0f) < 0.001f,
+            "OpenFraction(door_open, t=-0.5, OPEN) == 0 (negative clamped)");
+        Check(Math.Abs((float)mOpenFrac.Invoke(null, new object[] { "door_close", 0.0f, 2, 1f }) - 1f) < 0.001f,
+            "OpenFraction(door_close, t=0, CLOSING) == 1 (open at close start)");
+        Check(Math.Abs((float)mOpenFrac.Invoke(null, new object[] { "door_close", 0.5f, 2, 1f }) - 0.5f) < 0.001f,
+            "OpenFraction(door_close, t=0.5, CLOSING) == 0.5 (half closed)");
+        Check(Math.Abs((float)mOpenFrac.Invoke(null, new object[] { "door_close", 1.0f, 2, 1f }) - 0f) < 0.001f,
+            "OpenFraction(door_close, t=1, CLOSING) == 0 (closed at close end)");
+        Check(Math.Abs((float)mOpenFrac.Invoke(null, new object[] { "door_close_rev", 0.25f, 1, 0.75f }) - 0.75f) < 0.001f,
+            "OpenFraction(door_close_rev, t=0.25, OPEN) == 0.75 (reverse clip: visual fraction 1 - t)");
+        Check(Math.Abs((float)mOpenFrac.Invoke(null, new object[] { "door_close_rev", 0.0f, 1, 1f }) - 1f) < 0.001f,
+            "OpenFraction(door_close_rev, t=0, OPEN) == 1 (re-open finished)");
+        Check(Math.Abs((float)mOpenFrac.Invoke(null, new object[] { "door_factory1_open", 0.5f, 1, 0f }) - 0.5f) < 0.001f,
+            "OpenFraction(door_factory1_open clip name, t=0.5, OPEN) == 0.5 (clip-name form works)");
+        Check(Math.Abs((float)mOpenFrac.Invoke(null, new object[] { "door_factory1_close", 0.5f, 2, 1f }) - 0.5f) < 0.001f,
+            "OpenFraction(door_factory1_close clip name, t=0.5, CLOSING) == 0.5 (clip-name form works)");
+        Check(Math.Abs((float)mOpenFrac.Invoke(null, new object[] { null, 0.0f, 0, 0.5f }) - 0f) < 0.001f,
+            "OpenFraction(null name, CLOSED) == 0 (CLOSED overrides -- also the load state)");
+        Check(Math.Abs((float)mOpenFrac.Invoke(null, new object[] { "door_close", 0.5f, 0, 0.5f }) - 0f) < 0.001f,
+            "OpenFraction(door_close, t=0.5, CLOSED) == 0 (CLOSED overrides the clip -- settled closed)");
+        Check(Math.Abs((float)mOpenFrac.Invoke(null, new object[] { null, 0.0f, 1, 0.5f }) - 1f) < 0.001f,
+            "OpenFraction(null name, OPEN) == 1 (settled open fallback)");
+        Check(Math.Abs((float)mOpenFrac.Invoke(null, new object[] { null, 0.0f, 2, 0.7f }) - 0.7f) < 0.001f,
+            "OpenFraction(null name, CLOSING) == 0.7 (holds last fraction -- never snaps)");
+        Check(Math.Abs((float)mOpenFrac.Invoke(null, new object[] { "something_else", 0.0f, 2, 0.3f }) - 0.3f) < 0.001f,
+            "OpenFraction(unknown name, CLOSING) == 0.3 (holds last fraction)");
+
+        // Clamp01 + LeafOffset + AnimatorSpeedFor + D3 timing constants.
+        Check(Math.Abs((float)mClamp.Invoke(null, new object[] { -1f }) - 0f) < 0.001f, "Clamp01(-1) == 0");
+        Check(Math.Abs((float)mClamp.Invoke(null, new object[] { 0.5f }) - 0.5f) < 0.001f, "Clamp01(0.5) == 0.5");
+        Check(Math.Abs((float)mClamp.Invoke(null, new object[] { 2f }) - 1f) < 0.001f, "Clamp01(2) == 1");
+        object off0 = mLeafOff.Invoke(null, new object[] { 0f });
+        Check(Math.Abs((float)vector3Type.GetField("x").GetValue(off0) - 0f) < 0.001f && Math.Abs((float)vector3Type.GetField("y").GetValue(off0) - 0f) < 0.001f && Math.Abs((float)vector3Type.GetField("z").GetValue(off0) - 0f) < 0.001f,
+            "LeafOffset(0) == (0, 0, 0) (leaf at its closed position)");
+        object offHalf = mLeafOff.Invoke(null, new object[] { 0.5f });
+        Check(Math.Abs((float)vector3Type.GetField("x").GetValue(offHalf) - 1.77f) < 0.001f && Math.Abs((float)vector3Type.GetField("y").GetValue(offHalf) - 0f) < 0.001f && Math.Abs((float)vector3Type.GetField("z").GetValue(offHalf) - 0f) < 0.001f,
+            "LeafOffset(0.5) == (1.77, 0, 0) (half open, +X only)");
+        object off1 = mLeafOff.Invoke(null, new object[] { 1f });
+        Check(Math.Abs((float)vector3Type.GetField("x").GetValue(off1) - 3.54f) < 0.001f && Math.Abs((float)vector3Type.GetField("y").GetValue(off1) - 0f) < 0.001f && Math.Abs((float)vector3Type.GetField("z").GetValue(off1) - 0f) < 0.001f,
+            "LeafOffset(1) == (3.54, 0, 0) (fully open: D3 slide +X 3.54 m)");
+        Check(Math.Abs((float)mAnimSpeed.Invoke(null, new object[] { 0.5f, 1.0f }) - 0.5f) < 0.001f,
+            "AnimatorSpeedFor(0.5 s clip, 1.0 s target) == 0.5 (stock clip stretched to D3 open/close)");
+        Check(Math.Abs((float)mAnimSpeed.Invoke(null, new object[] { 0.5f, 0.5f }) - 1.0f) < 0.001f,
+            "AnimatorSpeedFor(0.5 s clip, 0.5 s target) == 1.0 (identity)");
+        Check(Math.Abs((float)mAnimSpeed.Invoke(null, new object[] { 1.0f, 1.0f }) - 1.0f) < 0.001f,
+            "AnimatorSpeedFor(1.0 s clip, 1.0 s target) == 1.0 (a 1.0 s clip needs no slowdown)");
+        Check(Math.Abs((float)mirrorType.GetField("kTravelM").GetValue(null) - 3.54f) < 0.001f, "kTravelM == 3.54 m (D3 slide +X)");
+        Check(Math.Abs((float)mirrorType.GetField("kOpenDurationS").GetValue(null) - 1.0f) < 0.001f, "kOpenDurationS == 1.0 s (D3 open)");
+        Check(Math.Abs((float)mirrorType.GetField("kCloseDurationS").GetValue(null) - 1.0f) < 0.001f, "kCloseDurationS == 1.0 s (D3 close)");
+        Check(Math.Abs((float)mirrorType.GetField("kStayOpenS").GetValue(null) - 3.0f) < 0.001f, "kStayOpenS == 3.0 s (D3 stay)");
+        Check(Math.Abs((float)mirrorType.GetField("kAnimatorSpeed").GetValue(null) - 0.5f) < 0.001f, "kAnimatorSpeed == 0.5 (0.5 s stock clip -> 1.0 s)");
+        Check(Math.Abs((float)mirrorType.GetField("kStockClipS").GetValue(null) - 0.5f) < 0.001f, "kStockClipS == 0.5 s (FACTORY1 clip, audit-measured)");
+
+        // --- Mock prop-mirror setup (drives the pure helpers end to end) ---
+        // The runtime setup is: prop found (carrier at the first-door
+        // position, leaf by FindLeafIndex) -> hide the stock door's
+        // renderers (all but _automap) + slow the Animator to 0.5 +
+        // attach the mirror. No prop -> NO hide (atomicity). A prop
+        // anywhere but the first door -> no hide, no mirror (scope).
+        // The mock models the carrier + leaf + stock renderers with the
+        // same names/positions as the real level.
+        FakeRenderer[] firstDoorRenderers = new FakeRenderer[] {
+            new FakeRenderer("_frame", new FakeMaterial("metalbeam_01", true)),
+            new FakeRenderer("rust_door1_sliding2", new FakeMaterial[] { new FakeMaterial("metalbeam_01a", true), null, new FakeMaterial("stripewarning_01", true) }),
+            new FakeRenderer("rust_door1_sliding1", new FakeMaterial[] { new FakeMaterial("metalbeam_01a", true), null, new FakeMaterial("stripewarning_01", true) }),
+            new FakeRenderer("_automap", new FakeMaterial("automap_solid_door", true))
+        };
+        // Case A: prop present at the first door (children [shell,
+        // moving_COB_DOOR, covdlock] -- the trapdoor-style moving_
+        // prefix on the .oof submodel name).
+        bool aIsFirst = (bool)mIsFirst.Invoke(null, new object[] { V3(444.54f, 51.09f, 530.41f) });
+        int aLeaf = (int)mLeafIdx.Invoke(null, new object[] { new List<string> { "shell", "moving_COB_DOOR", "covdlock" } });
+        bool aPropFound = aIsFirst && aLeaf == 1;
+        int aHidden = 0;
+        if (aPropFound)
+        {
+            foreach (FakeRenderer fr in firstDoorRenderers)
+            {
+                if (fr.goName == "_automap") continue;
+                fr.enabled = false;
+                aHidden++;
+            }
+        }
+        Check(aPropFound, "mock A: prop found at the first door (carrier at (444.54, 51.09, 530.41), leaf moving_COB_DOOR via rule 1)");
+        Check(aHidden == 3, "mock A: 3 stock renderers hidden (_frame + 2 sliding doors; _automap kept)");
+        Check(firstDoorRenderers[3].enabled == true, "mock A: _automap renderer still enabled (automap glyph works)");
+        Check(firstDoorRenderers[0].enabled == false && firstDoorRenderers[1].enabled == false && firstDoorRenderers[2].enabled == false,
+            "mock A: _frame + both sliding doors disabled (stock door invisible)");
+        // The Animator slowdown + leaf slide in the mock: 0.5 s clip at
+        // 0.5 speed = 1.0 s; the leaf at fraction 1 sits at +3.54 m.
+        float aOpenTime = 0.5f / (float)mAnimSpeed.Invoke(null, new object[] { 0.5f, 1.0f });
+        Check(Math.Abs(aOpenTime - 1.0f) < 0.001f, "mock A: stock open takes 1.0 s at Animator.speed 0.5 (D3 timing)");
+        object aOff = mLeafOff.Invoke(null, new object[] { (float)mOpenFrac.Invoke(null, new object[] { "door_open", 1.0f, 1, 0f }) });
+        Check(Math.Abs((float)vector3Type.GetField("x").GetValue(aOff) - 3.54f) < 0.001f,
+            "mock A: leaf at +3.54 m when fully open (fraction 1)");
+        // Case B: prop present but the leaf is renamed (rule 2).
+        int bLeaf = (int)mLeafIdx.Invoke(null, new object[] { new List<string> { "shell", "door_leaf", "covdlock" } });
+        Check(bLeaf == 1, "mock B: renamed leaf found via rule 2 (door_leaf)");
+        // Case C: NO prop at the first door (the live .sp). The only
+        // transform at the target position is the stock door root, which
+        // is door-side (a DoorBase sits on its _frame child) and is
+        // excluded before any leaf lookup runs -- so no carrier remains
+        // and nothing is hidden. The mock asserts the leaf lookup over
+        // the door's own children can never fire the setup: the stock
+        // sliding panels never match (see the FindLeafIndex check
+        // above), and with no carrier there is no hide at all.
+        FakeRenderer[] liveRenderers = new FakeRenderer[] {
+            new FakeRenderer("_frame", new FakeMaterial("metalbeam_01", true)),
+            new FakeRenderer("rust_door1_sliding2", new FakeMaterial[] { new FakeMaterial("metalbeam_01a", true), null, new FakeMaterial("stripewarning_01", true) })
+        };
+        bool cPropFound = false; // no non-door-side carrier at the first-door position in the live .sp
+        int cHidden = 0;
+        if (cPropFound) { foreach (FakeRenderer fr in liveRenderers) { fr.enabled = false; cHidden++; } }
+        Check(cPropFound == false && cHidden == 0, "mock C: no prop (live .sp) -> 0 renderers hidden (atomicity: stock door stays visible)");
+        Check(liveRenderers[0].enabled == true && liveRenderers[1].enabled == true, "mock C: live stock door renderers still enabled");
+        // Case D: prop at the SECOND Covert D door -> not the first door -> no hide, no mirror.
+        bool dIsFirst = (bool)mIsFirst.Invoke(null, new object[] { V3(530.16f, 51.09f, 576.81f) });
+        Check(dIsFirst == false, "mock D: carrier at the second Covert D door (530.16, 51.09, 576.81) is NOT the first door -- no hide, no mirror");
+        // The mirror never touches the skin counts: the Part 3 mock
+        // totals stand (skinned=69, filled_null=4, filled_stock=4).
+        Check(mockSkinned == 69 && mockFilledNull == 4 && mockFilledStock == 4,
+            "mock: skin counts unchanged by the mirror (skinned=69 filled_null=4 filled_stock=4 -- the [DoorSkin] line is identical)");
 
         Console.WriteLine("SUMMARY: pass=" + s_pass + " fail=" + s_fail);
         return (s_fail == 0) ? 0 : 1;

@@ -10,17 +10,21 @@ Sections:
      DLL line descends from), branch has NO upstream,
      only allowed files modified, CustomMaterialCloneFix.cs byte-unchanged.
   3. Staging & Live-Untouched Parity: built DLL == staged DLL (MD5 + SHA-256),
-     live DLL == 704c1368 (the null-fill DLL, deployed Dec 1 before this job ran),
+     live DLL == 1fc4acc0 (the covertd-no-stripes DLL, deployed Dec 1 after the
+     previous job ran),
      live L1.sp == e2c98714 (both ProgramData & Steam DLC),
-     live .zip in-zip .sp == e2c98714 (zip MD5 8dda2d1b). NOTE Dec 1 ~08:11:
-     live moved b5d97b4a -> 704c1368 by the null-fill deploy (DLL only,
+     live .zip in-zip .sp == e2c98714 (zip MD5 8dda2d1b). NOTE Dec 1 ~15:20:
+     live moved 704c1368 -> 1fc4acc0 by the covertd-no-stripes deploy (DLL only,
      .sp e2c98714 unchanged); this verifier guards the
-     CURRENT live state, i.e. live must still be e2c98714 / 704c1368 after
+     CURRENT live state, i.e. live must still be e2c98714 / 1fc4acc0 after
      this job runs.
   4. C# Reflection + Runtime Harness on REAL built AND staged GameMod.dll vs REAL
      Assembly-CSharp.dll: sidecar parsing (9 entries), GUID resolution, _automap /
      null-slot / glow untouched, fail-open without the sidecar, position matching,
-     trans-panel multi-material re-skin (ShouldSkinGlowRenderer).
+     trans-panel multi-material re-skin (ShouldSkinGlowRenderer), AND the
+     prop-door mirror (DoorPropMirror pure helpers: first-door position gate,
+     COB_DOOR leaf lookup with fallbacks, Animator-normalizedTime open
+     fraction, D3 timing constants, hide atomic on the prop existing).
   5. Sample Sidecar: generated in the pinned format; GUIDs match
      _det_guid_bytes("door_skin:PTMC Covert D") / ("door_skin:PTMC Covert 1").
      Source-shape guards: per-renderer sharedMaterial assignment for the
@@ -33,6 +37,13 @@ Sections:
      slot preserved);
      _automap + glow guards present, snapshot Prefix present
      (PostLoadCleanup clears m_assetDatabaseAssets, L152769).
+     Prop-mirror guards: the mirror never writes materials (no
+     sharedMaterials write in DoorPropMirror.cs); renderer.enabled=false
+     appears exactly twice (HideDoorRenderers + the KeepHidden
+     SetDoorRenderers Postfix) and enabled=true never appears there;
+     the hide is atomic on the prop being found; the stock Animator is
+     slowed to 0.5 (0.5 s clip -> 1.0 s D3 open/close); the [DoorSkin]
+     summary line is unchanged.
   6. Regression: existing sign-clone harness (verify_sign_custom_mat_clone_harness.cs)
      PASS on the NEW staged DLL (CustomMaterialCloneFix still works).
 
@@ -49,13 +60,13 @@ import zipfile
 
 BASELINE = "3147715"
 BRANCH = "door-skin-hook"
-# Live state at job start (Dec 1 ~08:11, verified on disk by Bob):
-# DLL 704c1368 (null-fill fix, deployed Dec 1 before this job ran),
+# Live state at job start (Dec 1 ~15:20, verified on disk by Bob via certutil):
+# DLL 1fc4acc0 (covertd-no-stripes fix, deployed Dec 1 after the previous job ran),
 # .sp e2c98714 (secrets-merge reconvert, deployed Nov 30 ~18:40).
-# Updated from b5d97b4a -- a disclosed update; live was verified
-# on disk (certutil) before this job ran.
-LIVE_DLL_MD5 = "704c13685030ed40402be1a3597874b4"
-LIVE_DLL_SHA256 = "1056ad26cb9458b1cabb453e694bbda5a666717cb88ee13267ed82cbe02fa202"
+# Updated from 704c1368 -- a disclosed update; live was verified
+# on disk (certutil MD5 + SHA-256) before this job ran.
+LIVE_DLL_MD5 = "1fc4acc0dcfe6b2e572899b48d0c88b3"
+LIVE_DLL_SHA256 = "9efc0ec538d7a9d5547bd7d85290ed8bd10de5403c6721de0d9480b420ddc6f5"
 LIVE_L1_SP_MD5 = "e2c98714c7cf6898fbba17f562adf946"
 
 OVERLOAD_DIR = r"C:\Program Files (x86)\Steam\steamapps\common\Overload"
@@ -78,16 +89,18 @@ CSC_CANDIDATES = [
 ]
 ALLOWED_WARNINGS = {"CS0162", "CS0414"}
 
-STAGING_DIR = r"C:\Users\admin\staging\covertd-no-stripes"
+STAGING_DIR = r"C:\Users\admin\staging\covertd-prop-door"
 STAGED_DLL = os.path.join(STAGING_DIR, "GameMod.dll")
 SIGN_WORKTREE = r"D:\sign-custom-mat-clone-wt"
 ALLOWED_DIFF = {
     "GameMod/DoorSkinFix.cs",
+    "GameMod/DoorPropMirror.cs",
     "GameMod/DoorProbe.cs",
     "GameMod/DoorProbe2.cs",
     "GameMod/GameMod.csproj",
     "tools/verify_door_skin_hook.py",
     "tools/verify_door_skin_hook_harness.cs",
+    "docs/reports/covertd-prop-door-dll-2026-12-01.md",
     "docs/reports/door-skin-hook-dll-2026-11-30.md",
     "docs/reports/door-skin-alien2-fix-2026-11-30.md",
     "docs/reports/door-skin-pink-investigation-2026-11-30.md",
@@ -212,7 +225,7 @@ def main():
 
     r_anc = run(["git", "-C", repo, "merge-base", "--is-ancestor", BASELINE, "HEAD"])
     if r_anc.returncode == 0:
-        ok("baseline %s (sign-fix commit, ancestor of live DLL 704c1368) is an ancestor" % BASELINE)
+        ok("baseline %s (sign-fix commit, ancestor of live DLL 1fc4acc0) is an ancestor" % BASELINE)
     else:
         fail("baseline %s is NOT an ancestor" % BASELINE)
 
@@ -449,6 +462,63 @@ def main():
         ok("DoorProbe2 skips the .materials read where shared has a null slot (truly read-only)")
     else:
         fail("source-shape guard failed: DoorProbe2 must skip .materials on null-slot renderers")
+
+    # PROP-DOOR MIRROR guards (Dec 1, benchmark, first door only):
+    # the mirror hides the first door's stock FACTORY1 renderers and
+    # animates the visible D3 Covert D prop (converter-built from
+    # covertd.OOF) to mirror the stock door with D3 timing. The
+    # guards pin the design: the mirror never writes materials (no
+    # sharedMaterials write in DoorPropMirror.cs -- the §5 guard above
+    # counts exactly two array writes in DoorSkinFix.cs only);
+    # renderer.enabled=false appears exactly twice (HideDoorRenderers
+    # + the KeepHidden SetDoorRenderers Postfix) and the single
+    # enabled=true is the setup-failure rollback (stock door restored);
+    # the hide is atomic on the prop being found (no prop ->
+    # stock door left visible); the stock Animator is slowed to 0.5
+    # (0.5 s clip -> 1.0 s D3 open/close); the Postfix calls
+    # TrySetupForFirstDoor after the skin loop; the [DoorSkin]
+    # summary line is unchanged (FormatSummaryLine exact match is
+    # covered by the harness, Part 2).
+    mirror_path = os.path.join(repo, "GameMod", "DoorPropMirror.cs")
+    mirror_txt = open(mirror_path, "r", encoding="utf-8-sig").read()
+    if "444.54f, 51.09f, 530.41f" in mirror_txt and "kTravelM = 3.54f" in mirror_txt:
+        ok("prop mirror pins the first-door position (444.54, 51.09, 530.41) and D3 travel 3.54 m")
+    else:
+        fail("source-shape guard failed: prop mirror must pin the first-door position + 3.54 m travel")
+    if "kOpenDurationS = 1.0f" in mirror_txt and "kCloseDurationS = 1.0f" in mirror_txt and "kStayOpenS = 3.0f" in mirror_txt:
+        ok("prop mirror pins D3 timing (open 1.0 s / close 1.0 s / stay 3.0 s)")
+    else:
+        fail("source-shape guard failed: prop mirror must pin D3 timing 1.0 / 1.0 / 3.0 s")
+    if "kAnimatorSpeed = 0.5f" in mirror_txt and "anim.speed = kAnimatorSpeed" in mirror_txt:
+        ok("prop mirror slows the stock Animator to 0.5 (0.5 s clip -> 1.0 s D3 open/close)")
+    else:
+        fail("source-shape guard failed: prop mirror must set Animator.speed = 0.5")
+    if ".sharedMaterials =" not in mirror_txt and "sharedMaterials[" not in mirror_txt:
+        ok("prop mirror never writes materials (no sharedMaterials write in DoorPropMirror.cs)")
+    else:
+        fail("source-shape guard failed: DoorPropMirror.cs must not write materials")
+    n_disable = len(re.findall(r"\.enabled\s*=\s*false", mirror_txt))
+    n_enable = len(re.findall(r"\.enabled\s*=\s*true", mirror_txt))
+    if n_disable == 2 and n_enable == 1 and "stock door restored" in mirror_txt:
+        ok("renderer.enabled=false appears exactly twice in DoorPropMirror.cs (HideDoorRenderers + KeepHidden Postfix); the single enabled=true is the setup-failure rollback (stock door restored)")
+    else:
+        fail("source-shape guard failed: expected exactly 2x enabled=false and 1x enabled=true (rollback only) in DoorPropMirror.cs, got %d / %d" % (n_disable, n_enable))
+    if "prop NOT found" in mirror_txt and "stock door left visible" in mirror_txt:
+        ok("prop mirror is atomic on the prop existing (no prop -> stock door left visible, no hide, no mirror)")
+    else:
+        fail("source-shape guard failed: prop mirror must fail open when the prop is absent")
+    if "SetDoorRenderers" in mirror_txt and "typeof(RobotManager)" in mirror_txt:
+        ok("prop mirror patches RobotManager.SetDoorRenderers (hide persists across chunk re-activation)")
+    else:
+        fail("source-shape guard failed: prop mirror must patch RobotManager.SetDoorRenderers")
+    if "TrySetupForFirstDoor" in src_txt and "DoorPropMirror.TrySetupForFirstDoor(firstDoor, firstDoorRoot)" in src_txt:
+        ok("DoorSkinFix Postfix calls DoorPropMirror.TrySetupForFirstDoor after the skin loop")
+    else:
+        fail("source-shape guard failed: DoorSkinFix Postfix must call TrySetupForFirstDoor after the skin loop")
+    if "COB_DOOR" in mirror_txt and "FindLeafIndex" in mirror_txt:
+        ok("prop mirror finds the moving leaf by name (COB_DOOR, with fallbacks via FindLeafIndex)")
+    else:
+        fail("source-shape guard failed: prop mirror must find the leaf by COB_DOOR name + FindLeafIndex fallbacks")
 
     # ---------------------------------------------- §6 Sign-Fix Regression
     print("\n== §6 Regression: Existing Sign-Clone Harness on NEW Staged DLL ==")
