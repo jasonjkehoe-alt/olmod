@@ -493,6 +493,33 @@ namespace GameMod
         // gate log in HoldPortalLine (once per 50 frames, ~1 s).
         private static int s_lastSeg87CaseBLogFrame = -1000000;
 
+        // Stuck recovery (Dec 2, overnight job): state for
+        // TryStuckRecoveryDestination. The recovery owns the
+        // destination while active (held up to kRecoveryHoldSeconds);
+        // the attempt index persists across activations on the SAME
+        // leg so a re-stall tries the NEXT alternative, and resets
+        // when the leg changes. All fail-open: any exception in the
+        // recovery path leaves the stock destination alone.
+        private static bool s_recoveryActive;
+        private static int s_recoveryLegFrom = -1;
+        private static int s_recoveryLegTo = -1;
+        private static int s_recoveryAttempt;
+        private static Vector3 s_recoveryAim;
+        private static float s_recoverySetTime;
+        private static Vector3 s_recoveryStartPos;
+        private static float s_recoveryCooldownUntil;
+        private static Vector3 s_recoveryLastProgressPos;
+        private static float s_recoveryLastProgressTime;
+        private static int s_recoveryLastIndex = -1;
+        private const float kRecoveryNoProgressSeconds = 3.0f;
+        private const float kRecoveryHoldSeconds = 5.0f;
+        private const float kRecoveryCooldownSeconds = 10.0f;
+        private const float kRecoverySpeedMax = 0.5f;
+        private const float kRecoveryProgressDistance = 0.5f;
+        private const float kRecoveryAimReach = 1.0f;
+        private const float kRecoveryGiveUpDistance = 2.0f;
+
+
         static void Prefix(Robot __instance)
         {
             try { PrefixInner(__instance); }
@@ -557,6 +584,13 @@ namespace GameMod
                     }
                 }
             }
+
+            // ---- stuck-recovery state (Dec 2, overnight job): track
+            // leg changes + progress every prefix frame, BEFORE any
+            // destination rule runs, so the recovery trigger below
+            // sees a fresh stuck signal even on legs where a chute
+            // fired last frame. See StuckRecoveryUpdate. ----
+            StuckRecoveryUpdate(__instance, fromSeg, toSeg, botPos);
 
             // ---- doorway: leg match, either direction ----
             // Spawn-exit fix (Nov 22): a waypoint SEQUENCE, not a
@@ -660,6 +694,55 @@ namespace GameMod
                 SetDestination(__instance, descentDest, "descent-chute " + fromSeg + "->" + toSeg);
                 return;
             }
+            // ---- tower-maze chute (Dec 2, overnight job): route the
+            // bot through segs 268/269 along the south lane, inside
+            // the rooms. The stock chord (894 centre -> 269 centre)
+            // cuts diagonally across the maze: the bot enters 268 at
+            // x~572.5 straight into the northwest sloped surface
+            // (stall (572.21, 34.5, 393.55), normal (-0.81,-0.15,
+            // -0.57)) and the 268->269 doorway face centre is blocked
+            // by a diagonal fin at z~390. The south lane (z 394.5-
+            // 395.0, y 34.5-35.5) is open the whole way: the bot is
+            // steered east in 894 BEFORE it crosses the 894->268
+            // portal (crossing at x~572.5 has clearance 0.172 -- the
+            // entry squeeze -- while x~577 has clearance 2.59), then
+            // east along the lane to the 269->270 portal and into
+            // 270's centre. Waypoints verified against the LIVE .sp
+            // collision mesh (04d7de88, 83,373 tris): clearances
+            // 1.15/2.59/1.95/1.70, leg sweep minimums 1.15/1.17/1.70
+            // (all > 0.60 m radius). The southern bypass A* found
+            // (z~396.5, through the BSP void south of the rooms) was
+            // REJECTED: this thread stays inside the routed segments
+            // the whole way. Forward legs only; the return leg keeps
+            // stock behaviour (unproven -- separate job if it stalls).
+            // See TryTowerMazeDestination. ----
+            Vector3 towerDest;
+            if (TryTowerMazeDestination(fromSeg, toSeg, botPos, out towerDest))
+            {
+                SetDestination(__instance, towerDest, "tower-maze-chute " + fromSeg + "->" + toSeg);
+                return;
+            }
+            // ---- stuck recovery (Dec 2, overnight job): when the bot
+            // has made no progress for 3 s at < 0.5 m/s with a
+            // destination > 1 m away, try ALTERNATIVE aims instead of
+            // re-aiming at the same blocked centre (the stock stuck
+            // reset loops on the same destination -- seg 1249, seg 8).
+            // Candidates are lateral offsets off the blocked chord,
+            // each validated by a Physics.Raycast from the bot; the
+            // first clear one wins and is held up to 5 s. Runs AFTER
+            // the chutes: on a chute leg the chute owns the
+            // destination, so the recovery only fires where no chute
+            // applies (or where the chute has already handed back to
+            // stock). Fail-open: no clear alternative -> stock
+            // behaviour + a 10 s cooldown. See
+            // TryStuckRecoveryDestination. ----
+            Vector3 recoveryDest;
+            if (TryStuckRecoveryDestination(__instance, fromSeg, toSeg, botPos, out recoveryDest))
+            {
+                SetDestination(__instance, recoveryDest, "stuck-recovery " + fromSeg + "->" + toSeg);
+                return;
+            }
+
             // No matching entry: stock destination (fail-open).
         }
 
@@ -2178,6 +2261,271 @@ namespace GameMod
             // Past all waypoints: resume stock pathing.
             return false;
         }
+
+        // Tower-maze thread (Dec 2, overnight job, north-interior
+        // route -- sim-proven): the south lane (577,34.5,394.5) is
+        // real but UNREACHABLE from the 894 entry -- the diagonal
+        // fin (x 571-573, z 393-398) deflects every eastward push
+        // north into the pinch (clearance 0.01-0.19 at x 573-574,
+        // z 392.5-393.5), and the ceiling (y ~36.5) blocks the
+        // over-the-top climb. The thread instead goes NORTH into
+        // 268's interior (z ~390), EAST along the north edge to
+        // the 268->269 doorway (open at z <= 388.5), then WEST
+        // inside 269 (x ~584) before turning SOUTH to 270 -- the
+        // direct southward move at x 586-587 is blocked by a
+        // structure at (587,393). FINE A* (0.25 m, clearance
+        // >= 0.60) from the entry portal to the south lane: NO PATH
+        // -- the south lane is not the entry; the north interior
+        // is. Live-route sim: this set passes 268 AND 269
+        // (see docs/reports/guidebot-steering-2026-12-02.md).
+        // DISTANCE-ONLY passed check (no forward guard): the 269
+        // detour goes WEST, against the route direction, so the
+        // forward guard would skip the west-side waypoints. The
+        // leg gate (fwdLeg) is what prevents backtracking.
+        private static readonly Vector3[] kTowerMazeWaypoints = new Vector3[]
+        {
+            new Vector3(574.0f, 34.5f, 390.0f),
+            new Vector3(580.0f, 34.5f, 388.5f),
+            new Vector3(583.0f, 35.5f, 392.0f),
+            new Vector3(583.0f, 35.5f, 395.0f),
+            new Vector3(585.76f, 35.57f, 397.5f),
+        };
+
+        // Tower-maze waypoint index (Dec 2): the thread is
+        // NON-MONOTONIC (the 269 detour goes west, against the
+        // route direction), so a stateless IsPassed / forward-guard
+        // cannot express it -- a waypoint the bot has passed would
+        // be re-served and the bot would oscillate (sim-proven:
+        // distance-only re-served W1 and the bot ping-ponged at
+        // (575.9,389.5)). The index advances (never retreats) when
+        // the bot reaches the current waypoint; it is initialised
+        // leg-aware when the leg changes: entry legs use the
+        // forward guard (the entry is monotonic), the (269,270)
+        // leg starts at the 269 group (index 2) and skips only
+        // waypoints already within reach (the forward guard would
+        // skip the west detour). The leg gate still owns
+        // backtracking: a return leg resets the index.
+        static int s_towerNextIndex = -1;
+        static int s_towerLegFrom = -1;
+        static int s_towerLegTo = -1;
+
+        static bool TryTowerMazeDestination(int fromSeg, int toSeg,
+            Vector3 botPos, out Vector3 dest)
+        {
+            dest = Vector3.zero;
+            // Forward legs only: staging 893->894, entry 894->268,
+            // traverse 268->269, exit 269->270. Any other leg
+            // (including the return 270->269 / 269->268) falls
+            // through to stock.
+            bool fwdLeg = (fromSeg == 893 && toSeg == 894) ||
+                (fromSeg == 894 && toSeg == 268) ||
+                (fromSeg == 268 && toSeg == 269) ||
+                (fromSeg == 269 && toSeg == 270);
+            if (!fwdLeg)
+            {
+                s_towerNextIndex = -1;
+                s_towerLegFrom = -1;
+                s_towerLegTo = -1;
+                return false;
+            }
+
+            if (s_towerNextIndex < 0 || fromSeg != s_towerLegFrom ||
+                toSeg != s_towerLegTo)
+            {
+                s_towerLegFrom = fromSeg;
+                s_towerLegTo = toSeg;
+                int idx;
+                if (toSeg == 270)
+                {
+                    // 269 group: start at index 2, skip only
+                    // waypoints already within reach.
+                    idx = 2;
+                }
+                else
+                {
+                    // Entry: first waypoint not passed along the
+                    // route direction (the entry is monotonic).
+                    Vector3 first = kTowerMazeWaypoints[0];
+                    Vector3 last =
+                        kTowerMazeWaypoints[kTowerMazeWaypoints.Length - 1];
+                    Vector3 dir = new Vector3(
+                        last.x - first.x, 0f, last.z - first.z);
+                    dir.Normalize();
+                    idx = 0;
+                    while (idx < kTowerMazeWaypoints.Length &&
+                        IsPassed(kTowerMazeWaypoints[idx], botPos,
+                            dir, true, kWaypointReach))
+                        idx++;
+                }
+                s_towerNextIndex = idx;
+            }
+
+            // Advance past waypoints already within reach (sticky:
+            // the index never retreats, so no oscillation).
+            while (s_towerNextIndex < kTowerMazeWaypoints.Length &&
+                Vector3.Distance(botPos,
+                    kTowerMazeWaypoints[s_towerNextIndex]) < kWaypointReach)
+                s_towerNextIndex++;
+            if (s_towerNextIndex >= kTowerMazeWaypoints.Length)
+                return false;
+            dest = kTowerMazeWaypoints[s_towerNextIndex];
+            return true;
+        }
+
+        // Stuck-recovery state update (Dec 2, overnight job): called
+        // from PrefixInner every frame, BEFORE any destination rule,
+        // so the stuck signal is fresh even on legs where a chute
+        // fired. A leg change resets the recovery (new leg, new
+        // problem); progress is the bot moving > 0.5 m or the route
+        // index advancing.
+        internal static void StuckRecoveryUpdate(Robot bot, int fromSeg,
+            int toSeg, Vector3 botPos)
+        {
+            try
+            {
+                float now = Time.time;
+                if (fromSeg != s_recoveryLegFrom || toSeg != s_recoveryLegTo)
+                {
+                    s_recoveryActive = false;
+                    s_recoveryAttempt = 0;
+                    s_recoveryLegFrom = fromSeg;
+                    s_recoveryLegTo = toSeg;
+                    s_recoveryLastProgressPos = botPos;
+                    s_recoveryLastProgressTime = now;
+                    s_recoveryLastIndex = bot.Global_path_index;
+                    return;
+                }
+                int idx = bot.Global_path_index;
+                if (Vector3.Distance(botPos, s_recoveryLastProgressPos) >
+                        kRecoveryProgressDistance || idx != s_recoveryLastIndex)
+                {
+                    s_recoveryLastProgressPos = botPos;
+                    s_recoveryLastProgressTime = now;
+                    s_recoveryLastIndex = idx;
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[GuidebotSteering] stuck-recovery update failed: " + ex.ToString());
+            }
+        }
+
+        // Stuck recovery (Dec 2, overnight job): when the bot is
+        // stuck on a blocked aim, try ALTERNATIVE aims instead of
+        // re-aiming at the same blocked centre. Called from
+        // PrefixInner AFTER the chute checks, so on a chute leg the
+        // chute owns the destination and this never fires.
+        //
+        // Trigger: no progress for kRecoveryNoProgressSeconds at
+        // < kRecoverySpeedMax with the destination > 1 m away (the
+        // same stuck shape the stock reset sees, minus the
+        // re-aim-at-centre). Candidates are lateral offsets off the
+        // blocked chord (bot -> current destination), in order:
+        // near-right, near-left, far-right, far-left, climb, back
+        // off. Each is validated by a Physics.Raycast from the bot
+        // (the LiftDestinationForTerrain guard's mask: everything
+        // except the robot layer); the first clear ray wins and is
+        // held up to kRecoveryHoldSeconds, or until the bot reaches
+        // it / moves 2 m. The attempt index persists across
+        // activations on the same leg, so a re-stall tries the NEXT
+        // alternative. If no candidate has a clear ray, the stock
+        // destination stands and a 10 s cooldown applies, after
+        // which the cycle restarts from the first candidate.
+        // Fail-open throughout: any exception (or a missing
+        // rigidbody / raycast failure) returns false and the stock
+        // destination stands.
+        static bool TryStuckRecoveryDestination(Robot bot, int fromSeg,
+            int toSeg, Vector3 botPos, out Vector3 dest)
+        {
+            dest = Vector3.zero;
+            try
+            {
+                float now = Time.time;
+                // Hold: while active, re-assert the chosen aim until
+                // it is served (reached, or the bot moved on) or it
+                // expires. Then fall through to a fresh trigger.
+                if (s_recoveryActive)
+                {
+                    bool served = Vector3.Distance(botPos, s_recoveryAim) <
+                            kRecoveryAimReach ||
+                        Vector3.Distance(botPos, s_recoveryStartPos) >
+                            kRecoveryGiveUpDistance;
+                    bool expired = now - s_recoverySetTime > kRecoveryHoldSeconds;
+                    if (!served && !expired)
+                    {
+                        dest = s_recoveryAim;
+                        return true;
+                    }
+                    s_recoveryActive = false;
+                }
+                // Trigger gates.
+                if (now < s_recoveryCooldownUntil)
+                    return false;
+                if (now - s_recoveryLastProgressTime < kRecoveryNoProgressSeconds)
+                    return false;
+                Vector3 vel = GetBotVelocity(bot);
+                if (vel.magnitude >= kRecoverySpeedMax)
+                    return false;
+                Vector3 blockedAim = bot.m_next_destination_position;
+                if (Vector3.Distance(botPos, blockedAim) < 1.0f)
+                    return false;
+                // Candidate alternatives off the blocked chord.
+                Vector3 toAim = blockedAim - botPos;
+                toAim.y = 0f;
+                if (toAim.sqrMagnitude < 1e-6f)
+                    return false;
+                toAim.Normalize();
+                Vector3 perp = new Vector3(-toAim.z, 0f, toAim.x);
+                Vector3[] candidates = new Vector3[]
+                {
+                    botPos + toAim * 2f + perp * 2.5f,
+                    botPos + toAim * 2f - perp * 2.5f,
+                    botPos + toAim * 4f + perp * 4f,
+                    botPos + toAim * 4f - perp * 4f,
+                    botPos + toAim * 2f + new Vector3(0f, 2f, 0f),
+                    botPos - toAim * 2f,
+                };
+                int mask = ~(1 << 11); // everything except the robot layer
+                for (int i = s_recoveryAttempt; i < candidates.Length; i++)
+                {
+                    Vector3 cand = candidates[i];
+                    Vector3 toCand = cand - botPos;
+                    float dist = toCand.magnitude;
+                    if (dist < 0.05f)
+                        continue;
+                    RaycastHit hit;
+                    if (Physics.Raycast(botPos, toCand / dist, out hit, dist, mask,
+                            QueryTriggerInteraction.Ignore))
+                        continue; // blocked: try the next alternative
+                    s_recoveryAim = cand;
+                    s_recoveryActive = true;
+                    s_recoverySetTime = now;
+                    s_recoveryStartPos = botPos;
+                    s_recoveryAttempt = i + 1;
+                    Debug.Log("[GuidebotSteering] stuck-recovery leg " + fromSeg + "->" + toSeg +
+                        " attempt " + (i + 1) + "/" + candidates.Length +
+                        " blocked aim " + blockedAim.ToString() +
+                        " alt aim " + cand.ToString() + " from " + botPos.ToString());
+                    dest = cand;
+                    return true;
+                }
+                // No clear alternative: cool down, then retry from the
+                // first candidate. The stock destination stands.
+                s_recoveryAttempt = 0;
+                s_recoveryCooldownUntil = now + kRecoveryCooldownSeconds;
+                Debug.Log("[GuidebotSteering] stuck-recovery leg " + fromSeg + "->" + toSeg +
+                    " NO clear alternative for blocked aim " + blockedAim.ToString() +
+                    " from " + botPos.ToString() +
+                    " (cooling down " + kRecoveryCooldownSeconds + " s)");
+                return false;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[GuidebotSteering] stuck-recovery failed: " + ex.ToString());
+                return false;
+            }
+        }
+
 
         // Descent waypoints (Nov 29, seg-1389 job): diagonal descent
         // from 1355 (568,52,456) to 1711's centre (582.3,29.2,446),
