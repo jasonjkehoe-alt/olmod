@@ -172,6 +172,7 @@
     <Compile Include="DoorProbe2.cs" />
     <Compile Include="DoorProbe3.cs" />
     <Compile Include="SkyFarClip.cs" />
+    <Compile Include="FireDamage.cs" />
     <Compile Include="SkyboxFix.cs" />
     <Compile Include="SwatterHp.cs" />
     <Compile Include="SwatterAim.cs" />
