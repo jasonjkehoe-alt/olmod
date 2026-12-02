@@ -126,6 +126,28 @@
 //        (silent re-scan); 14 claimed in total -- each system halved /
 //        doubled / skipped exactly once.
 //
+//   6. DoorProbe3 (Dec 1, read-only stuck-door probe -- all seven
+//      ALIEN2 four-way doors open once and stay open, no static
+//      cause):
+//      - Reflection: GameMod.DoorProbe3 + the three patch classes
+//        (OpenDoor / ForceClose / OnCollisionEnter Prefixes on
+//        DoorAnimating) exist; each Prefix returns void
+//        and takes no ref/out parameters (provably inert -- it can
+//        never modify an argument or skip the original); the
+//        private m_open_timer / m_close_timer fields resolve
+//        against the REAL Assembly-CSharp.dll as floats; the
+//        DoorProbe3Ticker MonoBehaviour exists; kTag /
+//        kTickIntervalS / kCollapseWindowS are "[DoorProbe3]" /
+//        1.0 s / 1.0 s.
+//      - Pure helpers on the REAL compiled GameMod.dll:
+//        FormatSnapshot (exact snapshot line, call-line prefix,
+//        NaN timers format as "?"); FormatBurst (exact burst
+//        summary); CallerFromFrames (probe/Harmony frames skipped,
+//        DoorAnimating + BasicTrigger callers named, null ->
+//        "<?>"); ShouldCollapseCall (same caller + force within
+//        1.0 s collapses; gap / different caller / different
+//        force / null logs in full).
+//
 // Exit code 0 on all PASS, 1 on any FAIL.
 using System;
 using System.Collections;
@@ -1693,6 +1715,189 @@ public static class DoorSkinHookHarness
         // totals stand (skinned=69, filled_null=4, filled_stock=4).
         Check(mockSkinned == 69 && mockFilledNull == 4 && mockFilledStock == 4,
             "mock: skin counts unchanged by the mirror (skinned=69 filled_null=4 filled_stock=4 -- the [DoorSkin] line is identical)");
+
+        // --- Part 6: DoorProbe3 (Dec 1, read-only stuck-door probe) ---
+        // All seven ALIEN2 four-way doors open once and stay open
+        // (Jason Dec 1 ~17:41, flight-proven logically open); no static
+        // cause exists. The probe logs every door's state/timers once
+        // per second plus every OpenDoor / ForceClose / door-leaf
+        // collision call with its caller. It must be provably inert:
+        // the ONLY new patches are three logging-only Prefixes that
+        // return void, take no ref/out parameters, and can never skip
+        // the original (a Prefix skips only by returning false). The
+        // private timers are read via reflection, never via Harmony
+        // ___ injection (a missing ___ field would fail PatchAll for
+        // the whole DLL); the fields must resolve against the REAL
+        // Assembly-CSharp.dll with type float.
+        Type probeType = gameMod.GetType("GameMod.DoorProbe3");
+        Check(probeType != null, "type GameMod.DoorProbe3 exists");
+        Type doorAnimType = acs.GetType("DoorAnimating");
+        Check(doorAnimType != null, "Assembly-CSharp DoorAnimating exists");
+        FieldInfo fiOpenTimer = (doorAnimType != null)
+            ? doorAnimType.GetField("m_open_timer", BindingFlags.Instance | BindingFlags.NonPublic)
+            : null;
+        Check(fiOpenTimer != null && fiOpenTimer.FieldType == typeof(float),
+            "DoorAnimating.m_open_timer resolves (private instance float) -- the probe's reflection read is valid");
+        FieldInfo fiCloseTimer = (doorAnimType != null)
+            ? doorAnimType.GetField("m_close_timer", BindingFlags.Instance | BindingFlags.NonPublic)
+            : null;
+        Check(fiCloseTimer != null && fiCloseTimer.FieldType == typeof(float),
+            "DoorAnimating.m_close_timer resolves (private instance float) -- the probe's reflection read is valid");
+        // Patch targets resolve with the exact signatures the Prefixes assume.
+        MethodInfo mOpenDoor = (doorAnimType != null)
+            ? doorAnimType.GetMethod("OpenDoor", BindingFlags.Instance | BindingFlags.Public)
+            : null;
+        Check(mOpenDoor != null && mOpenDoor.GetParameters().Length == 4,
+            "DoorAnimating.OpenDoor resolves (public instance, 4 params incl. force_open)");
+        MethodInfo mForceClose = (doorAnimType != null)
+            ? doorAnimType.GetMethod("ForceClose", BindingFlags.Instance | BindingFlags.Public)
+            : null;
+        Check(mForceClose != null && mForceClose.ReturnType == typeof(void) && mForceClose.GetParameters().Length == 0,
+            "DoorAnimating.ForceClose resolves (public instance void())");
+        MethodInfo mCollide = (doorAnimType != null)
+            ? doorAnimType.GetMethod("OnCollisionEnter", BindingFlags.Instance | BindingFlags.Public)
+            : null;
+        Check(mCollide != null && mCollide.GetParameters().Length == 1 && mCollide.GetParameters()[0].ParameterType.FullName == "UnityEngine.Collision",
+            "DoorAnimating.OnCollisionEnter resolves (public instance, 1 param UnityEngine.Collision)");
+        // The three probe patch classes: each exists, each carries the
+        // [HarmonyPatch(typeof(DoorAnimating), "<method>")] attribute,
+        // each Prefix returns void and takes no ref/out parameters
+        // (so it can never modify an argument or skip the original).
+        string[,] probePatches = new string[,] {
+            { "GameMod.DoorProbe3+DoorProbe3OpenDoorPatch", "OpenDoor" },
+            { "GameMod.DoorProbe3+DoorProbe3ForceClosePatch", "ForceClose" },
+            { "GameMod.DoorProbe3+DoorProbe3CollisionPatch", "OnCollisionEnter" },
+        };
+        for (int i = 0; i < probePatches.GetLength(0); i++)
+        {
+            string patchClassName = probePatches[i, 0];
+            string targetMethod = probePatches[i, 1];
+            Type pt = gameMod.GetType(patchClassName);
+            Check(pt != null, "patch class " + patchClassName + " exists");
+            if (pt == null) continue;
+            bool attrMatches = false;
+            foreach (CustomAttributeData cad in CustomAttributeData.GetCustomAttributes(pt))
+            {
+                if (cad.AttributeType.Name == "HarmonyPatch" && cad.ConstructorArguments.Count >= 2)
+                {
+                    string arg0 = cad.ConstructorArguments[0].Value != null ? cad.ConstructorArguments[0].Value.ToString() : "";
+                    string arg1 = cad.ConstructorArguments[1].Value != null ? cad.ConstructorArguments[1].Value.ToString() : "";
+                    if (arg0 == "DoorAnimating" && arg1 == targetMethod)
+                        attrMatches = true;
+                }
+            }
+            Check(attrMatches, patchClassName + " [HarmonyPatch(typeof(DoorAnimating), \"" + targetMethod + "\")] verified");
+            MethodInfo hook = pt.GetMethod("Prefix", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+            Check(hook != null, patchClassName + ".Prefix exists");
+            if (hook == null) continue;
+            Check(hook.ReturnType == typeof(void), patchClassName + ".Prefix returns void (can never skip the original by returning false)");
+            bool anyByRef = false;
+            foreach (ParameterInfo hp in hook.GetParameters())
+            {
+                if (hp.ParameterType.IsByRef || hp.IsOut)
+                    anyByRef = true;
+            }
+            Check(!anyByRef, patchClassName + ".Prefix takes no ref/out parameters (can never modify an argument)");
+        }
+        // Prefix parameter shapes: OpenDoor gets __instance + force_open,
+        // ForceClose gets __instance only, Collision gets __instance + collision.
+        Type openPatch = gameMod.GetType("GameMod.DoorProbe3+DoorProbe3OpenDoorPatch");
+        MethodInfo openPrefix = (openPatch != null) ? openPatch.GetMethod("Prefix", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public) : null;
+        bool openShape = false;
+        if (openPrefix != null)
+        {
+            ParameterInfo[] ps = openPrefix.GetParameters();
+            if (ps.Length == 2 && ps[0].Name == "__instance" && ps[0].ParameterType.FullName == "DoorAnimating"
+                && ps[1].Name == "force_open" && ps[1].ParameterType == typeof(bool))
+                openShape = true;
+        }
+        Check(openShape, "DoorProbe3OpenDoorPatch.Prefix(DoorAnimating __instance, bool force_open)");
+        Type closePatch = gameMod.GetType("GameMod.DoorProbe3+DoorProbe3ForceClosePatch");
+        MethodInfo closePrefix = (closePatch != null) ? closePatch.GetMethod("Prefix", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public) : null;
+        bool closeShape = false;
+        if (closePrefix != null)
+        {
+            ParameterInfo[] ps = closePrefix.GetParameters();
+            if (ps.Length == 1 && ps[0].Name == "__instance" && ps[0].ParameterType.FullName == "DoorAnimating")
+                closeShape = true;
+        }
+        Check(closeShape, "DoorProbe3ForceClosePatch.Prefix(DoorAnimating __instance)");
+        Type collPatch = gameMod.GetType("GameMod.DoorProbe3+DoorProbe3CollisionPatch");
+        MethodInfo collPrefix = (collPatch != null) ? collPatch.GetMethod("Prefix", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public) : null;
+        bool collShape = false;
+        if (collPrefix != null)
+        {
+            ParameterInfo[] ps = collPrefix.GetParameters();
+            if (ps.Length == 2 && ps[0].Name == "__instance" && ps[0].ParameterType.FullName == "DoorAnimating"
+                && ps[1].Name == "collision" && ps[1].ParameterType.FullName == "UnityEngine.Collision")
+                collShape = true;
+        }
+        Check(collShape, "DoorProbe3CollisionPatch.Prefix(DoorAnimating __instance, Collision collision)");
+        // Ticker: one MonoBehaviour, 1.0 s cadence.
+        Type tickerType = gameMod.GetType("GameMod.DoorProbe3+DoorProbe3Ticker");
+        Check(tickerType != null, "type GameMod.DoorProbe3+DoorProbe3Ticker exists");
+        Check(tickerType != null && tickerType.BaseType != null && tickerType.BaseType.FullName == "UnityEngine.MonoBehaviour",
+            "DoorProbe3Ticker derives from UnityEngine.MonoBehaviour");
+        // Constants: tag + intervals.
+        FieldInfo fTag = (probeType != null) ? probeType.GetField("kTag", flags) : null;
+        Check(fTag != null && (string)fTag.GetValue(null) == "[DoorProbe3]",
+            "DoorProbe3.kTag == \"[DoorProbe3]\" (every probe line carries the tag)");
+        FieldInfo fTick = (probeType != null) ? probeType.GetField("kTickIntervalS", flags) : null;
+        Check(fTick != null && (float)fTick.GetValue(null) == 1.0f,
+            "DoorProbe3.kTickIntervalS == 1.0f (one snapshot per second per door)");
+        FieldInfo fColl = (probeType != null) ? probeType.GetField("kCollapseWindowS", flags) : null;
+        Check(fColl != null && (float)fColl.GetValue(null) == 1.0f,
+            "DoorProbe3.kCollapseWindowS == 1.0f (identical repeats collapse within 1.0 s)");
+        // Pure helpers on the REAL compiled DLL.
+        MethodInfo mProbeFmt = (probeType != null) ? probeType.GetMethod("FormatSnapshot", flags) : null;
+        MethodInfo mProbeBurst = (probeType != null) ? probeType.GetMethod("FormatBurst", flags) : null;
+        MethodInfo mProbeCaller = (probeType != null) ? probeType.GetMethod("CallerFromFrames", flags) : null;
+        MethodInfo mProbeShould = (probeType != null) ? probeType.GetMethod("ShouldCollapseCall", flags) : null;
+        Check(mProbeFmt != null && mProbeBurst != null && mProbeCaller != null && mProbeShould != null,
+            "DoorProbe3 pure helpers found (FormatSnapshot + FormatBurst + CallerFromFrames + ShouldCollapseCall)");
+        if (mProbeFmt == null || mProbeBurst == null || mProbeCaller == null || mProbeShould == null)
+            return 1;
+        string snap = (string)mProbeFmt.Invoke(null, new object[] {
+            "", "1s", 12.34f, V3(530.11f, 58.43f, 576.79f), 102, "OPEN", 2.34f, 0.0f, false, true, true, 3.0f, "NONE", "entity_door_alien2", "door_open", 0.42f, 1.0f });
+        Check(snap == "[DoorProbe3] when=1s t=12.34 pos=(530.11,58.43,576.79) portal=102 state=OPEN openTimer=2.34 closeTimer=0.00 openForever=False active=True doorOpen=True stay=3.00 lock=NONE go=entity_door_alien2 clip=door_open norm=0.42 speed=1.00",
+            "FormatSnapshot: exact snapshot line for a room-22 door (OPEN, timer 2.34, clip door_open, norm 0.42, speed 1.00)");
+        string snapCall = (string)mProbeFmt.Invoke(null, new object[] {
+            "call=OpenDoor caller=BasicTrigger.OnTriggerStay force=False", "call", 12.34f, V3(530.11f, 58.43f, 576.79f), 102, "OPEN", 3.0f, 0.0f, false, true, true, 3.0f, "NONE", "entity_door_alien2", "door_open", 0.0f, 1.0f });
+        Check(snapCall.StartsWith("[DoorProbe3] call=OpenDoor caller=BasicTrigger.OnTriggerStay force=False when=call t=12.34 pos=(530.11,58.43,576.79) portal=102 state=OPEN openTimer=3.00"),
+            "FormatSnapshot: call line prepends call + caller + force before the snapshot fields");
+        string snapNaN = (string)mProbeFmt.Invoke(null, new object[] {
+            "", "1s", 0.0f, V3(0.0f, 0.0f, 0.0f), 0, "CLOSED", float.NaN, float.NaN, false, true, false, 3.0f, "NONE", "?", "?", float.NaN, float.NaN });
+        Check(snapNaN.IndexOf("openTimer=?") >= 0 && snapNaN.IndexOf("closeTimer=?") >= 0 && snapNaN.IndexOf("norm=?") >= 0 && snapNaN.IndexOf("speed=?") >= 0,
+            "FormatSnapshot: unreadable timers/clip/speed format as \"?\" (fail-open, never a blank or a crash)");
+        string burst = (string)mProbeBurst.Invoke(null, new object[] {
+            "OpenDoor", "BasicTrigger.OnTriggerStay", V3(530.11f, 58.43f, 576.79f), 102, 47 });
+        Check(burst == "[DoorProbe3] burst call=OpenDoor caller=BasicTrigger.OnTriggerStay pos=(530.11,58.43,576.79) portal=102 xN=47 window=1.0s",
+            "FormatBurst: exact burst summary line (47 identical OpenDoor calls in 1.0 s)");
+        string caller1 = (string)mProbeCaller.Invoke(null, new object[] {
+            new string[] { "GameMod.DoorProbe3+DoorProbe3OpenDoorPatch", "DoorAnimating", "BasicTrigger" },
+            new string[] { "Prefix", "OpenDoor", "OnTriggerStay" } });
+        Check(caller1 == "DoorAnimating.OpenDoor",
+            "CallerFromFrames: the probe Prefix is skipped, the DoorAnimating frame is the caller (UpdateStatic force-open path stays attributable)");
+        string caller2 = (string)mProbeCaller.Invoke(null, new object[] {
+            new string[] { "GameMod.DoorProbe3", "BasicTrigger", "UnityEngine.MonoBehaviour" },
+            new string[] { "LogCall", "OnTriggerStay", "Update" } });
+        Check(caller2 == "BasicTrigger.OnTriggerStay",
+            "CallerFromFrames: BasicTrigger.OnTriggerStay survives as the caller (the ~50/s trigger path is named)");
+        string caller3 = (string)mProbeCaller.Invoke(null, new object[] {
+            new string[] { "GameMod.DoorProbe3", "HarmonyLib.PatchProcessor" },
+            new string[] { "LogCall", "Patch" } });
+        Check(caller3 == "<?>",
+            "CallerFromFrames: all-probe / Harmony frames collapse to \"<?>\" (no false attribution)");
+        string caller4 = (string)mProbeCaller.Invoke(null, new object[] { null, null });
+        Check(caller4 == "<?>",
+            "CallerFromFrames: null frame arrays -> \"<?>\" (fail-open)");
+        bool scSame = (bool)mProbeShould.Invoke(null, new object[] { "BasicTrigger.OnTriggerStay", false, 10.5f, 10.0f, "BasicTrigger.OnTriggerStay", false });
+        bool scGap = (bool)mProbeShould.Invoke(null, new object[] { "BasicTrigger.OnTriggerStay", false, 11.5f, 10.0f, "BasicTrigger.OnTriggerStay", false });
+        bool scCaller = (bool)mProbeShould.Invoke(null, new object[] { "DoorAlienController.MaybeChangeStatus", false, 10.5f, 10.0f, "BasicTrigger.OnTriggerStay", false });
+        bool scForce = (bool)mProbeShould.Invoke(null, new object[] { "DoorAnimating.UpdateStatic", true, 10.5f, 10.0f, "DoorAnimating.UpdateStatic", false });
+        bool scNull = (bool)mProbeShould.Invoke(null, new object[] { null, false, 10.5f, 10.0f, "BasicTrigger.OnTriggerStay", false });
+        Check(scSame == true && scGap == false && scCaller == false && scForce == false && scNull == false,
+            "ShouldCollapseCall: same caller + force within 1.0 s collapses; a 1.5 s gap, a different caller, a different force flag, or a null caller logs in full");
 
         Console.WriteLine("SUMMARY: pass=" + s_pass + " fail=" + s_fail);
         return (s_fail == 0) ? 0 : 1;

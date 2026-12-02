@@ -6,18 +6,18 @@ Verifies GameMod/DoorSkinFix.cs in OLMod worktree D:\\door-skin-hook-olmod-wt
 
 Sections:
   1. Build: standalone MSBuild Restore + Rebuild (Release), 0 errors, allowed warnings only.
+     (Dec 1 DoorProbe3 job: GameMod/DoorProbe3.cs added + DoorSkinFix.cs arming call + csproj include; live DLL 14686a3e.)
   2. Git & Source Scope: ancestor == 3147715 (the sign-fix commit the live
      DLL line descends from), branch has NO upstream,
      only allowed files modified, CustomMaterialCloneFix.cs byte-unchanged.
   3. Staging & Live-Untouched Parity: built DLL == staged DLL (MD5 + SHA-256),
-     live DLL == 63115940 (the covertd-prop-door-2 DLL, deployed Dec 1
-     ~16:49),
-     live L1.sp == 4602311a (both ProgramData & Steam DLC),
-     live .zip in-zip .sp == 4602311a (zip MD5 58e9e74a). NOTE Dec 1 ~17:05:
-     live moved bfaec733 / 2e44b6f4 -> 63115940 / 4602311a by the
-     covertd-prop-door-2 deploy (DLL + .sp together, Dec 1 ~16:49);
-     this verifier guards the CURRENT live state, i.e. live must
-     still be 4602311a / 63115940 after this job runs.
+     live DLL == 14686a3e (the white-steam-rescan DLL, deployed Dec 1
+     ~17:37),
+     live L1.sp == 24d7ba46 (both ProgramData & Steam DLC),
+     live .zip in-zip .sp == 24d7ba46 (zip MD5 2404faef). NOTE Dec 1 ~18:30:
+     live moved a47c45d6 -> 14686a3e by the white-steam-rescan deploy
+     (DLL-only, Dec 1 ~17:37); this verifier guards the CURRENT live
+     state, i.e. live must still be 24d7ba46 / 14686a3e after this job runs.
   4. C# Reflection + Runtime Harness on REAL built AND staged GameMod.dll vs REAL
      Assembly-CSharp.dll: sidecar parsing (9 entries), GUID resolution, _automap /
      null-slot / glow untouched, fail-open without the sidecar, position matching,
@@ -57,6 +57,12 @@ Sections:
      summary line is unchanged.
   6. Regression: existing sign-clone harness (verify_sign_custom_mat_clone_harness.cs)
      PASS on the NEW staged DLL (CustomMaterialCloneFix still works).
+  7. DoorProbe3 (Dec 1): source-shape read-only guards on the new probe
+     file + the DoorSkinFix arming call + the csproj include, and a
+     byte-string check that the BUILT DLL carries the probe tag and the
+     logged field names (ASCII + UTF-16LE). Harness Part 6 covers the
+     probe semantics (patch attributes, void Prefixes, timer fields
+     against the real Assembly-CSharp.dll, pure helpers).
 
 Exit codes: 0 = PASS, 1 = FAIL.
 """
@@ -71,13 +77,13 @@ import zipfile
 
 BASELINE = "3147715"
 BRANCH = "door-skin-hook"
-# Live state at job start (Dec 1 ~17:25, verified on disk by certutil):
-# DLL a47c45d6 (covertd-prop-door-covert1-1, deployed Dec 1),
+# Live state at job start (Dec 1 ~18:30, verified on disk by certutil):
+# DLL 14686a3e (white-steam-rescan, deployed Dec 1 ~17:37),
 # .sp 24d7ba46 (covertd-prop-door-covert1-1 reconvert, deployed Dec 1, zip 2404faef).
-# Updated from 63115940 / 4602311a -- a disclosed update; live was
+# Updated from a47c45d6 -- a disclosed update; live was
 # verified on disk (certutil MD5 + SHA-256) before this job ran.
-LIVE_DLL_MD5 = "a47c45d60fe04d96c89bf3d8e1f4a664"
-LIVE_DLL_SHA256 = "8878259fa7fec79ede81745e21e1c50cf3e34000e5c95aea1fe1829ae4b75dcb"
+LIVE_DLL_MD5 = "14686a3ec92ea1d6a146fedc1b23efa3"
+LIVE_DLL_SHA256 = "15bff95da803f45658293e214903ba23319a0a37cd7d2be7c4e13e52a5ab26d6"
 LIVE_L1_SP_MD5 = "24d7ba468ab6365b2ff02c9f9a225db3"
 
 OVERLOAD_DIR = r"C:\Program Files (x86)\Steam\steamapps\common\Overload"
@@ -100,7 +106,7 @@ CSC_CANDIDATES = [
 ]
 ALLOWED_WARNINGS = {"CS0162", "CS0414"}
 
-STAGING_DIR = r"C:\Users\admin\staging\white-steam-rescan"
+STAGING_DIR = r"C:\Users\admin\staging\door-probe3"
 STAGED_DLL = os.path.join(STAGING_DIR, "GameMod.dll")
 SIGN_WORKTREE = r"D:\sign-custom-mat-clone-wt"
 ALLOWED_DIFF = {
@@ -108,17 +114,21 @@ ALLOWED_DIFF = {
     # intended change (the byte-unchanged guard below exempts it, with
     # the reason stated there); the black-steam verifier + that job's
     # report stay in scope. THIS job (covertd-prop-door-2, Dec 1)
-    # adds its own report below.
+    # adds its own report below. THIS job (DoorProbe3, Dec 1) adds
+    # GameMod/DoorProbe3.cs + the DoorSkinFix arming call + the csproj
+    # include + this verifier + the harness Part 6 + its report.
     "GameMod/BlackSteamDouble.cs",
     "tools/verify_black_steam_double.py",
     "docs/reports/white-steam-halve-2026-12-01.md",
     "docs/reports/white-steam-rescan-2026-12-01.md",
     "docs/reports/covertd-prop-door-2-dll-2026-12-01.md",
     "docs/reports/covertd-prop-door-covert1-1-dll-2026-12-01.md",
+    "docs/reports/door-probe3-2026-12-01.md",
     "GameMod/DoorSkinFix.cs",
     "GameMod/DoorPropMirror.cs",
     "GameMod/DoorProbe.cs",
     "GameMod/DoorProbe2.cs",
+    "GameMod/DoorProbe3.cs",
     "GameMod/GameMod.csproj",
     "tools/verify_door_skin_hook.py",
     "tools/verify_door_skin_hook_harness.cs",
@@ -249,7 +259,7 @@ def main():
 
     r_anc = run(["git", "-C", repo, "merge-base", "--is-ancestor", BASELINE, "HEAD"])
     if r_anc.returncode == 0:
-        ok("baseline %s (sign-fix commit, ancestor of live DLL bfaec733) is an ancestor" % BASELINE)
+        ok("baseline %s (sign-fix commit, ancestor of live DLL 14686a3e) is an ancestor" % BASELINE)
     else:
         fail("baseline %s is NOT an ancestor" % BASELINE)
 
@@ -673,6 +683,87 @@ def main():
             fail("sign-clone harness compile failed: %s" % rc_s.stdout)
     else:
         fail("sign-clone harness source not found for regression check")
+
+    # ---------------------------------------------- §7 DoorProbe3 (Dec 1)
+    # Read-only guards on the new probe file: it must contain ONLY
+    # logging code. The three Harmony Prefixes return void (a Prefix
+    # can only skip the original by returning false -- the harness
+    # Part 6 proves void + no ref/out params on the compiled DLL);
+    # the timers are read via cached reflection (GetField), never via
+    # Harmony ___ injection (a missing ___ field would fail PatchAll
+    # for the whole DLL); the probe never calls OpenDoor/ForceClose,
+    # never writes anim.speed, never touches a renderer or a material,
+    # never activates/deactivates anything.
+    print("\n== §7 DoorProbe3 Read-Only Guards + DLL Strings ==")
+    probe_path = os.path.join(repo, "GameMod", "DoorProbe3.cs")
+    if not os.path.isfile(probe_path):
+        fail("DoorProbe3.cs missing from GameMod/")
+    else:
+        probe_txt = open(probe_path, "r", encoding="utf-8-sig").read()
+        if 'kTag = "[DoorProbe3]"' in probe_txt and "LogAllDoors" in probe_txt and "DoorProbe3Ticker" in probe_txt:
+            ok("DoorProbe3.cs present: kTag [DoorProbe3] + LogAllDoors + DoorProbe3Ticker")
+        else:
+            fail("DoorProbe3.cs missing tag / LogAllDoors / ticker")
+        if "FormatSnapshot" in probe_txt and "CallerFromFrames" in probe_txt and "ShouldCollapseCall" in probe_txt:
+            ok("DoorProbe3.cs has the pure helpers (FormatSnapshot + CallerFromFrames + ShouldCollapseCall)")
+        else:
+            fail("DoorProbe3.cs missing pure helpers")
+        if probe_txt.count("private static void Prefix") == 3 and "private static bool Prefix" not in probe_txt:
+            ok("exactly three Prefixes, all void (none can skip the original by returning false)")
+        else:
+            fail("DoorProbe3.cs must have exactly three void Prefixes (got %d void, bool present=%s)" % (probe_txt.count("private static void Prefix"), "private static bool Prefix" in probe_txt))
+        if "GetField(\"m_open_timer\"" in probe_txt and "GetField(\"m_close_timer\"" in probe_txt:
+            ok("timers read via cached reflection (GetField m_open_timer / m_close_timer -- no Harmony ___ injection)")
+        else:
+            fail("DoorProbe3.cs must read the timers via reflection GetField, not ___ injection")
+        if "___m_open_timer" not in probe_txt and "___m_close_timer" not in probe_txt:
+            ok("no Harmony ___ injection of the timer fields (a missing ___ field would fail PatchAll for the whole DLL)")
+        else:
+            fail("DoorProbe3.cs must not inject the timer fields via ___")
+        bad_invokes = [m for m in (".OpenDoor(", ".ForceClose(") if m in probe_txt]
+        if not bad_invokes:
+            ok("probe never CALLS OpenDoor / ForceClose (it only patches them for logging)")
+        else:
+            fail("DoorProbe3.cs invokes %s -- a read-only probe must never call a door method" % bad_invokes)
+        if not re.search(r"anim\.speed\s*=", probe_txt):
+            ok("probe never writes anim.speed (speed is read only)")
+        else:
+            fail("DoorProbe3.cs assigns anim.speed -- forbidden for a read-only probe")
+        # Write/call regexes, not plain mentions: the header comment
+        # itself names the prohibition (".enabled / sharedMaterial
+        # write, no SetActive"), so a substring check would trip on
+        # the comment. What is forbidden is an actual write or call.
+        if not re.search(r"\.enabled\s*=", probe_txt) and not re.search(r"\.sharedMaterials?\s*=", probe_txt) and not re.search(r"\.SetActive\s*\(", probe_txt):
+            ok("probe never writes renderer.enabled / sharedMaterial(s) and never calls SetActive (no renderer or material writes)")
+        else:
+            fail("DoorProbe3.cs writes a renderer/material or calls SetActive -- forbidden for a read-only probe")
+        if not re.search(r"m_open_timer\s*=(?!=)", probe_txt) and not re.search(r"m_close_timer\s*=(?!=)", probe_txt):
+            ok("probe never assigns m_open_timer / m_close_timer (reflection reads only)")
+        else:
+            fail("DoorProbe3.cs assigns a timer field -- forbidden for a read-only probe")
+        if "DoorProbe3.LogAllDoors(\"load\")" in src_txt and "DoorProbe3.Arm()" in src_txt:
+            ok("DoorSkinFix Postfix arms the probe at load (DoorProbe3.LogAllDoors(load) + Arm(), next to DoorProbe/DoorProbe2)")
+        else:
+            fail("DoorSkinFix.cs must arm DoorProbe3 at load (LogAllDoors + Arm)")
+        csproj_path = os.path.join(repo, "GameMod", "GameMod.csproj")
+        csproj_txt = open(csproj_path, "r", encoding="utf-8-sig").read()
+        if '<Compile Include="DoorProbe3.cs" />' in csproj_txt:
+            ok("csproj includes DoorProbe3.cs (the probe compiles into the DLL)")
+        else:
+            fail("GameMod.csproj must include DoorProbe3.cs")
+        # Byte-string check on the BUILT DLL: .NET string literals live
+        # in the #US heap as UTF-16; type names live in #Strings as
+        # ASCII. The probe tag + the logged field names must be present
+        # in at least one encoding.
+        built_bytes = open(built_dll, "rb").read()
+        missing = []
+        for s in ("[DoorProbe3]", "m_open_timer", "m_close_timer", "DoorProbe3Ticker", "OpenDoor", "ForceClose", "OnCollisionEnter"):
+            if s.encode("ascii") not in built_bytes and s.encode("utf-16-le") not in built_bytes:
+                missing.append(s)
+        if not missing:
+            ok("built DLL carries the probe tag + logged field names ([DoorProbe3], m_open_timer, m_close_timer, DoorProbe3Ticker, OpenDoor, ForceClose, OnCollisionEnter)")
+        else:
+            fail("built DLL missing probe strings: %s" % missing)
 
     print("\n=== OVERALL VERDICT: %s (%d passed, %d failed) ===" % ("PASS" if FAIL_COUNT == 0 else "FAIL", PASS_COUNT, FAIL_COUNT))
     return 0 if FAIL_COUNT == 0 else 1

@@ -848,6 +848,22 @@ namespace GameMod
                     {
                         Debug.Log(kTag + " door probe 2 failed (fail open): " + ex.Message);
                     }
+                    // DOOR PROBE 3 (Dec 1): read-only runtime probe
+                    // for the stuck-open four-way (ALIEN2) doors.
+                    // Logs every door's state/timers once per second
+                    // plus every OpenDoor / ForceClose / door-leaf
+                    // collision call with its caller, so one flight
+                    // names which timer-hold is keeping the doors
+                    // open. Read-only; fail-open inside.
+                    try
+                    {
+                        DoorProbe3.LogAllDoors("load");
+                        DoorProbe3.Arm();
+                    }
+                    catch (Exception ex)
+                    {
+                        Debug.Log(kTag + " door probe 3 failed (fail open): " + ex.Message);
+                    }
                 }
                 catch (Exception ex)
                 {
