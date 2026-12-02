@@ -145,6 +145,7 @@
     <Compile Include="CustomMaterialCloneFix.cs" />
     <Compile Include="DoorSkinFix.cs" />
     <Compile Include="DoorPropMirror.cs" />
+    <Compile Include="MatcenSkinFix.cs" />
     <Compile Include="DisableTimeCheat.cs" />
     <Compile Include="ExtendedConfig.cs" />
     <Compile Include="FastLoad.cs" />
