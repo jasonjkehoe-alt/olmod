@@ -7,31 +7,41 @@ Verifies GameMod/DoorSkinFix.cs in OLMod worktree D:\\door-skin-hook-olmod-wt
 Sections:
   1. Build: standalone MSBuild Restore + Rebuild (Release), 0 errors, allowed warnings only.
      (Dec 1 DoorProbe3 job: GameMod/DoorProbe3.cs added + DoorSkinFix.cs arming call + csproj include; live DLL 14686a3e.)
+     (Dec 2 door-DLL job: DoorPropMirror.cs StateFraction (mirror desync) + HideDoorLights (ALIEN2 glow) + corrected Covert 1 speeds 0.89x/0.64x; live DLL 67961266.)
   2. Git & Source Scope: ancestor == 3147715 (the sign-fix commit the live
      DLL line descends from), branch has NO upstream,
      only allowed files modified, CustomMaterialCloneFix.cs byte-unchanged.
   3. Staging & Live-Untouched Parity: built DLL == staged DLL (MD5 + SHA-256),
-     live DLL == 14686a3e (the white-steam-rescan DLL, deployed Dec 1
-     ~17:37),
-     live L1.sp == 24d7ba46 (both ProgramData & Steam DLC),
-     live .zip in-zip .sp == 24d7ba46 (zip MD5 2404faef). NOTE Dec 1 ~18:30:
-     live moved a47c45d6 -> 14686a3e by the white-steam-rescan deploy
-     (DLL-only, Dec 1 ~17:37); this verifier guards the CURRENT live
-     state, i.e. live must still be 24d7ba46 / 14686a3e after this job runs.
+     live DLL == 67961266 (the DoorProbe3 probe DLL, deployed Dec 1
+     ~18:46),
+     live L1.sp == ab68b288 (both ProgramData & Steam DLC),
+     live .zip in-zip .sp == ab68b288 (zip MD5 23ead35b). NOTE Dec 2 ~05:00:
+     live moved 14686a3e -> 67961266 by the DoorProbe3 deploy (Dec 1
+     ~18:46) and 24d7ba46 -> ab68b288 by the stay-fix deploy (Dec 1
+     ~19:41); this verifier guards the CURRENT live state, i.e. live
+     must still be ab68b288 / 67961266 after this job runs.
   4. C# Reflection + Runtime Harness on REAL built AND staged GameMod.dll vs REAL
      Assembly-CSharp.dll: sidecar parsing (9 entries), GUID resolution, _automap /
      null-slot / glow untouched, fail-open without the sidecar, position matching,
      trans-panel multi-material re-skin (ShouldSkinGlowRenderer), AND the
      prop-door mirror (DoorPropMirror pure helpers: first/second-door
      position gates, COB_DOOR leaf lookup with fallbacks,
-     Animator-normalizedTime open fraction, D3 timing constants, hide
-     atomic on the prop existing, covdlock latch lookup + 3.97 m slide
-     on the same fraction (3.54 m inherited from the leaf + 0.43 m of
-     its own), AND the Covert 1 mirror: first Covert 1 door position
-     gate, PTMC Covert 1 type gate, door1sean leaf lookup
-     Door_1..Door_4, simultaneous 4-way split distances, per-state
-     Animator speed open 1.38x / close 1.0x, center leaf Door_5 never
-     moved independently).
+     state+timer open fraction (StateFraction -- Dec 2, the
+     Animator-normalizedTime drive is DELETED: a mid-close re-open
+     leaves normalizedTime running away past 1 while the state is
+     OPEN, which pinned the prop shut on a passable door), D3 timing
+     constants, hide atomic on the prop existing, covdlock latch
+     lookup + 3.97 m slide on the same fraction (3.54 m inherited
+     from the leaf + 0.43 m of its own), AND the Covert 1 mirror:
+     first Covert 1 door position gate, PTMC Covert 1 type gate,
+     door1sean leaf lookup Door_1..Door_4, simultaneous 4-way split
+     distances, per-state Animator speed open 0.89x / close 0.64x
+     (corrected Dec 2 -- the 1.38x/1.0x speeds were computed with the
+     controller's 1.5x state speed assumed 1.0), center leaf Door_5
+     never moved independently, AND the ALIEN2 light disable (Dec 2:
+     HideDoorLights + DisableDoorLights + IsAlien2Prefab -- every
+     matched ALIEN2 door's stock Point lights off, security lights
+     kept)).
   5. Sample Sidecar: generated in the pinned format; GUIDs match
      _det_guid_bytes("door_skin:PTMC Covert D") / ("door_skin:PTMC Covert 1").
      Source-shape guards: per-renderer sharedMaterial assignment for the
@@ -45,16 +55,24 @@ Sections:
      _automap + glow guards present, snapshot Prefix present
      (PostLoadCleanup clears m_assetDatabaseAssets, L152769).
      Prop-mirror guards: the mirror never writes materials (no
-     sharedMaterials write in DoorPropMirror.cs); renderer.enabled=false
-     appears exactly twice (HideDoorRenderers + the KeepHidden
-     SetDoorRenderers Postfix) and enabled=true appears exactly twice
-     (one setup-failure rollback per door type -- Covert D + Covert 1,
-     each 'stock door restored');
-     the hide is atomic on the prop being found; the stock Animator is
-     slowed to 0.5 (0.5 s clip -> 1.0 s D3 open/close) for the Covert D
-     doors (the Covert 1 door gets per-state speed open 1.38x / close
-     1.0x instead); the [DoorSkin]
-     summary line is unchanged.
+     sharedMaterials write in DoorPropMirror.cs); .enabled=false
+     appears exactly four times (HideDoorRenderers + HideDoorLights +
+     the KeepHidden Postfix's renderer + light re-hide) and
+     .enabled=true appears exactly five times (one setup-failure
+     rollback per door type -- Covert D + Covert 1, each 'stock door
+     restored', restoring renderers AND lights -- plus the
+     HideDoorLights atomicity rollback); the hide is atomic on the
+     prop being found; the stock Animator is slowed to 0.5 (0.5 s
+     clip -> 1.0 s D3 open/close) for the Covert D doors (the
+     Covert 1 door gets per-state speed open 0.89x / close 0.64x
+     instead -- corrected Dec 2); the [DoorSkin] summary line is
+     unchanged. Dec 2 guards: StateFraction exists and OpenFraction
+     is GONE (no normalizedTime read in either motion Update); the
+     ALIEN2 light disable (HideDoorLights + DisableDoorLights +
+     IsSecurityLight + FindEntryFor merge + HiddenDoorEntry.lights +
+     IsAlien2Prefab in DoorSkinFix + the skin-pass call); the
+     corrected Covert 1 clip constants (open 1.0 s / close 0.9667 s,
+     state speed 1.5, effective clips 0.667 / 0.644 s).
   6. Regression: existing sign-clone harness (verify_sign_custom_mat_clone_harness.cs)
      PASS on the NEW staged DLL (CustomMaterialCloneFix still works).
   7. DoorProbe3 (Dec 1): source-shape read-only guards on the new probe
@@ -77,14 +95,14 @@ import zipfile
 
 BASELINE = "3147715"
 BRANCH = "door-skin-hook"
-# Live state at job start (Dec 1 ~18:30, verified on disk by certutil):
-# DLL 14686a3e (white-steam-rescan, deployed Dec 1 ~17:37),
-# .sp 24d7ba46 (covertd-prop-door-covert1-1 reconvert, deployed Dec 1, zip 2404faef).
-# Updated from a47c45d6 -- a disclosed update; live was
+# Live state at job start (Dec 2 ~05:00, verified on disk by certutil):
+# DLL 67961266 (DoorProbe3 probe, deployed Dec 1 ~18:46),
+# .sp ab68b288 (stay-fix reconvert, deployed Dec 1 ~19:41, zip 23ead35b).
+# Updated from 14686a3e / 24d7ba46 -- a disclosed update; live was
 # verified on disk (certutil MD5 + SHA-256) before this job ran.
-LIVE_DLL_MD5 = "14686a3ec92ea1d6a146fedc1b23efa3"
-LIVE_DLL_SHA256 = "15bff95da803f45658293e214903ba23319a0a37cd7d2be7c4e13e52a5ab26d6"
-LIVE_L1_SP_MD5 = "24d7ba468ab6365b2ff02c9f9a225db3"
+LIVE_DLL_MD5 = "67961266b04e51044c27dbf732cd692a"
+LIVE_DLL_SHA256 = "ed42ad6df8a161150ead9cae39d4e9d95a961f2465f86b90f733e5a248ffd26a"
+LIVE_L1_SP_MD5 = "ab68b288fb2a7b1ff8a2738dee7dfb50"
 
 OVERLOAD_DIR = r"C:\Program Files (x86)\Steam\steamapps\common\Overload"
 MANAGED_DIR = os.path.join(OVERLOAD_DIR, "Overload_Data", "Managed")
@@ -106,7 +124,7 @@ CSC_CANDIDATES = [
 ]
 ALLOWED_WARNINGS = {"CS0162", "CS0414"}
 
-STAGING_DIR = r"C:\Users\admin\staging\door-probe3"
+STAGING_DIR = r"C:\Users\admin\staging\door-guidebot-overnight\door-dll"
 STAGED_DLL = os.path.join(STAGING_DIR, "GameMod.dll")
 SIGN_WORKTREE = r"D:\sign-custom-mat-clone-wt"
 ALLOWED_DIFF = {
@@ -133,6 +151,7 @@ ALLOWED_DIFF = {
     "tools/verify_door_skin_hook.py",
     "tools/verify_door_skin_hook_harness.cs",
     "docs/reports/covertd-prop-door-dll-2026-12-01.md",
+    "docs/reports/door-dll-fixes-2026-12-02.md",
     "docs/reports/covertd-prop-door-latch-2026-12-01.md",
     "docs/reports/covertd-prop-door-latch2-2026-12-01.md",
     "docs/reports/door-skin-hook-dll-2026-11-30.md",
@@ -259,7 +278,7 @@ def main():
 
     r_anc = run(["git", "-C", repo, "merge-base", "--is-ancestor", BASELINE, "HEAD"])
     if r_anc.returncode == 0:
-        ok("baseline %s (sign-fix commit, ancestor of live DLL 14686a3e) is an ancestor" % BASELINE)
+        ok("baseline %s (sign-fix commit, ancestor of live DLL 67961266) is an ancestor" % BASELINE)
     else:
         fail("baseline %s is NOT an ancestor" % BASELINE)
 
@@ -509,9 +528,13 @@ def main():
     # guards pin the design: the mirror never writes materials (no
     # sharedMaterials write in DoorPropMirror.cs -- the §5 guard above
     # counts exactly two array writes in DoorSkinFix.cs only);
-    # renderer.enabled=false appears exactly twice (HideDoorRenderers
-    # + the KeepHidden SetDoorRenderers Postfix) and the single
-    # enabled=true is the setup-failure rollback (stock door restored);
+    # .enabled=false appears exactly four times (HideDoorRenderers +
+    # HideDoorLights + the KeepHidden Postfix's renderer + light
+    # re-hide) and .enabled=true appears exactly five times (one
+    # setup-failure rollback per door type -- Covert D + Covert 1,
+    # each restoring renderers AND lights -- plus the HideDoorLights
+    # atomicity rollback); the 'stock door restored' log line appears
+    # exactly twice (one per setup path);
     # the hide is atomic on the prop being found (no prop ->
     # stock door left visible); the stock Animator is slowed to 0.5
     # (0.5 s clip -> 1.0 s D3 open/close); the Postfix calls
@@ -520,8 +543,8 @@ def main():
     # door, room 22): the mirror pins the first Covert 1 door position
     # (530.11, 58.43, 576.79) + mine 27 + the D3 split distances (top
     # +2.551 / bottom -1.477 / left -1.603 / right +1.738 m, simultaneous,
-    # same fraction) + the per-state speeds (open 1.38x / close 1.0x,
-    # open 0.75 s / close 1.0 s); the center leaf Door_5 is NEVER moved
+    # same fraction) + the per-state speeds (open 0.89x / close 0.64x,
+    # open 0.75 s / close 1.0 s -- corrected Dec 2); the center leaf Door_5 is NEVER moved
     # independently (no Covert1CenterOffset, no m_center -- it rides
     # Door_1); TrySetupForDoor looks the Covert 1 prop up FIRST
     # (FindPropCovert1 before the Covert D FindProp, so the Covert D
@@ -570,10 +593,10 @@ def main():
     n_disable = len(re.findall(r"\.enabled\s*=\s*false", mirror_txt))
     n_enable = len(re.findall(r"\.enabled\s*=\s*true", mirror_txt))
     n_restored = mirror_txt.count("stock door restored")
-    if n_disable == 2 and n_enable == 2 and n_restored == 2:
-        ok("renderer.enabled=false appears exactly twice in DoorPropMirror.cs (HideDoorRenderers + KeepHidden Postfix); enabled=true appears exactly twice -- one setup-failure rollback per door type (Covert D TrySetupForDoor + Covert 1 SetupCovert1Door, each 'stock door restored')")
+    if n_disable == 4 and n_enable == 5 and n_restored == 2:
+        ok(".enabled=false appears exactly 4x in DoorPropMirror.cs (HideDoorRenderers + HideDoorLights + KeepHidden renderer + light re-hide); .enabled=true appears exactly 5x (one setup-failure rollback per door type restoring renderers AND lights + the HideDoorLights atomicity rollback); 'stock door restored' appears exactly 2x (one per setup path)")
     else:
-        fail("source-shape guard failed: expected exactly 2x enabled=false and 2x enabled=true (one rollback per setup path) in DoorPropMirror.cs, got %d / %d (restored=%d)" % (n_disable, n_enable, n_restored))
+        fail("source-shape guard failed: expected exactly 4x .enabled=false and 5x .enabled=true (restored=2) in DoorPropMirror.cs, got %d / %d (restored=%d)" % (n_disable, n_enable, n_restored))
     if "prop NOT found" in mirror_txt and "stock door left visible" in mirror_txt:
         ok("prop mirror is atomic on the prop existing (no prop -> stock door left visible, no hide, no mirror)")
     else:
@@ -613,9 +636,12 @@ def main():
     # contract is fixed: mine 27 (door1sean.OOF), first-door position
     # (530.11, 58.43, 576.79), D3 split distances top +2.551 /
     # bottom -1.477 / left -1.603 / right +1.738 m on the SAME
-    # fraction, per-state speeds open 1.38x / close 1.0x (open
-    # 0.75 s / close 1.0 s, stay 3.0 s shared), center leaf Door_5
-    # nested under Door_1 and NEVER moved independently.
+    # fraction, per-state speeds open 0.89x / close 0.64x (open
+    # 0.75 s / close 1.0 s, stay 3.0 s shared -- corrected Dec 2:
+    # the 1.38x/1.0x speeds were computed with the controller's 1.5x
+    # state speed assumed 1.0; asset-proven clip lengths open 1.0 s /
+    # close 0.9667 s, effective clips 0.667 / 0.644 s), center leaf
+    # Door_5 nested under Door_1 and NEVER moved independently.
     if "530.11f, 58.43f, 576.79f" in mirror_txt and "kCovert1FirstDoorPos" in mirror_txt and "kCovert1MineIndex = 27" in mirror_txt:
         ok("Covert 1 mirror pins the first Covert 1 door position (530.11, 58.43, 576.79) as kCovert1FirstDoorPos and the prop mine index 27 (door1sean.OOF)")
     else:
@@ -628,10 +654,14 @@ def main():
         ok("Covert 1 mirror pins the D3 split distances (top +2.551 / bottom -1.477 / left -1.603 / right +1.738 m, simultaneous, same fraction)")
     else:
         fail("source-shape guard failed: Covert 1 mirror must pin the split distances +2.551 / -1.477 / -1.603 / +1.738 m")
-    if "kCovert1OpenSpeed = 1.38f" in mirror_txt and "kCovert1CloseSpeed = 1.0f" in mirror_txt and "kCovert1OpenDurationS = 0.75f" in mirror_txt and "kCovert1CloseDurationS = 1.0f" in mirror_txt:
-        ok("Covert 1 mirror pins the per-state Animator speeds (open 1.38x -> 0.75 s open, close 1.0x -> 1.0 s close; stay 3.0 s shared)")
+    if "kCovert1OpenSpeed = 0.89f" in mirror_txt and "kCovert1CloseSpeed = 0.64f" in mirror_txt and "kCovert1OpenDurationS = 0.75f" in mirror_txt and "kCovert1CloseDurationS = 1.0f" in mirror_txt:
+        ok("Covert 1 mirror pins the per-state Animator speeds (open 0.89x -> 0.75 s open, close 0.64x -> 1.0 s close; stay 3.0 s shared -- corrected Dec 2)")
     else:
-        fail("source-shape guard failed: Covert 1 mirror must pin per-state speeds open 1.38x / close 1.0x (open 0.75 s / close 1.0 s)")
+        fail("source-shape guard failed: Covert 1 mirror must pin per-state speeds open 0.89x / close 0.64x (open 0.75 s / close 1.0 s)")
+    if "kCovert1OpenClipS = 1.0f" in mirror_txt and "kCovert1CloseClipS = 0.9667f" in mirror_txt and "kCovert1StateSpeed = 1.5f" in mirror_txt and "kCovert1OpenClipEffectiveS = 0.667f" in mirror_txt and "kCovert1CloseClipEffectiveS = 0.644f" in mirror_txt:
+        ok("Covert 1 mirror pins the corrected ALIEN2 clip constants (open clip 1.0 s / close clip 0.9667 s, controller state speed 1.5, effective clips 0.667 / 0.644 s -- asset-proven Dec 2, resources.assets path_ids 4258/4303/5578)")
+    else:
+        fail("source-shape guard failed: Covert 1 mirror must pin the corrected clip constants (open 1.0 s / close 0.9667 s / state speed 1.5 / effective 0.667 / 0.644 s)")
     if "Covert1AnimatorSpeed" in mirror_txt and "Covert1DoorPropMirrorMotion" in mirror_txt:
         ok("Covert 1 mirror sets the Animator speed per state every frame (Covert1AnimatorSpeed, driven by the Covert1DoorPropMirrorMotion Update)")
     else:
@@ -665,6 +695,59 @@ def main():
         ok("Covert D setup still sets the single 0.5x speed (anim.speed = kAnimatorSpeed) -- per-state speed is Covert 1 only, never applied to the Covert D doors")
     else:
         fail("source-shape guard failed: Covert D setup must keep its single 0.5x speed (anim.speed = kAnimatorSpeed) alongside the Covert 1 per-state speed")
+
+    # DEC 2 MIRROR-DESYNC guards: the prop is driven from the
+    # DoorAnimating state machine + the mirror's transition clock,
+    # NEVER from the Animator's normalizedTime. OpenFraction is
+    # DELETED (its door_close_rev branch assumed the state's
+    # normalized time equals the clip position -- false for the
+    # reversed state, log-proven on portals 91/102); StateFraction
+    # replaces it; neither motion Update reads normalizedTime; both
+    # motion components carry the transition-clock fields.
+    if "internal static float StateFraction(" in mirror_txt and "OpenFraction(" not in mirror_txt and "StateFraction(animState, elapsed" in mirror_txt:
+        ok("mirror drives the prop from the state machine (StateFraction exists, OpenFraction is GONE -- the normalizedTime drive is deleted, not kept)")
+    else:
+        fail("source-shape guard failed: StateFraction must exist and OpenFraction must be gone (no normalizedTime drive)")
+    # Count normalizedTime occurrences that are NOT in comments:
+    # the fraction must never be read from the Animator. (Comments
+    # explain why it is not used; code must not touch it.)
+    norm_code_lines = [ln for ln in mirror_txt.splitlines() if "normalizedTime" in ln and ln.strip() and not ln.strip().startswith("//")]
+    if not norm_code_lines:
+        ok("no code line reads Animator.normalizedTime (the mirror's fraction comes from the state machine + transition clock only -- comments explaining the removal are allowed)")
+    else:
+        fail("source-shape guard failed: a code line still reads normalizedTime: %s" % norm_code_lines[:1])
+    if "m_prevAnimState" in mirror_txt and "m_stateEnterTime" in mirror_txt and "m_fractionAtEntry" in mirror_txt and "StateFraction(animState, elapsed, m_fractionAtEntry" in mirror_txt:
+        ok("both motion components carry the transition clock (m_prevAnimState + m_stateEnterTime + m_fractionAtEntry, StateFraction(animState, elapsed, m_fractionAtEntry, ...))")
+    else:
+        fail("source-shape guard failed: the motion components must carry the transition clock (m_prevAnimState / m_stateEnterTime / m_fractionAtEntry)")
+
+    # DEC 2 ALIEN2-GLOW guards: the stock ALIEN2 prefab's 8 Point
+    # lights go off with its renderers (HideDoorLights -- ALL lights
+    # found, D3 doors carry none), with the same rollback/rehide
+    # discipline as the renderers. The skin hook disables the lights
+    # on EVERY matched ALIEN2 door (IsAlien2Prefab on the sidecar's
+    # prefab field), not just prop doors. Security lights
+    # (c_security_lights) are never disabled.
+    if "private static Light[] HideDoorLights(" in mirror_txt and "internal static int DisableDoorLights(" in mirror_txt and "internal static bool ShouldDisableLight(" in mirror_txt and "IsSecurityLight" in mirror_txt and "internal static HiddenDoorEntry FindEntryFor(" in mirror_txt:
+        ok("light helpers exist (HideDoorLights + DisableDoorLights + ShouldDisableLight + IsSecurityLight + FindEntryFor)")
+    else:
+        fail("source-shape guard failed: the light helpers must exist (HideDoorLights / DisableDoorLights / ShouldDisableLight / IsSecurityLight / FindEntryFor)")
+    if "internal Light[] lights;" in mirror_txt and "entry.lights" in mirror_txt and "e.lights" in mirror_txt:
+        ok("HiddenDoorEntry carries the disabled lights (internal Light[] lights -- registered, merged, and re-hidden like the renderers)")
+    else:
+        fail("source-shape guard failed: HiddenDoorEntry must carry Light[] lights (entry.lights / e.lights)")
+    if "lights re-hidden" in mirror_txt and "rehiddenLights" in mirror_txt:
+        ok("KeepHiddenPatch re-disables the lights (lights re-hidden -- a lights-only entry is not skipped by an empty renderer list)")
+    else:
+        fail("source-shape guard failed: KeepHiddenPatch must re-disable the lights (lights re-hidden / rehiddenLights)")
+    if "(disabled -- D3 doors carry no lights)" in mirror_txt and "(left enabled)" not in mirror_txt:
+        ok("setup log lines report the lights as disabled (no '(left enabled)' remains -- the glow fix is in the log text too)")
+    else:
+        fail("source-shape guard failed: the setup log lines must say the lights are disabled ('(disabled -- D3 doors carry no lights)', no '(left enabled)')")
+    if 'kAlien2PrefabName = "ALIEN2"' in src_txt and "internal static bool IsAlien2Prefab(" in src_txt and "IsAlien2Prefab(entry.prefab)" in src_txt and "DoorPropMirror.DisableDoorLights(door, root, DoorPropMirror.DoorLabel(matchPos))" in src_txt:
+        ok("skin hook disables the lights on every matched ALIEN2 door (IsAlien2Prefab(entry.prefab) -> DoorPropMirror.DisableDoorLights -- all 7 ALIEN2 doors, not just prop doors)")
+    else:
+        fail("source-shape guard failed: DoorSkinFix must gate the light disable on IsAlien2Prefab(entry.prefab) and call DoorPropMirror.DisableDoorLights")
 
     # ---------------------------------------------- §6 Sign-Fix Regression
     print("\n== §6 Regression: Existing Sign-Clone Harness on NEW Staged DLL ==")

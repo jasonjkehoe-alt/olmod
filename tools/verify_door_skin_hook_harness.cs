@@ -77,18 +77,24 @@
 //        -> -1, no leaf -> -1, null/empty -> -1, stock sliding panels
 //        never match); FindCovert1LeafIndices (all four Door_1..Door_4
 //        present, missing leaf -> false, COB_DOOR present -> false,
-//        case-insensitive, null/empty -> false); OpenFraction (door_open / door_close /
-//        door_close_rev / clip names / unknown name + CLOSED/OPEN/
-//        CLOSING fallbacks, clamping); LeafOffset (0 / 0.5 / 1 ->
-//        0 / 1.77 / 3.54 m); FindLatchIndex (covdlock, case-
-//        insensitive, missing -> -1); LatchOffset (0 / 0.5 / 1 ->
-//        0 / 1.985 / 3.97 m); Covert1Top/Bottom/Left/RightOffset (0 /
-//        0.5 / 1 -> 0 / half / full D3 split distances); 
-//        Covert1AnimatorSpeed (door_open -> 1.38, door_close /
-//        door_close_rev -> 1.0, unknown / null -> current speed
-//        unchanged); AnimatorSpeedFor + D3 timing constants (Covert D
-//        and Covert 1, incl. the per-state speeds + the 1.033 s ALIEN2
-//        open clip).
+//        case-insensitive, null/empty -> false); StateFraction (Dec 2
+//        -- the Animator-normalizedTime drive is DELETED: OpenFraction
+//        is gone, its door_close_rev branch encoded the bug; the
+//        fraction ramps from the entry fraction over the D3 durations
+//        on the state machine + transition clock, incl. the log-proven
+//        portal-102 desync case: state OPEN for 26.5 s -> 1, never 0);
+//        LeafOffset (0 / 0.5 / 1 -> 0 / 1.77 / 3.54 m);
+//        FindLatchIndex (covdlock, case-insensitive, missing -> -1);
+//        LatchOffset (0 / 0.5 / 1 -> 0 / 1.985 / 3.97 m);
+//        Covert1Top/Bottom/Left/RightOffset (0 / 0.5 / 1 -> 0 / half /
+//        full D3 split distances);
+//        Covert1AnimatorSpeed (door_open -> 0.89, door_close /
+//        door_close_rev -> 0.64, unknown / null -> current speed
+//        unchanged -- corrected Dec 2); AnimatorSpeedFor + D3 timing
+//        constants (Covert D and Covert 1, incl. the per-state speeds
+//        + the corrected ALIEN2 clip constants: open 1.0 s / close
+//        0.9667 s, controller state speed 1.5, effective clips 0.667 /
+//        0.644 s).
 //      - Mock setup: prop present at the first door -> 3 renderers
 //        hidden (_automap kept), stock open takes 1.0 s at speed 0.5,
 //        leaf at +3.54 m when fully open, latch at +3.97 m on the same
@@ -105,9 +111,10 @@
 //        kept), simultaneous 4-way split at fraction 0.5 (top
 //        +1.2755 / bottom -0.7385 / left -0.8015 / right +0.869 m)
 //        and at fraction 1 (full D3 distances), open 0.75 s at
-//        speed 1.38 / close 1.0 s at speed 1.0, center leaf Door_5
-//        never moved independently (no center offset exists); skin
-//        counts unchanged (skinned=69 filled_null=4 filled_stock=4).
+//        speed 0.89 / close 1.0 s at speed 0.64 (corrected Dec 2),
+//        center leaf Door_5 never moved independently (no center
+//        offset exists); skin counts unchanged (skinned=69
+//        filled_null=4 filled_stock=4).
 //
 //   5. Black steam re-scan (Dec 1, 2026 -- the fire-room white steam
 //      stayed full strength because the gate was one-shot at
@@ -147,6 +154,22 @@
 //        "<?>"); ShouldCollapseCall (same caller + force within
 //        1.0 s collapses; gap / different caller / different
 //        force / null logs in full).
+//   7. ALIEN2 light disable (Dec 2, 2026 -- the stock ALIEN2 prefab's
+//      8 Point lights glowed magenta through the hidden stock door;
+//      the mirror hid renderers only):
+//      - Reflection: DoorPropMirror.HideDoorLights + DisableDoorLights
+//        + ShouldDisableLight + IsSecurityLight + FindEntryFor exist;
+//        HiddenDoorEntry carries Light[] lights; DoorSkinFix
+//        .IsAlien2Prefab exists (kAlien2PrefabName == "ALIEN2").
+//      - Pure helpers: IsAlien2Prefab ("ALIEN2" true, "alien2" true,
+//        "FACTORY1" false, null / "" / "ALIEN" false);
+//        ShouldDisableLight (enabled + non-security true, disabled
+//        false, security false).
+//      - Mock: an ALIEN2 door's 8 lights (4 pink + 4 orange) all
+//        disabled; with 1 security light, 7 disabled and the security
+//        light kept; a FACTORY1 door (0 lights) -> 0 disabled; the
+//        skin-pass gate disables lights for ALIEN2 and not for
+//        FACTORY1.
 //
 // Exit code 0 on all PASS, 1 on any FAIL.
 using System;
@@ -439,6 +462,16 @@ public static class DoorSkinHookHarness
         {
             Check(motionType.BaseType != null && motionType.BaseType.FullName == "UnityEngine.MonoBehaviour",
                 "DoorPropMirrorMotion derives from UnityEngine.MonoBehaviour");
+            // Dec 2 (MIRROR DESYNC): the fraction comes from the
+            // state machine + the transition clock, never from the
+            // Animator -- so this motion type carries the clock
+            // fields and NO Animator field at all.
+            Check(motionType.GetField("m_prevAnimState", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public) != null
+                && motionType.GetField("m_stateEnterTime", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public) != null
+                && motionType.GetField("m_fractionAtEntry", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public) != null,
+                "DoorPropMirrorMotion carries the transition clock (m_prevAnimState + m_stateEnterTime + m_fractionAtEntry -- state-driven fraction, Dec 2)");
+            Check(motionType.GetField("m_anim", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public) == null,
+                "DoorPropMirrorMotion has NO Animator field (it never reads the Animator -- the state machine is the truth, Dec 2)");
         }
         // Covert 1 motion (Dec 1, first Covert 1 door, room 22): the
         // 4-leaf split mirror. It must exist, derive from
@@ -459,6 +492,17 @@ public static class DoorSkinHookHarness
             Check(c1MotionType.GetField("m_center", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public) == null
                 && c1MotionType.GetField("m_centerLeaf", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public) == null,
                 "Covert1DoorPropMirrorMotion has NO center-leaf field (Door_5 rides Door_1 nested -- never moved independently)");
+            // Dec 2 (MIRROR DESYNC): the Covert 1 motion carries the
+            // same transition clock -- and it KEEPS its Animator
+            // field, because the per-state speed (open 0.89x / close
+            // 0.64x) is still set from the Animator state NAME every
+            // frame; only the fraction stopped reading normalizedTime.
+            Check(c1MotionType.GetField("m_prevAnimState", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public) != null
+                && c1MotionType.GetField("m_stateEnterTime", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public) != null
+                && c1MotionType.GetField("m_fractionAtEntry", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public) != null,
+                "Covert1DoorPropMirrorMotion carries the transition clock (m_prevAnimState + m_stateEnterTime + m_fractionAtEntry -- state-driven fraction, Dec 2)");
+            Check(c1MotionType.GetField("m_anim", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public) != null,
+                "Covert1DoorPropMirrorMotion KEEPS its Animator field (the per-state speed is still set from the Animator state name every frame -- only the fraction stopped reading normalizedTime)");
         }
         Type keepHiddenType = gameMod.GetType("GameMod.DoorPropMirror+KeepHiddenPatch");
         Check(keepHiddenType != null, "patch class GameMod.DoorPropMirror+KeepHiddenPatch exists");
@@ -1097,6 +1141,7 @@ public static class DoorSkinHookHarness
         MethodInfo mLabel = mirrorType.GetMethod("DoorLabel", flags);
         MethodInfo mWithin = mirrorType.GetMethod("IsWithinTolerance", flags);
         MethodInfo mLeafIdx = mirrorType.GetMethod("FindLeafIndex", flags);
+        MethodInfo mStateFrac = mirrorType.GetMethod("StateFraction", flags);
         MethodInfo mOpenFrac = mirrorType.GetMethod("OpenFraction", flags);
         MethodInfo mClamp = mirrorType.GetMethod("Clamp01", flags);
         MethodInfo mLeafOff = mirrorType.GetMethod("LeafOffset", flags);
@@ -1112,10 +1157,17 @@ public static class DoorSkinHookHarness
         MethodInfo mC1LeftOff = mirrorType.GetMethod("Covert1LeftOffset", flags);
         MethodInfo mC1RightOff = mirrorType.GetMethod("Covert1RightOffset", flags);
         MethodInfo mC1Speed = mirrorType.GetMethod("Covert1AnimatorSpeed", flags);
-        Check(mIsFirst != null && mIsSecond != null && mIsProp != null && mLabel != null && mWithin != null && mLeafIdx != null && mOpenFrac != null && mClamp != null && mLeafOff != null && mLatchIdx != null && mLatchOff != null && mAnimSpeed != null && mIsC1First != null && mIsC1Type != null && mC1LeafIdx != null && mC1TopOff != null && mC1BotOff != null && mC1LeftOff != null && mC1RightOff != null && mC1Speed != null,
-            "all 20 prop-mirror pure helpers found on GameMod.DoorPropMirror (12 Covert D + 8 Covert 1)");
-        if (mIsFirst == null || mIsSecond == null || mIsProp == null || mLabel == null || mWithin == null || mLeafIdx == null || mOpenFrac == null || mClamp == null || mLeafOff == null || mLatchIdx == null || mLatchOff == null || mAnimSpeed == null || mIsC1First == null || mIsC1Type == null || mC1LeafIdx == null || mC1TopOff == null || mC1BotOff == null || mC1LeftOff == null || mC1RightOff == null || mC1Speed == null)
+        Check(mIsFirst != null && mIsSecond != null && mIsProp != null && mLabel != null && mWithin != null && mLeafIdx != null && mStateFrac != null && mClamp != null && mLeafOff != null && mLatchIdx != null && mLatchOff != null && mAnimSpeed != null && mIsC1First != null && mIsC1Type != null && mC1LeafIdx != null && mC1TopOff != null && mC1BotOff != null && mC1LeftOff != null && mC1RightOff != null && mC1Speed != null,
+            "all 20 prop-mirror pure helpers found on GameMod.DoorPropMirror (12 Covert D + 8 Covert 1 -- StateFraction replaces OpenFraction 1-for-1, Dec 2)");
+        if (mIsFirst == null || mIsSecond == null || mIsProp == null || mLabel == null || mWithin == null || mLeafIdx == null || mStateFrac == null || mClamp == null || mLeafOff == null || mLatchIdx == null || mLatchOff == null || mAnimSpeed == null || mIsC1First == null || mIsC1Type == null || mC1LeafIdx == null || mC1TopOff == null || mC1BotOff == null || mC1LeftOff == null || mC1RightOff == null || mC1Speed == null)
             return 1;
+        // Dec 2 (MIRROR DESYNC): the normalizedTime drive is DELETED,
+        // not kept -- OpenFraction must not exist on the compiled DLL
+        // at all. (Its door_close_rev branch assumed the state's
+        // normalized time equals the clip position, which is false
+        // for the reversed state -- log-proven on portals 91/102.)
+        Check(mOpenFrac == null,
+            "OpenFraction does NOT exist on GameMod.DoorPropMirror (the normalizedTime drive is deleted -- StateFraction replaces it, Dec 2)");
         // The center leaf has NO offset helper and NO motion field:
         // Door_5 rides Door_1 nested and is never moved
         // independently (the covdlock lesson -- see the reflection
@@ -1292,41 +1344,56 @@ public static class DoorSkinHookHarness
         Check((bool)mC1LeafIdx.Invoke(null, c1Null) == false,
             "FindCovert1LeafIndices(null) == false");
 
-        // OpenFraction(motionName, normalizedTime, animState, lastFraction).
-        Check(Math.Abs((float)mOpenFrac.Invoke(null, new object[] { "door_open", 0.0f, 1, 0f }) - 0f) < 0.001f,
-            "OpenFraction(door_open, t=0, OPEN) == 0 (closed at open start)");
-        Check(Math.Abs((float)mOpenFrac.Invoke(null, new object[] { "door_open", 0.5f, 1, 0f }) - 0.5f) < 0.001f,
-            "OpenFraction(door_open, t=0.5, OPEN) == 0.5 (half open)");
-        Check(Math.Abs((float)mOpenFrac.Invoke(null, new object[] { "door_open", 1.0f, 1, 0f }) - 1f) < 0.001f,
-            "OpenFraction(door_open, t=1, OPEN) == 1 (fully open)");
-        Check(Math.Abs((float)mOpenFrac.Invoke(null, new object[] { "door_open", 1.5f, 1, 0f }) - 1f) < 0.001f,
-            "OpenFraction(door_open, t=1.5, OPEN) == 1 (clamped -- clip finished, state held)");
-        Check(Math.Abs((float)mOpenFrac.Invoke(null, new object[] { "door_open", -0.5f, 1, 0f }) - 0f) < 0.001f,
-            "OpenFraction(door_open, t=-0.5, OPEN) == 0 (negative clamped)");
-        Check(Math.Abs((float)mOpenFrac.Invoke(null, new object[] { "door_close", 0.0f, 2, 1f }) - 1f) < 0.001f,
-            "OpenFraction(door_close, t=0, CLOSING) == 1 (open at close start)");
-        Check(Math.Abs((float)mOpenFrac.Invoke(null, new object[] { "door_close", 0.5f, 2, 1f }) - 0.5f) < 0.001f,
-            "OpenFraction(door_close, t=0.5, CLOSING) == 0.5 (half closed)");
-        Check(Math.Abs((float)mOpenFrac.Invoke(null, new object[] { "door_close", 1.0f, 2, 1f }) - 0f) < 0.001f,
-            "OpenFraction(door_close, t=1, CLOSING) == 0 (closed at close end)");
-        Check(Math.Abs((float)mOpenFrac.Invoke(null, new object[] { "door_close_rev", 0.25f, 1, 0.75f }) - 0.75f) < 0.001f,
-            "OpenFraction(door_close_rev, t=0.25, OPEN) == 0.75 (reverse clip: visual fraction 1 - t)");
-        Check(Math.Abs((float)mOpenFrac.Invoke(null, new object[] { "door_close_rev", 0.0f, 1, 1f }) - 1f) < 0.001f,
-            "OpenFraction(door_close_rev, t=0, OPEN) == 1 (re-open finished)");
-        Check(Math.Abs((float)mOpenFrac.Invoke(null, new object[] { "door_factory1_open", 0.5f, 1, 0f }) - 0.5f) < 0.001f,
-            "OpenFraction(door_factory1_open clip name, t=0.5, OPEN) == 0.5 (clip-name form works)");
-        Check(Math.Abs((float)mOpenFrac.Invoke(null, new object[] { "door_factory1_close", 0.5f, 2, 1f }) - 0.5f) < 0.001f,
-            "OpenFraction(door_factory1_close clip name, t=0.5, CLOSING) == 0.5 (clip-name form works)");
-        Check(Math.Abs((float)mOpenFrac.Invoke(null, new object[] { null, 0.0f, 0, 0.5f }) - 0f) < 0.001f,
-            "OpenFraction(null name, CLOSED) == 0 (CLOSED overrides -- also the load state)");
-        Check(Math.Abs((float)mOpenFrac.Invoke(null, new object[] { "door_close", 0.5f, 0, 0.5f }) - 0f) < 0.001f,
-            "OpenFraction(door_close, t=0.5, CLOSED) == 0 (CLOSED overrides the clip -- settled closed)");
-        Check(Math.Abs((float)mOpenFrac.Invoke(null, new object[] { null, 0.0f, 1, 0.5f }) - 1f) < 0.001f,
-            "OpenFraction(null name, OPEN) == 1 (settled open fallback)");
-        Check(Math.Abs((float)mOpenFrac.Invoke(null, new object[] { null, 0.0f, 2, 0.7f }) - 0.7f) < 0.001f,
-            "OpenFraction(null name, CLOSING) == 0.7 (holds last fraction -- never snaps)");
-        Check(Math.Abs((float)mOpenFrac.Invoke(null, new object[] { "something_else", 0.0f, 2, 0.3f }) - 0.3f) < 0.001f,
-            "OpenFraction(unknown name, CLOSING) == 0.3 (holds last fraction)");
+        // StateFraction(animState, elapsedS, fractionAtEntry, openDurationS, closeDurationS).
+        // Dec 2 (MIRROR DESYNC): the fraction ramps from the entry
+        // fraction over the D3 durations on the state machine +
+        // transition clock -- never from normalizedTime. Durations
+        // here are Covert D (1.0/1.0 s) unless noted Covert 1
+        // (0.75/1.0 s). States: CLOSED 0, OPEN 1, CLOSING 2.
+        Check(Math.Abs((float)mStateFrac.Invoke(null, new object[] { 0, 0.0f, 0.5f, 1.0f, 1.0f }) - 0f) < 0.001f,
+            "StateFraction(CLOSED, elapsed 0, entry 0.5) == 0 (CLOSED overrides -- also the load state)");
+        Check(Math.Abs((float)mStateFrac.Invoke(null, new object[] { 0, 0.5f, 0.5f, 1.0f, 1.0f }) - 0f) < 0.001f,
+            "StateFraction(CLOSED, elapsed 0.5, entry 0.5) == 0 (CLOSED overrides the entry fraction -- settled closed)");
+        Check(Math.Abs((float)mStateFrac.Invoke(null, new object[] { 1, 0.0f, 0f, 1.0f, 1.0f }) - 0f) < 0.001f,
+            "StateFraction(OPEN, elapsed 0, entry 0) == 0 (closed at open start)");
+        Check(Math.Abs((float)mStateFrac.Invoke(null, new object[] { 1, 0.5f, 0f, 1.0f, 1.0f }) - 0.5f) < 0.001f,
+            "StateFraction(OPEN, elapsed 0.5, entry 0) == 0.5 (half open)");
+        Check(Math.Abs((float)mStateFrac.Invoke(null, new object[] { 1, 1.0f, 0f, 1.0f, 1.0f }) - 1f) < 0.001f,
+            "StateFraction(OPEN, elapsed 1.0, entry 0) == 1 (fully open)");
+        Check(Math.Abs((float)mStateFrac.Invoke(null, new object[] { 1, 1.5f, 0f, 1.0f, 1.0f }) - 1f) < 0.001f,
+            "StateFraction(OPEN, elapsed 1.5, entry 0) == 1 (held -- ramp finished, state held open)");
+        Check(Math.Abs((float)mStateFrac.Invoke(null, new object[] { 1, -0.5f, 0f, 1.0f, 1.0f }) - 0f) < 0.001f,
+            "StateFraction(OPEN, elapsed -0.5, entry 0) == 0 (negative elapsed clamped -- holds the entry fraction)");
+        Check(Math.Abs((float)mStateFrac.Invoke(null, new object[] { 2, 0.0f, 1f, 1.0f, 1.0f }) - 1f) < 0.001f,
+            "StateFraction(CLOSING, elapsed 0, entry 1) == 1 (open at close start)");
+        Check(Math.Abs((float)mStateFrac.Invoke(null, new object[] { 2, 0.5f, 1f, 1.0f, 1.0f }) - 0.5f) < 0.001f,
+            "StateFraction(CLOSING, elapsed 0.5, entry 1) == 0.5 (half closed)");
+        Check(Math.Abs((float)mStateFrac.Invoke(null, new object[] { 2, 1.0f, 1f, 1.0f, 1.0f }) - 0f) < 0.001f,
+            "StateFraction(CLOSING, elapsed 1.0, entry 1) == 0 (closed at close end)");
+        Check(Math.Abs((float)mStateFrac.Invoke(null, new object[] { 2, 1.5f, 1f, 1.0f, 1.0f }) - 0f) < 0.001f,
+            "StateFraction(CLOSING, elapsed 1.5, entry 1) == 0 (held closed after the ramp)");
+        // THE DESYNC CASE (log-proven Dec 1, portal 102 room 22):
+        // OpenDoor fired mid-close, the close clip kept running with
+        // normalizedTime 0.53 -> 26.5 while the state was OPEN and the
+        // door passable. The old OpenFraction pinned f=0 (a
+        // visually-closed door you can fly through); the
+        // state-driven fraction holds 1 for the whole stay.
+        Check(Math.Abs((float)mStateFrac.Invoke(null, new object[] { 1, 26.5f, 0.47f, 1.0f, 1.0f }) - 1f) < 0.001f,
+            "StateFraction(OPEN, elapsed 26.5, entry 0.47) == 1 (portal-102 desync: mid-close re-open, state OPEN for 26.5 s -- the prop stays OPEN, never pins shut)");
+        Check(Math.Abs((float)mStateFrac.Invoke(null, new object[] { 1, 0.25f, 0.5f, 1.0f, 1.0f }) - 0.75f) < 0.001f,
+            "StateFraction(OPEN, elapsed 0.25, entry 0.5) == 0.75 (mid-close re-open from half: the remaining 0.5 of the open takes 0.5 s, so 0.25 s in it is 0.75)");
+        Check(Math.Abs((float)mStateFrac.Invoke(null, new object[] { 1, 0.1f, 0.8f, 1.0f, 1.0f }) - 0.9f) < 0.001f,
+            "StateFraction(OPEN, elapsed 0.1, entry 0.8) == 0.9 (re-open from 0.8: the remaining 0.2 takes 0.2 s, so 0.1 s in it is 0.9)");
+        Check(Math.Abs((float)mStateFrac.Invoke(null, new object[] { 1, 0.0f, 1f, 1.0f, 1.0f }) - 1f) < 0.001f,
+            "StateFraction(OPEN, elapsed 0, entry 1) == 1 (already open at entry -- settled open, no ramp)");
+        Check(Math.Abs((float)mStateFrac.Invoke(null, new object[] { 2, 0.0f, 0f, 1.0f, 1.0f }) - 0f) < 0.001f,
+            "StateFraction(CLOSING, elapsed 0, entry 0) == 0 (already closed at entry)");
+        Check(Math.Abs((float)mStateFrac.Invoke(null, new object[] { 1, 0.375f, 0f, 0.75f, 1.0f }) - 0.5f) < 0.001f,
+            "StateFraction(OPEN, elapsed 0.375, entry 0, Covert 1 0.75/1.0 s) == 0.5 (half open in 0.375 s at D3's 0.75 s open)");
+        Check(Math.Abs((float)mStateFrac.Invoke(null, new object[] { 2, 0.5f, 1f, 0.75f, 1.0f }) - 0.5f) < 0.001f,
+            "StateFraction(CLOSING, elapsed 0.5, entry 1, Covert 1 0.75/1.0 s) == 0.5 (half closed in 0.5 s at D3's 1.0 s close)");
+        Check(Math.Abs((float)mStateFrac.Invoke(null, new object[] { 99, 5.0f, 0.7f, 1.0f, 1.0f }) - 0.7f) < 0.001f,
+            "StateFraction(unknown state 99, elapsed 5.0, entry 0.7) == 0.7 (unknown state holds the entry fraction -- never snaps)");
 
         // Clamp01 + LeafOffset + AnimatorSpeedFor + D3 timing constants.
         Check(Math.Abs((float)mClamp.Invoke(null, new object[] { -1f }) - 0f) < 0.001f, "Clamp01(-1) == 0");
@@ -1398,31 +1465,43 @@ public static class DoorSkinHookHarness
         Check(Math.Abs((float)vector3Type.GetField("x").GetValue(c1Top0) - 0f) < 0.001f && Math.Abs((float)vector3Type.GetField("y").GetValue(c1Top0) - 0f) < 0.001f && Math.Abs((float)vector3Type.GetField("z").GetValue(c1Top0) - 0f) < 0.001f,
             "Covert1TopOffset(0) == (0, 0, 0) (leaf at its closed position)");
 
-        // Covert 1 per-state Animator speed: opening -> 1.38x, closing
-        // -> 1.0x, anything else -> the current speed unchanged (a
-        // settled door is never re-timed).
-        Check(Math.Abs((float)mC1Speed.Invoke(null, new object[] { "door_open", 1.0f }) - 1.38f) < 0.001f,
-            "Covert1AnimatorSpeed(door_open, 1.0) == 1.38 (open clip 1.033 s -> D3 open 0.75 s)");
-        Check(Math.Abs((float)mC1Speed.Invoke(null, new object[] { "door_close", 1.38f }) - 1.0f) < 0.001f,
-            "Covert1AnimatorSpeed(door_close, 1.38) == 1.0 (close clip 1.0 s -> D3 close 1.0 s)");
-        Check(Math.Abs((float)mC1Speed.Invoke(null, new object[] { "door_close_rev", 1.38f }) - 1.0f) < 0.001f,
-            "Covert1AnimatorSpeed(door_close_rev, 1.38) == 1.0 (reverse close is still closing)");
-        Check(Math.Abs((float)mC1Speed.Invoke(null, new object[] { null, 1.38f }) - 1.38f) < 0.001f,
-            "Covert1AnimatorSpeed(null name, 1.38) == 1.38 (unknown motion leaves the speed alone)");
+        // Covert 1 per-state Animator speed (CORRECTED Dec 2):
+        // opening -> 0.89x, closing -> 0.64x, anything else -> the
+        // current speed unchanged (a settled door is never re-timed).
+        // The old 1.38x/1.0x were computed from the 1.033 s / 1.0 s
+        // clip lengths with the controller's 1.5x state speed assumed
+        // 1.0; the asset-proven effective clips are 0.667 s / 0.644 s,
+        // so 0.667/0.75 = 0.889 -> 0.89x and 0.644/1.0 = 0.644 ->
+        // 0.64x. (The "current speed" argument in the close tests is
+        // the open speed 0.89 -- the speed the Animator was at when
+        // the close started.)
+        Check(Math.Abs((float)mC1Speed.Invoke(null, new object[] { "door_open", 1.0f }) - 0.89f) < 0.001f,
+            "Covert1AnimatorSpeed(door_open, 1.0) == 0.89 (effective open clip 0.667 s -> D3 open 0.75 s, corrected Dec 2)");
+        Check(Math.Abs((float)mC1Speed.Invoke(null, new object[] { "door_close", 0.89f }) - 0.64f) < 0.001f,
+            "Covert1AnimatorSpeed(door_close, 0.89) == 0.64 (effective close clip 0.644 s -> D3 close 1.0 s, corrected Dec 2)");
+        Check(Math.Abs((float)mC1Speed.Invoke(null, new object[] { "door_close_rev", 0.89f }) - 0.64f) < 0.001f,
+            "Covert1AnimatorSpeed(door_close_rev, 0.89) == 0.64 (reverse close is still closing)");
+        Check(Math.Abs((float)mC1Speed.Invoke(null, new object[] { null, 0.89f }) - 0.89f) < 0.001f,
+            "Covert1AnimatorSpeed(null name, 0.89) == 0.89 (unknown motion leaves the speed alone)");
         Check(Math.Abs((float)mC1Speed.Invoke(null, new object[] { "something_else", 1.0f }) - 1.0f) < 0.001f,
             "Covert1AnimatorSpeed(unknown name, 1.0) == 1.0 (unknown motion leaves the speed alone)");
-        Check(Math.Abs((float)mAnimSpeed.Invoke(null, new object[] { 1.033f, 0.75f }) - 1.38f) < 0.01f,
-            "AnimatorSpeedFor(1.033 s open clip, 0.75 s target) == 1.38 (ALIEN2 open clip stretched to D3 open)");
+        Check(Math.Abs((float)mAnimSpeed.Invoke(null, new object[] { 0.667f, 0.75f }) - 0.89f) < 0.01f,
+            "AnimatorSpeedFor(0.667 s effective open clip, 0.75 s target) == 0.89 (ALIEN2 open clip stretched to D3 open, corrected Dec 2)");
+        Check(Math.Abs((float)mAnimSpeed.Invoke(null, new object[] { 0.644f, 1.0f }) - 0.64f) < 0.01f,
+            "AnimatorSpeedFor(0.644 s effective close clip, 1.0 s target) == 0.64 (ALIEN2 close clip stretched to D3 close, corrected Dec 2)");
         Check(Math.Abs((float)mirrorType.GetField("kCovert1TopTravelM").GetValue(null) - 2.551f) < 0.001f, "kCovert1TopTravelM == 2.551 m (D3 top slide +Y)");
         Check(Math.Abs((float)mirrorType.GetField("kCovert1BottomTravelM").GetValue(null) - 1.477f) < 0.001f, "kCovert1BottomTravelM == 1.477 m (D3 bottom slide -Y)");
         Check(Math.Abs((float)mirrorType.GetField("kCovert1LeftTravelM").GetValue(null) - 1.603f) < 0.001f, "kCovert1LeftTravelM == 1.603 m (D3 left slide -X)");
         Check(Math.Abs((float)mirrorType.GetField("kCovert1RightTravelM").GetValue(null) - 1.738f) < 0.001f, "kCovert1RightTravelM == 1.738 m (D3 right slide +X)");
         Check(Math.Abs((float)mirrorType.GetField("kCovert1OpenDurationS").GetValue(null) - 0.75f) < 0.001f, "kCovert1OpenDurationS == 0.75 s (D3 open)");
         Check(Math.Abs((float)mirrorType.GetField("kCovert1CloseDurationS").GetValue(null) - 1.0f) < 0.001f, "kCovert1CloseDurationS == 1.0 s (D3 close)");
-        Check(Math.Abs((float)mirrorType.GetField("kCovert1OpenSpeed").GetValue(null) - 1.38f) < 0.001f, "kCovert1OpenSpeed == 1.38 (1.033 s stock open clip -> 0.75 s)");
-        Check(Math.Abs((float)mirrorType.GetField("kCovert1CloseSpeed").GetValue(null) - 1.0f) < 0.001f, "kCovert1CloseSpeed == 1.0 (1.0 s stock close clip -> 1.0 s)");
-        Check(Math.Abs((float)mirrorType.GetField("kCovert1OpenClipS").GetValue(null) - 1.033f) < 0.001f, "kCovert1OpenClipS == 1.033 s (ALIEN2 door_open, 32 frames @ 30 fps)");
-        Check(Math.Abs((float)mirrorType.GetField("kCovert1CloseClipS").GetValue(null) - 1.0f) < 0.001f, "kCovert1CloseClipS == 1.0 s (ALIEN2 door_close, 31 frames @ 30 fps)");
+        Check(Math.Abs((float)mirrorType.GetField("kCovert1OpenSpeed").GetValue(null) - 0.89f) < 0.001f, "kCovert1OpenSpeed == 0.89 (0.667 s effective open clip -> 0.75 s, corrected Dec 2)");
+        Check(Math.Abs((float)mirrorType.GetField("kCovert1CloseSpeed").GetValue(null) - 0.64f) < 0.001f, "kCovert1CloseSpeed == 0.64 (0.644 s effective close clip -> 1.0 s, corrected Dec 2)");
+        Check(Math.Abs((float)mirrorType.GetField("kCovert1OpenClipS").GetValue(null) - 1.0f) < 0.001f, "kCovert1OpenClipS == 1.0 s (ALIEN2 door_open, resources.assets path 4258 StopTime -- corrected Dec 2, not 1.033 s)");
+        Check(Math.Abs((float)mirrorType.GetField("kCovert1CloseClipS").GetValue(null) - 0.9667f) < 0.001f, "kCovert1CloseClipS == 0.9667 s (ALIEN2 door_close, resources.assets path 4303 StopTime -- corrected Dec 2, not 1.0 s)");
+        Check(Math.Abs((float)mirrorType.GetField("kCovert1StateSpeed").GetValue(null) - 1.5f) < 0.001f, "kCovert1StateSpeed == 1.5 (alien_door_02a controller path 5578: door_open/door_close state speed 1.5, door_close_rev -1.5)");
+        Check(Math.Abs((float)mirrorType.GetField("kCovert1OpenClipEffectiveS").GetValue(null) - 0.667f) < 0.001f, "kCovert1OpenClipEffectiveS == 0.667 s (1.0 s clip / 1.5 state speed -- the wall time at Animator.speed 1.0)");
+        Check(Math.Abs((float)mirrorType.GetField("kCovert1CloseClipEffectiveS").GetValue(null) - 0.644f) < 0.001f, "kCovert1CloseClipEffectiveS == 0.644 s (0.9667 s clip / 1.5 state speed -- the wall time at Animator.speed 1.0)");
         Check((int)mirrorType.GetField("kCovert1MineIndex").GetValue(null) == 27, "kCovert1MineIndex == 27 (door1sean.OOF prop)");
         Check((string)mirrorType.GetField("kCovert1TypeName").GetValue(null) == "PTMC Covert 1", "kCovert1TypeName == \"PTMC Covert 1\" (sidecar type key)");
 
@@ -1465,14 +1544,14 @@ public static class DoorSkinHookHarness
         // 0.5 speed = 1.0 s; the leaf at fraction 1 sits at +3.54 m.
         float aOpenTime = 0.5f / (float)mAnimSpeed.Invoke(null, new object[] { 0.5f, 1.0f });
         Check(Math.Abs(aOpenTime - 1.0f) < 0.001f, "mock A: stock open takes 1.0 s at Animator.speed 0.5 (D3 timing)");
-        object aOff = mLeafOff.Invoke(null, new object[] { (float)mOpenFrac.Invoke(null, new object[] { "door_open", 1.0f, 1, 0f }) });
+        object aOff = mLeafOff.Invoke(null, new object[] { (float)mStateFrac.Invoke(null, new object[] { 1, 1.0f, 0f, 1.0f, 1.0f }) });
         Check(Math.Abs((float)vector3Type.GetField("x").GetValue(aOff) - 3.54f) < 0.001f,
             "mock A: leaf at +3.54 m when fully open (fraction 1)");
         // The latch moves with the leaf on the SAME fraction: at
         // fraction 0.5 the leaf is at +1.77 m and the latch at
         // +1.985 m; at fraction 1 the latch is at +3.97 m (it
         // rides the leaf: 3.54 m inherited + 0.43 m of its own).
-        float aFracHalf = (float)mOpenFrac.Invoke(null, new object[] { "door_open", 0.5f, 1, 0f });
+        float aFracHalf = (float)mStateFrac.Invoke(null, new object[] { 1, 0.5f, 0f, 1.0f, 1.0f });
         object aLeafHalf = mLeafOff.Invoke(null, new object[] { aFracHalf });
         object aLatchHalf = mLatchOff.Invoke(null, new object[] { aFracHalf });
         Check(Math.Abs((float)vector3Type.GetField("x").GetValue(aLeafHalf) - 1.77f) < 0.001f && Math.Abs((float)vector3Type.GetField("x").GetValue(aLatchHalf) - 1.985f) < 0.001f,
@@ -1541,7 +1620,7 @@ public static class DoorSkinHookHarness
         Check(dLabel == "second door", "mock D: second door logs as \"second door\" (each door identified separately)");
         float dOpenTime = 0.5f / (float)mAnimSpeed.Invoke(null, new object[] { 0.5f, 1.0f });
         Check(Math.Abs(dOpenTime - 1.0f) < 0.001f, "mock D: second-door stock open takes 1.0 s at Animator.speed 0.5 (D3 timing, same as the first door)");
-        float dFracHalf = (float)mOpenFrac.Invoke(null, new object[] { "door_open", 0.5f, 1, 0f });
+        float dFracHalf = (float)mStateFrac.Invoke(null, new object[] { 1, 0.5f, 0f, 1.0f, 1.0f });
         object dLeafHalf = mLeafOff.Invoke(null, new object[] { dFracHalf });
         object dLatchHalf = mLatchOff.Invoke(null, new object[] { dFracHalf });
         Check(Math.Abs((float)vector3Type.GetField("x").GetValue(dLeafHalf) - 1.77f) < 0.001f && Math.Abs((float)vector3Type.GetField("x").GetValue(dLatchHalf) - 1.985f) < 0.001f,
@@ -1582,8 +1661,9 @@ public static class DoorSkinHookHarness
         // kept. The split is SIMULTANEOUS: all four leaves ride the
         // same fraction f -- at f=0.5 top +1.2755 / bottom -0.7385 /
         // left -0.8015 / right +0.869 m, at f=1 the full D3 distances.
-        // Per-state speed: open 1.033 s clip at 1.38x = 0.75 s (D3
-        // open), close 1.0 s clip at 1.0x = 1.0 s (D3 close).
+        // Per-state speed (CORRECTED Dec 2): open 0.667 s effective
+        // clip at 0.89x = 0.75 s (D3 open), close 0.644 s effective
+        // clip at 0.64x = 1.0 s (D3 close).
         FakeRenderer[] c1DoorRenderers = new FakeRenderer[] {
             new FakeRenderer("_automap", new FakeMaterial("automap_solid_door", true)),
             new FakeRenderer("alien_door_4x6_Bot001", new FakeMaterial("alien_door_02", true)),
@@ -1618,18 +1698,18 @@ public static class DoorSkinHookHarness
         Check(c1DoorRenderers[0].enabled == true, "mock G: _automap renderer still enabled (automap glyph works)");
         Check(c1DoorRenderers[1].enabled == false && c1DoorRenderers[4].enabled == false && c1DoorRenderers[6].enabled == false && c1DoorRenderers[8].enabled == false && c1DoorRenderers[9].enabled == false,
             "mock G: bottom / left / top leaves + both trans-panels disabled (stock door invisible)");
-        float gOpenTime = 1.033f / (float)mC1Speed.Invoke(null, new object[] { "door_open", 1.0f });
-        Check(Math.Abs(gOpenTime - 0.75f) < 0.01f, "mock G: stock open takes 0.75 s at Animator.speed 1.38 (D3 open timing)");
-        float gCloseTime = 1.0f / (float)mC1Speed.Invoke(null, new object[] { "door_close", 1.38f });
-        Check(Math.Abs(gCloseTime - 1.0f) < 0.001f, "mock G: stock close takes 1.0 s at Animator.speed 1.0 (D3 close timing)");
-        float gFracHalf = (float)mOpenFrac.Invoke(null, new object[] { "door_open", 0.5f, 1, 0f });
+        float gOpenTime = (float)mirrorType.GetField("kCovert1OpenClipEffectiveS").GetValue(null) / (float)mC1Speed.Invoke(null, new object[] { "door_open", 1.0f });
+        Check(Math.Abs(gOpenTime - 0.75f) < 0.01f, "mock G: stock open takes 0.75 s at Animator.speed 0.89 (D3 open timing, corrected Dec 2)");
+        float gCloseTime = (float)mirrorType.GetField("kCovert1CloseClipEffectiveS").GetValue(null) / (float)mC1Speed.Invoke(null, new object[] { "door_close", 0.89f });
+        Check(Math.Abs(gCloseTime - 1.0f) < 0.01f, "mock G: stock close takes 1.0 s at Animator.speed 0.64 (D3 close timing, corrected Dec 2)");
+        float gFracHalf = (float)mStateFrac.Invoke(null, new object[] { 1, 0.375f, 0f, 0.75f, 1.0f });
         object gTopHalf = mC1TopOff.Invoke(null, new object[] { gFracHalf });
         object gBotHalf = mC1BotOff.Invoke(null, new object[] { gFracHalf });
         object gLeftHalf = mC1LeftOff.Invoke(null, new object[] { gFracHalf });
         object gRightHalf = mC1RightOff.Invoke(null, new object[] { gFracHalf });
         Check(Math.Abs((float)vector3Type.GetField("y").GetValue(gTopHalf) - 1.2755f) < 0.001f && Math.Abs((float)vector3Type.GetField("y").GetValue(gBotHalf) - (-0.7385f)) < 0.001f && Math.Abs((float)vector3Type.GetField("x").GetValue(gLeftHalf) - (-0.8015f)) < 0.001f && Math.Abs((float)vector3Type.GetField("x").GetValue(gRightHalf) - 0.869f) < 0.001f,
             "mock G: at fraction 0.5 top +1.2755 / bottom -0.7385 / left -0.8015 / right +0.869 m (simultaneous split -- all four ride the same fraction)");
-        float gFrac1 = (float)mOpenFrac.Invoke(null, new object[] { "door_open", 1.0f, 1, 0f });
+        float gFrac1 = (float)mStateFrac.Invoke(null, new object[] { 1, 0.75f, 0f, 0.75f, 1.0f });
         object gTop1 = mC1TopOff.Invoke(null, new object[] { gFrac1 });
         object gBot1 = mC1BotOff.Invoke(null, new object[] { gFrac1 });
         object gLeft1 = mC1LeftOff.Invoke(null, new object[] { gFrac1 });
@@ -1898,6 +1978,111 @@ public static class DoorSkinHookHarness
         bool scNull = (bool)mProbeShould.Invoke(null, new object[] { null, false, 10.5f, 10.0f, "BasicTrigger.OnTriggerStay", false });
         Check(scSame == true && scGap == false && scCaller == false && scForce == false && scNull == false,
             "ShouldCollapseCall: same caller + force within 1.0 s collapses; a 1.5 s gap, a different caller, a different force flag, or a null caller logs in full");
+
+        // --- Part 7: ALIEN2 light disable (Dec 2) ---
+        // The stock ALIEN2 prefab carries 8 real Point lights (4
+        // pink (1.0, 0.659, 0.95) @ 3.2, range 4.5 m, on the side
+        // leaves; 4 warm orange (1.0, 0.7, 0.25) @ 1.2, range 4.0 m,
+        // top/bottom). The mirror hid the renderers and left the
+        // lights on, so room 22 glowed magenta from its hidden stock
+        // door -- and a stock-only ALIEN2 door glows exactly the
+        // same way. The fix disables the lights on EVERY matched
+        // ALIEN2 door (the skin pass, via IsAlien2Prefab on the
+        // sidecar's prefab field) with the same rollback/rehide
+        // discipline as the renderers. Lights in the door's
+        // c_security_lights array are NEVER disabled (defensive --
+        // ALIEN2 doors have none, but a security door's lock
+        // indicator must keep working). The Unity-side enumeration
+        // (HideDoorLights) cannot run in this harness (no Unity
+        // runtime), so the pure decision + the gate are driven
+        // directly, and the mock counts the lights per door.
+        MethodInfo mShouldDisable = mirrorType.GetMethod("ShouldDisableLight", flags);
+        MethodInfo mHideLights = mirrorType.GetMethod("HideDoorLights", flags);
+        MethodInfo mDisableLights = mirrorType.GetMethod("DisableDoorLights", flags);
+        MethodInfo mIsSecurity = mirrorType.GetMethod("IsSecurityLight", flags);
+        MethodInfo mFindEntry = mirrorType.GetMethod("FindEntryFor", flags);
+        MethodInfo mIsAlien2 = fixType.GetMethod("IsAlien2Prefab", flags);
+        Check(mShouldDisable != null && mHideLights != null && mDisableLights != null && mIsSecurity != null && mFindEntry != null,
+            "light helpers found on GameMod.DoorPropMirror (HideDoorLights + DisableDoorLights + ShouldDisableLight + IsSecurityLight + FindEntryFor)");
+        Check(mIsAlien2 != null, "IsAlien2Prefab found on GameMod.DoorSkinFix");
+        Check((string)fixType.GetField("kAlien2PrefabName", flags).GetValue(null) == "ALIEN2",
+            "DoorSkinFix.kAlien2PrefabName == \"ALIEN2\" (the sidecar prefab name for the 4-way-split doors)");
+        Type hiddenEntryType = gameMod.GetType("GameMod.DoorPropMirror+HiddenDoorEntry");
+        Check(hiddenEntryType != null && hiddenEntryType.GetField("lights", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public) != null,
+            "HiddenDoorEntry carries Light[] lights (the disabled lights are registered like the renderers)");
+        if (mShouldDisable == null || mIsAlien2 == null)
+            return 1;
+
+        // IsAlien2Prefab: the skin-pass gate -- case-insensitive,
+        // null/empty fail-open.
+        Check((bool)mIsAlien2.Invoke(null, new object[] { "ALIEN2" }) == true,
+            "IsAlien2Prefab(\"ALIEN2\") == true (the sidecar writes ALIEN2)");
+        Check((bool)mIsAlien2.Invoke(null, new object[] { "alien2" }) == true,
+            "IsAlien2Prefab(\"alien2\") == true (case-insensitive -- the gate must not depend on the sidecar's case)");
+        Check((bool)mIsAlien2.Invoke(null, new object[] { "FACTORY1" }) == false,
+            "IsAlien2Prefab(\"FACTORY1\") == false (Covert D doors have no lights and are untouched)");
+        Check((bool)mIsAlien2.Invoke(null, new object[] { "factory1" }) == false,
+            "IsAlien2Prefab(\"factory1\") == false (case-insensitive, still not ALIEN2)");
+        Check((bool)mIsAlien2.Invoke(null, new object[] { null }) == false,
+            "IsAlien2Prefab(null) == false (fail-open)");
+        Check((bool)mIsAlien2.Invoke(null, new object[] { "" }) == false,
+            "IsAlien2Prefab(\"\") == false (fail-open)");
+        Check((bool)mIsAlien2.Invoke(null, new object[] { "ALIEN" }) == false,
+            "IsAlien2Prefab(\"ALIEN\") == false (a prefix is not the prefab)");
+        Check((bool)mIsAlien2.Invoke(null, new object[] { "ALIEN2X" }) == false,
+            "IsAlien2Prefab(\"ALIEN2X\") == false (an exact match, not a prefix match)");
+
+        // ShouldDisableLight(isEnabled, isSecurityLight): the pure
+        // core of the light decision.
+        Check((bool)mShouldDisable.Invoke(null, new object[] { true, false }) == true,
+            "ShouldDisableLight(enabled, non-security) == true (an enabled stock light goes off)");
+        Check((bool)mShouldDisable.Invoke(null, new object[] { true, true }) == false,
+            "ShouldDisableLight(enabled, security) == false (a security light is NEVER disabled)");
+        Check((bool)mShouldDisable.Invoke(null, new object[] { false, false }) == false,
+            "ShouldDisableLight(disabled, non-security) == false (an already-off light stays off -- never re-enabled)");
+        Check((bool)mShouldDisable.Invoke(null, new object[] { false, true }) == false,
+            "ShouldDisableLight(disabled, security) == false (already off AND security -- doubly kept)");
+
+        // Mock: an ALIEN2 door's 8 lights (4 pink side-leaf +
+        // 4 warm orange top/bottom), all enabled, none security.
+        // The mock drives ShouldDisableLight per light, exactly as
+        // HideDoorLights does over GetComponentsInChildren<Light>.
+        bool[] alien2Enabled = new bool[] { true, true, true, true, true, true, true, true };
+        bool[] alien2Security = new bool[] { false, false, false, false, false, false, false, false };
+        int alien2Disabled = 0;
+        for (int i = 0; i < alien2Enabled.Length; i++)
+        {
+            if ((bool)mShouldDisable.Invoke(null, new object[] { alien2Enabled[i], alien2Security[i] }))
+                alien2Disabled++;
+        }
+        Check(alien2Disabled == 8, "mock: ALIEN2 door (4 pink + 4 orange lights, all enabled, none security) -> 8 disabled (ALL lights go off -- D3 doors carry none)");
+        // Mock: the same door with 1 security light (a lock
+        // indicator, defensive -- ALIEN2 doors have none, but the
+        // rule must hold if one ever appears).
+        bool[] alien2Sec2 = new bool[] { false, false, false, false, false, false, false, true };
+        int alien2Disabled2 = 0;
+        for (int i = 0; i < alien2Enabled.Length; i++)
+        {
+            if ((bool)mShouldDisable.Invoke(null, new object[] { alien2Enabled[i], alien2Sec2[i] }))
+                alien2Disabled2++;
+        }
+        Check(alien2Disabled2 == 7, "mock: ALIEN2 door with 1 security light -> 7 disabled (the security light is kept)");
+        // Mock: a FACTORY1 door (0 lights) -> 0 disabled, and the
+        // skin-pass gate does not fire for it at all.
+        Check((bool)mIsAlien2.Invoke(null, new object[] { "FACTORY1" }) == false,
+            "mock: FACTORY1 door -> the skin-pass gate is false, so DisableDoorLights is never called (0 lights, untouched)");
+        // Mock: the skin-pass gate over the 7 ALIEN2 doors + the 2
+        // Covert D doors -- every ALIEN2 door's lights go off,
+        // whether or not it has a prop (a stock-only ALIEN2 door
+        // glows exactly like a prop door's hidden stock door).
+        string[] mockPrefabs = new string[] { "ALIEN2", "ALIEN2", "ALIEN2", "ALIEN2", "ALIEN2", "ALIEN2", "ALIEN2", "FACTORY1", "FACTORY1" };
+        int mockGated = 0;
+        for (int i = 0; i < mockPrefabs.Length; i++)
+        {
+            if ((bool)mIsAlien2.Invoke(null, new object[] { mockPrefabs[i] }))
+                mockGated++;
+        }
+        Check(mockGated == 7, "mock: 7 of 9 doors gate the light disable (all 7 ALIEN2 doors -- rooms 22, 23, 24, 43, 83, 94, 95; the 2 FACTORY1 doors do not)");
 
         Console.WriteLine("SUMMARY: pass=" + s_pass + " fail=" + s_fail);
         return (s_fail == 0) ? 0 : 1;

@@ -137,8 +137,8 @@ namespace GameMod
     // renderers and animates the visible D3 prop to mirror the stock
     // door with D3 timing (Covert D: leaf +X 3.54 m, latch +X 3.97 m,
     // Animator 0.5x; Covert 1: 4-way split +Y 2.551 / -Y 1.477 /
-    // -X 1.603 / +X 1.738 m, per-state Animator speed open 1.38x /
-    // close 1.0x). The mirror runs AFTER the
+    // -X 1.603 / +X 1.738 m, per-state Animator speed open 0.89x /
+    // close 0.64x -- corrected Dec 2, see DoorPropMirror.cs). The mirror runs AFTER the
     // skin loop and never touches the counts above, so the [DoorSkin]
     // line is unchanged (matched=9 skinned=69 filled_null=4
     // filled_stock=4). If the prop is absent (a .sp with no prop at
@@ -146,6 +146,25 @@ namespace GameMod
     // hide is atomic on the prop existing, per door. ApplySkinToDoor
     // returns the door root only on a prop-door happy path (matched +
     // clone resolved + skinned); every other path returns null.
+    //
+    // ALIEN2 PURPLE GLOW (Dec 2, 2026 -- proven Dec 1,
+    // ~/workspace/flight-video/alien2-door-purple-glow-2026-12-01.md):
+    // the stock ALIEN2 prefab carries 8 real Point lights (4 pink
+    // (1.0, 0.659, 0.95) @ 3.2, range 4.5 m, on the side leaves; 4
+    // warm orange (1.0, 0.7, 0.25) @ 1.2, range 4.0 m, top/bottom).
+    // The mirror hid the renderers and left the lights on, so room 22
+    // glowed magenta from its hidden stock door -- and a stock-only
+    // ALIEN2 door glows exactly the same way. Fix (DLL only):
+    // ApplySkinToDoor disables the lights on EVERY matched ALIEN2
+    // door (IsAlien2Prefab on the sidecar's prefab field -- all 7:
+    // rooms 22, 23, 24, 43, 83, 94, 95), via
+    // DoorPropMirror.DisableDoorLights, which registers them on the
+    // mirror's hide registry (same rollback/rehide discipline as the
+    // renderers). FACTORY1 doors have no lights and are untouched.
+    // A door whose clone failed to resolve never gets here, so it
+    // keeps its lights (fail-open per door). Emission, trans-panel
+    // handling, and overbrighten are untouched, and the [DoorSkin]
+    // counts are unchanged (the light disable is not a skin count).
     public static class DoorSkinFix
     {
         public const string kTag = "[DoorSkin]";
@@ -153,6 +172,9 @@ namespace GameMod
         public const string kGlowMaterialName = "alien_door_01_glow";
         public const string kAutomapObjectName = "_automap";
         public const string kDoorRootPrefix = "entity_DOOR_";
+        // Dec 2 (ALIEN2 glow): the sidecar prefab name for the
+        // 4-way-split doors that carry the 8 stock Point lights.
+        public const string kAlien2PrefabName = "ALIEN2";
         public const float kMatchToleranceM = 0.05f;
 
         // Clone snapshot: Material references copied out of
@@ -525,6 +547,17 @@ namespace GameMod
             return false;
         }
 
+        // True iff the sidecar prefab field names an ALIEN2 door
+        // (Dec 2, ALIEN2 glow -- the gate for the light disable in
+        // ApplySkinToDoor). Case-insensitive (the sidecar writes
+        // "ALIEN2"; the comparison must not depend on that); null /
+        // empty / any other prefab (FACTORY1, ...) returns false.
+        internal static bool IsAlien2Prefab(string prefab)
+        {
+            return !string.IsNullOrEmpty(prefab) &&
+                string.Equals(prefab, kAlien2PrefabName, StringComparison.OrdinalIgnoreCase);
+        }
+
         internal static bool ShouldFillSlots(string[] materialNames, List<string> stockMaterials)
         {
             if (materialNames == null || materialNames.Length < 2)
@@ -795,7 +828,7 @@ namespace GameMod
                     // D3 prop to mirror it, with D3 timing (Covert D:
                     // leaf +X 3.54 m, latch +X 3.97 m, Animator 0.5x;
                     // Covert 1: 4-way split, per-state Animator speed
-                    // open 1.38x / close 1.0x). Runs AFTER the skin loop so the [DoorSkin]
+                    // open 0.89x / close 0.64x -- corrected Dec 2). Runs AFTER the skin loop so the [DoorSkin]
                     // counts below are final and unchanged; a missing
                     // prop leaves that stock door visible (fail-open
                     // per door -- the live .sp has no second prop yet).
@@ -1011,6 +1044,22 @@ namespace GameMod
                             break;
                     }
                 }
+
+                // Dec 2 (ALIEN2 glow): every matched ALIEN2 door
+                // gets its stock prefab lights disabled -- ALL 7
+                // ALIEN2 doors (rooms 22, 23, 24, 43, 83, 94, 95),
+                // not just the prop doors: a stock-only ALIEN2 door
+                // glows exactly like a prop door's hidden stock door.
+                // FACTORY1 doors have no lights (the gate returns
+                // false for them). The disable is registered on the
+                // mirror's hide registry so a failed mirror setup
+                // keeps it and KeepHidden re-applies it; a door whose
+                // clone failed to resolve (return above) never gets
+                // here, so it keeps its lights -- fail-open per door.
+                // DisableDoorLights is fail-open internally, so a
+                // light failure can never affect the skinning.
+                if (IsAlien2Prefab(entry.prefab))
+                    DoorPropMirror.DisableDoorLights(door, root, DoorPropMirror.DoorLabel(matchPos));
 
                 // Prop doors only: the prop-door mirror takes this
                 // root iff a covertd prop may sit at this door's

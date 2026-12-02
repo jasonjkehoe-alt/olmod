@@ -50,11 +50,16 @@ namespace GameMod
     //     flag/visual skew); at 0.5x speed the 1.0 s visual close ends
     //     exactly when the flag flips -- the slowdown makes the flag and
     //     the visual agree.
-    //   - The prop leaf is slaved to the stock Animator's normalizedTime
-    //     every frame (DoorPropMirrorMotion.Update), so the prop fraction
-    //     EQUALS the stock fraction at every frame BY CONSTRUCTION -- no
-    //     timer drift, no frame-hitch desync, and it survives save/load
-    //     (Deserialize re-plays the clip at its saved normalizedTime).
+    //   - The prop leaf is slaved to the stock DoorAnimating STATE
+    //     MACHINE every frame (DoorPropMirrorMotion.Update), NOT to the
+    //     Animator's normalizedTime (see MIRROR DESYNC, Dec 2, below):
+    //     the prop fraction follows the state's own transition clock --
+    //     CLOSED 0, OPEN ramps to 1, CLOSING ramps to 0 -- so the prop
+    //     can never be pinned shut by a runaway normalizedTime while
+    //     the door is logically open. The stock clip still sets the
+    //     visual durations (the ramp lengths below), so blocking (the
+    //     stock colliders, moving with the same clip) and the visible
+    //     prop stay on the same clock.
     //   - BLOCKING: physical blocking is the stock panels' colliders
     //     (DoorAnimatingPart), which move with the clip -- so at 0.5x
     //     they clear over exactly the same 1.0 s the prop takes. The
@@ -190,8 +195,9 @@ namespace GameMod
     // docs/reports/covertd-prop-door-covert1-1-dll-2026-12-01.md and
     // ~/workspace/flight-video/covert1-door-investigation-2026-12-01.md):
     // the same pattern with a different mechanism. The stock door is
-    // ALIEN2 (4-way split, clips door_open ~1.033 s / door_close
-    // 1.0 s); the visible prop is built from door1sean.OOF (mine 27)
+    // ALIEN2 (4-way split, clips door_open 1.0 s / door_close
+    // 0.9667 s -- corrected Dec 2, see below); the visible prop is
+    // built from door1sean.OOF (mine 27)
     // with five leaves -- Door_1 (top), Door_4 (bottom), Door_2
     // (left), Door_3 (right), and Door_5 (center, NESTED under
     // Door_1, so it rides the top leaf for free -- the DLL moves
@@ -199,12 +205,14 @@ namespace GameMod
     // was the covdlock latch mistake, see LATCH2 above). D3's
     // distances, simultaneous split (Jason's phasing call -- NOT
     // D3's two-phase vertical-then-horizontal): all four leaves ride
-    // the SAME stock Animator normalizedTime fraction f, so the door
-    // opens all at once like ALIEN2 instead of vertical-then-
-    // horizontal like D3. Per-state Animator speed (a single speed
-    // cannot match both: open 1.38x so the ~1.033 s clip becomes
-    // D3's 0.75 s; close 1.0x so it stays 1.0 s; stay 3.0 s needs
-    // no change). The Covert 1 mirror is keyed by PROP TYPE, not by
+    // the SAME state-driven fraction f (DoorPropMirror.StateFraction,
+    // Dec 2 -- NOT the Animator's normalizedTime; see MIRROR DESYNC
+    // below), so the door opens all at once like ALIEN2 instead of
+    // vertical-then-horizontal like D3. Per-state Animator speed (a single speed
+    // cannot match both: open 0.89x so the 0.667 s effective open clip
+    // becomes D3's 0.75 s; close 0.64x so the 0.644 s effective close
+    // clip becomes D3's 1.0 s; stay 3.0 s needs no change -- corrected
+    // Dec 2, see below). The Covert 1 mirror is keyed by PROP TYPE, not by
     // room: DoorSkinFix hands a door to the mirror iff it is a
     // Covert D prop door by position OR its sidecar type is
     // "PTMC Covert 1" (IsCovert1PropDoor), and TrySetupForDoor
@@ -218,6 +226,55 @@ namespace GameMod
     // are applied in the prop's LOCAL space (localPosition + local
     // axes), exactly like the Covert D slide -- a world-space
     // offset would split the door the wrong way for this door.
+    //
+    // MIRROR DESYNC (Dec 2, 2026 -- log-proven in the Dec 1 stay-fix
+    // flight, ~/workspace/flight-video/output_log_2026-12-01_stay-fix-flight.txt):
+    // OpenDoor fired mid-close does NOT re-play the open clip. The game
+    // plays door_close_rev (the close clip backwards, controller state
+    // speed -1.5) and the Animator's normalizedTime keeps counting UP
+    // past 1 while the state is OPEN (portal 102: norm 0.53 -> 26.5
+    // over 17 s, state=OPEN, doorOpen=True, openTimer counting down
+    // from 3.0; same pattern on portal 91). The old OpenFraction
+    // mapped that runaway clock as if it were the clip position
+    // (close clip: f = 1 - Clamp01(norm)), so it pinned f=0 -- the
+    // prop looked SHUT while the door was logically OPEN and passable
+    // (a visually-closed door you can fly through). The close clip is
+    // WrapMode Once, so the reversed playback reaches the clip start
+    // (fully OPEN pose) and HOLDS there -- the stock pose IS open
+    // during the desync; only the mirror's reading of it was wrong.
+    // Fix: the prop is driven from the DoorAnimating state machine +
+    // the mirror's transition clock (StateFraction), never from
+    // normalizedTime. CLOSED -> 0, OPEN -> ramp to 1 and hold,
+    // CLOSING -> ramp to 0 and hold. The ramp durations are the D3
+    // durations (Covert D 1.0/1.0 s, Covert 1 0.75/1.0 s -- which,
+    // after the speed correction above, ARE the stock visual
+    // durations). m_open_timer cannot drive the open ramp:
+    // BasicTrigger re-fires OpenDoor every physics frame while the
+    // player stands in the doorway, resetting it to stay, so
+    // stay - openTimer never measures time since the open started.
+    // The per-state Animator.speed logic is unchanged (it reads state
+    // NAMES, not normalizedTime) -- only its VALUES are corrected
+    // (0.89x/0.64x, above). DoorProbe3 logging is untouched.
+    //
+    // ALIEN2 PURPLE GLOW (Dec 2, 2026 -- proven Dec 1,
+    // ~/workspace/flight-video/alien2-door-purple-glow-2026-12-01.md):
+    // the stock ALIEN2 prefab carries 8 real Point lights (4 pink
+    // (1.0, 0.659, 0.95) @ 3.2, range 4.5 m, on the side leaves; 4
+    // warm orange (1.0, 0.7, 0.25) @ 1.2, range 4.0 m, top/bottom).
+    // The mirror hid the renderers and left the lights on, so room 22
+    // glowed magenta from its hidden stock door. Fix (DLL only): when
+    // a stock door is hidden, its Light components are disabled too
+    // (HideDoorLights -- ALL lights found, not just the pink ones;
+    // D3 doors carry no lights), with the same rollback/rehide
+    // discipline as the renderers (KeepHiddenPatch re-disables them
+    // on chunk re-activation). The skin hook (DoorSkinFix) disables
+    // the lights on EVERY matched ALIEN2 door (all 7: rooms 22, 23,
+    // 24, 43, 83, 94, 95), not just prop doors -- a stock-only ALIEN2
+    // door glows exactly like a prop door's hidden stock door. Lights
+    // in the door's c_security_lights array are NEVER disabled
+    // (defensive -- ALIEN2 doors have none, but a security door's
+    // indicator lights must keep working). Emission, trans-panel
+    // handling, and overbrighten are untouched.
     public static class DoorPropMirror
     {
         public const string kTag = "[DoorPropMirror]";
@@ -248,16 +305,34 @@ namespace GameMod
         // (covert1-door-investigation-2026-12-01.md §2-§4: PANI
         // keyframes, audit line 43): open 0.75 s, close 1.0 s, stay
         // 3.0 s (the stay is the shared kStayOpenS -- DoorAnimating's
-        // default, no change needed). Stock ALIEN2 clips (same
-        // report §4): door_open 32 frames @ 30 fps ≈ 1.033 s,
-        // door_close 31 frames @ 30 fps ≈ 1.0 s.
+        // default, no change needed). Stock ALIEN2 clips (CORRECTED
+        // Dec 2 -- the investigation's "32 frames @ 30 fps ≈ 1.033 s"
+        // missed the controller's 1.5x state speed; asset-proven
+        // with UnityPy on resources.assets: door_open path 4258,
+        // StopTime 1.0 s; door_close path 4303, StopTime 0.9667 s;
+        // controller alien_door_02a path 5578, state speeds door_open
+        // 1.5 / door_close 1.5 / door_close_rev -1.5, clips WrapMode
+        // Once): effective wall time at Animator.speed 1.0 is open
+        // 1.0/1.5 = 0.667 s, close 0.9667/1.5 = 0.644 s -- confirmed
+        // independently by the stay-fix flight log (portal 102 open
+        // norm rate 2.07/s at speed 1.38, close norm rate 1.56/s at
+        // speed 1.0). The old 1.38x open speed therefore opened the
+        // door in 0.48 s, NOT 0.75 s; see the per-state speeds below.
         //
         // Per-state Animator speed (investigation §6.2 -- a single
-        // speed cannot match both): open 1.38x (1.033 / 0.75 =
-        // 1.377, pinned 1.38) so the open clip becomes D3's 0.75 s;
-        // close 1.0x so the close clip stays 1.0 s. The Covert D
-        // doors keep their single 0.5x speed -- per-state speed is
-        // NEVER applied to them.
+        // speed cannot match both; CORRECTED Dec 2 -- the 1.38x/1.0x
+        // speeds were computed from the 1.033 s / 1.0 s clip lengths
+        // with state speed assumed 1.0, but the controller's state
+        // speed is 1.5, so the true speeds for D3 timing are open
+        // 0.89x (effective open clip 0.667 s / 0.75 s = 0.889) and
+        // close 0.64x (effective close clip 0.644 s / 1.0 s = 0.644):
+        // open 0.89x makes the ~0.667 s effective open clip D3's
+        // 0.75 s (achieved 0.749 s); close 0.64x makes the ~0.644 s
+        // effective close clip D3's 1.0 s (achieved 1.007 s -- and
+        // the visual close now ends exactly when the 1.0 s CLOSING
+        // state flips, removing the 0.36 s stock flag/visual skew).
+        // The Covert D doors keep their single 0.5x speed --
+        // per-state speed is NEVER applied to them.
         //
         // Split distances (D3 PANI, absolute -- investigation §3):
         // top +Y 2.551 m, bottom -Y 1.477 m, left -X 1.603 m, right
@@ -273,10 +348,24 @@ namespace GameMod
         public const int kCovert1MineIndex = 27;
         public const float kCovert1OpenDurationS = 0.75f;
         public const float kCovert1CloseDurationS = 1.0f;
-        public const float kCovert1OpenClipS = 1.033f;
-        public const float kCovert1CloseClipS = 1.0f;
-        public const float kCovert1OpenSpeed = 1.38f;
-        public const float kCovert1CloseSpeed = 1.0f;
+        // CORRECTED Dec 2 (asset-proven, see the file header):
+        // door_open is 1.0 s (not 1.033 s) and door_close is 0.9667 s
+        // (not 1.0 s) -- resources.assets path_ids 4258/4303
+        // (StopTime). The controller's state speed is 1.5 (alien_door_02a
+        // path 5578), so the EFFECTIVE clip wall times at
+        // Animator.speed 1.0 are open 1.0/1.5 = 0.667 s and close
+        // 0.9667/1.5 = 0.644 s. The per-state Animator speeds are
+        // therefore 0.89x open (0.667/0.75 = 0.889 -> 0.749 s achieved)
+        // and 0.64x close (0.644/1.0 = 0.644 -> 1.007 s achieved) --
+        // the old 1.38x/1.0x (computed with state speed assumed 1.0)
+        // opened in 0.48 s and closed in 0.64 s, not D3's 0.75/1.0 s.
+        public const float kCovert1OpenClipS = 1.0f;
+        public const float kCovert1CloseClipS = 0.9667f;
+        public const float kCovert1StateSpeed = 1.5f;
+        public const float kCovert1OpenClipEffectiveS = 0.667f;
+        public const float kCovert1CloseClipEffectiveS = 0.644f;
+        public const float kCovert1OpenSpeed = 0.89f;
+        public const float kCovert1CloseSpeed = 0.64f;
         public const float kCovert1TopTravelM = 2.551f;
         public const float kCovert1BottomTravelM = 1.477f;
         public const float kCovert1LeftTravelM = 1.603f;
@@ -319,6 +408,12 @@ namespace GameMod
         {
             internal DoorBase door;
             internal Renderer[] renderers;
+            // Dec 2 (ALIEN2 glow): the Light components this entry's
+            // door had disabled -- the same rollback/rehide discipline
+            // as the renderers. A lights-only entry (renderers empty)
+            // is a stock-only ALIEN2 door whose lights the skin hook
+            // disabled; a prop door's entry carries both.
+            internal Light[] lights;
             internal string label;
             internal bool rehideLogged;
         }
@@ -480,51 +575,79 @@ namespace GameMod
         }
 
         // Open fraction of the prop leaf (0 = closed, 1 = fully open)
-        // from the stock door's Animator motion.
+        // from the stock DoorAnimating STATE MACHINE + the mirror's
+        // transition clock -- NEVER from the Animator's normalizedTime
+        // (Dec 2, MIRROR DESYNC -- see the file header).
         //
-        // motionName is the current Animator state name ("door_open" /
-        // "door_close" / "door_close_rev") or, if no state name
-        // matched, the current clip name ("door_factory1_open" /
-        // "door_factory1_close"). Both forms classify the same way: a
-        // name containing "close" is closing, a name containing "open"
-        // is opening. normalizedTime is the state's normalized time.
         // animState is DoorAnimating.DoorAnimState as an int (CLOSED 0,
-        // OPEN 1, CLOSING 2). lastFraction is the previous frame's
-        // fraction (the hold value for the unknown-motion case).
+        // OPEN 1, CLOSING 2). elapsedS is the seconds since the current
+        // state was entered (the motion component records Time.time at
+        // each state transition). fractionAtEntry is the prop fraction
+        // when the state was entered. openDurationS / closeDurationS
+        // are the VISUAL open/close durations at the current Animator
+        // speed -- the D3 durations (Covert D 1.0/1.0 s, Covert 1
+        // 0.75/1.0 s), which after the Dec 2 speed correction ARE the
+        // stock visual durations, so the prop and the stock colliders
+        // move on the same clock.
         //
-        //   - CLOSED always returns 0: the settled state is closed, and
-        //     at load (before any clip has played) the Animator's
-        //     default state name/time mean nothing yet.
-        //   - "door_open" (or an open clip): the clip runs 0 -> 1 as
-        //     the door opens, so f = normalizedTime.
-        //   - "door_close" (or a close clip): the clip runs 0 -> 1 as
-        //     the door closes, so f = 1 - normalizedTime.
-        //   - "door_close_rev": the state plays the door_close clip
-        //     BACKWARDS (it is a state name, not a separate clip --
-        //     audit 2.2), so at state time u the displayed frame is the
-        //     close clip's frame at u, i.e. visual fraction 1 - u --
-        //     the same mapping as door_close, whatever direction u
-        //     moves. The prop tracks the stock visual exactly, even
-        //     through the stock mid-close re-open jump (the stock
-        //     colliders jump with it -- blocking stays in sync because
-        //     both follow the same Animator).
-        //   - OPEN with an unknown motion name returns 1 (settled open);
-        //     CLOSING with an unknown motion name holds lastFraction
-        //     (never snaps the prop).
-        internal static float OpenFraction(string motionName, float normalizedTime, int animState, float lastFraction)
+        //   - CLOSED always returns 0: the settled state is closed.
+        //   - OPEN ramps fractionAtEntry -> 1 over the REMAINING open
+        //     distance at the open rate: duration = (1 -
+        //     fractionAtEntry) * openDurationS. A fresh open (from
+        //     CLOSED, fractionAtEntry 0) takes the full open duration;
+        //     a mid-close re-open (from CLOSING, fractionAtEntry f)
+        //     takes (1 - f) * openDurationS -- the stock reverse
+        //     playback returns the leaves over exactly that distance.
+        //     After the ramp, 1 (held -- the door stays open for the
+        //     whole stay, however many times OpenDoor re-fires and
+        //     resets m_open_timer; the timer is never read here).
+        //   - CLOSING ramps fractionAtEntry -> 0 over fractionAtEntry
+        //     * closeDurationS (a full close from 1 takes the full
+        //     close duration). After the ramp, 0 (held until CLOSED).
+        //   - Any other animState value holds fractionAtEntry (never
+        //     snaps the prop).
+        //
+        // The old normalizedTime mapping is DELETED, not kept: it was
+        // the bug. Its door_close_rev branch ("visual fraction 1 - u")
+        // assumed the state's normalized time equals the clip position,
+        // which is false for the reversed state -- the clip is sampled
+        // backwards while the state clock runs forward (log-proven:
+        // portal 102 norm 0.53 -> 26.5 while state=OPEN), so the old
+        // code pinned the prop SHUT on a logically-open door.
+        internal static float StateFraction(int animState, float elapsedS, float fractionAtEntry, float openDurationS, float closeDurationS)
         {
             if (animState == kAnimClosed)
                 return 0f;
-            if (!string.IsNullOrEmpty(motionName))
-            {
-                if (motionName.IndexOf("close", StringComparison.OrdinalIgnoreCase) >= 0)
-                    return 1f - Clamp01(normalizedTime);
-                if (motionName.IndexOf("open", StringComparison.OrdinalIgnoreCase) >= 0)
-                    return Clamp01(normalizedTime);
-            }
             if (animState == kAnimOpen)
-                return 1f;
-            return lastFraction;
+            {
+                if (fractionAtEntry >= 1f)
+                    return 1f;
+                float dur = (1f - fractionAtEntry) * openDurationS;
+                if (dur <= 0f)
+                    return 1f;
+                return fractionAtEntry + (1f - fractionAtEntry) * Clamp01(elapsedS / dur);
+            }
+            if (animState == kAnimClosing)
+            {
+                if (fractionAtEntry <= 0f)
+                    return 0f;
+                float dur = fractionAtEntry * closeDurationS;
+                if (dur <= 0f)
+                    return 0f;
+                return fractionAtEntry * (1f - Clamp01(elapsedS / dur));
+            }
+            return fractionAtEntry;
+        }
+
+        // Pure core of the light decision (Dec 2, ALIEN2 glow -- see
+        // the file header): a light is disabled iff it is currently
+        // enabled AND it is not one of the door's security lights.
+        // An already-disabled light stays off (never re-enabled by
+        // this code); a security light (c_security_lights -- the lock
+        // indicator) is never touched, whatever its state.
+        internal static bool ShouldDisableLight(bool isEnabled, bool isSecurityLight)
+        {
+            return isEnabled && !isSecurityLight;
         }
 
         // Leaf-local slide for a fraction: +X in the leaf's local frame
@@ -639,9 +762,10 @@ namespace GameMod
         }
 
         // Per-state Animator speed for a Covert 1 door (see the
-        // constants above): opening -> 1.38x (the ~1.033 s open clip
-        // becomes D3's 0.75 s), closing -> 1.0x (the 1.0 s close clip
-        // stays 1.0 s). Any other motion name (settled OPEN/CLOSED,
+        // constants above): opening -> 0.89x (the 0.667 s effective
+        // open clip becomes D3's 0.75 s), closing -> 0.64x (the
+        // 0.644 s effective close clip becomes D3's 1.0 s -- corrected
+        // Dec 2). Any other motion name (settled OPEN/CLOSED,
         // unknown) returns currentSpeed unchanged -- the speed is
         // only ever set while a clip is actually playing, so a
         // settled door is never re-timed. "door_close_rev" is a
@@ -732,23 +856,47 @@ namespace GameMod
             }
 
             Renderer[] hidden = null;
+            Light[] lightsOff = null;
             float oldSpeed = -1f;
             HiddenDoorEntry entry = null;
+            bool entryCreated = false;
             try
             {
                 hidden = HideDoorRenderers(doorRoot);
 
-                // Replace any existing entry for this door (a re-setup
-                // can never double-hide), then register the hide so
-                // the KeepHidden patch keeps it across chunk
-                // re-activation.
-                RemoveEntryFor(door);
-                entry = new HiddenDoorEntry();
-                entry.door = door;
-                entry.renderers = hidden;
+                // Dec 2 (ALIEN2 glow): the stock door's lights go off
+                // with its renderers (HideDoorLights -- ALL lights
+                // found, D3 doors carry none). A Covert D door is
+                // FACTORY1 (no lights), so this is a no-op here; it
+                // is still called so the two setups share the same
+                // shape. A door the skin hook already light-disabled
+                // has no enabled lights left, so this returns an
+                // empty array and the entry keeps the skin pass's
+                // lights (see the merge below).
+                lightsOff = HideDoorLights(doorRoot, doorAnim);
+
+                // Merge with any existing entry for this door (a
+                // re-setup can never double-hide, and a skin-pass
+                // lights-only entry must survive): create it only if
+                // none exists, and only overwrite the renderer /
+                // light lists when THIS setup actually disabled some,
+                // then register it so the KeepHidden patch keeps the
+                // hide across chunk re-activation.
+                entry = FindEntryFor(door);
+                if (entry == null)
+                {
+                    entry = new HiddenDoorEntry();
+                    entry.door = door;
+                    entryCreated = true;
+                }
+                if (hidden != null && hidden.Length > 0)
+                    entry.renderers = hidden;
+                if (lightsOff != null && lightsOff.Length > 0)
+                    entry.lights = lightsOff;
                 entry.label = label;
                 entry.rehideLogged = false;
-                s_hiddenDoors.Add(entry);
+                if (entryCreated)
+                    s_hiddenDoors.Add(entry);
 
                 oldSpeed = anim.speed;
                 anim.speed = kAnimatorSpeed;
@@ -760,14 +908,18 @@ namespace GameMod
                 else
                 {
                     DoorPropMirrorMotion motion = carrier.gameObject.AddComponent<DoorPropMirrorMotion>();
-                    motion.Init(doorAnim, anim, leaf, latch);
+                    motion.Init(doorAnim, leaf, latch);
                 }
             }
             catch (Exception ex)
             {
-                // Rollback: restore exactly the renderers this setup
-                // disabled, so a failed setup leaves the stock door
-                // exactly as the skin loop left it.
+                // Rollback: restore exactly the renderers AND lights
+                // this setup disabled, so a failed setup leaves the
+                // stock door exactly as the skin loop left it. An
+                // entry this setup did NOT create (the skin pass's
+                // lights-only entry) is kept -- its lights were
+                // disabled by the skin pass, not by this setup, and
+                // they stay off.
                 if (hidden != null)
                 {
                     for (int i = 0; i < hidden.Length; i++)
@@ -775,7 +927,15 @@ namespace GameMod
                         try { if (hidden[i] != null) hidden[i].enabled = true; } catch { }
                     }
                 }
-                RemoveEntryFor(door);
+                if (lightsOff != null)
+                {
+                    for (int i = 0; i < lightsOff.Length; i++)
+                    {
+                        try { if (lightsOff[i] != null) lightsOff[i].enabled = true; } catch { }
+                    }
+                }
+                if (entryCreated)
+                    RemoveEntryFor(door);
                 Debug.Log(kTag + " setup failed (fail open, stock door restored): " + ex.Message);
                 return false;
             }
@@ -793,7 +953,7 @@ namespace GameMod
                 lightCount = (lights != null) ? lights.Length : 0;
             }
             catch (Exception) { }
-            Debug.Log(kTag + " " + label + " " + doorPos + ": prop found (leaf '" + leaf.name + "' via " + rule + "), " + hidden.Length + " renderers hidden (_automap kept), stock Animator speed " + oldSpeed + " -> " + kAnimatorSpeed + " (" + kStockClipS + " s clip -> " + kOpenDurationS + " s open/close, D3 timing), slide +X " + kTravelM + " m, " + latchNote + ", stay " + kStayOpenS + " s, lights on door: " + lightCount + " (left enabled).");
+            Debug.Log(kTag + " " + label + " " + doorPos + ": prop found (leaf '" + leaf.name + "' via " + rule + "), " + hidden.Length + " renderers hidden (_automap kept), stock Animator speed " + oldSpeed + " -> " + kAnimatorSpeed + " (" + kStockClipS + " s clip -> " + kOpenDurationS + " s open/close, D3 timing), slide +X " + kTravelM + " m, " + latchNote + ", stay " + kStayOpenS + " s, lights on door: " + lightCount + " (disabled -- D3 doors carry no lights).");
             return true;
         }
 
@@ -803,11 +963,12 @@ namespace GameMod
         // the stock ALIEN2 door is hidden only now that the prop
         // exists; a failure rolls the stock door back to exactly
         // how the skin loop left it. The Animator starts at the
-        // OPEN speed (1.38x -- the door is closed at setup, so its
-        // first motion is an open); the motion component then sets
-        // the speed per state every frame (open 1.38x, close 1.0x).
-        // The Covert D doors keep their single 0.5x speed -- this
-        // per-state speed is never applied to them.
+        // OPEN speed (0.89x -- the door is closed at setup, so its
+        // first motion is an open; corrected Dec 2, see the file
+        // header); the motion component then sets the speed per
+        // state every frame (open 0.89x, close 0.64x). The Covert D
+        // doors keep their single 0.5x speed -- this per-state speed
+        // is never applied to them.
         internal static bool SetupCovert1Door(DoorBase door, GameObject doorRoot, string label, Vector3 doorPos, Transform carrier, Transform top, Transform bottom, Transform left, Transform right, Transform centerNested, string rule)
         {
             DoorAnimating doorAnim = door as DoorAnimating;
@@ -824,23 +985,44 @@ namespace GameMod
             }
 
             Renderer[] hidden = null;
+            Light[] lightsOff = null;
             float oldSpeed = -1f;
             HiddenDoorEntry entry = null;
+            bool entryCreated = false;
             try
             {
                 hidden = HideDoorRenderers(doorRoot);
 
-                // Replace any existing entry for this door (a re-setup
-                // can never double-hide), then register the hide so
-                // the KeepHidden patch keeps it across chunk
-                // re-activation.
-                RemoveEntryFor(door);
-                entry = new HiddenDoorEntry();
-                entry.door = door;
-                entry.renderers = hidden;
+                // Dec 2 (ALIEN2 glow): the stock door's lights go off
+                // with its renderers (HideDoorLights -- ALL 8 lights
+                // found on an ALIEN2 door). The skin hook's ALIEN2
+                // pass runs first and already disabled them, so this
+                // usually returns an empty array and the entry keeps
+                // the skin pass's lights (see the merge below).
+                lightsOff = HideDoorLights(doorRoot, doorAnim);
+
+                // Merge with any existing entry for this door (a
+                // re-setup can never double-hide, and a skin-pass
+                // lights-only entry must survive): create it only if
+                // none exists, and only overwrite the renderer /
+                // light lists when THIS setup actually disabled some,
+                // then register it so the KeepHidden patch keeps the
+                // hide across chunk re-activation.
+                entry = FindEntryFor(door);
+                if (entry == null)
+                {
+                    entry = new HiddenDoorEntry();
+                    entry.door = door;
+                    entryCreated = true;
+                }
+                if (hidden != null && hidden.Length > 0)
+                    entry.renderers = hidden;
+                if (lightsOff != null && lightsOff.Length > 0)
+                    entry.lights = lightsOff;
                 entry.label = label;
                 entry.rehideLogged = false;
-                s_hiddenDoors.Add(entry);
+                if (entryCreated)
+                    s_hiddenDoors.Add(entry);
 
                 oldSpeed = anim.speed;
                 anim.speed = kCovert1OpenSpeed;
@@ -857,9 +1039,13 @@ namespace GameMod
             }
             catch (Exception ex)
             {
-                // Rollback: restore exactly the renderers this setup
-                // disabled, so a failed setup leaves the stock door
-                // exactly as the skin loop left it.
+                // Rollback: restore exactly the renderers AND lights
+                // this setup disabled, so a failed setup leaves the
+                // stock door exactly as the skin loop left it. An
+                // entry this setup did NOT create (the skin pass's
+                // lights-only entry) is kept -- its lights were
+                // disabled by the skin pass, not by this setup, and
+                // they stay off.
                 if (hidden != null)
                 {
                     for (int i = 0; i < hidden.Length; i++)
@@ -867,7 +1053,15 @@ namespace GameMod
                         try { if (hidden[i] != null) hidden[i].enabled = true; } catch { }
                     }
                 }
-                RemoveEntryFor(door);
+                if (lightsOff != null)
+                {
+                    for (int i = 0; i < lightsOff.Length; i++)
+                    {
+                        try { if (lightsOff[i] != null) lightsOff[i].enabled = true; } catch { }
+                    }
+                }
+                if (entryCreated)
+                    RemoveEntryFor(door);
                 Debug.Log(kTag + " Covert 1 setup failed (fail open, stock door restored): " + ex.Message);
                 return false;
             }
@@ -885,7 +1079,7 @@ namespace GameMod
                 lightCount = (lights != null) ? lights.Length : 0;
             }
             catch (Exception) { }
-            Debug.Log(kTag + " " + label + " " + doorPos + ": prop found (mine " + kCovert1MineIndex + " door1sean leaves '" + top.name + "'/'" + left.name + "'/'" + right.name + "'/'" + bottom.name + "' via " + rule + "), " + hidden.Length + " renderers hidden (_automap kept), stock Animator speed " + oldSpeed + " -> " + kCovert1OpenSpeed + " opening / " + kCovert1CloseSpeed + " closing (per-state: " + kCovert1OpenClipS + " s open clip -> " + kCovert1OpenDurationS + " s open, " + kCovert1CloseClipS + " s close clip -> " + kCovert1CloseDurationS + " s close, D3 timing), split +Y " + kCovert1TopTravelM + " / -Y " + kCovert1BottomTravelM + " / -X " + kCovert1LeftTravelM + " / +X " + kCovert1RightTravelM + " m (simultaneous, same fraction), " + centerNote + ", stay " + kStayOpenS + " s, lights on door: " + lightCount + " (left enabled).");
+            Debug.Log(kTag + " " + label + " " + doorPos + ": prop found (mine " + kCovert1MineIndex + " door1sean leaves '" + top.name + "'/'" + left.name + "'/'" + right.name + "'/'" + bottom.name + "' via " + rule + "), " + hidden.Length + " renderers hidden (_automap kept), stock Animator speed " + oldSpeed + " -> " + kCovert1OpenSpeed + " opening / " + kCovert1CloseSpeed + " closing (per-state: " + kCovert1OpenClipEffectiveS + " s effective open clip @ " + kCovert1OpenSpeed + "x -> " + kCovert1OpenDurationS + " s open, " + kCovert1CloseClipEffectiveS + " s effective close clip @ " + kCovert1CloseSpeed + "x -> " + kCovert1CloseDurationS + " s close, D3 timing), split +Y " + kCovert1TopTravelM + " / -Y " + kCovert1BottomTravelM + " / -X " + kCovert1LeftTravelM + " / +X " + kCovert1RightTravelM + " m (simultaneous, same fraction), " + centerNote + ", stay " + kStayOpenS + " s, lights on door: " + lightCount + " (disabled -- D3 doors carry no lights).");
             return true;
         }
 
@@ -1004,6 +1198,65 @@ namespace GameMod
                 HiddenDoorEntry e = s_hiddenDoors[i];
                 if (e != null && ReferenceEquals(e.door, door))
                     s_hiddenDoors.RemoveAt(i);
+            }
+        }
+
+        // Find the registry entry for this door, or null. The setup
+        // paths use it to MERGE with an existing entry (a skin-pass
+        // lights-only entry must survive a later mirror setup) instead
+        // of blindly replacing it.
+        internal static HiddenDoorEntry FindEntryFor(DoorBase door)
+        {
+            if (s_hiddenDoors == null || door == null)
+                return null;
+            for (int i = 0; i < s_hiddenDoors.Count; i++)
+            {
+                HiddenDoorEntry e = s_hiddenDoors[i];
+                if (e != null && ReferenceEquals(e.door, door))
+                    return e;
+            }
+            return null;
+        }
+
+        // Disable a door's lights and register them (Dec 2, ALIEN2
+        // glow -- the skin hook's entry point, called by
+        // DoorSkinFix.ApplySkinToDoor for every matched ALIEN2 door,
+        // prop or stock-only). Returns the number of lights disabled
+        // (0 for a FACTORY1 door, which has none). The entry is
+        // created only if none exists, and only the light list is
+        // overwritten -- and only when this call actually disabled
+        // some -- so a mirror setup's renderer list on the same
+        // entry is never clobbered. Fail-open: any exception is
+        // logged and the door keeps its lights (the skin loop that
+        // called this continues unaffected).
+        internal static int DisableDoorLights(DoorBase door, GameObject root, string label)
+        {
+            try
+            {
+                DoorAnimating doorAnim = door as DoorAnimating;
+                Light[] disabled = HideDoorLights(root, doorAnim);
+                int n = (disabled != null) ? disabled.Length : 0;
+                if (n > 0)
+                {
+                    HiddenDoorEntry entry = FindEntryFor(door);
+                    if (entry == null)
+                    {
+                        entry = new HiddenDoorEntry();
+                        entry.door = door;
+                        entry.label = label;
+                        entry.rehideLogged = false;
+                        s_hiddenDoors.Add(entry);
+                    }
+                    entry.lights = disabled;
+                    entry.label = label;
+                    Debug.Log(kTag + " " + label + ": ALIEN2 door lights disabled: " + n + " (D3 doors carry no lights; the stock prefab's pink + orange point lights are off).");
+                }
+                return n;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " " + label + " light disable failed (fail open, lights left on): " + ex.Message);
+                return 0;
             }
         }
 
@@ -1137,8 +1390,9 @@ namespace GameMod
         // glyph still works (DoorAnimating.AutomapOn/Off toggles the GO,
         // not the renderer). Only renderers that are currently enabled
         // are recorded (the rollback and the KeepHidden patch touch
-        // exactly those). Lights are NOT hidden (out of scope -- the
-        // task is renderers only); their count is logged by the caller.
+        // exactly those). The door's LIGHTS are hidden by
+        // HideDoorLights (Dec 2, ALIEN2 glow -- see the file header),
+        // not here; their count is logged by the caller.
         private static Renderer[] HideDoorRenderers(GameObject root)
         {
             MeshRenderer[] renderers = root.GetComponentsInChildren<MeshRenderer>(true);
@@ -1162,14 +1416,97 @@ namespace GameMod
             return hidden.ToArray();
         }
 
+        // Disable ALL of the stock door's Light components (Dec 2,
+        // ALIEN2 glow -- see the file header): the stock ALIEN2
+        // prefab carries 8 real Point lights (4 pink on the side
+        // leaves, 4 warm orange top/bottom), and the mirror hides the
+        // renderers but left the lights on, so the hidden door glowed
+        // magenta from lights that travel with its leaves. D3 doors
+        // carry no lights, so ALL of them go off -- not just the pink
+        // ones (the orange ones wash the doorway warm too, and a
+        // half-lit doorway is still a lit doorway). Returns exactly
+        // the lights this call disabled (previously-enabled, not a
+        // security light), so the caller can roll them back and the
+        // KeepHidden patch can re-disable them. A light in the
+        // door's c_security_lights array is NEVER disabled (defensive
+        // -- ALIEN2 doors have none, but a security door's lock
+        // indicator must keep working; DoorAnimating.UpdateLock only
+        // ever sets those lights' color, never their enabled state,
+        // and RobotManager.SetDoorRenderers touches renderers only,
+        // so nothing re-enables a light this call disabled except
+        // the rollback below).
+        // On any exception mid-loop the lights disabled so far are
+        // re-enabled before the exception propagates (atomicity: a
+        // half-disabled door is never left behind).
+        private static Light[] HideDoorLights(GameObject root, DoorAnimating door)
+        {
+            List<Light> disabled = new List<Light>();
+            try
+            {
+                if (root == null)
+                    return disabled.ToArray();
+                Light[] lights = root.GetComponentsInChildren<Light>(true);
+                if (lights == null)
+                    return disabled.ToArray();
+                for (int i = 0; i < lights.Length; i++)
+                {
+                    Light l = lights[i];
+                    if (l == null)
+                        continue;
+                    if (!ShouldDisableLight(l.enabled, IsSecurityLight(door, l)))
+                        continue;
+                    l.enabled = false;
+                    disabled.Add(l);
+                }
+                return disabled.ToArray();
+            }
+            catch (Exception)
+            {
+                for (int i = 0; i < disabled.Count; i++)
+                {
+                    try { if (disabled[i] != null) disabled[i].enabled = true; } catch { }
+                }
+                throw;
+            }
+        }
+
+        // True iff l is one of the door's security lights
+        // (c_security_lights -- the lock indicator lights
+        // DoorAnimating.UpdateLock colors for LEVEL1-4/EXIT doors).
+        // A null door or a null/empty array means "no security
+        // lights" (ALIEN2 doors are NONE/LOCKED, so the array is
+        // empty for them).
+        private static bool IsSecurityLight(DoorAnimating door, Light l)
+        {
+            if (door == null || l == null)
+                return false;
+            try
+            {
+                Light[] security = door.c_security_lights;
+                if (security == null)
+                    return false;
+                for (int i = 0; i < security.Length; i++)
+                {
+                    if (ReferenceEquals(security[i], l))
+                        return true;
+                }
+            }
+            catch (Exception) { }
+            return false;
+        }
+
         // Keep the hide across chunk re-activation (see the file header):
         // RobotManager.SetDoorRenderers re-enables a door's renderers
         // whenever the player comes back into range. This Postfix
-        // re-disables exactly the renderers the setup hid, synchronously
-        // inside the same call -- no flash frame possible. It touches
-        // ONLY the mirrored doors (one registry entry each); every
-        // other door is untouched. Each door logs its first re-hide
-        // once, with its own label.
+        // re-disables exactly the renderers AND lights the setup hid,
+        // synchronously inside the same call -- no flash frame
+        // possible. It touches ONLY the mirrored doors (one registry
+        // entry each); every other door is untouched. Each door logs
+        // its first re-hide once, with its own label. (Dec 2: a
+        // lights-only entry -- a stock-only ALIEN2 door whose lights
+        // the skin hook disabled -- has no renderers, so the old
+        // early-return on an empty renderer list would have skipped
+        // its lights; the re-hide now covers both lists.)
         [HarmonyPatch(typeof(RobotManager), "SetDoorRenderers")]
         public static class KeepHiddenPatch
         {
@@ -1189,18 +1526,41 @@ namespace GameMod
                             continue;
                         if (!ReferenceEquals(door, e.door))
                             continue;
+                        // Dec 2 (ALIEN2 glow): re-disable the lights
+                        // the setup hid, exactly like the renderers.
+                        // No early return on an empty renderer list --
+                        // a lights-only entry still needs its lights
+                        // re-disabled if anything re-enabled them.
+                        int rehiddenRenderers = 0;
                         Renderer[] rs = e.renderers;
-                        if (rs == null || rs.Length == 0)
-                            return;
-                        for (int j = 0; j < rs.Length; j++)
+                        if (rs != null)
                         {
-                            if (rs[j] != null)
-                                rs[j].enabled = false;
+                            for (int j = 0; j < rs.Length; j++)
+                            {
+                                if (rs[j] != null && rs[j].enabled)
+                                {
+                                    rs[j].enabled = false;
+                                    rehiddenRenderers++;
+                                }
+                            }
+                        }
+                        int rehiddenLights = 0;
+                        Light[] ls = e.lights;
+                        if (ls != null)
+                        {
+                            for (int j = 0; j < ls.Length; j++)
+                            {
+                                if (ls[j] != null && ls[j].enabled)
+                                {
+                                    ls[j].enabled = false;
+                                    rehiddenLights++;
+                                }
+                            }
                         }
                         if (!e.rehideLogged)
                         {
                             e.rehideLogged = true;
-                            Debug.Log(kTag + " chunk manager re-enabled the hidden " + e.label + "; renderers re-hidden (hide persists across chunk re-activation).");
+                            Debug.Log(kTag + " chunk manager re-enabled the hidden " + e.label + "; " + rehiddenRenderers + " renderers and " + rehiddenLights + " lights re-hidden (hide persists across chunk re-activation).");
                         }
                         return;
                     }
@@ -1216,32 +1576,41 @@ namespace GameMod
     // Per-frame prop animator. Attached to the prop CARRIER at setup
     // (trapdoor precedent: TrapdoorMotion is added to the pit carrier
     // at StartLevel). Slaves the leaf's slide -- and the covdlock
-    // latch's slide, same fraction -- to the stock door's Animator
-    // normalizedTime (see the file header for why): the prop
-    // fraction equals the stock fraction at every frame, so blocking
-    // (the stock colliders, moving with the same clip) can never be
-    // ahead of -- or behind -- the visible prop.
+    // latch's slide, same fraction -- to the stock DoorAnimating
+    // STATE MACHINE via this component's transition clock (Dec 2,
+    // MIRROR DESYNC -- see the file header): the prop fraction
+    // ramps with the state's own clock, so blocking (the stock
+    // colliders, moving with the same clip) can never be ahead of --
+    // or behind -- the visible prop, and a mid-close re-open can
+    // never pin the prop shut on a passable door. The Animator is
+    // NOT read here at all (no normalizedTime, no state name) -- the
+    // state machine is the truth, and the fraction needs nothing
+    // else. (The Animator param was dropped from Init for the same
+    // reason: an unused field would be a CS0414 warning.)
     public class DoorPropMirrorMotion : MonoBehaviour
     {
         private DoorAnimating m_door;
-        private Animator m_anim;
         private Transform m_leaf;
         private Transform m_latch;
         private Vector3 m_closedLocalPos;
         private Vector3 m_latchClosedLocalPos;
         private float m_lastFraction;
         private bool m_init;
+        // Transition clock (Dec 2): the state this component last
+        // saw, the Time.time it was entered, and the prop fraction
+        // at entry. A state change re-bases the clock; StateFraction
+        // ramps from the entry fraction over the D3 durations.
+        private int m_prevAnimState;
+        private float m_stateEnterTime;
+        private float m_fractionAtEntry;
 
-        public void Init(DoorAnimating door, Animator anim, Transform leaf, Transform latch)
+        public void Init(DoorAnimating door, Transform leaf, Transform latch)
         {
             if (door == null)
                 throw new ArgumentNullException("door");
-            if (anim == null)
-                throw new ArgumentNullException("anim");
             if (leaf == null)
                 throw new ArgumentNullException("leaf");
             m_door = door;
-            m_anim = anim;
             m_leaf = leaf;
             m_closedLocalPos = leaf.localPosition;
             // The latch is optional: a null latch means the prop has
@@ -1249,7 +1618,15 @@ namespace GameMod
             m_latch = latch;
             if (latch != null)
                 m_latchClosedLocalPos = latch.localPosition;
-            m_lastFraction = 0f;
+            // The transition clock starts NOW, in the door's current
+            // state. At setup the door is CLOSED, so the fraction is
+            // 0; the settled-open branch (state OPEN at Init) starts
+            // at 1 so the prop never ramps from 0 on a door that is
+            // already open.
+            m_prevAnimState = (int)door.m_anim_state;
+            m_stateEnterTime = Time.time;
+            m_fractionAtEntry = (m_prevAnimState == DoorPropMirror.kAnimOpen) ? 1f : 0f;
+            m_lastFraction = m_fractionAtEntry;
             m_init = true;
         }
 
@@ -1264,33 +1641,28 @@ namespace GameMod
                     enabled = false;
                     return;
                 }
+                // Dec 2 (MIRROR DESYNC): the fraction comes from the
+                // DoorAnimating state machine + this component's
+                // transition clock -- NEVER from the Animator's
+                // normalizedTime (a mid-close re-open leaves the
+                // close clip with normalizedTime running away past 1
+                // while the state is OPEN; reading it pinned the prop
+                // shut on a passable door). A state change re-bases
+                // the clock and records the fraction at entry;
+                // StateFraction ramps from there over the D3
+                // open/close durations (1.0/1.0 s Covert D -- the
+                // stock visual durations at 0.5x speed).
                 int animState = (int)m_door.m_anim_state;
-                string motionName = null;
-                float t = 0f;
-                // CLOSED needs no Animator read: the fraction is 0 by
-                // definition (and at load, before any clip has played,
-                // the Animator's default state name/time mean nothing).
-                // Otherwise read the current state name, falling back
-                // to the clip name (door_factory1_open /
-                // door_factory1_close) when no state name matches.
-                if (animState != DoorPropMirror.kAnimClosed && m_anim != null)
+                if (animState != m_prevAnimState)
                 {
-                    AnimatorStateInfo st = m_anim.GetCurrentAnimatorStateInfo(0);
-                    if (st.IsName(DoorAnimating.ANIM_OPEN))
-                        motionName = DoorAnimating.ANIM_OPEN;
-                    else if (st.IsName(DoorAnimating.ANIM_CLOSE))
-                        motionName = DoorAnimating.ANIM_CLOSE;
-                    else if (st.IsName(DoorAnimating.ANIM_CLOSE_REV))
-                        motionName = DoorAnimating.ANIM_CLOSE_REV;
-                    else
-                    {
-                        AnimatorClipInfo[] clips = m_anim.GetCurrentAnimatorClipInfo(0);
-                        if (clips != null && clips.Length > 0 && clips[0].clip != null)
-                            motionName = clips[0].clip.name;
-                    }
-                    t = st.normalizedTime;
+                    m_stateEnterTime = Time.time;
+                    m_fractionAtEntry = m_lastFraction;
+                    m_prevAnimState = animState;
                 }
-                float f = DoorPropMirror.OpenFraction(motionName, t, animState, m_lastFraction);
+                float elapsed = Time.time - m_stateEnterTime;
+                if (elapsed < 0f)
+                    elapsed = 0f;
+                float f = DoorPropMirror.StateFraction(animState, elapsed, m_fractionAtEntry, DoorPropMirror.kOpenDurationS, DoorPropMirror.kCloseDurationS);
                 m_lastFraction = f;
                 m_leaf.localPosition = m_closedLocalPos + Vector3.right * DoorPropMirror.kTravelM * f;
                 // The latch rides the leaf, same fraction,
@@ -1315,12 +1687,14 @@ namespace GameMod
     // at setup (same pattern as DoorPropMirrorMotion above). Slaves
     // the FOUR leaves' simultaneous split -- top +Y 2.551 m, bottom
     // -Y 1.477 m, left -X 1.603 m, right +X 1.738 m, all on the SAME
-    // stock Animator normalizedTime fraction -- to the stock ALIEN2
-    // door's motion, and sets the Animator speed per state every
-    // frame (opening 1.38x, closing 1.0x). All offsets are applied
-    // in the leaves' LOCAL space (localPosition + local axes): the
-    // prop is yaw-180 at room 22, so local +X is world -X and a
-    // world-space offset would split the door the wrong way.
+    // state-driven fraction (Dec 2, MIRROR DESYNC -- see the file
+    // header; NOT the Animator's normalizedTime) -- to the stock
+    // ALIEN2 door's motion, and sets the Animator speed per state
+    // every frame (opening 0.89x, closing 0.64x -- corrected Dec 2).
+    // All offsets are applied in the leaves' LOCAL space
+    // (localPosition + local axes): the prop is yaw-180 at room 22,
+    // so local +X is world -X and a world-space offset would split
+    // the door the wrong way.
     //
     // The center leaf Door_5 is NOT a field here and is NEVER moved:
     // it is nested under Door_1 in the prop, so it rides the top
@@ -1340,6 +1714,12 @@ namespace GameMod
         private Vector3 m_rightClosedLocalPos;
         private float m_lastFraction;
         private bool m_init;
+        // Transition clock (Dec 2 -- same as DoorPropMirrorMotion):
+        // the state last seen, the Time.time it was entered, and the
+        // prop fraction at entry.
+        private int m_prevAnimState;
+        private float m_stateEnterTime;
+        private float m_fractionAtEntry;
 
         public void Init(DoorAnimating door, Animator anim, Transform top, Transform bottom, Transform left, Transform right)
         {
@@ -1365,7 +1745,14 @@ namespace GameMod
             m_bottomClosedLocalPos = bottom.localPosition;
             m_leftClosedLocalPos = left.localPosition;
             m_rightClosedLocalPos = right.localPosition;
-            m_lastFraction = 0f;
+            // The transition clock starts NOW, in the door's current
+            // state (same as DoorPropMirrorMotion -- at setup the door
+            // is CLOSED, so the fraction is 0; a settled-open door
+            // starts at 1).
+            m_prevAnimState = (int)door.m_anim_state;
+            m_stateEnterTime = Time.time;
+            m_fractionAtEntry = (m_prevAnimState == DoorPropMirror.kAnimOpen) ? 1f : 0f;
+            m_lastFraction = m_fractionAtEntry;
             m_init = true;
         }
 
@@ -1380,19 +1767,25 @@ namespace GameMod
                     enabled = false;
                     return;
                 }
+                // Dec 2 (MIRROR DESYNC): the fraction comes from the
+                // state machine + the transition clock (same as
+                // DoorPropMirrorMotion.Update). The Animator state
+                // NAME is still read here -- but ONLY to set the
+                // per-state speed; the normalizedTime is never read.
                 int animState = (int)m_door.m_anim_state;
-                string motionName = null;
-                float t = 0f;
-                // CLOSED needs no Animator read: the fraction is 0 by
-                // definition (and at load, before any clip has played,
-                // the Animator's default state name/time mean nothing).
-                // Otherwise read the current state name, falling back
-                // to the clip name (door_open / door_close -- the
-                // ALIEN2 clips carry the same names as the FACTORY1
-                // ones) when no state name matches.
+                if (animState != m_prevAnimState)
+                {
+                    m_stateEnterTime = Time.time;
+                    m_fractionAtEntry = m_lastFraction;
+                    m_prevAnimState = animState;
+                }
+                float elapsed = Time.time - m_stateEnterTime;
+                if (elapsed < 0f)
+                    elapsed = 0f;
                 if (animState != DoorPropMirror.kAnimClosed && m_anim != null)
                 {
                     AnimatorStateInfo st = m_anim.GetCurrentAnimatorStateInfo(0);
+                    string motionName = null;
                     if (st.IsName(DoorAnimating.ANIM_OPEN))
                         motionName = DoorAnimating.ANIM_OPEN;
                     else if (st.IsName(DoorAnimating.ANIM_CLOSE))
@@ -1405,20 +1798,17 @@ namespace GameMod
                         if (clips != null && clips.Length > 0 && clips[0].clip != null)
                             motionName = clips[0].clip.name;
                     }
-                    t = st.normalizedTime;
                     // Per-state speed (Covert 1 only -- the Covert D
                     // doors keep their single 0.5x): while a clip is
                     // playing, the Animator runs at the speed that
-                    // makes that clip D3-timed (open 1.38x, close
-                    // 1.0x). Covert1AnimatorSpeed returns the current
-                    // speed unchanged for an unknown motion name, so
-                    // a settled door is never re-timed. The fraction
-                    // below is read from normalizedTime either way,
-                    // so the prop stays in sync with the stock visual
-                    // regardless of the speed.
+                    // makes that clip D3-timed (open 0.89x, close
+                    // 0.64x -- corrected Dec 2, see the file header).
+                    // Covert1AnimatorSpeed returns the current speed
+                    // unchanged for an unknown motion name, so a
+                    // settled door is never re-timed.
                     m_anim.speed = DoorPropMirror.Covert1AnimatorSpeed(motionName, m_anim.speed);
                 }
-                float f = DoorPropMirror.OpenFraction(motionName, t, animState, m_lastFraction);
+                float f = DoorPropMirror.StateFraction(animState, elapsed, m_fractionAtEntry, DoorPropMirror.kCovert1OpenDurationS, DoorPropMirror.kCovert1CloseDurationS);
                 m_lastFraction = f;
                 // Simultaneous split, local space: every leaf rides
                 // the same fraction f from its own closed position.
