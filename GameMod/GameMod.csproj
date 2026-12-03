@@ -146,6 +146,7 @@
     <Compile Include="DoorSkinFix.cs" />
     <Compile Include="DoorPropMirror.cs" />
     <Compile Include="MatcenSkinFix.cs" />
+    <Compile Include="MatcenD3BotFix.cs" />
     <Compile Include="DisableTimeCheat.cs" />
     <Compile Include="ExtendedConfig.cs" />
     <Compile Include="FastLoad.cs" />

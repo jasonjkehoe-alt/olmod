@@ -1,0 +1,1009 @@
+D:\temp\stock_recoilb_inventory.py:7: SyntaxWarning: "\P" is an invalid escape sequence. Such sequences will not work in the future. Did you mean "\\P"? A raw string is also an option.
+  Usage: C:\Python314\python.exe D:\temp\stock_recoilb_inventory.py
+objects: 26245
+enemy/recoil GameObjects in resources.assets:
+   _enemy_only
+   bot_Recoil_A
+   bot_Recoil_B
+   entity_enemy_BladesA
+   entity_enemy_Boss1
+   entity_enemy_Boss1B
+   entity_enemy_Boss2
+   entity_enemy_Boss2B
+   entity_enemy_Boss3
+   entity_enemy_Boss3B
+   entity_enemy_CannonA
+   entity_enemy_CannonB
+   entity_enemy_ClawbotA
+   entity_enemy_ClawbotB
+   entity_enemy_DetonatorA
+   entity_enemy_DetonatorB
+   entity_enemy_DroneA
+   entity_enemy_DroneB
+   entity_enemy_GruntA
+   entity_enemy_GruntB
+   entity_enemy_Guidebot
+   entity_enemy_HulkA
+   entity_enemy_HulkB
+   entity_enemy_RecoilA
+   entity_enemy_RecoilB
+   entity_enemy_TeleporterA
+   entity_enemy_TeleporterB
+   entity_enemy_ViperA
+   entity_enemy_ViperB
+   entity_enemy_pBladesB
+   entity_enemy_pMiniSpiderA
+   entity_enemy_pReactorA
+   entity_enemy_pSpiderA
+   entity_enemy_pSpiderB
+   fx_comb_thruster_Recoil_RearR
+   fx_thruster_Recoil_1L
+   fx_thruster_Recoil_1L (1)
+   fx_thruster_Recoil_1R
+   fx_thruster_Recoil_1R (1)
+   fx_thruster_Recoil_RearL
+   fx_thruster_Recoil_RearL (1)
+   gun_sparks_enemy1
+   gun_sparks_enemy2
+   gun_sparks_enemy_core
+   gun_sparks_enemy_core_dmg
+   gun_trail_enemy1
+   muzzle_flash_enemy1
+   muzzle_flash_enemy_core
+   proj_enemy_blaster
+   proj_enemy_core
+   proj_enemy_vulcan
+   recoil_root
+   trail_enemy1
+   trail_enemy2
+======================================================================
+GO entity_enemy_RecoilB
+  - Transform pos=(3.8465, -1.5058, -19.1970) scale=(1.0800, 1.0800, 1.0800)
+  - <unreadable> Expected to read 5244 bytes, but only read 32 bytes
+  - Rigidbody mass=90.0 drag=1.5 useGravity=False isKinematic=False
+  - <unreadable> Expected to read 6552 bytes, but only read 32 bytes
+  GO bot_Recoil_B
+    - Transform pos=(0.0000, -0.6815, 0.6120) scale=(1.0000, 1.0000, 1.0000)
+    - Animator
+    GO recoil_root
+      - Transform pos=(-0.0000, 0.0000, 0.0000) scale=(1.0000, 1.0000, 1.0000)
+      GO core
+        - Transform pos=(-0.0000, 0.3908, 1.0197) scale=(1.0000, 1.0000, 1.0000)
+        - MeshFilter mesh=core submeshes=1 bounds_c=(0.0, 0.0418, -0.0299) bounds_e=(0.6918, 0.4417, 0.6035)
+        - MeshRenderer materials(1)=['mat_recoil_1r[]']
+        - BoxCollider m_Center=(0.0000, 0.0418, -0.0299) m_Size=(1.3835, 0.8835, 1.2070) m_IsTrigger=False
+        - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+        GO armL
+          - Transform pos=(-0.4320, 0.0213, -0.1141) scale=(1.0000, 1.0000, 1.0000)
+          - MeshFilter mesh=armL submeshes=1 bounds_c=(-0.2551, 0.0, 0.0) bounds_e=(0.329, 0.0588, 0.1228)
+          - MeshRenderer materials(1)=['mat_recoil_1r[]']
+          - BoxCollider m_Center=(-0.2551, 0.0000, 0.0000) m_Size=(0.6580, 0.1175, 0.2455) m_IsTrigger=False
+          - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+          GO redGun_L
+            - Transform pos=(-0.5379, -0.1632, 0.0106) scale=(1.0000, 1.0000, 1.0000)
+            - MeshFilter mesh=redGun_L submeshes=1 bounds_c=(-0.2179, -0.0237, 0.0) bounds_e=(0.1784, 0.5249, 0.5209)
+            - MeshRenderer materials(1)=['mat_recoil_1r[]']
+            - BoxCollider m_Center=(-0.2179, -0.0237, 0.0000) m_Size=(0.3568, 1.0498, 1.0419) m_IsTrigger=False
+            - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+            GO d_redGun_LArmorA
+              - Transform pos=(-0.0000, -0.0000, 0.0000) scale=(1.0000, 1.0000, 1.0000)
+              - MeshFilter mesh=d_redGun_LArmorA submeshes=1 bounds_c=(-0.2464, -0.0483, 0.421) bounds_e=(0.1637, 0.5674, 0.1149)
+              - MeshRenderer materials(1)=['mat_recoil_1r[]']
+              - BoxCollider m_Center=(-0.2464, -0.0483, 0.4210) m_Size=(0.3275, 1.1348, 0.2297) m_IsTrigger=False
+              - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+            GO d_redGun_LArmorB
+              - Transform pos=(-0.0000, 0.0000, -0.9066) scale=(1.0000, 1.0000, 1.0000)
+              - MeshFilter mesh=d_redGun_LArmorB submeshes=1 bounds_c=(-0.2464, -0.0483, 0.4857) bounds_e=(0.1637, 0.5674, 0.1149)
+              - MeshRenderer materials(1)=['mat_recoil_1r[]']
+              - BoxCollider m_Center=(-0.2464, -0.0483, 0.4857) m_Size=(0.3275, 1.1348, 0.2297) m_IsTrigger=False
+              - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+            GO d_redGun_LArmorC
+              - Transform pos=(-0.0000, -0.0000, 0.0000) scale=(1.0000, 1.0000, 1.0000)
+              - MeshFilter mesh=d_redGun_LArmorC submeshes=1 bounds_c=(-0.4152, 0.0195, 0.3343) bounds_e=(0.1312, 0.391, 0.2376)
+              - MeshRenderer materials(1)=['mat_recoil_1r[]']
+              - BoxCollider m_Center=(-0.4152, 0.0195, 0.3343) m_Size=(0.2623, 0.7820, 0.4751) m_IsTrigger=False
+              - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+            GO d_redGun_LArmorD
+              - Transform pos=(-0.0000, -0.0000, -0.4972) scale=(1.0000, 1.0000, 1.0000)
+              - MeshFilter mesh=d_redGun_LArmorD submeshes=1 bounds_c=(-0.4152, 0.0195, 0.1607) bounds_e=(0.1312, 0.391, 0.2376)
+              - MeshRenderer materials(1)=['mat_recoil_1r[]']
+              - BoxCollider m_Center=(-0.4152, 0.0195, 0.1607) m_Size=(0.2623, 0.7820, 0.4751) m_IsTrigger=False
+              - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+            GO gunL_bracket
+              - Transform pos=(0.0159, 0.1625, -0.0070) scale=(1.0000, 1.0000, 1.0000)
+              - MeshFilter mesh=gunL_bracket submeshes=1 bounds_c=(-0.0, 0.0, 0.0) bounds_e=(0.1087, 0.079, 0.1382)
+              - MeshRenderer materials(1)=['mat_recoil_1r[]']
+              - BoxCollider m_Center=(-0.0000, 0.0000, 0.0000) m_Size=(0.2173, 0.1579, 0.2764) m_IsTrigger=False
+              - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+          GO _fire_pos1
+            - Transform pos=(-0.7642, -0.8141, 0.3705) scale=(1.0000, 1.0000, 1.0000)
+          GO _fire_pos2
+            - Transform pos=(-0.7642, -0.8141, -0.3305) scale=(1.0000, 1.0000, 1.0000)
+        GO armR
+          - Transform pos=(0.4321, 0.0213, -0.1141) scale=(1.0000, 1.0000, 1.0000)
+          - MeshFilter mesh=armR submeshes=1 bounds_c=(0.2545, 0.0, -0.0) bounds_e=(0.329, 0.0588, 0.1228)
+          - MeshRenderer materials(1)=['mat_recoil_1r[]']
+          - BoxCollider m_Center=(0.2545, 0.0000, 0.0000) m_Size=(0.6580, 0.1175, 0.2455) m_IsTrigger=False
+          - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+          GO redGun_R
+            - Transform pos=(0.5402, -0.1632, 0.0106) scale=(1.0000, 1.0000, 1.0000)
+            - MeshFilter mesh=redGun_R submeshes=1 bounds_c=(0.2179, -0.0237, -0.0) bounds_e=(0.1784, 0.5249, 0.5209)
+            - MeshRenderer materials(1)=['mat_recoil_1r[]']
+            - BoxCollider m_Center=(0.2179, -0.0237, 0.0000) m_Size=(0.3568, 1.0498, 1.0419) m_IsTrigger=False
+            - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+            GO d_redGun_RArmorA
+              - Transform pos=(-0.0000, -0.0000, 0.0000) scale=(1.0000, 1.0000, 1.0000)
+              - MeshFilter mesh=d_redGun_RArmorA submeshes=1 bounds_c=(0.2464, -0.0483, 0.421) bounds_e=(0.1637, 0.5674, 0.1149)
+              - MeshRenderer materials(1)=['mat_recoil_1r[]']
+              - BoxCollider m_Center=(0.2464, -0.0483, 0.4210) m_Size=(0.3275, 1.1348, 0.2297) m_IsTrigger=False
+              - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+            GO d_redGun_RArmorB
+              - Transform pos=(-0.0000, 0.0000, -0.9066) scale=(1.0000, 1.0000, 1.0000)
+              - MeshFilter mesh=d_redGun_RArmorB submeshes=1 bounds_c=(0.2464, -0.0483, 0.4857) bounds_e=(0.1637, 0.5674, 0.1149)
+              - MeshRenderer materials(1)=['mat_recoil_1r[]']
+              - BoxCollider m_Center=(0.2464, -0.0483, 0.4857) m_Size=(0.3275, 1.1348, 0.2297) m_IsTrigger=False
+              - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+            GO d_redGun_RArmorC
+              - Transform pos=(-0.0000, -0.0000, 0.0000) scale=(1.0000, 1.0000, 1.0000)
+              - MeshFilter mesh=d_redGun_RArmorC submeshes=1 bounds_c=(0.4152, 0.0195, 0.3343) bounds_e=(0.1312, 0.391, 0.2376)
+              - MeshRenderer materials(1)=['mat_recoil_1r[]']
+              - BoxCollider m_Center=(0.4152, 0.0195, 0.3343) m_Size=(0.2623, 0.7820, 0.4751) m_IsTrigger=False
+              - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+            GO d_redGun_RArmorD
+              - Transform pos=(-0.0000, -0.0000, -0.4972) scale=(1.0000, 1.0000, 1.0000)
+              - MeshFilter mesh=d_redGun_RArmorD submeshes=1 bounds_c=(0.4152, 0.0195, 0.1607) bounds_e=(0.1312, 0.391, 0.2376)
+              - MeshRenderer materials(1)=['mat_recoil_1r[]']
+              - BoxCollider m_Center=(0.4152, 0.0195, 0.1607) m_Size=(0.2623, 0.7820, 0.4751) m_IsTrigger=False
+              - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+            GO gunR_bracket
+              - Transform pos=(-0.0183, 0.1625, -0.0070) scale=(1.0000, 1.0000, 1.0000)
+              - MeshFilter mesh=gunR_bracket submeshes=1 bounds_c=(0.0, 0.0, 0.0) bounds_e=(0.1087, 0.079, 0.1382)
+              - MeshRenderer materials(1)=['mat_recoil_1r[]']
+              - BoxCollider m_Center=(0.0000, 0.0000, 0.0000) m_Size=(0.2173, 0.1579, 0.2764) m_IsTrigger=False
+              - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+          GO _fire_pos0
+            - Transform pos=(0.7837, -0.8141, 0.3635) scale=(1.0000, 1.0000, 1.0000)
+          GO _fire_pos3
+            - Transform pos=(0.7837, -0.8141, -0.3375) scale=(1.0000, 1.0000, 1.0000)
+        GO d_armorA
+          - Transform pos=(0.4040, -0.5343, 0.1504) scale=(1.0000, 1.0000, 1.0000)
+          - MeshFilter mesh=d_armorA submeshes=1 bounds_c=(0.0011, -0.028, 0.002) bounds_e=(0.3583, 0.2448, 0.338)
+          - MeshRenderer materials(1)=['mat_recoil_1r[]']
+          - SphereCollider m_Center=(0.0011, -0.0280, 0.0020) m_Radius=0.3763788044452667 m_IsTrigger=False
+          - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+        GO d_armorB
+          - Transform pos=(-0.4040, -0.5603, 0.1501) scale=(1.0000, 1.0000, 1.0000)
+          - MeshFilter mesh=d_armorB submeshes=1 bounds_c=(-0.0011, -0.0019, 0.0022) bounds_e=(0.3583, 0.2448, 0.338)
+          - MeshRenderer materials(1)=['mat_recoil_1r[]']
+          - SphereCollider m_Center=(-0.0011, -0.0019, 0.0022) m_Radius=0.3763788044452667 m_IsTrigger=False
+          - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+        GO head
+          - Transform pos=(-0.0000, -0.7301, -0.1925) scale=(1.0000, 1.0000, 1.0000)
+          - MeshFilter mesh=head submeshes=1 bounds_c=(0.0, 0.0028, -0.0005) bounds_e=(0.6225, 0.4012, 0.6399)
+          - MeshRenderer materials(1)=['mat_recoil_1r[]']
+          - SphereCollider m_Center=(0.0000, 0.0028, -0.0005) m_Radius=0.639918863773346 m_IsTrigger=False
+          - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+          GO d_armorC
+            - Transform pos=(0.2801, 0.0778, -0.3591) scale=(1.0000, 1.0000, 1.0000)
+            - MeshFilter mesh=d_armorC submeshes=1 bounds_c=(-0.0174, -0.0377, 0.0471) bounds_e=(0.2128, 0.3454, 0.5013)
+            - MeshRenderer materials(1)=['mat_recoil_1r[]']
+            - BoxCollider m_Center=(-0.0174, -0.0377, 0.0471) m_Size=(0.1300, 0.6909, 1.0025) m_IsTrigger=False
+            - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+          GO d_armorD
+            - Transform pos=(-0.2801, 0.0416, -0.3451) scale=(1.0000, 1.0000, 1.0000)
+            - MeshFilter mesh=d_armorD submeshes=1 bounds_c=(0.0175, -0.0015, 0.0331) bounds_e=(0.2128, 0.3454, 0.5013)
+            - MeshRenderer materials(1)=['mat_recoil_1r[]']
+            - BoxCollider m_Center=(0.0175, -0.0015, 0.0331) m_Size=(0.1300, 0.6909, 1.0025) m_IsTrigger=False
+            - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+          GO d_visor
+            - Transform pos=(-0.0000, -0.2743, 0.1399) scale=(1.0000, 1.0000, 1.0000)
+            - MeshFilter mesh=d_visor submeshes=1 bounds_c=(-0.0004, -0.0044, 0.0356) bounds_e=(0.4151, 0.2828, 0.2648)
+            - MeshRenderer materials(1)=['mat_recoil_1r[]']
+            - CapsuleCollider m_Center=(-0.0004, -0.0044, 0.0356) m_Radius=0.27148696780204773 m_Height=0.830226480960846 m_IsTrigger=False
+            - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+    GO wingL_frames
+      - Transform pos=(-0.3356, 1.5031, -0.4925) scale=(1.0000, 1.0000, 1.0000)
+      - MeshFilter mesh=wingL_frames submeshes=1 bounds_c=(-0.0004, -0.0, 0.0012) bounds_e=(0.1422, 0.1049, 0.0991)
+      - MeshRenderer materials(1)=['mat_recoil_1r[]']
+      - BoxCollider m_Center=(-0.0004, 0.0000, 0.0012) m_Size=(0.2844, 0.2097, 0.1982) m_IsTrigger=False
+      - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+      GO d_wingL
+        - Transform pos=(-0.4680, -0.0240, -0.0271) scale=(1.0000, 1.0000, 1.0000)
+        - MeshFilter mesh=d_wingL submeshes=1 bounds_c=(-0.001, -0.0261, 0.051) bounds_e=(0.663, 0.3233, 0.1023)
+        - MeshRenderer materials(1)=['mat_recoil_1r[]']
+        - BoxCollider m_Center=(-0.0010, -0.0261, 0.0510) m_Size=(1.3261, 0.6466, 0.2046) m_IsTrigger=False
+        - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+    GO wingR_frame
+      - Transform pos=(0.3356, 1.5027, -0.4925) scale=(1.0000, 1.0000, 1.0000)
+      - MeshFilter mesh=wingR_frame submeshes=1 bounds_c=(0.0, -0.0, 0.0016) bounds_e=(0.1422, 0.1049, 0.0991)
+      - MeshRenderer materials(1)=['mat_recoil_1r[]']
+      - BoxCollider m_Center=(0.0000, 0.0000, 0.0016) m_Size=(0.2844, 0.2097, 0.1982) m_IsTrigger=False
+      - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+      GO d_wingR
+        - Transform pos=(0.4680, -0.0076, -0.0568) scale=(1.0000, 1.0000, 1.0000)
+        - MeshFilter mesh=d_wingR submeshes=1 bounds_c=(0.0007, -0.0425, 0.0809) bounds_e=(0.663, 0.3233, 0.1023)
+        - MeshRenderer materials(1)=['mat_recoil_1r[]']
+        - BoxCollider m_Center=(0.0007, -0.0425, 0.0809) m_Size=(1.3261, 0.6466, 0.2046) m_IsTrigger=False
+        - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+  GO fx_headlight1
+    - Transform pos=(0.0000, 0.6400, 0.9420) scale=(1.0000, 1.0000, 1.0000)
+    - Light
+    GO fx_proflare1 (1)
+      - Transform pos=(0.0000, 0.0000, 0.0000) scale=(0.9259, 0.9259, 0.9259)
+      - <unreadable> Expected to read 1336 bytes, but only read 32 bytes
+  GO _level_collider
+    - Transform pos=(-0.0200, 0.1585, 0.5230) scale=(1.0000, 1.0000, 1.0000)
+    - CapsuleCollider m_Center=(0.0000, 0.0000, 0.0000) m_Radius=0.9300000071525574 m_Height=2.619999885559082 m_IsTrigger=False
+    - SphereCollider m_Center=(0.0000, 0.0000, 0.0000) m_Radius=1.149999976158142 m_IsTrigger=False
+  GO fx_thruster_Recoil_1L
+    - Transform pos=(-0.3624, -0.1821, 0.3188) scale=(1.0000, 1.0000, 1.0000)
+    - MeshFilter mesh=thruster_Recoil_1L submeshes=1 bounds_c=(0.0, 0.0, 0.1248) bounds_e=(0.0596, 0.156, 0.1249)
+    - MeshRenderer materials(1)=['thruster_glow1[]']
+    GO fx_light
+      - Transform pos=(0.0000, 0.0000, 0.1000) scale=(1.0000, 1.0000, 1.0000)
+      - Light
+  GO fx_thruster_Recoil_1R
+    - Transform pos=(0.3679, -0.1821, 0.3187) scale=(1.0000, 1.0000, 1.0000)
+    - MeshFilter mesh=thruster_Recoil_1R submeshes=1 bounds_c=(-0.0, 0.0, 0.125) bounds_e=(0.0596, 0.156, 0.1251)
+    - MeshRenderer materials(1)=['thruster_glow1[]']
+    GO fx_light
+      - Transform pos=(0.0000, 0.0000, 0.1000) scale=(1.0000, 1.0000, 1.0000)
+      - Light
+  GO fx_thruster_Recoil_RearL
+    - Transform pos=(-0.2519, 0.4484, -0.2509) scale=(1.0000, 1.0000, 1.0000)
+    - MeshFilter mesh=thruster_Recoil_RearL submeshes=1 bounds_c=(-0.0003, 0.0, 0.3453) bounds_e=(0.0964, 0.2321, 0.3513)
+    - MeshRenderer materials(1)=['thruster_glow1[]']
+    GO fx_light
+      - Transform pos=(0.2710, 0.0000, 0.2000) scale=(1.0000, 1.0000, 1.0000)
+      - Light
+    GO fx_comb_thruster_Recoil_RearR
+      - Transform pos=(0.5092, -0.0000, 0.0000) scale=(1.0000, 1.0000, 1.0000)
+      - MeshFilter mesh=thruster_Recoil_RearR submeshes=1 bounds_c=(-0.0003, 0.0, 0.3453) bounds_e=(0.0964, 0.2321, 0.3513)
+      - MeshRenderer materials(1)=['thruster_glow1[]']
+======================================================================
+GO entity_enemy_RecoilA
+  - Transform pos=(-8.0000, 0.0000, 5.5500) scale=(1.0000, 1.0000, 1.0000)
+  - <unreadable> Expected to read 5220 bytes, but only read 32 bytes
+  - Rigidbody mass=70.0 drag=1.5 useGravity=False isKinematic=False
+  - <unreadable> Expected to read 5276 bytes, but only read 32 bytes
+  GO bot_Recoil_A
+    - Transform pos=(0.0000, -0.8670, 0.1500) scale=(1.0000, 1.0000, 1.0000)
+    - Animator
+    GO recoil_root
+      - Transform pos=(-0.0000, 0.0000, 0.0000) scale=(1.0000, 1.0000, 1.0000)
+      GO core
+        - Transform pos=(-0.0000, 0.3908, 1.0197) scale=(1.0000, 1.0000, 1.0000)
+        - MeshFilter mesh=core submeshes=1 bounds_c=(0.0, 0.0418, -0.0299) bounds_e=(0.6918, 0.4417, 0.6035)
+        - MeshRenderer materials(1)=['mat_recoil_1[]']
+        - BoxCollider m_Center=(0.0000, 0.0418, -0.0299) m_Size=(1.3835, 0.8835, 1.2070) m_IsTrigger=False
+        - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+        GO armL
+          - Transform pos=(-0.4320, 0.0213, -0.1141) scale=(1.0000, 1.0000, 1.0000)
+          - MeshFilter mesh=armL submeshes=1 bounds_c=(-0.2551, 0.0, 0.0) bounds_e=(0.329, 0.0588, 0.1228)
+          - MeshRenderer materials(1)=['mat_recoil_1[]']
+          - BoxCollider m_Center=(-0.2551, 0.0000, 0.0000) m_Size=(0.6580, 0.1175, 0.2455) m_IsTrigger=False
+          - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+          GO gunL
+            - Transform pos=(-0.4270, -0.1891, -0.0015) scale=(1.0000, 1.0000, 1.0000)
+            - MeshFilter mesh=gunL submeshes=1 bounds_c=(-0.159, 0.0751, 0.0236) bounds_e=(0.215, 0.4554, 0.3645)
+            - MeshRenderer materials(1)=['mat_recoil_1[]']
+            - BoxCollider m_Center=(-0.1590, 0.0751, 0.0236) m_Size=(0.4300, 0.9109, 0.7289) m_IsTrigger=False
+            - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+            GO d_gunL
+              - Transform pos=(-0.1630, 0.0164, 0.2026) scale=(1.0000, 1.0000, 1.0000)
+              - MeshFilter mesh=d_gunL submeshes=1 bounds_c=(0.0014, 0.0, 0.0) bounds_e=(0.2451, 0.5479, 0.2325)
+              - MeshRenderer materials(1)=['mat_recoil_1[]']
+              - BoxCollider m_Center=(0.0014, 0.0000, 0.0000) m_Size=(0.4902, 1.0958, 0.4651) m_IsTrigger=False
+              - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+            GO gunL_bracket
+              - Transform pos=(0.0450, 0.1884, 0.0052) scale=(1.0000, 1.0000, 1.0000)
+              - MeshFilter mesh=gunL_bracket submeshes=1 bounds_c=(-0.0, 0.0, 0.0) bounds_e=(0.1087, 0.079, 0.1382)
+              - MeshRenderer materials(1)=['mat_recoil_1[]']
+              - BoxCollider m_Center=(-0.0000, 0.0000, 0.0000) m_Size=(0.2173, 0.1579, 0.2764) m_IsTrigger=False
+              - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+        GO armR
+          - Transform pos=(0.4321, 0.0213, -0.1141) scale=(1.0000, 1.0000, 1.0000)
+          - MeshFilter mesh=armR submeshes=1 bounds_c=(0.2545, 0.0, -0.0) bounds_e=(0.329, 0.0588, 0.1228)
+          - MeshRenderer materials(1)=['mat_recoil_1[]']
+          - BoxCollider m_Center=(0.2545, 0.0000, 0.0000) m_Size=(0.6580, 0.1175, 0.2455) m_IsTrigger=False
+          - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+          GO gunR
+            - Transform pos=(0.4267, -0.1895, -0.0014) scale=(1.0000, 1.0000, 1.0000)
+            - MeshFilter mesh=gunR submeshes=1 bounds_c=(0.159, 0.0755, 0.0235) bounds_e=(0.215, 0.4554, 0.3645)
+            - MeshRenderer materials(1)=['mat_recoil_1[]']
+            - BoxCollider m_Center=(0.1590, 0.0755, 0.0235) m_Size=(0.4300, 0.9109, 0.7289) m_IsTrigger=False
+            - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+            GO d_gunR
+              - Transform pos=(0.1632, 0.0169, 0.2025) scale=(1.0000, 1.0000, 1.0000)
+              - MeshFilter mesh=d_gunR submeshes=1 bounds_c=(-0.0024, 0.0, 0.0) bounds_e=(0.2461, 0.5479, 0.2325)
+              - MeshRenderer materials(1)=['mat_recoil_1[]']
+              - BoxCollider m_Center=(-0.0024, 0.0000, 0.0000) m_Size=(0.4922, 1.0958, 0.4651) m_IsTrigger=False
+              - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+            GO gunR_bracket
+              - Transform pos=(-0.0448, 0.1888, 0.0050) scale=(1.0000, 1.0000, 1.0000)
+              - MeshFilter mesh=gunR_bracket submeshes=1 bounds_c=(0.0, 0.0, 0.0) bounds_e=(0.1087, 0.079, 0.1382)
+              - MeshRenderer materials(1)=['mat_recoil_1[]']
+              - BoxCollider m_Center=(0.0000, 0.0000, 0.0000) m_Size=(0.2173, 0.1579, 0.2764) m_IsTrigger=False
+              - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+        GO d_armorA
+          - Transform pos=(0.4040, -0.5343, 0.1504) scale=(1.0000, 1.0000, 1.0000)
+          - MeshFilter mesh=d_armorA submeshes=1 bounds_c=(0.0011, -0.028, 0.002) bounds_e=(0.3583, 0.2448, 0.338)
+          - MeshRenderer materials(1)=['mat_recoil_1[]']
+          - BoxCollider m_Center=(0.0011, -0.0280, 0.0020) m_Size=(0.7166, 0.4896, 0.6759) m_IsTrigger=False
+          - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+        GO d_armorB
+          - Transform pos=(-0.4040, -0.5603, 0.1501) scale=(1.0000, 1.0000, 1.0000)
+          - MeshFilter mesh=d_armorB submeshes=1 bounds_c=(-0.0011, -0.0019, 0.0022) bounds_e=(0.3583, 0.2448, 0.338)
+          - MeshRenderer materials(1)=['mat_recoil_1[]']
+          - BoxCollider m_Center=(-0.0011, -0.0019, 0.0022) m_Size=(0.7166, 0.4896, 0.6759) m_IsTrigger=False
+          - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+        GO head
+          - Transform pos=(-0.0000, -0.7301, -0.1925) scale=(1.0000, 1.0000, 1.0000)
+          - MeshFilter mesh=head submeshes=1 bounds_c=(0.0, 0.0028, -0.0005) bounds_e=(0.6225, 0.4012, 0.6399)
+          - MeshRenderer materials(1)=['mat_recoil_1[]']
+          - SphereCollider m_Center=(0.0000, 0.0028, -0.0005) m_Radius=0.639918863773346 m_IsTrigger=False
+          - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+          GO d_armorC
+            - Transform pos=(0.2801, 0.0778, -0.3591) scale=(1.0000, 1.0000, 1.0000)
+            - MeshFilter mesh=d_armorC submeshes=1 bounds_c=(-0.0174, -0.0377, 0.0471) bounds_e=(0.2128, 0.3454, 0.5013)
+            - MeshRenderer materials(1)=['mat_recoil_1[]']
+            - BoxCollider m_Center=(-0.0174, -0.0377, 0.0471) m_Size=(0.1300, 0.6909, 1.0025) m_IsTrigger=False
+            - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+          GO d_armorD
+            - Transform pos=(-0.2801, 0.0416, -0.3451) scale=(1.0000, 1.0000, 1.0000)
+            - MeshFilter mesh=d_armorD submeshes=1 bounds_c=(0.0175, -0.0015, 0.0331) bounds_e=(0.2128, 0.3454, 0.5013)
+            - MeshRenderer materials(1)=['mat_recoil_1[]']
+            - BoxCollider m_Center=(0.0175, -0.0015, 0.0331) m_Size=(0.1300, 0.6909, 1.0025) m_IsTrigger=False
+            - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+          GO d_visor
+            - Transform pos=(-0.0000, -0.2743, 0.1399) scale=(1.0000, 1.0000, 1.0000)
+            - MeshFilter mesh=d_visor submeshes=1 bounds_c=(-0.0004, -0.0044, 0.0356) bounds_e=(0.4151, 0.2828, 0.2648)
+            - MeshRenderer materials(1)=['mat_recoil_1[]']
+            - CapsuleCollider m_Center=(-0.0004, -0.0044, 0.0356) m_Radius=0.27148696780204773 m_Height=0.8302265405654907 m_IsTrigger=False
+            - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+    GO wingL_frames
+      - Transform pos=(-0.3356, 1.5031, -0.4925) scale=(1.0000, 1.0000, 1.0000)
+      - MeshFilter mesh=wingL_frames submeshes=1 bounds_c=(-0.0004, -0.0, 0.0012) bounds_e=(0.1422, 0.1049, 0.0991)
+      - MeshRenderer materials(1)=['mat_recoil_1[]']
+      - BoxCollider m_Center=(-0.0004, 0.0000, 0.0012) m_Size=(0.2844, 0.2097, 0.1982) m_IsTrigger=False
+      - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+      GO d_wingL
+        - Transform pos=(-0.4680, -0.0240, -0.0271) scale=(1.0000, 1.0000, 1.0000)
+        - MeshFilter mesh=d_wingL submeshes=1 bounds_c=(-0.001, -0.0261, 0.051) bounds_e=(0.663, 0.3233, 0.1023)
+        - MeshRenderer materials(1)=['mat_recoil_1[]']
+        - BoxCollider m_Center=(-0.0010, -0.0261, 0.0510) m_Size=(1.3261, 0.6466, 0.2046) m_IsTrigger=False
+        - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+    GO wingR_frame
+      - Transform pos=(0.3356, 1.5027, -0.4925) scale=(1.0000, 1.0000, 1.0000)
+      - MeshFilter mesh=wingR_frame submeshes=1 bounds_c=(0.0, -0.0, 0.0016) bounds_e=(0.1422, 0.1049, 0.0991)
+      - MeshRenderer materials(1)=['mat_recoil_1[]']
+      - BoxCollider m_Center=(0.0000, 0.0000, 0.0016) m_Size=(0.2844, 0.2097, 0.1982) m_IsTrigger=False
+      - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+      GO d_wingR
+        - Transform pos=(0.4680, -0.0076, -0.0568) scale=(1.0000, 1.0000, 1.0000)
+        - MeshFilter mesh=d_wingR submeshes=1 bounds_c=(0.0007, -0.0425, 0.0809) bounds_e=(0.663, 0.3233, 0.1023)
+        - MeshRenderer materials(1)=['mat_recoil_1[]']
+        - BoxCollider m_Center=(0.0007, -0.0425, 0.0809) m_Size=(1.3261, 0.6466, 0.2046) m_IsTrigger=False
+        - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+  GO _level_collider
+    - Transform pos=(-0.0200, 0.0100, 0.0670) scale=(1.0000, 1.0000, 1.0000)
+    - CapsuleCollider m_Center=(0.0000, 0.0000, 0.0000) m_Radius=1.0099999904632568 m_Height=2.5899999141693115 m_IsTrigger=False
+    - SphereCollider m_Center=(0.0000, 0.0000, 0.0000) m_Radius=1.0499999523162842 m_IsTrigger=False
+  GO _fire_pos0
+    - Transform pos=(0.9890, 0.1340, 0.5840) scale=(1.0000, 1.0000, 1.0000)
+  GO _fire_pos1
+    - Transform pos=(-0.9970, 0.1400, 0.5840) scale=(1.0000, 1.0000, 1.0000)
+  GO fx_headlight1 (1)
+    - Transform pos=(0.0000, 0.4520, 0.4690) scale=(1.0000, 1.0000, 1.0000)
+    - Light
+    GO fx_proflare1
+      - Transform pos=(0.0000, 0.0000, 0.0000) scale=(1.0000, 1.0000, 1.0000)
+      - <unreadable> Expected to read 1336 bytes, but only read 32 bytes
+  GO fx_thruster_Recoil_RearL (1)
+    - Transform pos=(-0.2537, 0.2598, -0.7149) scale=(1.0000, 1.0000, 0.2019)
+    - MeshFilter mesh=thruster_Recoil_RearL submeshes=1 bounds_c=(-0.0003, 0.0, 0.3453) bounds_e=(0.0964, 0.2321, 0.3513)
+    - MeshRenderer materials(1)=['thruster_glow1[]']
+    GO fx_light
+      - Transform pos=(0.2710, 0.0000, 0.2000) scale=(1.0000, 1.0000, 1.0000)
+      - Light
+    GO fx_comb_thruster_Recoil_RearR
+      - Transform pos=(0.5092, 0.0000, 0.0000) scale=(1.0000, 1.0000, 1.0000)
+      - MeshFilter mesh=thruster_Recoil_RearR submeshes=1 bounds_c=(-0.0003, 0.0, 0.3453) bounds_e=(0.0964, 0.2321, 0.3513)
+      - MeshRenderer materials(1)=['thruster_glow1[]']
+      - BoxCollider m_Center=(-0.0003, 0.0000, 0.3453) m_Size=(0.1928, 0.4642, 0.7025) m_IsTrigger=False
+  GO fx_thruster_Recoil_1R (1)
+    - Transform pos=(0.3661, -0.3706, -0.1453) scale=(1.0000, 1.0000, 0.2340)
+    - MeshFilter mesh=thruster_Recoil_1R submeshes=1 bounds_c=(-0.0, 0.0, 0.125) bounds_e=(0.0596, 0.156, 0.1251)
+    - MeshRenderer materials(1)=['thruster_glow1[]']
+    GO fx_light
+      - Transform pos=(0.0000, 0.0000, 0.1000) scale=(1.0000, 1.0000, 1.0000)
+      - Light
+  GO fx_thruster_Recoil_1L (1)
+    - Transform pos=(-0.3641, -0.3706, -0.1453) scale=(1.0000, 1.0000, 0.2029)
+    - MeshFilter mesh=thruster_Recoil_1L submeshes=1 bounds_c=(0.0, 0.0, 0.1248) bounds_e=(0.0596, 0.156, 0.1249)
+    - MeshRenderer materials(1)=['thruster_glow1[]']
+    GO fx_light
+      - Transform pos=(0.0000, 0.0000, 0.1000) scale=(1.0000, 1.0000, 1.0000)
+      - Light
+======================================================================
+GO fx_thruster_Recoil_RearL (1)
+  - Transform pos=(-0.2537, 0.2598, -0.7149) scale=(1.0000, 1.0000, 0.2019)
+  - MeshFilter mesh=thruster_Recoil_RearL submeshes=1 bounds_c=(-0.0003, 0.0, 0.3453) bounds_e=(0.0964, 0.2321, 0.3513)
+  - MeshRenderer materials(1)=['thruster_glow1[]']
+  GO fx_light
+    - Transform pos=(0.2710, 0.0000, 0.2000) scale=(1.0000, 1.0000, 1.0000)
+    - Light
+  GO fx_comb_thruster_Recoil_RearR
+    - Transform pos=(0.5092, 0.0000, 0.0000) scale=(1.0000, 1.0000, 1.0000)
+    - MeshFilter mesh=thruster_Recoil_RearR submeshes=1 bounds_c=(-0.0003, 0.0, 0.3453) bounds_e=(0.0964, 0.2321, 0.3513)
+    - MeshRenderer materials(1)=['thruster_glow1[]']
+    - BoxCollider m_Center=(-0.0003, 0.0000, 0.3453) m_Size=(0.1928, 0.4642, 0.7025) m_IsTrigger=False
+======================================================================
+GO fx_comb_thruster_Recoil_RearR
+  - Transform pos=(0.5092, 0.0000, 0.0000) scale=(1.0000, 1.0000, 1.0000)
+  - MeshFilter mesh=thruster_Recoil_RearR submeshes=1 bounds_c=(-0.0003, 0.0, 0.3453) bounds_e=(0.0964, 0.2321, 0.3513)
+  - MeshRenderer materials(1)=['thruster_glow1[]']
+  - BoxCollider m_Center=(-0.0003, 0.0000, 0.3453) m_Size=(0.1928, 0.4642, 0.7025) m_IsTrigger=False
+======================================================================
+GO fx_thruster_Recoil_1L
+  - Transform pos=(-0.3624, -0.1821, 0.3188) scale=(1.0000, 1.0000, 1.0000)
+  - MeshFilter mesh=thruster_Recoil_1L submeshes=1 bounds_c=(0.0, 0.0, 0.1248) bounds_e=(0.0596, 0.156, 0.1249)
+  - MeshRenderer materials(1)=['thruster_glow1[]']
+  GO fx_light
+    - Transform pos=(0.0000, 0.0000, 0.1000) scale=(1.0000, 1.0000, 1.0000)
+    - Light
+======================================================================
+GO fx_thruster_Recoil_1L (1)
+  - Transform pos=(-0.3641, -0.3706, -0.1453) scale=(1.0000, 1.0000, 0.2029)
+  - MeshFilter mesh=thruster_Recoil_1L submeshes=1 bounds_c=(0.0, 0.0, 0.1248) bounds_e=(0.0596, 0.156, 0.1249)
+  - MeshRenderer materials(1)=['thruster_glow1[]']
+  GO fx_light
+    - Transform pos=(0.0000, 0.0000, 0.1000) scale=(1.0000, 1.0000, 1.0000)
+    - Light
+======================================================================
+GO fx_comb_thruster_Recoil_RearR
+  - Transform pos=(0.5092, -0.0000, 0.0000) scale=(1.0000, 1.0000, 1.0000)
+  - MeshFilter mesh=thruster_Recoil_RearR submeshes=1 bounds_c=(-0.0003, 0.0, 0.3453) bounds_e=(0.0964, 0.2321, 0.3513)
+  - MeshRenderer materials(1)=['thruster_glow1[]']
+======================================================================
+GO fx_thruster_Recoil_1R (1)
+  - Transform pos=(0.3661, -0.3706, -0.1453) scale=(1.0000, 1.0000, 0.2340)
+  - MeshFilter mesh=thruster_Recoil_1R submeshes=1 bounds_c=(-0.0, 0.0, 0.125) bounds_e=(0.0596, 0.156, 0.1251)
+  - MeshRenderer materials(1)=['thruster_glow1[]']
+  GO fx_light
+    - Transform pos=(0.0000, 0.0000, 0.1000) scale=(1.0000, 1.0000, 1.0000)
+    - Light
+======================================================================
+GO fx_thruster_Recoil_RearL
+  - Transform pos=(-0.2519, 0.4484, -0.2509) scale=(1.0000, 1.0000, 1.0000)
+  - MeshFilter mesh=thruster_Recoil_RearL submeshes=1 bounds_c=(-0.0003, 0.0, 0.3453) bounds_e=(0.0964, 0.2321, 0.3513)
+  - MeshRenderer materials(1)=['thruster_glow1[]']
+  GO fx_light
+    - Transform pos=(0.2710, 0.0000, 0.2000) scale=(1.0000, 1.0000, 1.0000)
+    - Light
+  GO fx_comb_thruster_Recoil_RearR
+    - Transform pos=(0.5092, -0.0000, 0.0000) scale=(1.0000, 1.0000, 1.0000)
+    - MeshFilter mesh=thruster_Recoil_RearR submeshes=1 bounds_c=(-0.0003, 0.0, 0.3453) bounds_e=(0.0964, 0.2321, 0.3513)
+    - MeshRenderer materials(1)=['thruster_glow1[]']
+======================================================================
+GO fx_thruster_Recoil_1R
+  - Transform pos=(0.3679, -0.1821, 0.3187) scale=(1.0000, 1.0000, 1.0000)
+  - MeshFilter mesh=thruster_Recoil_1R submeshes=1 bounds_c=(-0.0, 0.0, 0.125) bounds_e=(0.0596, 0.156, 0.1251)
+  - MeshRenderer materials(1)=['thruster_glow1[]']
+  GO fx_light
+    - Transform pos=(0.0000, 0.0000, 0.1000) scale=(1.0000, 1.0000, 1.0000)
+    - Light
+======================================================================
+GO bot_Recoil_A
+  - Transform pos=(0.0000, -0.8670, 0.1500) scale=(1.0000, 1.0000, 1.0000)
+  - Animator
+  GO recoil_root
+    - Transform pos=(-0.0000, 0.0000, 0.0000) scale=(1.0000, 1.0000, 1.0000)
+    GO core
+      - Transform pos=(-0.0000, 0.3908, 1.0197) scale=(1.0000, 1.0000, 1.0000)
+      - MeshFilter mesh=core submeshes=1 bounds_c=(0.0, 0.0418, -0.0299) bounds_e=(0.6918, 0.4417, 0.6035)
+      - MeshRenderer materials(1)=['mat_recoil_1[]']
+      - BoxCollider m_Center=(0.0000, 0.0418, -0.0299) m_Size=(1.3835, 0.8835, 1.2070) m_IsTrigger=False
+      - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+      GO armL
+        - Transform pos=(-0.4320, 0.0213, -0.1141) scale=(1.0000, 1.0000, 1.0000)
+        - MeshFilter mesh=armL submeshes=1 bounds_c=(-0.2551, 0.0, 0.0) bounds_e=(0.329, 0.0588, 0.1228)
+        - MeshRenderer materials(1)=['mat_recoil_1[]']
+        - BoxCollider m_Center=(-0.2551, 0.0000, 0.0000) m_Size=(0.6580, 0.1175, 0.2455) m_IsTrigger=False
+        - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+        GO gunL
+          - Transform pos=(-0.4270, -0.1891, -0.0015) scale=(1.0000, 1.0000, 1.0000)
+          - MeshFilter mesh=gunL submeshes=1 bounds_c=(-0.159, 0.0751, 0.0236) bounds_e=(0.215, 0.4554, 0.3645)
+          - MeshRenderer materials(1)=['mat_recoil_1[]']
+          - BoxCollider m_Center=(-0.1590, 0.0751, 0.0236) m_Size=(0.4300, 0.9109, 0.7289) m_IsTrigger=False
+          - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+          GO d_gunL
+            - Transform pos=(-0.1630, 0.0164, 0.2026) scale=(1.0000, 1.0000, 1.0000)
+            - MeshFilter mesh=d_gunL submeshes=1 bounds_c=(0.0014, 0.0, 0.0) bounds_e=(0.2451, 0.5479, 0.2325)
+            - MeshRenderer materials(1)=['mat_recoil_1[]']
+            - BoxCollider m_Center=(0.0014, 0.0000, 0.0000) m_Size=(0.4902, 1.0958, 0.4651) m_IsTrigger=False
+            - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+          GO gunL_bracket
+            - Transform pos=(0.0450, 0.1884, 0.0052) scale=(1.0000, 1.0000, 1.0000)
+            - MeshFilter mesh=gunL_bracket submeshes=1 bounds_c=(-0.0, 0.0, 0.0) bounds_e=(0.1087, 0.079, 0.1382)
+            - MeshRenderer materials(1)=['mat_recoil_1[]']
+            - BoxCollider m_Center=(-0.0000, 0.0000, 0.0000) m_Size=(0.2173, 0.1579, 0.2764) m_IsTrigger=False
+            - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+      GO armR
+        - Transform pos=(0.4321, 0.0213, -0.1141) scale=(1.0000, 1.0000, 1.0000)
+        - MeshFilter mesh=armR submeshes=1 bounds_c=(0.2545, 0.0, -0.0) bounds_e=(0.329, 0.0588, 0.1228)
+        - MeshRenderer materials(1)=['mat_recoil_1[]']
+        - BoxCollider m_Center=(0.2545, 0.0000, 0.0000) m_Size=(0.6580, 0.1175, 0.2455) m_IsTrigger=False
+        - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+        GO gunR
+          - Transform pos=(0.4267, -0.1895, -0.0014) scale=(1.0000, 1.0000, 1.0000)
+          - MeshFilter mesh=gunR submeshes=1 bounds_c=(0.159, 0.0755, 0.0235) bounds_e=(0.215, 0.4554, 0.3645)
+          - MeshRenderer materials(1)=['mat_recoil_1[]']
+          - BoxCollider m_Center=(0.1590, 0.0755, 0.0235) m_Size=(0.4300, 0.9109, 0.7289) m_IsTrigger=False
+          - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+          GO d_gunR
+            - Transform pos=(0.1632, 0.0169, 0.2025) scale=(1.0000, 1.0000, 1.0000)
+            - MeshFilter mesh=d_gunR submeshes=1 bounds_c=(-0.0024, 0.0, 0.0) bounds_e=(0.2461, 0.5479, 0.2325)
+            - MeshRenderer materials(1)=['mat_recoil_1[]']
+            - BoxCollider m_Center=(-0.0024, 0.0000, 0.0000) m_Size=(0.4922, 1.0958, 0.4651) m_IsTrigger=False
+            - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+          GO gunR_bracket
+            - Transform pos=(-0.0448, 0.1888, 0.0050) scale=(1.0000, 1.0000, 1.0000)
+            - MeshFilter mesh=gunR_bracket submeshes=1 bounds_c=(0.0, 0.0, 0.0) bounds_e=(0.1087, 0.079, 0.1382)
+            - MeshRenderer materials(1)=['mat_recoil_1[]']
+            - BoxCollider m_Center=(0.0000, 0.0000, 0.0000) m_Size=(0.2173, 0.1579, 0.2764) m_IsTrigger=False
+            - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+      GO d_armorA
+        - Transform pos=(0.4040, -0.5343, 0.1504) scale=(1.0000, 1.0000, 1.0000)
+        - MeshFilter mesh=d_armorA submeshes=1 bounds_c=(0.0011, -0.028, 0.002) bounds_e=(0.3583, 0.2448, 0.338)
+        - MeshRenderer materials(1)=['mat_recoil_1[]']
+        - BoxCollider m_Center=(0.0011, -0.0280, 0.0020) m_Size=(0.7166, 0.4896, 0.6759) m_IsTrigger=False
+        - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+      GO d_armorB
+        - Transform pos=(-0.4040, -0.5603, 0.1501) scale=(1.0000, 1.0000, 1.0000)
+        - MeshFilter mesh=d_armorB submeshes=1 bounds_c=(-0.0011, -0.0019, 0.0022) bounds_e=(0.3583, 0.2448, 0.338)
+        - MeshRenderer materials(1)=['mat_recoil_1[]']
+        - BoxCollider m_Center=(-0.0011, -0.0019, 0.0022) m_Size=(0.7166, 0.4896, 0.6759) m_IsTrigger=False
+        - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+      GO head
+        - Transform pos=(-0.0000, -0.7301, -0.1925) scale=(1.0000, 1.0000, 1.0000)
+        - MeshFilter mesh=head submeshes=1 bounds_c=(0.0, 0.0028, -0.0005) bounds_e=(0.6225, 0.4012, 0.6399)
+        - MeshRenderer materials(1)=['mat_recoil_1[]']
+        - SphereCollider m_Center=(0.0000, 0.0028, -0.0005) m_Radius=0.639918863773346 m_IsTrigger=False
+        - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+        GO d_armorC
+          - Transform pos=(0.2801, 0.0778, -0.3591) scale=(1.0000, 1.0000, 1.0000)
+          - MeshFilter mesh=d_armorC submeshes=1 bounds_c=(-0.0174, -0.0377, 0.0471) bounds_e=(0.2128, 0.3454, 0.5013)
+          - MeshRenderer materials(1)=['mat_recoil_1[]']
+          - BoxCollider m_Center=(-0.0174, -0.0377, 0.0471) m_Size=(0.1300, 0.6909, 1.0025) m_IsTrigger=False
+          - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+        GO d_armorD
+          - Transform pos=(-0.2801, 0.0416, -0.3451) scale=(1.0000, 1.0000, 1.0000)
+          - MeshFilter mesh=d_armorD submeshes=1 bounds_c=(0.0175, -0.0015, 0.0331) bounds_e=(0.2128, 0.3454, 0.5013)
+          - MeshRenderer materials(1)=['mat_recoil_1[]']
+          - BoxCollider m_Center=(0.0175, -0.0015, 0.0331) m_Size=(0.1300, 0.6909, 1.0025) m_IsTrigger=False
+          - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+        GO d_visor
+          - Transform pos=(-0.0000, -0.2743, 0.1399) scale=(1.0000, 1.0000, 1.0000)
+          - MeshFilter mesh=d_visor submeshes=1 bounds_c=(-0.0004, -0.0044, 0.0356) bounds_e=(0.4151, 0.2828, 0.2648)
+          - MeshRenderer materials(1)=['mat_recoil_1[]']
+          - CapsuleCollider m_Center=(-0.0004, -0.0044, 0.0356) m_Radius=0.27148696780204773 m_Height=0.8302265405654907 m_IsTrigger=False
+          - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+  GO wingL_frames
+    - Transform pos=(-0.3356, 1.5031, -0.4925) scale=(1.0000, 1.0000, 1.0000)
+    - MeshFilter mesh=wingL_frames submeshes=1 bounds_c=(-0.0004, -0.0, 0.0012) bounds_e=(0.1422, 0.1049, 0.0991)
+    - MeshRenderer materials(1)=['mat_recoil_1[]']
+    - BoxCollider m_Center=(-0.0004, 0.0000, 0.0012) m_Size=(0.2844, 0.2097, 0.1982) m_IsTrigger=False
+    - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+    GO d_wingL
+      - Transform pos=(-0.4680, -0.0240, -0.0271) scale=(1.0000, 1.0000, 1.0000)
+      - MeshFilter mesh=d_wingL submeshes=1 bounds_c=(-0.001, -0.0261, 0.051) bounds_e=(0.663, 0.3233, 0.1023)
+      - MeshRenderer materials(1)=['mat_recoil_1[]']
+      - BoxCollider m_Center=(-0.0010, -0.0261, 0.0510) m_Size=(1.3261, 0.6466, 0.2046) m_IsTrigger=False
+      - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+  GO wingR_frame
+    - Transform pos=(0.3356, 1.5027, -0.4925) scale=(1.0000, 1.0000, 1.0000)
+    - MeshFilter mesh=wingR_frame submeshes=1 bounds_c=(0.0, -0.0, 0.0016) bounds_e=(0.1422, 0.1049, 0.0991)
+    - MeshRenderer materials(1)=['mat_recoil_1[]']
+    - BoxCollider m_Center=(0.0000, 0.0000, 0.0016) m_Size=(0.2844, 0.2097, 0.1982) m_IsTrigger=False
+    - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+    GO d_wingR
+      - Transform pos=(0.4680, -0.0076, -0.0568) scale=(1.0000, 1.0000, 1.0000)
+      - MeshFilter mesh=d_wingR submeshes=1 bounds_c=(0.0007, -0.0425, 0.0809) bounds_e=(0.663, 0.3233, 0.1023)
+      - MeshRenderer materials(1)=['mat_recoil_1[]']
+      - BoxCollider m_Center=(0.0007, -0.0425, 0.0809) m_Size=(1.3261, 0.6466, 0.2046) m_IsTrigger=False
+      - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+======================================================================
+GO recoil_root
+  - Transform pos=(-0.0000, 0.0000, 0.0000) scale=(1.0000, 1.0000, 1.0000)
+  GO core
+    - Transform pos=(-0.0000, 0.3908, 1.0197) scale=(1.0000, 1.0000, 1.0000)
+    - MeshFilter mesh=core submeshes=1 bounds_c=(0.0, 0.0418, -0.0299) bounds_e=(0.6918, 0.4417, 0.6035)
+    - MeshRenderer materials(1)=['mat_recoil_1r[]']
+    - BoxCollider m_Center=(0.0000, 0.0418, -0.0299) m_Size=(1.3835, 0.8835, 1.2070) m_IsTrigger=False
+    - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+    GO armL
+      - Transform pos=(-0.4320, 0.0213, -0.1141) scale=(1.0000, 1.0000, 1.0000)
+      - MeshFilter mesh=armL submeshes=1 bounds_c=(-0.2551, 0.0, 0.0) bounds_e=(0.329, 0.0588, 0.1228)
+      - MeshRenderer materials(1)=['mat_recoil_1r[]']
+      - BoxCollider m_Center=(-0.2551, 0.0000, 0.0000) m_Size=(0.6580, 0.1175, 0.2455) m_IsTrigger=False
+      - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+      GO redGun_L
+        - Transform pos=(-0.5379, -0.1632, 0.0106) scale=(1.0000, 1.0000, 1.0000)
+        - MeshFilter mesh=redGun_L submeshes=1 bounds_c=(-0.2179, -0.0237, 0.0) bounds_e=(0.1784, 0.5249, 0.5209)
+        - MeshRenderer materials(1)=['mat_recoil_1r[]']
+        - BoxCollider m_Center=(-0.2179, -0.0237, 0.0000) m_Size=(0.3568, 1.0498, 1.0419) m_IsTrigger=False
+        - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+        GO d_redGun_LArmorA
+          - Transform pos=(-0.0000, -0.0000, 0.0000) scale=(1.0000, 1.0000, 1.0000)
+          - MeshFilter mesh=d_redGun_LArmorA submeshes=1 bounds_c=(-0.2464, -0.0483, 0.421) bounds_e=(0.1637, 0.5674, 0.1149)
+          - MeshRenderer materials(1)=['mat_recoil_1r[]']
+          - BoxCollider m_Center=(-0.2464, -0.0483, 0.4210) m_Size=(0.3275, 1.1348, 0.2297) m_IsTrigger=False
+          - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+        GO d_redGun_LArmorB
+          - Transform pos=(-0.0000, 0.0000, -0.9066) scale=(1.0000, 1.0000, 1.0000)
+          - MeshFilter mesh=d_redGun_LArmorB submeshes=1 bounds_c=(-0.2464, -0.0483, 0.4857) bounds_e=(0.1637, 0.5674, 0.1149)
+          - MeshRenderer materials(1)=['mat_recoil_1r[]']
+          - BoxCollider m_Center=(-0.2464, -0.0483, 0.4857) m_Size=(0.3275, 1.1348, 0.2297) m_IsTrigger=False
+          - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+        GO d_redGun_LArmorC
+          - Transform pos=(-0.0000, -0.0000, 0.0000) scale=(1.0000, 1.0000, 1.0000)
+          - MeshFilter mesh=d_redGun_LArmorC submeshes=1 bounds_c=(-0.4152, 0.0195, 0.3343) bounds_e=(0.1312, 0.391, 0.2376)
+          - MeshRenderer materials(1)=['mat_recoil_1r[]']
+          - BoxCollider m_Center=(-0.4152, 0.0195, 0.3343) m_Size=(0.2623, 0.7820, 0.4751) m_IsTrigger=False
+          - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+        GO d_redGun_LArmorD
+          - Transform pos=(-0.0000, -0.0000, -0.4972) scale=(1.0000, 1.0000, 1.0000)
+          - MeshFilter mesh=d_redGun_LArmorD submeshes=1 bounds_c=(-0.4152, 0.0195, 0.1607) bounds_e=(0.1312, 0.391, 0.2376)
+          - MeshRenderer materials(1)=['mat_recoil_1r[]']
+          - BoxCollider m_Center=(-0.4152, 0.0195, 0.1607) m_Size=(0.2623, 0.7820, 0.4751) m_IsTrigger=False
+          - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+        GO gunL_bracket
+          - Transform pos=(0.0159, 0.1625, -0.0070) scale=(1.0000, 1.0000, 1.0000)
+          - MeshFilter mesh=gunL_bracket submeshes=1 bounds_c=(-0.0, 0.0, 0.0) bounds_e=(0.1087, 0.079, 0.1382)
+          - MeshRenderer materials(1)=['mat_recoil_1r[]']
+          - BoxCollider m_Center=(-0.0000, 0.0000, 0.0000) m_Size=(0.2173, 0.1579, 0.2764) m_IsTrigger=False
+          - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+      GO _fire_pos1
+        - Transform pos=(-0.7642, -0.8141, 0.3705) scale=(1.0000, 1.0000, 1.0000)
+      GO _fire_pos2
+        - Transform pos=(-0.7642, -0.8141, -0.3305) scale=(1.0000, 1.0000, 1.0000)
+    GO armR
+      - Transform pos=(0.4321, 0.0213, -0.1141) scale=(1.0000, 1.0000, 1.0000)
+      - MeshFilter mesh=armR submeshes=1 bounds_c=(0.2545, 0.0, -0.0) bounds_e=(0.329, 0.0588, 0.1228)
+      - MeshRenderer materials(1)=['mat_recoil_1r[]']
+      - BoxCollider m_Center=(0.2545, 0.0000, 0.0000) m_Size=(0.6580, 0.1175, 0.2455) m_IsTrigger=False
+      - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+      GO redGun_R
+        - Transform pos=(0.5402, -0.1632, 0.0106) scale=(1.0000, 1.0000, 1.0000)
+        - MeshFilter mesh=redGun_R submeshes=1 bounds_c=(0.2179, -0.0237, -0.0) bounds_e=(0.1784, 0.5249, 0.5209)
+        - MeshRenderer materials(1)=['mat_recoil_1r[]']
+        - BoxCollider m_Center=(0.2179, -0.0237, 0.0000) m_Size=(0.3568, 1.0498, 1.0419) m_IsTrigger=False
+        - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+        GO d_redGun_RArmorA
+          - Transform pos=(-0.0000, -0.0000, 0.0000) scale=(1.0000, 1.0000, 1.0000)
+          - MeshFilter mesh=d_redGun_RArmorA submeshes=1 bounds_c=(0.2464, -0.0483, 0.421) bounds_e=(0.1637, 0.5674, 0.1149)
+          - MeshRenderer materials(1)=['mat_recoil_1r[]']
+          - BoxCollider m_Center=(0.2464, -0.0483, 0.4210) m_Size=(0.3275, 1.1348, 0.2297) m_IsTrigger=False
+          - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+        GO d_redGun_RArmorB
+          - Transform pos=(-0.0000, 0.0000, -0.9066) scale=(1.0000, 1.0000, 1.0000)
+          - MeshFilter mesh=d_redGun_RArmorB submeshes=1 bounds_c=(0.2464, -0.0483, 0.4857) bounds_e=(0.1637, 0.5674, 0.1149)
+          - MeshRenderer materials(1)=['mat_recoil_1r[]']
+          - BoxCollider m_Center=(0.2464, -0.0483, 0.4857) m_Size=(0.3275, 1.1348, 0.2297) m_IsTrigger=False
+          - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+        GO d_redGun_RArmorC
+          - Transform pos=(-0.0000, -0.0000, 0.0000) scale=(1.0000, 1.0000, 1.0000)
+          - MeshFilter mesh=d_redGun_RArmorC submeshes=1 bounds_c=(0.4152, 0.0195, 0.3343) bounds_e=(0.1312, 0.391, 0.2376)
+          - MeshRenderer materials(1)=['mat_recoil_1r[]']
+          - BoxCollider m_Center=(0.4152, 0.0195, 0.3343) m_Size=(0.2623, 0.7820, 0.4751) m_IsTrigger=False
+          - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+        GO d_redGun_RArmorD
+          - Transform pos=(-0.0000, -0.0000, -0.4972) scale=(1.0000, 1.0000, 1.0000)
+          - MeshFilter mesh=d_redGun_RArmorD submeshes=1 bounds_c=(0.4152, 0.0195, 0.1607) bounds_e=(0.1312, 0.391, 0.2376)
+          - MeshRenderer materials(1)=['mat_recoil_1r[]']
+          - BoxCollider m_Center=(0.4152, 0.0195, 0.1607) m_Size=(0.2623, 0.7820, 0.4751) m_IsTrigger=False
+          - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+        GO gunR_bracket
+          - Transform pos=(-0.0183, 0.1625, -0.0070) scale=(1.0000, 1.0000, 1.0000)
+          - MeshFilter mesh=gunR_bracket submeshes=1 bounds_c=(0.0, 0.0, 0.0) bounds_e=(0.1087, 0.079, 0.1382)
+          - MeshRenderer materials(1)=['mat_recoil_1r[]']
+          - BoxCollider m_Center=(0.0000, 0.0000, 0.0000) m_Size=(0.2173, 0.1579, 0.2764) m_IsTrigger=False
+          - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+      GO _fire_pos0
+        - Transform pos=(0.7837, -0.8141, 0.3635) scale=(1.0000, 1.0000, 1.0000)
+      GO _fire_pos3
+        - Transform pos=(0.7837, -0.8141, -0.3375) scale=(1.0000, 1.0000, 1.0000)
+    GO d_armorA
+      - Transform pos=(0.4040, -0.5343, 0.1504) scale=(1.0000, 1.0000, 1.0000)
+      - MeshFilter mesh=d_armorA submeshes=1 bounds_c=(0.0011, -0.028, 0.002) bounds_e=(0.3583, 0.2448, 0.338)
+      - MeshRenderer materials(1)=['mat_recoil_1r[]']
+      - SphereCollider m_Center=(0.0011, -0.0280, 0.0020) m_Radius=0.3763788044452667 m_IsTrigger=False
+      - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+    GO d_armorB
+      - Transform pos=(-0.4040, -0.5603, 0.1501) scale=(1.0000, 1.0000, 1.0000)
+      - MeshFilter mesh=d_armorB submeshes=1 bounds_c=(-0.0011, -0.0019, 0.0022) bounds_e=(0.3583, 0.2448, 0.338)
+      - MeshRenderer materials(1)=['mat_recoil_1r[]']
+      - SphereCollider m_Center=(-0.0011, -0.0019, 0.0022) m_Radius=0.3763788044452667 m_IsTrigger=False
+      - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+    GO head
+      - Transform pos=(-0.0000, -0.7301, -0.1925) scale=(1.0000, 1.0000, 1.0000)
+      - MeshFilter mesh=head submeshes=1 bounds_c=(0.0, 0.0028, -0.0005) bounds_e=(0.6225, 0.4012, 0.6399)
+      - MeshRenderer materials(1)=['mat_recoil_1r[]']
+      - SphereCollider m_Center=(0.0000, 0.0028, -0.0005) m_Radius=0.639918863773346 m_IsTrigger=False
+      - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+      GO d_armorC
+        - Transform pos=(0.2801, 0.0778, -0.3591) scale=(1.0000, 1.0000, 1.0000)
+        - MeshFilter mesh=d_armorC submeshes=1 bounds_c=(-0.0174, -0.0377, 0.0471) bounds_e=(0.2128, 0.3454, 0.5013)
+        - MeshRenderer materials(1)=['mat_recoil_1r[]']
+        - BoxCollider m_Center=(-0.0174, -0.0377, 0.0471) m_Size=(0.1300, 0.6909, 1.0025) m_IsTrigger=False
+        - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+      GO d_armorD
+        - Transform pos=(-0.2801, 0.0416, -0.3451) scale=(1.0000, 1.0000, 1.0000)
+        - MeshFilter mesh=d_armorD submeshes=1 bounds_c=(0.0175, -0.0015, 0.0331) bounds_e=(0.2128, 0.3454, 0.5013)
+        - MeshRenderer materials(1)=['mat_recoil_1r[]']
+        - BoxCollider m_Center=(0.0175, -0.0015, 0.0331) m_Size=(0.1300, 0.6909, 1.0025) m_IsTrigger=False
+        - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+      GO d_visor
+        - Transform pos=(-0.0000, -0.2743, 0.1399) scale=(1.0000, 1.0000, 1.0000)
+        - MeshFilter mesh=d_visor submeshes=1 bounds_c=(-0.0004, -0.0044, 0.0356) bounds_e=(0.4151, 0.2828, 0.2648)
+        - MeshRenderer materials(1)=['mat_recoil_1r[]']
+        - CapsuleCollider m_Center=(-0.0004, -0.0044, 0.0356) m_Radius=0.27148696780204773 m_Height=0.830226480960846 m_IsTrigger=False
+        - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+======================================================================
+GO bot_Recoil_B
+  - Transform pos=(0.0000, -0.6815, 0.6120) scale=(1.0000, 1.0000, 1.0000)
+  - Animator
+  GO recoil_root
+    - Transform pos=(-0.0000, 0.0000, 0.0000) scale=(1.0000, 1.0000, 1.0000)
+    GO core
+      - Transform pos=(-0.0000, 0.3908, 1.0197) scale=(1.0000, 1.0000, 1.0000)
+      - MeshFilter mesh=core submeshes=1 bounds_c=(0.0, 0.0418, -0.0299) bounds_e=(0.6918, 0.4417, 0.6035)
+      - MeshRenderer materials(1)=['mat_recoil_1r[]']
+      - BoxCollider m_Center=(0.0000, 0.0418, -0.0299) m_Size=(1.3835, 0.8835, 1.2070) m_IsTrigger=False
+      - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+      GO armL
+        - Transform pos=(-0.4320, 0.0213, -0.1141) scale=(1.0000, 1.0000, 1.0000)
+        - MeshFilter mesh=armL submeshes=1 bounds_c=(-0.2551, 0.0, 0.0) bounds_e=(0.329, 0.0588, 0.1228)
+        - MeshRenderer materials(1)=['mat_recoil_1r[]']
+        - BoxCollider m_Center=(-0.2551, 0.0000, 0.0000) m_Size=(0.6580, 0.1175, 0.2455) m_IsTrigger=False
+        - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+        GO redGun_L
+          - Transform pos=(-0.5379, -0.1632, 0.0106) scale=(1.0000, 1.0000, 1.0000)
+          - MeshFilter mesh=redGun_L submeshes=1 bounds_c=(-0.2179, -0.0237, 0.0) bounds_e=(0.1784, 0.5249, 0.5209)
+          - MeshRenderer materials(1)=['mat_recoil_1r[]']
+          - BoxCollider m_Center=(-0.2179, -0.0237, 0.0000) m_Size=(0.3568, 1.0498, 1.0419) m_IsTrigger=False
+          - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+          GO d_redGun_LArmorA
+            - Transform pos=(-0.0000, -0.0000, 0.0000) scale=(1.0000, 1.0000, 1.0000)
+            - MeshFilter mesh=d_redGun_LArmorA submeshes=1 bounds_c=(-0.2464, -0.0483, 0.421) bounds_e=(0.1637, 0.5674, 0.1149)
+            - MeshRenderer materials(1)=['mat_recoil_1r[]']
+            - BoxCollider m_Center=(-0.2464, -0.0483, 0.4210) m_Size=(0.3275, 1.1348, 0.2297) m_IsTrigger=False
+            - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+          GO d_redGun_LArmorB
+            - Transform pos=(-0.0000, 0.0000, -0.9066) scale=(1.0000, 1.0000, 1.0000)
+            - MeshFilter mesh=d_redGun_LArmorB submeshes=1 bounds_c=(-0.2464, -0.0483, 0.4857) bounds_e=(0.1637, 0.5674, 0.1149)
+            - MeshRenderer materials(1)=['mat_recoil_1r[]']
+            - BoxCollider m_Center=(-0.2464, -0.0483, 0.4857) m_Size=(0.3275, 1.1348, 0.2297) m_IsTrigger=False
+            - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+          GO d_redGun_LArmorC
+            - Transform pos=(-0.0000, -0.0000, 0.0000) scale=(1.0000, 1.0000, 1.0000)
+            - MeshFilter mesh=d_redGun_LArmorC submeshes=1 bounds_c=(-0.4152, 0.0195, 0.3343) bounds_e=(0.1312, 0.391, 0.2376)
+            - MeshRenderer materials(1)=['mat_recoil_1r[]']
+            - BoxCollider m_Center=(-0.4152, 0.0195, 0.3343) m_Size=(0.2623, 0.7820, 0.4751) m_IsTrigger=False
+            - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+          GO d_redGun_LArmorD
+            - Transform pos=(-0.0000, -0.0000, -0.4972) scale=(1.0000, 1.0000, 1.0000)
+            - MeshFilter mesh=d_redGun_LArmorD submeshes=1 bounds_c=(-0.4152, 0.0195, 0.1607) bounds_e=(0.1312, 0.391, 0.2376)
+            - MeshRenderer materials(1)=['mat_recoil_1r[]']
+            - BoxCollider m_Center=(-0.4152, 0.0195, 0.1607) m_Size=(0.2623, 0.7820, 0.4751) m_IsTrigger=False
+            - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+          GO gunL_bracket
+            - Transform pos=(0.0159, 0.1625, -0.0070) scale=(1.0000, 1.0000, 1.0000)
+            - MeshFilter mesh=gunL_bracket submeshes=1 bounds_c=(-0.0, 0.0, 0.0) bounds_e=(0.1087, 0.079, 0.1382)
+            - MeshRenderer materials(1)=['mat_recoil_1r[]']
+            - BoxCollider m_Center=(-0.0000, 0.0000, 0.0000) m_Size=(0.2173, 0.1579, 0.2764) m_IsTrigger=False
+            - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+        GO _fire_pos1
+          - Transform pos=(-0.7642, -0.8141, 0.3705) scale=(1.0000, 1.0000, 1.0000)
+        GO _fire_pos2
+          - Transform pos=(-0.7642, -0.8141, -0.3305) scale=(1.0000, 1.0000, 1.0000)
+      GO armR
+        - Transform pos=(0.4321, 0.0213, -0.1141) scale=(1.0000, 1.0000, 1.0000)
+        - MeshFilter mesh=armR submeshes=1 bounds_c=(0.2545, 0.0, -0.0) bounds_e=(0.329, 0.0588, 0.1228)
+        - MeshRenderer materials(1)=['mat_recoil_1r[]']
+        - BoxCollider m_Center=(0.2545, 0.0000, 0.0000) m_Size=(0.6580, 0.1175, 0.2455) m_IsTrigger=False
+        - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+        GO redGun_R
+          - Transform pos=(0.5402, -0.1632, 0.0106) scale=(1.0000, 1.0000, 1.0000)
+          - MeshFilter mesh=redGun_R submeshes=1 bounds_c=(0.2179, -0.0237, -0.0) bounds_e=(0.1784, 0.5249, 0.5209)
+          - MeshRenderer materials(1)=['mat_recoil_1r[]']
+          - BoxCollider m_Center=(0.2179, -0.0237, 0.0000) m_Size=(0.3568, 1.0498, 1.0419) m_IsTrigger=False
+          - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+          GO d_redGun_RArmorA
+            - Transform pos=(-0.0000, -0.0000, 0.0000) scale=(1.0000, 1.0000, 1.0000)
+            - MeshFilter mesh=d_redGun_RArmorA submeshes=1 bounds_c=(0.2464, -0.0483, 0.421) bounds_e=(0.1637, 0.5674, 0.1149)
+            - MeshRenderer materials(1)=['mat_recoil_1r[]']
+            - BoxCollider m_Center=(0.2464, -0.0483, 0.4210) m_Size=(0.3275, 1.1348, 0.2297) m_IsTrigger=False
+            - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+          GO d_redGun_RArmorB
+            - Transform pos=(-0.0000, 0.0000, -0.9066) scale=(1.0000, 1.0000, 1.0000)
+            - MeshFilter mesh=d_redGun_RArmorB submeshes=1 bounds_c=(0.2464, -0.0483, 0.4857) bounds_e=(0.1637, 0.5674, 0.1149)
+            - MeshRenderer materials(1)=['mat_recoil_1r[]']
+            - BoxCollider m_Center=(0.2464, -0.0483, 0.4857) m_Size=(0.3275, 1.1348, 0.2297) m_IsTrigger=False
+            - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+          GO d_redGun_RArmorC
+            - Transform pos=(-0.0000, -0.0000, 0.0000) scale=(1.0000, 1.0000, 1.0000)
+            - MeshFilter mesh=d_redGun_RArmorC submeshes=1 bounds_c=(0.4152, 0.0195, 0.3343) bounds_e=(0.1312, 0.391, 0.2376)
+            - MeshRenderer materials(1)=['mat_recoil_1r[]']
+            - BoxCollider m_Center=(0.4152, 0.0195, 0.3343) m_Size=(0.2623, 0.7820, 0.4751) m_IsTrigger=False
+            - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+          GO d_redGun_RArmorD
+            - Transform pos=(-0.0000, -0.0000, -0.4972) scale=(1.0000, 1.0000, 1.0000)
+            - MeshFilter mesh=d_redGun_RArmorD submeshes=1 bounds_c=(0.4152, 0.0195, 0.1607) bounds_e=(0.1312, 0.391, 0.2376)
+            - MeshRenderer materials(1)=['mat_recoil_1r[]']
+            - BoxCollider m_Center=(0.4152, 0.0195, 0.1607) m_Size=(0.2623, 0.7820, 0.4751) m_IsTrigger=False
+            - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+          GO gunR_bracket
+            - Transform pos=(-0.0183, 0.1625, -0.0070) scale=(1.0000, 1.0000, 1.0000)
+            - MeshFilter mesh=gunR_bracket submeshes=1 bounds_c=(0.0, 0.0, 0.0) bounds_e=(0.1087, 0.079, 0.1382)
+            - MeshRenderer materials(1)=['mat_recoil_1r[]']
+            - BoxCollider m_Center=(0.0000, 0.0000, 0.0000) m_Size=(0.2173, 0.1579, 0.2764) m_IsTrigger=False
+            - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+        GO _fire_pos0
+          - Transform pos=(0.7837, -0.8141, 0.3635) scale=(1.0000, 1.0000, 1.0000)
+        GO _fire_pos3
+          - Transform pos=(0.7837, -0.8141, -0.3375) scale=(1.0000, 1.0000, 1.0000)
+      GO d_armorA
+        - Transform pos=(0.4040, -0.5343, 0.1504) scale=(1.0000, 1.0000, 1.0000)
+        - MeshFilter mesh=d_armorA submeshes=1 bounds_c=(0.0011, -0.028, 0.002) bounds_e=(0.3583, 0.2448, 0.338)
+        - MeshRenderer materials(1)=['mat_recoil_1r[]']
+        - SphereCollider m_Center=(0.0011, -0.0280, 0.0020) m_Radius=0.3763788044452667 m_IsTrigger=False
+        - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+      GO d_armorB
+        - Transform pos=(-0.4040, -0.5603, 0.1501) scale=(1.0000, 1.0000, 1.0000)
+        - MeshFilter mesh=d_armorB submeshes=1 bounds_c=(-0.0011, -0.0019, 0.0022) bounds_e=(0.3583, 0.2448, 0.338)
+        - MeshRenderer materials(1)=['mat_recoil_1r[]']
+        - SphereCollider m_Center=(-0.0011, -0.0019, 0.0022) m_Radius=0.3763788044452667 m_IsTrigger=False
+        - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+      GO head
+        - Transform pos=(-0.0000, -0.7301, -0.1925) scale=(1.0000, 1.0000, 1.0000)
+        - MeshFilter mesh=head submeshes=1 bounds_c=(0.0, 0.0028, -0.0005) bounds_e=(0.6225, 0.4012, 0.6399)
+        - MeshRenderer materials(1)=['mat_recoil_1r[]']
+        - SphereCollider m_Center=(0.0000, 0.0028, -0.0005) m_Radius=0.639918863773346 m_IsTrigger=False
+        - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+        GO d_armorC
+          - Transform pos=(0.2801, 0.0778, -0.3591) scale=(1.0000, 1.0000, 1.0000)
+          - MeshFilter mesh=d_armorC submeshes=1 bounds_c=(-0.0174, -0.0377, 0.0471) bounds_e=(0.2128, 0.3454, 0.5013)
+          - MeshRenderer materials(1)=['mat_recoil_1r[]']
+          - BoxCollider m_Center=(-0.0174, -0.0377, 0.0471) m_Size=(0.1300, 0.6909, 1.0025) m_IsTrigger=False
+          - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+        GO d_armorD
+          - Transform pos=(-0.2801, 0.0416, -0.3451) scale=(1.0000, 1.0000, 1.0000)
+          - MeshFilter mesh=d_armorD submeshes=1 bounds_c=(0.0175, -0.0015, 0.0331) bounds_e=(0.2128, 0.3454, 0.5013)
+          - MeshRenderer materials(1)=['mat_recoil_1r[]']
+          - BoxCollider m_Center=(0.0175, -0.0015, 0.0331) m_Size=(0.1300, 0.6909, 1.0025) m_IsTrigger=False
+          - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+        GO d_visor
+          - Transform pos=(-0.0000, -0.2743, 0.1399) scale=(1.0000, 1.0000, 1.0000)
+          - MeshFilter mesh=d_visor submeshes=1 bounds_c=(-0.0004, -0.0044, 0.0356) bounds_e=(0.4151, 0.2828, 0.2648)
+          - MeshRenderer materials(1)=['mat_recoil_1r[]']
+          - CapsuleCollider m_Center=(-0.0004, -0.0044, 0.0356) m_Radius=0.27148696780204773 m_Height=0.830226480960846 m_IsTrigger=False
+          - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+  GO wingL_frames
+    - Transform pos=(-0.3356, 1.5031, -0.4925) scale=(1.0000, 1.0000, 1.0000)
+    - MeshFilter mesh=wingL_frames submeshes=1 bounds_c=(-0.0004, -0.0, 0.0012) bounds_e=(0.1422, 0.1049, 0.0991)
+    - MeshRenderer materials(1)=['mat_recoil_1r[]']
+    - BoxCollider m_Center=(-0.0004, 0.0000, 0.0012) m_Size=(0.2844, 0.2097, 0.1982) m_IsTrigger=False
+    - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+    GO d_wingL
+      - Transform pos=(-0.4680, -0.0240, -0.0271) scale=(1.0000, 1.0000, 1.0000)
+      - MeshFilter mesh=d_wingL submeshes=1 bounds_c=(-0.001, -0.0261, 0.051) bounds_e=(0.663, 0.3233, 0.1023)
+      - MeshRenderer materials(1)=['mat_recoil_1r[]']
+      - BoxCollider m_Center=(-0.0010, -0.0261, 0.0510) m_Size=(1.3261, 0.6466, 0.2046) m_IsTrigger=False
+      - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+  GO wingR_frame
+    - Transform pos=(0.3356, 1.5027, -0.4925) scale=(1.0000, 1.0000, 1.0000)
+    - MeshFilter mesh=wingR_frame submeshes=1 bounds_c=(0.0, -0.0, 0.0016) bounds_e=(0.1422, 0.1049, 0.0991)
+    - MeshRenderer materials(1)=['mat_recoil_1r[]']
+    - BoxCollider m_Center=(0.0000, 0.0000, 0.0016) m_Size=(0.2844, 0.2097, 0.1982) m_IsTrigger=False
+    - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+    GO d_wingR
+      - Transform pos=(0.4680, -0.0076, -0.0568) scale=(1.0000, 1.0000, 1.0000)
+      - MeshFilter mesh=d_wingR submeshes=1 bounds_c=(0.0007, -0.0425, 0.0809) bounds_e=(0.663, 0.3233, 0.1023)
+      - MeshRenderer materials(1)=['mat_recoil_1r[]']
+      - BoxCollider m_Center=(0.0007, -0.0425, 0.0809) m_Size=(1.3261, 0.6466, 0.2046) m_IsTrigger=False
+      - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+======================================================================
+GO recoil_root
+  - Transform pos=(-0.0000, 0.0000, 0.0000) scale=(1.0000, 1.0000, 1.0000)
+  GO core
+    - Transform pos=(-0.0000, 0.3908, 1.0197) scale=(1.0000, 1.0000, 1.0000)
+    - MeshFilter mesh=core submeshes=1 bounds_c=(0.0, 0.0418, -0.0299) bounds_e=(0.6918, 0.4417, 0.6035)
+    - MeshRenderer materials(1)=['mat_recoil_1[]']
+    - BoxCollider m_Center=(0.0000, 0.0418, -0.0299) m_Size=(1.3835, 0.8835, 1.2070) m_IsTrigger=False
+    - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+    GO armL
+      - Transform pos=(-0.4320, 0.0213, -0.1141) scale=(1.0000, 1.0000, 1.0000)
+      - MeshFilter mesh=armL submeshes=1 bounds_c=(-0.2551, 0.0, 0.0) bounds_e=(0.329, 0.0588, 0.1228)
+      - MeshRenderer materials(1)=['mat_recoil_1[]']
+      - BoxCollider m_Center=(-0.2551, 0.0000, 0.0000) m_Size=(0.6580, 0.1175, 0.2455) m_IsTrigger=False
+      - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+      GO gunL
+        - Transform pos=(-0.4270, -0.1891, -0.0015) scale=(1.0000, 1.0000, 1.0000)
+        - MeshFilter mesh=gunL submeshes=1 bounds_c=(-0.159, 0.0751, 0.0236) bounds_e=(0.215, 0.4554, 0.3645)
+        - MeshRenderer materials(1)=['mat_recoil_1[]']
+        - BoxCollider m_Center=(-0.1590, 0.0751, 0.0236) m_Size=(0.4300, 0.9109, 0.7289) m_IsTrigger=False
+        - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+        GO d_gunL
+          - Transform pos=(-0.1630, 0.0164, 0.2026) scale=(1.0000, 1.0000, 1.0000)
+          - MeshFilter mesh=d_gunL submeshes=1 bounds_c=(0.0014, 0.0, 0.0) bounds_e=(0.2451, 0.5479, 0.2325)
+          - MeshRenderer materials(1)=['mat_recoil_1[]']
+          - BoxCollider m_Center=(0.0014, 0.0000, 0.0000) m_Size=(0.4902, 1.0958, 0.4651) m_IsTrigger=False
+          - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+        GO gunL_bracket
+          - Transform pos=(0.0450, 0.1884, 0.0052) scale=(1.0000, 1.0000, 1.0000)
+          - MeshFilter mesh=gunL_bracket submeshes=1 bounds_c=(-0.0, 0.0, 0.0) bounds_e=(0.1087, 0.079, 0.1382)
+          - MeshRenderer materials(1)=['mat_recoil_1[]']
+          - BoxCollider m_Center=(-0.0000, 0.0000, 0.0000) m_Size=(0.2173, 0.1579, 0.2764) m_IsTrigger=False
+          - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+    GO armR
+      - Transform pos=(0.4321, 0.0213, -0.1141) scale=(1.0000, 1.0000, 1.0000)
+      - MeshFilter mesh=armR submeshes=1 bounds_c=(0.2545, 0.0, -0.0) bounds_e=(0.329, 0.0588, 0.1228)
+      - MeshRenderer materials(1)=['mat_recoil_1[]']
+      - BoxCollider m_Center=(0.2545, 0.0000, 0.0000) m_Size=(0.6580, 0.1175, 0.2455) m_IsTrigger=False
+      - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+      GO gunR
+        - Transform pos=(0.4267, -0.1895, -0.0014) scale=(1.0000, 1.0000, 1.0000)
+        - MeshFilter mesh=gunR submeshes=1 bounds_c=(0.159, 0.0755, 0.0235) bounds_e=(0.215, 0.4554, 0.3645)
+        - MeshRenderer materials(1)=['mat_recoil_1[]']
+        - BoxCollider m_Center=(0.1590, 0.0755, 0.0235) m_Size=(0.4300, 0.9109, 0.7289) m_IsTrigger=False
+        - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+        GO d_gunR
+          - Transform pos=(0.1632, 0.0169, 0.2025) scale=(1.0000, 1.0000, 1.0000)
+          - MeshFilter mesh=d_gunR submeshes=1 bounds_c=(-0.0024, 0.0, 0.0) bounds_e=(0.2461, 0.5479, 0.2325)
+          - MeshRenderer materials(1)=['mat_recoil_1[]']
+          - BoxCollider m_Center=(-0.0024, 0.0000, 0.0000) m_Size=(0.4922, 1.0958, 0.4651) m_IsTrigger=False
+          - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+        GO gunR_bracket
+          - Transform pos=(-0.0448, 0.1888, 0.0050) scale=(1.0000, 1.0000, 1.0000)
+          - MeshFilter mesh=gunR_bracket submeshes=1 bounds_c=(0.0, 0.0, 0.0) bounds_e=(0.1087, 0.079, 0.1382)
+          - MeshRenderer materials(1)=['mat_recoil_1[]']
+          - BoxCollider m_Center=(0.0000, 0.0000, 0.0000) m_Size=(0.2173, 0.1579, 0.2764) m_IsTrigger=False
+          - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+    GO d_armorA
+      - Transform pos=(0.4040, -0.5343, 0.1504) scale=(1.0000, 1.0000, 1.0000)
+      - MeshFilter mesh=d_armorA submeshes=1 bounds_c=(0.0011, -0.028, 0.002) bounds_e=(0.3583, 0.2448, 0.338)
+      - MeshRenderer materials(1)=['mat_recoil_1[]']
+      - BoxCollider m_Center=(0.0011, -0.0280, 0.0020) m_Size=(0.7166, 0.4896, 0.6759) m_IsTrigger=False
+      - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+    GO d_armorB
+      - Transform pos=(-0.4040, -0.5603, 0.1501) scale=(1.0000, 1.0000, 1.0000)
+      - MeshFilter mesh=d_armorB submeshes=1 bounds_c=(-0.0011, -0.0019, 0.0022) bounds_e=(0.3583, 0.2448, 0.338)
+      - MeshRenderer materials(1)=['mat_recoil_1[]']
+      - BoxCollider m_Center=(-0.0011, -0.0019, 0.0022) m_Size=(0.7166, 0.4896, 0.6759) m_IsTrigger=False
+      - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+    GO head
+      - Transform pos=(-0.0000, -0.7301, -0.1925) scale=(1.0000, 1.0000, 1.0000)
+      - MeshFilter mesh=head submeshes=1 bounds_c=(0.0, 0.0028, -0.0005) bounds_e=(0.6225, 0.4012, 0.6399)
+      - MeshRenderer materials(1)=['mat_recoil_1[]']
+      - SphereCollider m_Center=(0.0000, 0.0028, -0.0005) m_Radius=0.639918863773346 m_IsTrigger=False
+      - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+      GO d_armorC
+        - Transform pos=(0.2801, 0.0778, -0.3591) scale=(1.0000, 1.0000, 1.0000)
+        - MeshFilter mesh=d_armorC submeshes=1 bounds_c=(-0.0174, -0.0377, 0.0471) bounds_e=(0.2128, 0.3454, 0.5013)
+        - MeshRenderer materials(1)=['mat_recoil_1[]']
+        - BoxCollider m_Center=(-0.0174, -0.0377, 0.0471) m_Size=(0.1300, 0.6909, 1.0025) m_IsTrigger=False
+        - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+      GO d_armorD
+        - Transform pos=(-0.2801, 0.0416, -0.3451) scale=(1.0000, 1.0000, 1.0000)
+        - MeshFilter mesh=d_armorD submeshes=1 bounds_c=(0.0175, -0.0015, 0.0331) bounds_e=(0.2128, 0.3454, 0.5013)
+        - MeshRenderer materials(1)=['mat_recoil_1[]']
+        - BoxCollider m_Center=(0.0175, -0.0015, 0.0331) m_Size=(0.1300, 0.6909, 1.0025) m_IsTrigger=False
+        - <unreadable> Expected to read 120 bytes, but only read 32 bytes
+      GO d_visor
+        - Transform pos=(-0.0000, -0.2743, 0.1399) scale=(1.0000, 1.0000, 1.0000)
+        - MeshFilter mesh=d_visor submeshes=1 bounds_c=(-0.0004, -0.0044, 0.0356) bounds_e=(0.4151, 0.2828, 0.2648)
+        - MeshRenderer materials(1)=['mat_recoil_1[]']
+        - CapsuleCollider m_Center=(-0.0004, -0.0044, 0.0356) m_Radius=0.27148696780204773 m_Height=0.8302265405654907 m_IsTrigger=False
+        - <unreadable> Expected to read 120 bytes, but only read 32 bytes
