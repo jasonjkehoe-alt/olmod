@@ -462,12 +462,122 @@ namespace GameMod
                     List<MatcenSkinEntry> parsed = ParseSidecar(text);
                     s_entries.AddRange(parsed);
                     Debug.Log(kTag + " sidecar: " + s_entries.Count + " matcen(s), snapshot clones=" + s_cloneSnapshot.Count);
+                    // Dec 3 (purple-lighting audit, Rank 3): disable
+                    // the stock matcen's purple prefab lights on every
+                    // sidecar-matched matcen. Fail-open per matcen.
+                    try
+                    {
+                        RobotMatcen[] matcens = UnityEngine.Object.FindObjectsOfType<RobotMatcen>();
+                        if (matcens != null)
+                        {
+                            for (int i = 0; i < matcens.Length; i++)
+                            {
+                                try
+                                {
+                                    RobotMatcen m = matcens[i];
+                                    if (m == null || m.transform == null)
+                                        continue;
+                                    if (FindMatch(m.transform.position, s_entries, kMatchToleranceM) < 0)
+                                        continue;
+                                    DisableMatcenLights(m);
+                                }
+                                catch (Exception ex)
+                                {
+                                    Debug.Log(kTag + " matcen " + i + " light disable skipped (fail open): " + ex.Message);
+                                }
+                            }
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        Debug.Log(kTag + " matcen light scan failed (fail open): " + ex.Message);
+                    }
                 }
                 catch (Exception ex)
                 {
                     Debug.Log(kTag + " sidecar load failed (fail open): " + ex.Message);
                     s_entries.Clear();
                 }
+            }
+        }
+
+        // ---- Runtime: matcen stock lights ----
+        //
+        // Matcen stock lights (Dec 3, 2026 -- purple-lighting audit,
+        // Rank 3): the stock entity_special_matcen prefab carries 3
+        // bright purple lights (matcen_fill rng 9.0 int 8.0
+        // RGB(219,113,255); matcen_key rng 9.12 int 3.38
+        // RGB(209,153,255); matcen_kicker int 8.0) that light the
+        // matcen alcove on top of the D3-fitted lights. D3 matcens
+        // carry no lights, so ALL lights under a sidecar-matched
+        // matcen go off -- the same rule as
+        // DoorPropMirror.HideDoorLights (all lights, not just the
+        // purple ones). Runs once per level load from
+        // LoadSidecarPatch.Postfix, after the sidecar is parsed; a
+        // matcen with no sidecar entry is skipped (fail-open, stock
+        // levels untouched). One log line per matched matcen.
+        // Fail-open: any exception leaves the lights on.
+        //
+        // Pure decision (harness-testable): a light is disabled iff
+        // it is currently enabled. There is no security-light
+        // exclusion here (a matcen is not a door; it has no
+        // c_security_lights array).
+        internal static bool ShouldDisableMatcenLight(bool enabled)
+        {
+            return enabled;
+        }
+
+        // Disable every enabled Light under a sidecar-matched
+        // matcen's root. Returns the number disabled. Atomic on
+        // failure: lights disabled so far are re-enabled before the
+        // exception propagates (same discipline as HideDoorLights --
+        // a half-disabled matcen is never left behind).
+        internal static int DisableMatcenLights(RobotMatcen matcen)
+        {
+            try
+            {
+                if (matcen == null || matcen.transform == null)
+                    return 0;
+                GameObject root = matcen.gameObject;
+                if (root == null)
+                    return 0;
+                Light[] lights = root.GetComponentsInChildren<Light>(true);
+                if (lights == null || lights.Length == 0)
+                    return 0;
+                List<Light> disabled = new List<Light>();
+                List<string> names = new List<string>();
+                try
+                {
+                    for (int i = 0; i < lights.Length; i++)
+                    {
+                        Light l = lights[i];
+                        if (l == null || !ShouldDisableMatcenLight(l.enabled))
+                            continue;
+                        l.enabled = false;
+                        disabled.Add(l);
+                        names.Add((l.gameObject != null) ? l.gameObject.name : "?");
+                    }
+                }
+                catch (Exception)
+                {
+                    for (int i = 0; i < disabled.Count; i++)
+                    {
+                        try { if (disabled[i] != null) disabled[i].enabled = true; } catch { }
+                    }
+                    throw;
+                }
+                int n = disabled.Count;
+                if (n > 0)
+                {
+                    Vector3 p = matcen.transform.position;
+                    Debug.Log(kTag + " matcen lights disabled: " + n + " (" + string.Join(", ", names.ToArray()) + ") at (" + p.x.ToString("F2", CultureInfo.InvariantCulture) + ", " + p.y.ToString("F2", CultureInfo.InvariantCulture) + ", " + p.z.ToString("F2", CultureInfo.InvariantCulture) + ")");
+                }
+                return n;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " matcen light disable failed (fail open, lights left on): " + ex.Message);
+                return 0;
             }
         }
 
