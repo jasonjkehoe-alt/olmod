@@ -22,7 +22,8 @@ Checks:
       both, poc 2c82cc91.
   M8  Git: branch dll-merge-2026-12-03; all four job commits are
       ancestors; door-remove-test is NOT an ancestor; working tree
-      clean; no upstream; no DoorRemoveTest string in the tree.
+      clean; no upstream; no DoorRemoveTest string in GameMod/ sources
+      (tools/ verifiers may name it in allowlist comments).
   M9  FireDoor wiring in live .sp (exactly 1 SCRIPT_DOOR_OPEN).
   M10 Staging dir: exactly GameMod.dll + 2 WAVs; DLL hash == built DLL;
       WAV MD5s == the login-alarm verified values; no 0Harmony.dll.
@@ -402,8 +403,8 @@ else:
     check("door-remove-test branch does not exist in this clone (nothing to leak)", True)
 rr = run(["git", "-C", WT, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"])
 check("no upstream (local only, never pushed)", rr.returncode != 0, rr.stdout.strip() or "no upstream")
-rr = run(["git", "-C", WT, "grep", "-l", "DoorRemoveTest", "HEAD", "--", "GameMod", "tools"])
-check("no DoorRemoveTest string in the merged tree", rr.stdout.strip() == "", rr.stdout.strip()[:200])
+rr = run(["git", "-C", WT, "grep", "-l", "DoorRemoveTest", "HEAD", "--", "GameMod"])
+check("no DoorRemoveTest string in the merged GameMod sources (tools/ verifiers may name it in allowlist comments)", rr.stdout.strip() == "", rr.stdout.strip()[:200])
 r = run(["git", "-C", WT, "log", "--oneline", "-6"])
 print("  log:")
 for line in r.stdout.splitlines():
