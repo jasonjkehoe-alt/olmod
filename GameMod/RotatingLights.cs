@@ -4,34 +4,66 @@ using UnityEngine;
 
 namespace GameMod
 {
-    // Rotating warning lights (Nov 21, 2026): the D3 fixedrotatinglight02
-    // (mine_15) fixtures rotate in D3, but the conversion leaves them
-    // static — the lens glows (yellowligthcc emission) but the fixture
-    // never turns and casts no real light. Jason: "they must ROTATE, GLOW,
-    // and CAST LIGHT — all three."
+    // Rotating warning lights (Nov 21, 2026; alarm update Dec 3, 2026):
+    // the D3 fixedrotatinglight02 (mine_15) fixtures rotate in D3, but the
+    // conversion leaves them static -- the lens glows (yellowligthcc
+    // emission) but the fixture never turns and casts no real light.
+    // Jason: "they must ROTATE, GLOW, and CAST LIGHT -- all three."
     //
     // Geometry (fixedrotatinglight02.oof, single submodel Light02, offset
     // 0; 1 .oof unit = 0.2 m): the fixture hangs from its mount at the
     // origin (bounds y[-0.90, 0.02] m) and the 2 lens faces sit on the +Z
     // side (centroids (0.11, -0.51, 0.57) and (-0.10, -0.36, 0.59) m,
-    // normal (0, -0.135, 0.991) — outward and slightly down). So the
+    // normal (0, -0.135, 0.991) -- outward and slightly down). So the
     // fixture rotates about its own local Y (the mount axis): the lens
     // sweeps horizontally around the room, exactly a warning beacon.
     //
     // Identification: the carrier's MeshFilter wears the mesh
     // "mesh_prop_fixedrotatinglight02" (the generic prop builder names
     // the mesh mesh_prop_<modelKey>). No converter change, no .sp change,
-    // no hardcoded positions — any level with these fixtures gets
+    // no hardcoded positions -- any level with these fixtures gets
     // rotating lights (universal, like the Swatter rule). The patch runs
     // at level start (same GameplayManager.StartLevel postfix pattern as
     // TextureMotionManager) and attaches a RotatingLight MonoBehaviour to
     // each carrier.
     //
-    // The light: a runtime SpotLight, child of the carrier at the lens
-    // position, aimed along the lens normal — it rotates WITH the
-    // fixture, so the beam sweeps the room. Warm yellow (the lens
-    // colour), range 8 m, 60 deg cone, intensity 2.0, no shadows.
-    // The lens emission itself is unchanged (it already glows).
+    // The light (Dec 3, from D3's table.gam generic pages, decoded and
+    // verified -- see the login-alarm report):
+    //   Rotatinglight3 (oid 458, the 14 indoor fixtures): pure red
+    //     (1.0, 0.0, 0.0), light_distance 70.0, OLF_PULSE with
+    //     time_interval 1.0 s (a smooth 2 s breathe 0 -> full -> 0).
+    //     The lens TEXTURE is yellow (yellowligthcc) but the light it
+    //     casts is pure red -- both are right about different things,
+    //     so the lens material is NOT touched here.
+    //   Rotatinglight2 (oid 448, the ONE outdoor fixture): orange-red
+    //     (1.0, 0.2, 0.0), light_distance 70.0, OLF_DIRECTIONAL.
+    //     The converter maps both generics to fixedrotatinglight02, so
+    //     the .sp cannot tell them apart; the DLL does, by position --
+    //     the outdoor unit sits at x=580.5 while the 14 indoor rotators
+    //     are all x>=707.7 (D3 positions, stable across reconverts).
+    //   The light is a runtime SpotLight, child of the carrier at the
+    //   lens position, aimed along the lens normal -- it rotates WITH
+    //   the fixture, so the beam sweeps the room. The Spot is kept (the
+    //   established sweeping-beacon look); D3's light is omnidirectional,
+    //   so a PointLight is a one-line change if Jason wants the full
+    //   red wash instead.
+    //
+    // Login gating (Dec 3, the alarm): D3 Script 033 sets the 14 indoor
+    // rotators' lighting distance to 0.0 at level start (dark), and
+    // Script 004 (Primary Login Switch, room 87) sets it to 70.0 and
+    // plays the siren on every rotator. So on the login level (L1) the
+    // indoor fixtures are STATIC and DARK until the login event, then
+    // they spin and pulse red. The outdoor fixture is NOT in Script
+    // 033/004's handle list, so it is on from level start (orange-red,
+    // steady, 70 m). On other levels (no Primary console) the indoor
+    // fixtures use the D3 generic light from level start -- the gating
+    // is L1-script-specific, the light itself is not.
+    //
+    // The alarm state lives in LoginAlarmState (LoginAlarm.cs); the
+    // components read it every frame, so StartLevel postfix order and
+    // the save/load restore both work. The siren starts from here too
+    // (one looping AudioSource per indoor fixture, created once when
+    // the alarm fires -- see LoginAlarmAudio.StartSirenOn).
     //
     // Fail-open: any exception logs and the fixtures stay static (the
     // level never depends on this patch to load). A carrier that already
@@ -56,6 +88,7 @@ namespace GameMod
             MeshFilter[] filters = Object.FindObjectsOfType<MeshFilter>();
             int attached = 0;
             int skipped = 0;
+            int outdoor = 0;
             foreach (MeshFilter mf in filters)
             {
                 if (mf == null || mf.sharedMesh == null)
@@ -72,47 +105,73 @@ namespace GameMod
                 }
                 RotatingLight rl = carrier.AddComponent<RotatingLight>();
                 if (rl != null)
+                {
                     attached++;
+                    // NB: IsOutdoor is set in Start() (next frame), so
+                    // classify from the carrier position here, not from
+                    // the component.
+                    if (RotatingLight.IsOutdoorAt(carrier.transform.position))
+                        outdoor++;
+                }
             }
-            Debug.Log("[RotatingLights] attached to " + attached + " fixture(s), skipped " + skipped + " already-rotating.");
+            Debug.Log("[RotatingLights] attached to " + attached + " fixture(s), skipped " + skipped + " already-rotating, outdoor " + outdoor + ".");
         }
     }
 
     // The per-fixture rotator. Added to the carrier at level start.
     // Rotates the whole fixture about its local Y (the mount axis) and
     // carries a SpotLight through the lens, so the beam sweeps the room.
-    // Runs forever (D3's rotating lights never stop); Time.deltaTime
-    // respects pause.
+    // Time.deltaTime respects pause; the pulse clock only advances while
+    // the fixture is active, so the pulse starts at 0 at login.
     public class RotatingLight : MonoBehaviour
     {
-        // One revolution per 3 s — a calm warning-beacon sweep. Tunable;
-        // D3's exact rate was not recovered from local data.
+        // One revolution per 3 s -- a calm warning-beacon sweep. Tunable;
+        // D3's exact rate was not recovered from local data (frames 0-64
+        // in a 1.0 s loop; the RANI reader is not in the local source).
         private const float kDegreesPerSecond = 120f;
         // Lens position / aim in the fixture's local frame (metres,
         // from fixedrotatinglight02.oof): the average of the 2 lens-face
         // centroids, and their shared normal.
         private static readonly Vector3 kLensLocalPos = new Vector3(0f, -0.44f, 0.58f);
         private static readonly Vector3 kLensNormal = new Vector3(0f, -0.135f, 0.991f);
-        private const float kLightRange = 8.0f;
+        // D3 generic light values (table.gam, verified Dec 3).
+        private const float kLightRange = 70.0f;
         private const float kLightSpotAngle = 60.0f;
         private const float kLightIntensity = 2.0f;
-        private static readonly Color kLightColor = new Color(1.0f, 0.85f, 0.45f);
+        private static readonly Color kLightColor = new Color(1.0f, 0.0f, 0.0f);
+        private static readonly Color kOutdoorColor = new Color(1.0f, 0.2f, 0.0f);
+        // The outdoor fixture is the only one west of this x (it sits at
+        // x=580.5; the 14 indoor rotators are all x>=707.7).
+        internal const float kOutdoorMaxX = 650.0f;
+
+        internal bool IsOutdoor { get; private set; }
+        private Light m_light;
+        private bool m_sirenStarted;
+        private float m_time;
+
+        internal static bool IsOutdoorAt(Vector3 pos)
+        {
+            return pos.x < kOutdoorMaxX;
+        }
 
         void Start()
         {
             try
             {
+                IsOutdoor = IsOutdoorAt(transform.position);
                 GameObject lightGO = new GameObject("rotating_light");
                 lightGO.transform.SetParent(transform, false);
                 lightGO.transform.localPosition = kLensLocalPos;
                 lightGO.transform.localRotation = Quaternion.LookRotation(kLensNormal);
                 Light light = lightGO.AddComponent<Light>();
                 light.type = LightType.Spot;
-                light.color = kLightColor;
+                light.color = IsOutdoor ? kOutdoorColor : kLightColor;
                 light.range = kLightRange;
                 light.spotAngle = kLightSpotAngle;
-                light.intensity = kLightIntensity;
+                light.intensity = IsActiveNow() ? kLightIntensity : 0f;
                 light.shadows = LightShadows.None;
+                m_light = light;
+                m_time = 0f;
             }
             catch (System.Exception ex)
             {
@@ -125,13 +184,50 @@ namespace GameMod
         {
             try
             {
+                if (!IsActiveNow())
+                {
+                    if (m_light != null)
+                        m_light.intensity = 0f;
+                    return;
+                }
+                m_time += Time.deltaTime;
                 transform.Rotate(Vector3.up * kDegreesPerSecond * Time.deltaTime);
+                if (m_light != null)
+                {
+                    // Pulse: indoor fixtures breathe 0 -> full -> 0 over
+                    // 2 s (OLF_PULSE); the outdoor unit is steady
+                    // (OLF_DIRECTIONAL, fixed cone).
+                    m_light.intensity = IsOutdoor
+                        ? kLightIntensity
+                        : kLightIntensity * LoginAlarmState.PulseTriangle(m_time);
+                }
+                // Siren: indoor fixtures start their looping siren once
+                // the alarm fires. State-driven (checked every frame),
+                // so postfix order and the save/load restore both work.
+                if (!IsOutdoor && LoginAlarmState.AlarmOn && !m_sirenStarted)
+                {
+                    m_sirenStarted = true;
+                    LoginAlarmAudio.StartSirenOn(gameObject);
+                }
             }
             catch (System.Exception ex)
             {
                 Debug.Log("[RotatingLights] Update failed: " + ex.ToString());
                 enabled = false;
             }
+        }
+
+        // Is this fixture's light on right now? Outdoor: always (it is
+        // not in D3 Scripts 033/004). Indoor on the login level: only
+        // after the alarm. Indoor elsewhere: always -- the gating is
+        // L1-script-specific, the D3 generic light is not.
+        private bool IsActiveNow()
+        {
+            if (IsOutdoor)
+                return true;
+            if (!LoginAlarmState.LoginLevel)
+                return true;
+            return LoginAlarmState.AlarmOn;
         }
     }
 }

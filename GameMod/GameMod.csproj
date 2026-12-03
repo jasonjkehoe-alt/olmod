@@ -153,6 +153,7 @@
     <Compile Include="FastUserLevelLoad.cs" />
     <Compile Include="ConsoleMotion.cs" />
     <Compile Include="DataClawMotion.cs" />
+    <Compile Include="LoginAlarm.cs" />
     <Compile Include="RotatingLights.cs" />
     <Compile Include="Room79PokeFix.cs" />
     <Compile Include="BlackSteamDouble.cs" />
