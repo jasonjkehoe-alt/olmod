@@ -172,6 +172,7 @@
     <Compile Include="DoorProbe.cs" />
     <Compile Include="DoorProbe2.cs" />
     <Compile Include="DoorProbe3.cs" />
+    <Compile Include="PickupPopin.cs" />
     <Compile Include="SkyFarClip.cs" />
     <Compile Include="FireDamage.cs" />
     <Compile Include="SkyboxFix.cs" />
