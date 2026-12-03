@@ -32,6 +32,7 @@ Checks:
 Exit 0 iff every check passes. Run on DarkCort.
 """
 import hashlib, subprocess, sys, os, re
+sys.dont_write_bytecode = True  # keep the worktree clean (no tools/__pycache__)
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 WT = r"D:\dll-merge-2026-12-03-wt"
