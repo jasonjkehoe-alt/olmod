@@ -30,11 +30,23 @@
 // m_index == 3 -- the same objects the flame visuals use (the .sp flame
 // jets are PropGeneric m_index 3 GOs; the poc entity_mine_3 particle
 // system is the visual on the same jet). Generic: any level's flame jets,
-// no L1 room-45 coordinates anywhere. The later gating job (flames
-// off at start, switch-off) deactivates the jet GO and damage follows
-// automatically, because FindObjectsOfType only returns active objects.
-// (PropGeneric.m_active is NOT used as a filter -- its runtime value
-// for these jets is unverified; the GO-active check is the gate.)
+// no L1 room-45 coordinates anywhere.
+//   FIRE-OUT GATE (Dec 3 fix -- v1 got this wrong): the ticker caches the
+//   jet GOs + positions at level load and MUST re-check, every tick,
+//   whether each jet's GO is still active. The switch-off path is
+//   SCRIPT:DEACTIVATE_OBJECT (converter: deact_flames, fired by the fire
+//   switches ON_COUNT(2) or the hatch switch), and the game's
+//   ScriptDeactivateObject.ActivateScript calls go.SetActive(false) on
+//   every linked GO (proven by IL decode of Assembly-CSharp.dll
+//   v1.1.1886.0, Dec 3) -- so "fire out" IS the jet GO deactivated. But
+//   v1 only checked jetGo == null, and a deactivated GO is NOT null, so
+//   damage kept applying at 2.0 HP / 0.5 s forever after the switches
+//   were shot (Jason's Dec 3 flight). The per-tick gate is
+//   jetGo.activeSelf -- exactly the flag the script flips, and immune to
+//   chunk-visibility culling (which only affects activeInHierarchy via
+//   parents). PropGeneric.m_active is NOT used: DEACTIVATE_OBJECT never
+//   writes it (IL shows no m_active store), so it is a load-time
+//   serialized flag only, not a fire-state signal.
 //
 // SCOPE: L1 fire room only in practice (only L1 has flame jets today).
 // Player only -- D3's Napalm also has generic_damage 4.0 vs robots,
@@ -67,6 +79,10 @@ namespace GameMod
         private static GameObject s_tickerGo = null;
         private static readonly List<Vector3> s_jetBases = new List<Vector3>();
         private static readonly List<GameObject> s_jetGos = new List<GameObject>();
+        // Per-jet "was active last tick" -- for the one-time log line when
+        // a jet's fire goes out (or comes back). Kept in sync with
+        // s_jetBases / s_jetGos by ScanJets (all three cleared together).
+        private static readonly List<bool> s_jetWasActive = new List<bool>();
         private static bool s_rescanDone = false;
 
         // Pure math: is the player centre inside the damage cylinder above
@@ -115,6 +131,7 @@ namespace GameMod
         {
             s_jetBases.Clear();
             s_jetGos.Clear();
+            s_jetWasActive.Clear();
             PropGeneric[] all = null;
             try
             {
@@ -141,6 +158,7 @@ namespace GameMod
                         continue;
                     s_jetBases.Add(go.transform.position);
                     s_jetGos.Add(go);
+                    s_jetWasActive.Add(true); // found by FindObjectsOfType => active at scan time
                 }
                 catch (Exception) { }
             }
@@ -176,7 +194,9 @@ namespace GameMod
         }
 
         // One 0.5 s tick: 2.0 damage per jet whose column contains the
-        // player. Called by the ticker; fail-open (never throws).
+        // player. Jets whose GO is inactive (fire out) are skipped -- the
+        // gate is re-checked every tick (Dec 3 fix). Called by the ticker;
+        // fail-open (never throws).
         internal static void ApplyTickDamage()
         {
             try
@@ -194,10 +214,35 @@ namespace GameMod
                 Vector3 playerPos = ship.transform.position;
                 for (int i = 0; i < s_jetBases.Count; i++)
                 {
-                    if (!IsInColumn(playerPos, s_jetBases[i], kDamageRadius, kDamageHeight))
-                        continue;
                     GameObject jetGo = (i < s_jetGos.Count) ? s_jetGos[i] : null;
                     if (jetGo == null)
+                        continue;
+                    // FIRE-OUT GATE (Dec 3): the fire switches deactivate the
+                    // jet GO (ScriptDeactivateObject -> SetActive(false)).
+                    // A deactivated GO is NOT null, so the null check above
+                    // cannot see it -- check activeSelf every tick and skip
+                    // damage for jets whose fire is out. activeSelf (not
+                    // activeInHierarchy) is the signal: it is exactly the
+                    // flag the script flips, and chunk-visibility culling
+                    // cannot false-negative it. Logged once per transition.
+                    bool wasActive = (i < s_jetWasActive.Count) ? s_jetWasActive[i] : true;
+                    if (!jetGo.activeSelf)
+                    {
+                        if (wasActive)
+                        {
+                            if (i < s_jetWasActive.Count)
+                                s_jetWasActive[i] = false;
+                            Debug.Log(kTag + " jet " + i + " off (fire out) -- damage stopped");
+                        }
+                        continue;
+                    }
+                    if (!wasActive)
+                    {
+                        if (i < s_jetWasActive.Count)
+                            s_jetWasActive[i] = true;
+                        Debug.Log(kTag + " jet " + i + " back on -- damage resumed");
+                    }
+                    if (!IsInColumn(playerPos, s_jetBases[i], kDamageRadius, kDamageHeight))
                         continue;
                     try
                     {

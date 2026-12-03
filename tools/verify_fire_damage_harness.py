@@ -6,12 +6,12 @@ reads jet positions from the LIVE .sp, and tests the damage cylinder
 Exit 0 iff every case passes.
 """
 import subprocess, sys, math, os
-sys.path.insert(0, r"D:\fire-damage-wt\tools")
+sys.path.insert(0, r"D:\descent3-overload-converter\tools")
 import inspect_sp_binary as I
 from pathlib import Path
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
-DLL = sys.argv[1] if len(sys.argv) > 1 else r"D:\fire-damage-olmod-wt\GameMod\bin\Release\GameMod.dll"
+DLL = sys.argv[1] if len(sys.argv) > 1 else r"D:\firedamage-persist-olmod-wt\GameMod\bin\Release\GameMod.dll"
 LIVE_SP = r"C:\ProgramData\Revival\Overload\d3_sp_level01.sp"
 PROBE = os.path.join(_HERE, "verify_fire_damage_probe.ps1")
 
@@ -130,6 +130,51 @@ def main():
     # far away / elsewhere in the level
     cases.append(("room centre far from jets (530,50,600)", (530.0, 50.0, 600.0), False))
     cases.append(("fire room floor below jets (530,44,637)", (530.0, 44.0, 637.0), False))
+
+    # ---- jets-off case (Dec 3 fix) ----
+    # The built DLL must gate ApplyTickDamage on GameObject.activeSelf
+    # (probe flag), and the damage rule is in-column AND jet-active.
+    # Model the rule in Python: with every jet off, NO point in the level
+    # takes damage -- including the 4 jet centres that are in-column.
+    # With only jet 0 off, jet 0's centre is safe while the other jets
+    # still damage at their centres.
+    print("== jets-off case (Dec 3 fix) ==")
+    gate = kv.get("HasActiveSelfGate")
+    print(f"  probe HasActiveSelfGate={gate} (ApplyTickDamage references GameObject.get_activeSelf)")
+    if gate != "True":
+        print("  FAIL: staged DLL does not gate damage on jet GO active state")
+        fails += 1
+    else:
+        print("  PASS: staged DLL gates damage on jet GO active state")
+
+    def damage_with_active(pt, active):
+        # damage rule as shipped: in-column AND that jet's GO active
+        return any(is_in_column(pt, jets[i], radius, height) and active[i] for i in range(len(jets)))
+
+    all_off = [False] * len(jets)
+    off_fails = 0
+    for label, pt, expected in cases:
+        got = damage_with_active(pt, all_off)
+        if got:
+            print(f"  FAIL: jets-off, {label} still damages (in={got})")
+            off_fails += 1
+    print(f"  all jets off: {len(cases)} points tested, {off_fails} still damage -> {'PASS' if off_fails == 0 else 'FAIL'}")
+    fails += off_fails
+    # one jet off: that jet's centre safe, the others still hot
+    one_off = [True] * len(jets)
+    one_off[0] = False
+    c0 = (jets[0][0], jets[0][1] + 6.0, jets[0][2])
+    if damage_with_active(c0, one_off):
+        print("  FAIL: jet 0 off but its centre still damages")
+        fails += 1
+    else:
+        print("  PASS: jet 0 off -> its centre safe")
+    for i in range(1, len(jets)):
+        ci = (jets[i][0], jets[i][1] + 6.0, jets[i][2])
+        if not damage_with_active(ci, one_off):
+            print(f"  FAIL: jet 0 off but jet {i} centre stopped damaging (over-gating)")
+            fails += 1
+    print("  PASS: jet 0 off -> jets 1-3 centres still damage" if fails == 0 else "  (see failures above)")
 
     print("== geometry cases ==")
     for label, pt, expected in cases:

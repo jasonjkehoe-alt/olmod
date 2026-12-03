@@ -30,3 +30,26 @@ $m = $fd.GetMethod('IsInColumn')
 Write-Output "HasIsInColumn=$($m -ne $null)"
 $tick = $fd.GetMethod('ApplyTickDamage', [System.Reflection.BindingFlags]'NonPublic,Static')
 Write-Output "HasApplyTickDamage=$($tick -ne $null)"
+# Dec 3 fix gate: ApplyTickDamage must check GameObject.activeSelf every
+# tick (jets-off => no damage). Scan the method IL for a get_activeSelf
+# member reference (same token-scan technique used to prove
+# ScriptDeactivateObject -> SetActive in the game DLL).
+$gate = $false
+if ($tick -ne $null) {
+  try {
+    $il = $tick.GetMethodBody().GetILAsByteArray()
+    $mod = $tick.Module
+    for ($i = 0; $i -le ($il.Length - 4); $i++) {
+      $tok = [BitConverter]::ToInt32($il, $i)
+      $hi = $tok -band 0xFF000000
+      # get_activeSelf lives in UnityEngine => MemberRef (0x0A), not MethodDef (0x06).
+      if ($hi -eq 0x06000000 -or $hi -eq 0x0A000000 -or $hi -eq 0x1B000000) {
+        try {
+          $mem = $mod.ResolveMember($tok)
+          if ($null -ne $mem -and $mem.ToString() -match 'get_activeSelf') { $gate = $true; break }
+        } catch {}
+      }
+    }
+  } catch {}
+}
+Write-Output "HasActiveSelfGate=$gate"
