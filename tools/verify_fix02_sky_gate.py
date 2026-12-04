@@ -15,7 +15,7 @@ Checks:
       listed), fire-room 2 excluded, other 160 excluded.
   V4  IL diff built vs live ab75a29f (token-normalized nilhash that
       dumps constructors, 0Harmony adjacent): 0 only-in-live,
-      0 IL-differing, only-in-staged == exactly the 12 methods/ctors
+      0 IL-differing, only-in-staged == exactly the 14 methods/ctors
       of the 3 new SkyLightGate types. Any other difference fails.
   V5  IL text: staged SkyLightGate IL contains the rig name string,
       FindSegmentContainingWorldPosition, IsTerrainCubeSize,
@@ -70,6 +70,7 @@ EXPECTED_ONLY_STAGED = {
     ("GameMod.SkyLightGate", "EnsureTicker"),
     ("GameMod.SkyLightGate", ".cctor"),
     ("GameMod.GameplayManager_StartLevel_SkyLightGate", "Postfix"),
+    ("GameMod.GameplayManager_StartLevel_SkyLightGate", ".ctor"),
     ("GameMod.SkyGateTicker", "Update"),
     ("GameMod.SkyGateTicker", ".ctor"),
 }
@@ -193,14 +194,21 @@ transforms = sp.get("transforms", {})
 def py_match(name, rng, shadows, color):
     if name != "entity_light_no_shadow":
         return False
-    if abs(rng - 150.0) > 0.01:
+    if rng is None or abs(rng - 150.0) > 0.01:
         return False
-    if shadows not in (None, 0, "None", "0", "LightShadows.None"):
+    # shadows parses as {'__enum__': 'UnityEngine.LightShadows', 'value': 0}
+    # (0 == None) or a bare 0/None.
+    sh_val = shadows.get("value") if isinstance(shadows, dict) else shadows
+    if sh_val not in (None, 0):
         return False
     if color is None or len(color) < 3:
         return False
     return (abs(color[0] - 1.0) <= 0.02 and abs(color[1] - 0.96) <= 0.02
             and abs(color[2] - 0.90) <= 0.02)
+
+def pval(props, k):
+    v = props.get(k)
+    return v.get("value") if isinstance(v, dict) else v
 
 matched, fire, other = [], [], []
 n_lights = 0
@@ -208,19 +216,19 @@ for guid, comp in comps.items():
     if not (isinstance(comp, dict) and comp.get("type") == "Light"):
         continue
     n_lights += 1
-    go = gos.get(comp.get("game_object", ""), {})
+    go = gos.get(comp.get("go_guid", ""), {})
     nm = go.get("name", "?") if isinstance(go, dict) else "?"
     props = comp.get("properties", {}) if isinstance(comp, dict) else {}
-    rng = props.get("range")
-    inten = props.get("intensity")
-    col = props.get("color")
-    sh = props.get("shadows")
+    rng = pval(props, "range")
+    inten = pval(props, "intensity")
+    col = pval(props, "color")
+    sh = pval(props, "shadows")
     pos = None
     if isinstance(go, dict) and go.get("transform_guid"):
         tr = transforms.get(go["transform_guid"], {})
         pos = tr.get("position") if isinstance(tr, dict) else None
     rec = (nm, rng, inten, col, sh, pos)
-    if py_match(nm, rng if rng is not None else -1, sh, col):
+    if py_match(nm, rng, sh, col):
         matched.append(rec)
     elif nm == "entity_light_point":
         fire.append(rec)
@@ -297,8 +305,8 @@ check("no methods only-in-live", len(only_live) == 0, "; ".join(sorted(only_live
 check("no IL-differing methods (no existing method touched)", len(differing) == 0,
       "; ".join(sorted(differing)[:5]))
 staged_pairs = {pair_of(k) for k in only_staged}
-check("only-in-staged == exactly the 13 methods/ctors of the 3 new SkyLightGate types",
-      staged_pairs == EXPECTED_ONLY_STAGED and len(only_staged) == 13,
+check("only-in-staged == exactly the 14 methods/ctors of the 3 new SkyLightGate types",
+      staged_pairs == EXPECTED_ONLY_STAGED and len(only_staged) == 14,
       "; ".join(sorted(f"{t}::{n}" for t, n in staged_pairs ^ EXPECTED_ONLY_STAGED)))
 
 print("== V5 IL text (staged SkyLightGate) ==")
