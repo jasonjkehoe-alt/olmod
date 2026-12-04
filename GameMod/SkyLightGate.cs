@@ -14,6 +14,17 @@ namespace GameMod
     // directional light, no sun direction -- that is a design choice,
     // not proven replication).
     //
+    // DISABLED Dec 4, 2026 (bake-lights job): the 4 Hz toggle caused the
+    // outdoor lights to pop in/out -- 29 transitions in the Dec 4 flight
+    // log, e.g. ON seg=-1 -> OFF seg=264 -> ON seg=-1 within ~1 m
+    // outside the building -- and the rig is the sole outdoor light, so
+    // gating it can never be invisible. The rig now stays enabled exactly
+    // as in every pre-Dec-4 build (live DLL ab75a29f had no gate at all).
+    // Do NOT re-enable this gate without a fade and Jason's go; the
+    // matcher, pure functions and ticker below are kept intact so a
+    // future fade-based gate can reuse them. The arming Postfix below is
+    // a log-only no-op; nothing else in this file is changed.
+    //
     // Identification (proven against live .sp 1c47b247, 169 lights):
     //   exactly 7 GOs named "entity_light_no_shadow", range 150.0,
     //   LightShadows.None, color (1.00, 0.96, 0.90), intensity 1.2 (x6
@@ -270,12 +281,16 @@ namespace GameMod
     [HarmonyPatch(typeof(GameplayManager), "StartLevel")]
     public class GameplayManager_StartLevel_SkyLightGate
     {
+        // BAKE-LIGHTS Dec 4, 2026: gate DISABLED (see header). The rig is
+        // left exactly as loaded (enabled); no scan runs, no ticker is
+        // created, no light is ever toggled. Log once per level load so a
+        // flight log proves the disabled state.
         static void Postfix()
         {
-            try { SkyLightGate.OnLevelLoaded(); }
+            try { Debug.Log("[SkyGate] DISABLED (bake-lights Dec 4): rig left ON, ticker not started"); }
             catch (Exception ex)
             {
-                Debug.Log("[SkyGate] level-load scan failed (fail open): " + ex.ToString());
+                Debug.Log("[SkyGate] disabled-log failed: " + ex.ToString());
             }
         }
     }
