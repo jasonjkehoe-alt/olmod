@@ -61,16 +61,26 @@ namespace GameMod
     //          MeshRenderer or Light (4 thrusters + headlight) ->
     //          SetActive(false) (the rear thruster floats above the
     //          squid, the headlight floats in front of it)
-    //      Colliders are NOT touched: the part BoxColliders deactivate
-    //      with their GOs (accepted -- the root _level_collider capsule +
-    //      sphere generously covers the squid visual, and placed squids
-    //      have no part-damage either). The Animator stays (inactive
+    //      Colliders: the part BoxColliders deactivate with their GOs,
+    //      and the root _level_collider is layer Enemy_Level (15), which
+    //      the shipped physics matrix NEVER collides with Player_Proj
+    //      (12) -- so a graft with no collider of its own is unhittable
+    //      by primaries (flight Dec 3: 8 grafted squids, 0 primary kills,
+    //      missiles only). The graft child therefore gets a SphereCollider
+    //      copied from the poc body's own collider (r=0.77 for RECOILB)
+    //      AND its layer set to the robot root's layer (Enemy_Mesh, 11 --
+    //      a fresh GameObject is Default (0), which also never collides
+    //      with Player_Proj). The Animator stays (inactive
     //      parent, c_anim non-null -- no NRE risk, unlike a missing
     //      Animator). The Rigidbody (mass 90), Robot state, and
     //      RobotHelper.m_renderers/m_materials stay stock.
     //   3. Add child D3SquidBody (MeshFilter sharedMesh=mesh_enemy_squid,
     //      MeshRenderer sharedMaterials=the 9 poc materials, shadow/probe
-    //      flags copied from the poc body renderer). The child inherits
+    //      flags copied from the poc body renderer) PLUS a SphereCollider
+    //      copied from the poc body's own collider, with the child's layer
+    //      set to the robot root's layer (Enemy_Mesh) -- this is the
+    //      graft's hitbox; without it primaries pass through (see above).
+    //      The child inherits
     //      the stock root's 1.08 scale, so the squid renders 8% larger
     //      than placed squids (scale 1.0) -- accepted: visual == hitbox
     //      (stock colliders are also 1.08x), and 8% is invisible in
@@ -234,6 +244,8 @@ namespace GameMod
             public int hiddenFx;
             public int subMeshes;
             public int materials;
+            public int colliderLayer;
+            public float colliderRadius;
         }
 
         // Hide the stock visual set by GameObject deactivation (see the
@@ -335,6 +347,31 @@ namespace GameMod
                 mr.receiveShadows = pocRenderer.receiveShadows;
                 mr.lightProbeUsage = pocRenderer.lightProbeUsage;
                 mr.reflectionProbeUsage = pocRenderer.reflectionProbeUsage;
+                // Hitbox (Dec 3 collider fix): copy the poc body's own
+                // SphereCollider onto the graft child. The poc body GO
+                // is layer Enemy_Mesh (11) and its collider is the one
+                // primaries hit on placed squids. Two things MUST both
+                // happen: (a) a solid collider on the graft, and (b)
+                // the child's layer set to the robot root's layer -- a
+                // fresh GameObject is Default (0), which the shipped
+                // matrix also never collides with Player_Proj (12).
+                // No poc body collider -> fail the graft (v1 skin
+                // stands, its part colliders still work) rather than
+                // grafting an unhittable squid.
+                SphereCollider pocCollider = pocRenderer.GetComponent<SphereCollider>();
+                if (pocCollider == null)
+                {
+                    Debug.Log(kTag + " graft failed (no poc body collider) -- v1 skin stands");
+                    try { UnityEngine.Object.Destroy(body); } catch { }
+                    return null;
+                }
+                body.layer = robot.transform.gameObject.layer;
+                SphereCollider sc = body.AddComponent<SphereCollider>();
+                sc.center = pocCollider.center;
+                sc.radius = pocCollider.radius;
+                sc.isTrigger = pocCollider.isTrigger;
+                c.colliderLayer = body.layer;
+                c.colliderRadius = sc.radius;
             }
             catch (Exception ex)
             {
@@ -417,6 +454,7 @@ namespace GameMod
                         + " slot=" + (slot + 1) + " d3mesh=1 mesh=mesh_enemy_squid"
                         + " submeshes=" + g.subMeshes + " materials=" + g.materials
                         + " hidden_body=" + g.hiddenBody + " hidden_fx=" + g.hiddenFx
+                        + " collider=sphere r=" + g.colliderRadius + " layer=" + g.colliderLayer
                         + " fire_pos=root");
                 }
                 catch (Exception ex)
