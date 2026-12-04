@@ -650,6 +650,26 @@ namespace GameMod
             return isEnabled && !isSecurityLight;
         }
 
+        // Pure core of the light tracking decision (Dec 4, purple-glow fix):
+        // every non-security Light on a door MUST be tracked in entry.lights
+        // and kept off/zeroed regardless of its current enabled state,
+        // because RobotManager.SetDoorRenderers caches m_light_list via
+        // GetComponentsInChildren<Light>() (ignoring light.enabled) and
+        // re-enables every light on chunk re-activation.
+        internal static bool ShouldTrackDoorLight(bool isSecurityLight)
+        {
+            return !isSecurityLight;
+        }
+
+        // Pure core of the re-hide decision (Dec 4, purple-glow fix):
+        // a tracked door light must be re-hidden if either its enabled flag
+        // was flipped back on (e.g. by RobotManager.SetDoorRenderers) OR
+        // its intensity is non-zero.
+        internal static bool ShouldRehideLight(bool isEnabled, float intensity)
+        {
+            return isEnabled || intensity != 0f;
+        }
+
         // Leaf-local slide for a fraction: +X in the leaf's local frame
         // (the .oof frame -- see the file header).
         internal static Vector3 LeafOffset(float fraction)
@@ -1053,7 +1073,7 @@ namespace GameMod
                         try { if (hidden[i] != null) hidden[i].enabled = true; } catch { }
                     }
                 }
-                if (lightsOff != null)
+                if (lightsOff != null && entryCreated)
                 {
                     for (int i = 0; i < lightsOff.Length; i++)
                     {
@@ -1072,14 +1092,8 @@ namespace GameMod
             else
                 centerNote = "center leaf 'Door_5' NOT found nested under Door_1 (prop may predate nesting) -- leaves mirror without it";
 
-            int lightCount = 0;
-            try
-            {
-                Light[] lights = doorRoot.GetComponentsInChildren<Light>(true);
-                lightCount = (lights != null) ? lights.Length : 0;
-            }
-            catch (Exception) { }
-            Debug.Log(kTag + " " + label + " " + doorPos + ": prop found (mine " + kCovert1MineIndex + " door1sean leaves '" + top.name + "'/'" + left.name + "'/'" + right.name + "'/'" + bottom.name + "' via " + rule + "), " + hidden.Length + " renderers hidden (_automap kept), stock Animator speed " + oldSpeed + " -> " + kCovert1OpenSpeed + " opening / " + kCovert1CloseSpeed + " closing (per-state: " + kCovert1OpenClipEffectiveS + " s effective open clip @ " + kCovert1OpenSpeed + "x -> " + kCovert1OpenDurationS + " s open, " + kCovert1CloseClipEffectiveS + " s effective close clip @ " + kCovert1CloseSpeed + "x -> " + kCovert1CloseDurationS + " s close, D3 timing), split +Y " + kCovert1TopTravelM + " / -Y " + kCovert1BottomTravelM + " / -X " + kCovert1LeftTravelM + " / +X " + kCovert1RightTravelM + " m (simultaneous, same fraction), " + centerNote + ", stay " + kStayOpenS + " s, lights on door: " + lightCount + " (disabled -- D3 doors carry no lights).");
+            int trackedLights = (entry != null && entry.lights != null) ? entry.lights.Length : 0;
+            Debug.Log(kTag + " " + label + " " + doorPos + ": prop found (mine " + kCovert1MineIndex + " door1sean leaves '" + top.name + "'/'" + left.name + "'/'" + right.name + "'/'" + bottom.name + "' via " + rule + "), " + hidden.Length + " renderers hidden (_automap kept), stock Animator speed " + oldSpeed + " -> " + kCovert1OpenSpeed + " opening / " + kCovert1CloseSpeed + " closing (per-state: " + kCovert1OpenClipEffectiveS + " s effective open clip @ " + kCovert1OpenSpeed + "x -> " + kCovert1OpenDurationS + " s open, " + kCovert1CloseClipEffectiveS + " s effective close clip @ " + kCovert1CloseSpeed + "x -> " + kCovert1CloseDurationS + " s close, D3 timing), split +Y " + kCovert1TopTravelM + " / -Y " + kCovert1BottomTravelM + " / -X " + kCovert1LeftTravelM + " / +X " + kCovert1RightTravelM + " m (simultaneous, same fraction), " + centerNote + ", stay " + kStayOpenS + " s, trackedLights=" + trackedLights + " (disabled -- D3 doors carry no lights).");
             return true;
         }
 
@@ -1424,47 +1438,67 @@ namespace GameMod
         // magenta from lights that travel with its leaves. D3 doors
         // carry no lights, so ALL of them go off -- not just the pink
         // ones (the orange ones wash the doorway warm too, and a
-        // half-lit doorway is still a lit doorway). Returns exactly
-        // the lights this call disabled (previously-enabled, not a
-        // security light), so the caller can roll them back and the
-        // KeepHidden patch can re-disable them. A light in the
-        // door's c_security_lights array is NEVER disabled (defensive
-        // -- ALIEN2 doors have none, but a security door's lock
-        // indicator must keep working; DoorAnimating.UpdateLock only
-        // ever sets those lights' color, never their enabled state,
-        // and RobotManager.SetDoorRenderers touches renderers only,
-        // so nothing re-enables a light this call disabled except
-        // the rollback below).
-        // On any exception mid-loop the lights disabled so far are
-        // re-enabled before the exception propagates (atomicity: a
+        // half-lit doorway is still a lit doorway). Dec 4 (purple-glow
+        // fix): collects EVERY non-security Light regardless of current
+        // l.enabled and sets BOTH l.enabled = false AND l.intensity = 0f.
+        // RobotManager.SetDoorRenderers in Assembly-CSharp.dll populates
+        // DoorBase.m_light_list via GetComponentsInChildren<Light>()
+        // (ignoring light.enabled) and calls Behaviour.set_enabled(true)
+        // on every light when a chunk re-activates -- so every
+        // non-security light MUST stay tracked in entry.lights even if
+        // an earlier pass already disabled it, and zeroing intensity
+        // ensures zero light output even before KeepHiddenPatch runs.
+        // A light in the door's c_security_lights array is NEVER
+        // disabled (defensive -- ALIEN2 doors have none, but a security
+        // door's lock indicator must keep working).
+        // On any exception mid-loop the lights modified by THIS call are
+        // restored before the exception propagates (atomicity: a
         // half-disabled door is never left behind).
         private static Light[] HideDoorLights(GameObject root, DoorAnimating door)
         {
-            List<Light> disabled = new List<Light>();
+            List<Light> tracked = new List<Light>();
+            List<Light> modified = new List<Light>();
+            List<bool> prevEnabled = new List<bool>();
+            List<float> prevIntensity = new List<float>();
             try
             {
                 if (root == null)
-                    return disabled.ToArray();
+                    return tracked.ToArray();
                 Light[] lights = root.GetComponentsInChildren<Light>(true);
                 if (lights == null)
-                    return disabled.ToArray();
+                    return tracked.ToArray();
                 for (int i = 0; i < lights.Length; i++)
                 {
                     Light l = lights[i];
                     if (l == null)
                         continue;
-                    if (!ShouldDisableLight(l.enabled, IsSecurityLight(door, l)))
+                    if (!ShouldTrackDoorLight(IsSecurityLight(door, l)))
                         continue;
+                    if (l.enabled || l.intensity != 0f)
+                    {
+                        modified.Add(l);
+                        prevEnabled.Add(l.enabled);
+                        prevIntensity.Add(l.intensity);
+                    }
                     l.enabled = false;
-                    disabled.Add(l);
+                    l.intensity = 0f;
+                    tracked.Add(l);
                 }
-                return disabled.ToArray();
+                return tracked.ToArray();
             }
             catch (Exception)
             {
-                for (int i = 0; i < disabled.Count; i++)
+                for (int i = 0; i < modified.Count; i++)
                 {
-                    try { if (disabled[i] != null) disabled[i].enabled = true; } catch { }
+                    try
+                    {
+                        if (modified[i] != null)
+                        {
+                            modified[i].intensity = prevIntensity[i];
+                            modified[i].enabled = prevEnabled[i];
+                        }
+                    }
+                    catch { }
                 }
                 throw;
             }
@@ -1550,9 +1584,10 @@ namespace GameMod
                         {
                             for (int j = 0; j < ls.Length; j++)
                             {
-                                if (ls[j] != null && ls[j].enabled)
+                                if (ls[j] != null && ShouldRehideLight(ls[j].enabled, ls[j].intensity))
                                 {
                                     ls[j].enabled = false;
+                                    ls[j].intensity = 0f;
                                     rehiddenLights++;
                                 }
                             }

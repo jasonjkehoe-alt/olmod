@@ -801,6 +801,7 @@ namespace GameMod
                     SkinCounts counts = new SkinCounts((doors != null) ? doors.Length : 0);
                     List<DoorBase> propDoors = new List<DoorBase>();
                     List<GameObject> propDoorRoots = new List<GameObject>();
+                    DoorPropMirror.ClearRegistry();
                     if (doors != null)
                     {
                         for (int d = 0; d < doors.Length; d++)
@@ -838,7 +839,6 @@ namespace GameMod
                     // setting up the second).
                     try
                     {
-                        DoorPropMirror.ClearRegistry();
                         for (int i = 0; i < propDoors.Count; i++)
                             DoorPropMirror.TrySetupForDoor(propDoors[i], propDoorRoots[i]);
                     }
