@@ -55,9 +55,9 @@ def main():
     tick = float(kv["kTickInterval"])
     idx = int(kv["kFlamePropIndex"])
     print(f"constants from DLL: index={idx} radius={radius} height={height} dmg/tick={dmg} tick={tick}s")
-    # D3-grounded expectations (independent of the DLL values)
+    # Expectations (independent of the DLL values): D3-grounded except kDamagePerTick (Jason 3x tuning Dec 3 2026, D3 value 2.0)
     exp = {"kFlamePropIndex": 3, "kDamageRadius": 1.2, "kDamageHeight": 12.0,
-           "kDamagePerTick": 2.0, "kTickInterval": 0.5}
+           "kDamagePerTick": 6.0, "kTickInterval": 0.5}
     got = {"kFlamePropIndex": idx, "kDamageRadius": radius, "kDamageHeight": height,
            "kDamagePerTick": dmg, "kTickInterval": tick}
     fails = 0

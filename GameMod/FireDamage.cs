@@ -1,15 +1,15 @@
 // FireDamage.cs -- D3 fire-room flame damage (L1 Room 45, and any level
 // with flame jets). DLL-side proximity damage: every 0.5 s, if the player
-// ship is inside a flame jet's column, apply 2.0 damage per jet.
+// ship is inside a flame jet's column, apply 6.0 damage per jet.
 //
 // D3 NUMBERS (all read from D3 data on disk, Dec 2 2026 -- see the
 // fire-damage report for the full sourcing):
 //   * D3 fires a Napalm weapon from each spew (SpewCreate with isreal=1,
 //     level1.cpp "Fire Sphere Room", SpewHandles 10-13). Table.gam Napalm:
 //     player_damage = 2.0, impact_size = 0, impact_time = 0 -- a direct
-//     hit deals exactly 2.0, no blast. -> kDamagePerTick = 2.0.
+//     hit deals exactly 2.0, no blast. -> D3 kDamagePerTick = 2.0; Jason 3x tuning Dec 3 2026 -> 6.0.
 //   * The damaging spew layer's interval is 0.5 s (aTurnOnSpew ... 0.5 ...
-//     in the same script). -> kTickInterval = 0.5 s (4.0 HP/s per jet).
+//     in the same script). -> kTickInterval = 0.5 s (12.0 HP/s per jet).
 //   * Spew size 6.0 (D3 units) -> 6.0 * 0.20 = 1.2 m radius.
 //     Speed 30 (D3) * lifetime 2.0 s = 60 D3 = 12.0 m rise.
 //     -> damage cylinder radius 1.2, height 12.0 above the jet base.
@@ -73,7 +73,7 @@ namespace GameMod
         public const int kFlamePropIndex = 3;      // PropGeneric m_index of flame jets
         public const float kDamageRadius = 1.2f;   // D3 spew size 6.0 * 0.20
         public const float kDamageHeight = 12.0f;  // D3 speed 30 * lifetime 2.0 * 0.20
-        public const float kDamagePerTick = 2.0f;  // Table.gam Napalm player_damage
+        public const float kDamagePerTick = 6.0f;  // Table.gam Napalm player_damage 2.0 x3 (Jason tuning Dec 3 2026)
         public const float kTickInterval = 0.5f;   // D3 damaging-spew interval
 
         private static GameObject s_tickerGo = null;
@@ -193,7 +193,7 @@ namespace GameMod
             }
         }
 
-        // One 0.5 s tick: 2.0 damage per jet whose column contains the
+        // One 0.5 s tick: 6.0 damage per jet whose column contains the
         // player. Jets whose GO is inactive (fire out) are skipped -- the
         // gate is re-checked every tick (Dec 3 fix). Called by the ticker;
         // fail-open (never throws).
