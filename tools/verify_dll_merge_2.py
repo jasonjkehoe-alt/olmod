@@ -373,7 +373,7 @@ print(f"  branch: {r.stdout.strip()}")
 check("branch is dll-merge-2-2026-12-03", r.stdout.strip() == "dll-merge-2-2026-12-03")
 r = run(["git", "-C", WT, "rev-parse", "--short", "HEAD"])
 print(f"  HEAD: {r.stdout.strip()}")
-check("HEAD is bb5e37e (lens merge)", r.stdout.strip() == "bb5e37e", r.stdout.strip())
+check("HEAD is d6c1205 (merge verifier commit)", r.stdout.strip() == "d6c1205", r.stdout.strip())
 r = run(["git", "-C", WT, "status", "--porcelain"])
 print("  status:")
 for line in r.stdout.splitlines():
