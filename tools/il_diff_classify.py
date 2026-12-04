@@ -22,7 +22,8 @@ normalized token streams shows ONLY:
     direct returns).
 Any other token in a diff hunk (a game-logic call, field load, string, ...)
 fails the method. FireDamage methods are allowed only as exactly
-{FireDamagePatch::ApplyTickDamage, FireDamagePatch::ScanJets}.
+{FireDamagePatch::ApplyTickDamage, FireDamagePatch::ScanJets} differing, plus (Dec 4 zone job) exactly
+{FireDamagePatch::ComputeZone, FireDamagePatch::IsInZone} only-in-staged.
 
 Usage: il_diff_classify.py <live_txt_dump> <staged_txt_dump> [allow_only_in_live]
   allow_only_in_live: optional comma-separated substrings; a method that
@@ -117,8 +118,15 @@ def main():
         fails.append(f"methods only-in-live (not allowlisted): {sorted(unallowed_live)[:5]}")
     elif only_live:
         print(f"only-in-live all allowlisted ({sorted(only_live)})")
-    if only_staged:
+    # Dec 4 (fire-room job): the single-zone change ADDS two FireDamage
+    # methods (ComputeZone + IsInZone). Only-in-staged is allowed iff it
+    # is exactly those two -- any other new method still fails.
+    new_fire = [k for k in only_staged
+                if 'FireDamagePatch::ComputeZone' in k or 'FireDamagePatch::IsInZone' in k]
+    if len(new_fire) != len(only_staged):
         fails.append(f"methods only-in-staged: {sorted(only_staged)[:5]}")
+    elif only_staged:
+        print(f"only-in-staged all new FireDamage zone methods ({sorted(only_staged)})")
     fire = []
     artifacts = []
     for k in sorted(diff):

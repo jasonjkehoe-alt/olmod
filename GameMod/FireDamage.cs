@@ -1,6 +1,19 @@
 // FireDamage.cs -- D3 fire-room flame damage (L1 Room 45, and any level
 // with flame jets). DLL-side proximity damage: every 0.5 s, if the player
-// ship is inside a flame jet's column, apply 6.0 damage per jet.
+// ship is inside the fire zone, apply 6.0 damage.
+//
+// ZONE MODEL (Dec 4 2026, Jason's go -- supersedes the Dec 2/3 per-jet
+// columns): ONE big damage zone covering the whole round area the four
+// flame jets surround, plus a little past the jets -- so the player
+// starts hurting on approach, hurts inside the flames (including the
+// middle BETWEEN jets, which the old per-jet columns missed), and stops
+// hurting when they fly out. The zone geometry is DERIVED at runtime
+// from the jets' positions, never hand-fed: center = centroid of the
+// jet bases; radius = max horizontal distance from the centroid to any
+// jet base + kZoneMargin. Same rate (6.0 dmg / 0.5 s), ONE hit per tick
+// (not per jet), same player-only rule, same stop-when-fire-out rule
+// (zone live iff at least one jet GO is still activeSelf -- the script
+// deactivates all jets together, so "all off" IS "fire out").
 //
 // D3 NUMBERS (all read from D3 data on disk, Dec 2 2026 -- see the
 // fire-damage report for the full sourcing):
@@ -12,7 +25,10 @@
 //     in the same script). -> kTickInterval = 0.5 s (12.0 HP/s per jet).
 //   * Spew size 6.0 (D3 units) -> 6.0 * 0.20 = 1.2 m radius.
 //     Speed 30 (D3) * lifetime 2.0 s = 60 D3 = 12.0 m rise.
-//     -> damage cylinder radius 1.2, height 12.0 above the jet base.
+//     -> the OLD per-jet damage cylinder (radius 1.2, height 12.0 above
+//     the jet base) is superseded by the zone: the 1.2 m radius was the
+//     per-jet column; the zone keeps the 12.0 m height and replaces the
+//     radius with the derived zone radius (centroid + margin).
 //   * Visual corroboration (poc entity_mine_3 ParticleSystem): particles
 //     0.9-1.8 size, 5-7 m/s, 0.6-1.3 s lifetime, gravity -0.35, cone
 //     radius 0.5 / angle 8 deg -- the visible flame is a ~0.9 m radius
@@ -30,7 +46,10 @@
 // m_index == 3 -- the same objects the flame visuals use (the .sp flame
 // jets are PropGeneric m_index 3 GOs; the poc entity_mine_3 particle
 // system is the visual on the same jet). Generic: any level's flame jets,
-// no L1 room-45 coordinates anywhere.
+// no L1 room-45 coordinates anywhere. The zone is computed over ALL jets
+// found in the level (L1 has exactly 4, all in the one fire room); a
+// level with jets in two separate rooms would get one merged zone --
+// out of scope (L1-only in practice, same as the old per-jet model).
 //   FIRE-OUT GATE (Dec 3 fix -- v1 got this wrong): the ticker caches the
 //   jet GOs + positions at level load and MUST re-check, every tick,
 //   whether each jet's GO is still active. The switch-off path is
@@ -46,7 +65,11 @@
 //   chunk-visibility culling (which only affects activeInHierarchy via
 //   parents). PropGeneric.m_active is NOT used: DEACTIVATE_OBJECT never
 //   writes it (IL shows no m_active store), so it is a load-time
-//   serialized flag only, not a fire-state signal.
+//   serialized flag only, not a fire-state signal. The zone gate is the
+//   same flag at zone level: ANY jet activeSelf (Dec 4 -- the jets are
+//   deactivated together, so per-jet gating and ANY-gating agree on the
+//   fire-out transition; ANY is what keeps the zone hot while any jet
+//   still burns).
 //
 // SCOPE: L1 fire room only in practice (only L1 has flame jets today).
 // Player only -- D3's Napalm also has generic_damage 4.0 vs robots,
@@ -71,18 +94,29 @@ namespace GameMod
         // D3-grounded tunables (see header). Public const so the verifier /
         // harness can read them off the built DLL by reflection.
         public const int kFlamePropIndex = 3;      // PropGeneric m_index of flame jets
-        public const float kDamageRadius = 1.2f;   // D3 spew size 6.0 * 0.20
         public const float kDamageHeight = 12.0f;  // D3 speed 30 * lifetime 2.0 * 0.20
         public const float kDamagePerTick = 6.0f;  // Table.gam Napalm player_damage 2.0 x3 (Jason tuning Dec 3 2026)
         public const float kTickInterval = 0.5f;   // D3 damaging-spew interval
+        // Zone margin (Dec 4, Jason's go): the damage zone extends this far
+        // PAST the outermost flame jet, so the player starts hurting on
+        // approach before touching a jet. Zone radius = max horizontal
+        // distance from the jet centroid to any jet + kZoneMargin.
+        // (kDamageRadius 1.2 -- the old per-jet column radius -- is gone:
+        // the zone supersedes the per-jet columns, Dec 4.)
+        public const float kZoneMargin = 2.0f;
 
         private static GameObject s_tickerGo = null;
         private static readonly List<Vector3> s_jetBases = new List<Vector3>();
         private static readonly List<GameObject> s_jetGos = new List<GameObject>();
-        // Per-jet "was active last tick" -- for the one-time log line when
-        // a jet's fire goes out (or comes back). Kept in sync with
-        // s_jetBases / s_jetGos by ScanJets (all three cleared together).
-        private static readonly List<bool> s_jetWasActive = new List<bool>();
+        // Zone geometry, derived from s_jetBases by ScanJets (ComputeZone)
+        // and re-derived nowhere else -- the jets never move.
+        private static Vector3 s_zoneCenter = Vector3.zero;
+        private static float s_zoneRadius = 0f;
+        private static bool s_zoneValid = false;
+        // Zone "was live last tick" -- for the one-time log line when the
+        // fire goes out (or comes back). The zone is live iff at least one
+        // jet GO is activeSelf.
+        private static bool s_zoneWasActive = false;
         private static bool s_rescanDone = false;
 
         // Pure math: is the player centre inside the damage cylinder above
@@ -98,6 +132,48 @@ namespace GameMod
             if (playerPos.y < jetBase.y || playerPos.y > jetBase.y + height)
                 return false;
             return true;
+        }
+
+        // Pure math: derive the single damage zone from the jet bases.
+        // center = centroid of the bases (average x/y/z); radius = max
+        // horizontal distance from the centroid to any base + kZoneMargin.
+        // Returns false (center zero, radius 0) when there are no bases.
+        // No Unity engine calls -- safe to call from the harness outside
+        // the game. The zone test itself is IsInColumn with the center as
+        // the base (see IsInZone).
+        public static bool ComputeZone(IList<Vector3> bases, out Vector3 center, out float radius)
+        {
+            center = Vector3.zero;
+            radius = 0f;
+            if (bases == null || bases.Count == 0)
+                return false;
+            float sx = 0f, sy = 0f, sz = 0f;
+            for (int i = 0; i < bases.Count; i++)
+            {
+                sx += bases[i].x;
+                sy += bases[i].y;
+                sz += bases[i].z;
+            }
+            center = new Vector3(sx / bases.Count, sy / bases.Count, sz / bases.Count);
+            float maxDistSq = 0f;
+            for (int i = 0; i < bases.Count; i++)
+            {
+                float dx = bases[i].x - center.x;
+                float dz = bases[i].z - center.z;
+                float dSq = dx * dx + dz * dz;
+                if (dSq > maxDistSq)
+                    maxDistSq = dSq;
+            }
+            radius = Mathf.Sqrt(maxDistSq) + kZoneMargin;
+            return true;
+        }
+
+        // Pure math: is the player centre inside the single damage zone?
+        // Same cylinder test as IsInColumn, with the zone center as the
+        // base -- the zone IS one column, centered on the jet centroid.
+        public static bool IsInZone(Vector3 playerPos, Vector3 center, float radius, float height)
+        {
+            return IsInColumn(playerPos, center, radius, height);
         }
 
         [HarmonyPatch(typeof(GameplayManager), "StartLevel")]
@@ -123,15 +199,17 @@ namespace GameMod
             EnsureTicker();
         }
 
-        // Find every active flame jet in the loaded level. Runs at level
-        // load and (once) on the first damage tick if the load-time scan
-        // found none -- covers a StartLevel ordering edge without paying
-        // for a scene scan every tick.
+        // Find every active flame jet in the loaded level and derive the
+        // single damage zone from their positions. Runs at level load and
+        // (once) on the first damage tick if the load-time scan found
+        // none -- covers a StartLevel ordering edge without paying for a
+        // scene scan every tick.
         internal static void ScanJets()
         {
             s_jetBases.Clear();
             s_jetGos.Clear();
-            s_jetWasActive.Clear();
+            s_zoneValid = false;
+            s_zoneWasActive = false;
             PropGeneric[] all = null;
             try
             {
@@ -158,7 +236,6 @@ namespace GameMod
                         continue;
                     s_jetBases.Add(go.transform.position);
                     s_jetGos.Add(go);
-                    s_jetWasActive.Add(true); // found by FindObjectsOfType => active at scan time
                 }
                 catch (Exception) { }
             }
@@ -167,9 +244,13 @@ namespace GameMod
                 string positions = "";
                 for (int i = 0; i < s_jetBases.Count; i++)
                     positions += (i > 0 ? ", " : "") + s_jetBases[i].ToString();
+                s_zoneValid = ComputeZone(s_jetBases, out s_zoneCenter, out s_zoneRadius);
+                s_zoneWasActive = true; // found by FindObjectsOfType => active at scan time
                 Debug.Log(kTag + " armed: " + s_jetBases.Count + " flame jet(s) at " + positions
-                    + " (radius " + kDamageRadius + ", height " + kDamageHeight
-                    + ", " + kDamagePerTick + " dmg / " + kTickInterval + " s per jet)");
+                    + " (ONE zone center " + s_zoneCenter.ToString()
+                    + " radius " + s_zoneRadius.ToString("F2") + " = maxJetDist + margin " + kZoneMargin
+                    + ", height " + kDamageHeight
+                    + ", " + kDamagePerTick + " dmg / " + kTickInterval + " s, one hit per tick)");
             }
             else
             {
@@ -193,10 +274,11 @@ namespace GameMod
             }
         }
 
-        // One 0.5 s tick: 6.0 damage per jet whose column contains the
-        // player. Jets whose GO is inactive (fire out) are skipped -- the
-        // gate is re-checked every tick (Dec 3 fix). Called by the ticker;
-        // fail-open (never throws).
+        // One 0.5 s tick: 6.0 damage if the player is inside the single
+        // fire zone. The zone is live iff AT LEAST ONE jet GO is still
+        // activeSelf (fire out = every jet deactivated -- the gate is
+        // re-checked every tick, Dec 3 fix, now at zone level). Called by
+        // the ticker; fail-open (never throws).
         internal static void ApplyTickDamage()
         {
             try
@@ -206,62 +288,72 @@ namespace GameMod
                     s_rescanDone = true;
                     ScanJets();
                 }
-                if (s_jetBases.Count == 0)
+                if (s_jetBases.Count == 0 || !s_zoneValid)
                     return;
+                // FIRE-OUT GATE (Dec 3, zone-level Dec 4): the fire
+                // switches deactivate the jet GOs (ScriptDeactivateObject
+                // -> SetActive(false)). A deactivated GO is NOT null, so
+                // a null check cannot see it -- check activeSelf every
+                // tick. activeSelf (not activeInHierarchy) is the signal:
+                // it is exactly the flag the script flips, and
+                // chunk-visibility culling cannot false-negative it.
+                // Logged once per transition.
+                int activeCount = 0;
+                for (int i = 0; i < s_jetGos.Count; i++)
+                {
+                    GameObject jetGo = s_jetGos[i];
+                    if (jetGo != null && jetGo.activeSelf)
+                        activeCount++;
+                }
+                bool zoneActive = activeCount > 0;
+                if (!zoneActive)
+                {
+                    if (s_zoneWasActive)
+                    {
+                        s_zoneWasActive = false;
+                        Debug.Log(kTag + " fire out (all " + s_jetGos.Count + " jets off) -- damage stopped");
+                    }
+                    return;
+                }
+                if (!s_zoneWasActive)
+                {
+                    s_zoneWasActive = true;
+                    Debug.Log(kTag + " fire back on (" + activeCount + "/" + s_jetGos.Count + " jets on) -- damage resumed");
+                }
                 PlayerShip ship = GameManager.m_player_ship;
                 if (ship == null)
                     return;
                 Vector3 playerPos = ship.transform.position;
-                for (int i = 0; i < s_jetBases.Count; i++)
+                if (!IsInZone(playerPos, s_zoneCenter, s_zoneRadius, kDamageHeight))
+                    return;
+                try
                 {
-                    GameObject jetGo = (i < s_jetGos.Count) ? s_jetGos[i] : null;
-                    if (jetGo == null)
-                        continue;
-                    // FIRE-OUT GATE (Dec 3): the fire switches deactivate the
-                    // jet GO (ScriptDeactivateObject -> SetActive(false)).
-                    // A deactivated GO is NOT null, so the null check above
-                    // cannot see it -- check activeSelf every tick and skip
-                    // damage for jets whose fire is out. activeSelf (not
-                    // activeInHierarchy) is the signal: it is exactly the
-                    // flag the script flips, and chunk-visibility culling
-                    // cannot false-negative it. Logged once per transition.
-                    bool wasActive = (i < s_jetWasActive.Count) ? s_jetWasActive[i] : true;
-                    if (!jetGo.activeSelf)
+                    // Owner = the first jet still burning (an active GO);
+                    // attribution only, the damage is the zone's, not a jet's.
+                    GameObject ownerGo = null;
+                    for (int i = 0; i < s_jetGos.Count; i++)
                     {
-                        if (wasActive)
+                        if (s_jetGos[i] != null && s_jetGos[i].activeSelf)
                         {
-                            if (i < s_jetWasActive.Count)
-                                s_jetWasActive[i] = false;
-                            Debug.Log(kTag + " jet " + i + " off (fire out) -- damage stopped");
+                            ownerGo = s_jetGos[i];
+                            break;
                         }
-                        continue;
                     }
-                    if (!wasActive)
+                    var di = new DamageInfo
                     {
-                        if (i < s_jetWasActive.Count)
-                            s_jetWasActive[i] = true;
-                        Debug.Log(kTag + " jet " + i + " back on -- damage resumed");
-                    }
-                    if (!IsInColumn(playerPos, s_jetBases[i], kDamageRadius, kDamageHeight))
-                        continue;
-                    try
-                    {
-                        var di = new DamageInfo
-                        {
-                            damage = kDamagePerTick,
-                            owner = jetGo,
-                            pos = s_jetBases[i],
-                            type = DamageType.GENERIC,
-                            weapon = ProjPrefab.none
-                        };
-                        ship.ApplyDamage(di);
-                        Debug.Log(kTag + " jet " + i + " hit player at " + playerPos.ToString("F2")
-                            + " (" + kDamagePerTick + " dmg, GENERIC)");
-                    }
-                    catch (Exception ex)
-                    {
-                        Debug.Log(kTag + " ApplyDamage failed for jet " + i + " (fail open): " + ex.ToString());
-                    }
+                        damage = kDamagePerTick,
+                        owner = ownerGo,
+                        pos = s_zoneCenter,
+                        type = DamageType.GENERIC,
+                        weapon = ProjPrefab.none
+                    };
+                    ship.ApplyDamage(di);
+                    Debug.Log(kTag + " zone hit player at " + playerPos.ToString("F2")
+                        + " (" + kDamagePerTick + " dmg, GENERIC)");
+                }
+                catch (Exception ex)
+                {
+                    Debug.Log(kTag + " ApplyDamage failed (fail open): " + ex.ToString());
                 }
             }
             catch (Exception ex)
