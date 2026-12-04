@@ -123,7 +123,7 @@ JOB_COMMITS = {
     "firedamage-3x": "9c5694a",
     "base dll-merge-2-2026-12-03": "5467d2f",
 }
-VERIFIER_COMMIT = "TBD"  # filled in after the first commit (see M7)
+VERIFIER_COMMIT = "46ee24c"  # filled in after the first commit (see M7)
 
 fails = []
 
