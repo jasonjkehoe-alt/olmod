@@ -35,8 +35,13 @@ namespace GameMod
     //     The lens TEXTURE is yellow (yellowligthcc) but the light it
     //     casts is pure red -- both are right about different things,
     //     so the lens material is NOT touched here.
-    //   Rotatinglight2 (oid 448, the ONE outdoor fixture): orange-red
-    //     (1.0, 0.2, 0.0), light_distance 70.0, OLF_DIRECTIONAL.
+    //   Rotatinglight2 (oid 448, the ONE outdoor fixture): D3's generic
+    //     is orange-red (1.0, 0.2, 0.0), light_distance 70.0,
+    //     OLF_DIRECTIONAL -- but Jason (Dec 3 flight on merge #2) wants
+    //     this one WHITE (1,1,1) at all times, spinning at all times:
+    //     the red outdoor beam was a leftover nobody looks at closely,
+    //     and it reads wrong next to the white lens. Deliberate
+    //     override of the D3 generic, not a data error.
     //     The converter maps both generics to fixedrotatinglight02, so
     //     the .sp cannot tell them apart; the DLL does, by position --
     //     the outdoor unit sits at x=580.5 while the 14 indoor rotators
@@ -54,8 +59,9 @@ namespace GameMod
     // plays the siren on every rotator. So on the login level (L1) the
     // indoor fixtures are STATIC and DARK until the login event, then
     // they spin and pulse red. The outdoor fixture is NOT in Script
-    // 033/004's handle list, so it is on from level start (orange-red,
-    // steady, 70 m). On other levels (no Primary console) the indoor
+    // 033/004's handle list, so it is on from level start (white,
+    // steady, 70 m, spinning at 120 deg/s from t=0). On other levels
+    // (no Primary console) the indoor
     // fixtures use the D3 generic light from level start -- the gating
     // is L1-script-specific, the light itself is not.
     //
@@ -80,8 +86,9 @@ namespace GameMod
     //   state the Spot uses, so save/load restore and the alarm reset
     //   both work. The OUTDOOR fixture's lens is untouched by this job
     //   (its light is on from t=0 and it was never part of the
-    //   finding); tinting it orange-red is a one-line change in
-    //   LensShouldBeRed if Jason wants it.
+    //   finding) -- and its Spot is now WHITE too (Dec 3 flight
+    //   finding on merge #2: Jason wants the outdoor unit white at all
+    //   times, spinning at all times; see kOutdoorColor).
     //
     // The alarm state lives in LoginAlarmState (LoginAlarm.cs); the
     // components read it every frame, so StartLevel postfix order and
@@ -163,7 +170,7 @@ namespace GameMod
         private const float kLightSpotAngle = 60.0f;
         private const float kLightIntensity = 2.0f;
         private static readonly Color kLightColor = new Color(1.0f, 0.0f, 0.0f);
-        private static readonly Color kOutdoorColor = new Color(1.0f, 0.2f, 0.0f);
+        private static readonly Color kOutdoorColor = new Color(1.0f, 1.0f, 1.0f);
         // Lens emission when the alarm is on: pure red, the same red
         // as the Spot (kLightColor). Untriggered the lens keeps its
         // stock near-white emission (0.8 gray, recorded per fixture).
