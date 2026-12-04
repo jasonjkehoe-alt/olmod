@@ -59,6 +59,30 @@ namespace GameMod
     // fixtures use the D3 generic light from level start -- the gating
     // is L1-script-specific, the light itself is not.
     //
+    // The lens (Dec 3 flight finding on the merged DLL): the fixtures
+    // spun and projected the red light, but the lens on the turning
+    // fixture still glowed WHITE while doing it. Proven on disk
+    // (UnityPy probe of the live poc bundle, entity_mine_15 prefab):
+    // the mesh has 4 submeshes; slot 3 is the lens material
+    // "mat_prop_fixedrotatinglight02_6", _MainTex
+    // "prop_tex_yellowligthcc", _EmissionColor (0.8, 0.8, 0.8), keyword
+    // _EMISSION, no emission map. The glow is a FLAT near-white
+    // emission -- that is why the lens reads white, not yellow (the
+    // yellow texture is only the diffuse albedo; the emissive part is
+    // the flat 0.8 gray). Slots 0-2 have black emission (caution
+    // stripe, grey cap, juggtoe).
+    //   Jason: "it should be white and not moving and then when it's
+    //   triggered it should turn red and then start moving and do that
+    //   cool red light that it's doing." So the lens follows the alarm
+    //   state: white + still before the trigger, red + spinning after.
+    //   The switch is per-fixture (renderer.materials clones the
+    //   shared materials per carrier), driven every frame off the same
+    //   state the Spot uses, so save/load restore and the alarm reset
+    //   both work. The OUTDOOR fixture's lens is untouched by this job
+    //   (its light is on from t=0 and it was never part of the
+    //   finding); tinting it orange-red is a one-line change in
+    //   LensShouldBeRed if Jason wants it.
+    //
     // The alarm state lives in LoginAlarmState (LoginAlarm.cs); the
     // components read it every frame, so StartLevel postfix order and
     // the save/load restore both work. The siren starts from here too
@@ -140,6 +164,10 @@ namespace GameMod
         private const float kLightIntensity = 2.0f;
         private static readonly Color kLightColor = new Color(1.0f, 0.0f, 0.0f);
         private static readonly Color kOutdoorColor = new Color(1.0f, 0.2f, 0.0f);
+        // Lens emission when the alarm is on: pure red, the same red
+        // as the Spot (kLightColor). Untriggered the lens keeps its
+        // stock near-white emission (0.8 gray, recorded per fixture).
+        private static readonly Color kLensRed = new Color(1.0f, 0.0f, 0.0f);
         // The outdoor fixture is the only one west of this x (it sits at
         // x=580.5; the 14 indoor rotators are all x>=707.7).
         internal const float kOutdoorMaxX = 650.0f;
@@ -148,6 +176,13 @@ namespace GameMod
         private Light m_light;
         private bool m_sirenStarted;
         private float m_time;
+        // The lens material instance (slot 3, mat_prop_..._6) and its
+        // stock emission, recorded at Start. Null / not-found means
+        // the lens is left exactly as the prefab built it.
+        private Material m_lensMaterial;
+        private Color m_lensOriginalEmission;
+        private bool m_lensRed;
+        private bool m_lensFound;
 
         internal static bool IsOutdoorAt(Vector3 pos)
         {
@@ -172,6 +207,11 @@ namespace GameMod
                 light.shadows = LightShadows.None;
                 m_light = light;
                 m_time = 0f;
+                FindLensMaterial();
+                // Apply the lens state now (Update re-applies it
+                // every frame, so postfix order and save/load
+                // restore cannot leave it stale).
+                SetLens(WantLensRed());
             }
             catch (System.Exception ex)
             {
@@ -184,6 +224,9 @@ namespace GameMod
         {
             try
             {
+                // Lens first: it must go white again on the inactive
+                // branch too (the early return below skips the rest).
+                SetLens(WantLensRed());
                 if (!IsActiveNow())
                 {
                     if (m_light != null)
@@ -228,6 +271,80 @@ namespace GameMod
             if (!LoginAlarmState.LoginLevel)
                 return true;
             return LoginAlarmState.AlarmOn;
+        }
+
+        // Pure lens decision (unit-testable): the lens is red exactly
+        // when this fixture's alarm light is on. Outdoor fixtures are
+        // excluded -- their lens is untouched by this job. On a
+        // non-login level the indoor fixtures are on from level start,
+        // so their lens is red from level start.
+        internal static bool LensShouldBeRed(bool isOutdoor, bool loginLevel, bool alarmOn)
+        {
+            if (isOutdoor)
+                return false;
+            if (!loginLevel)
+                return true;
+            return alarmOn;
+        }
+
+        private bool WantLensRed()
+        {
+            return LensShouldBeRed(IsOutdoor, LoginAlarmState.LoginLevel, LoginAlarmState.AlarmOn);
+        }
+
+        // Find the lens material: the one slot with a non-black
+        // emission color (slot 3, mat_prop_fixedrotatinglight02_6 in
+        // the live poc). renderer.materials clones the shared
+        // materials per carrier, so switching this fixture's lens
+        // never touches the other 14. Inner try/catch: a lens failure
+        // must never kill the light or the spin (fail-open).
+        private void FindLensMaterial()
+        {
+            try
+            {
+                MeshRenderer rend = GetComponent<MeshRenderer>();
+                if (rend == null)
+                {
+                    Debug.Log("[RotatingLights] no MeshRenderer on fixture at " + transform.position + " (lens stays as-is)");
+                    return;
+                }
+                Material[] mats = rend.materials;
+                for (int i = 0; i < mats.Length; i++)
+                {
+                    Material m = mats[i];
+                    if (m == null || !m.HasProperty("_EmissionColor"))
+                        continue;
+                    Color e = m.GetColor("_EmissionColor");
+                    if (e.r <= 0f && e.g <= 0f && e.b <= 0f)
+                        continue;
+                    if (!m.IsKeywordEnabled("_EMISSION"))
+                        m.EnableKeyword("_EMISSION");
+                    m_lensMaterial = m;
+                    m_lensOriginalEmission = e;
+                    m_lensFound = true;
+                    Debug.Log("[RotatingLights] lens material slot " + i + " (" + m.name + ") emission " + e + " on fixture at " + transform.position);
+                    return;
+                }
+                Debug.Log("[RotatingLights] no emissive lens material on fixture at " + transform.position + " (lens stays as-is)");
+            }
+            catch (System.Exception ex)
+            {
+                Debug.Log("[RotatingLights] FindLensMaterial failed: " + ex.ToString());
+                m_lensFound = false;
+                m_lensMaterial = null;
+            }
+        }
+
+        // Switch the lens emission, on state change only. No-op when
+        // no lens material was found (the fixture keeps its stock
+        // white lens) or when the state did not change.
+        internal void SetLens(bool red)
+        {
+            if (!m_lensFound || m_lensMaterial == null || m_lensRed == red)
+                return;
+            m_lensRed = red;
+            m_lensMaterial.SetColor("_EmissionColor", red ? kLensRed : m_lensOriginalEmission);
+            Debug.Log("[RotatingLights] lens " + (red ? "RED" : "WHITE") + " on fixture at " + transform.position);
         }
     }
 }
