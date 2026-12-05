@@ -178,6 +178,7 @@
     <Compile Include="FireDamage.cs" />
     <Compile Include="LiveLightProbe.cs" />
     <Compile Include="MaybeFireProbe.cs" />
+    <Compile Include="MaybeFireFinalizer.cs" />
     <Compile Include="SkyboxFix.cs" />
     <Compile Include="SkyLightGate.cs" />
     <Compile Include="SwatterHp.cs" />
