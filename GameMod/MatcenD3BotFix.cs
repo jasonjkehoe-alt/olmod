@@ -386,6 +386,19 @@ namespace GameMod
             try
             {
                 robot.fire_pos = new Transform[] { robot.transform, robot.transform };
+                // Reset fire_pos_index to 0 with the array: the index
+                // may be 2 from InitFirePosIndex's num=4 draw
+                // (Random.Range(0,2)*2) during spawn, when the array
+                // was still the stock length 4 (Robot.Start runs
+                // synchronously inside SpawnRobotFromMatcen via the
+                // virtual-dispatch callvirt SaveLoadBase.Start, before
+                // this graft runs). The array is now length 2, so a
+                // stale 2 is out of range and MaybeFire's bare read
+                // would throw every frame. Defence in depth for the
+                // shrink path; the MaybeFire Prefix is the primary
+                // fix (see MaybeFireIndexFix.cs). Fail-open: the
+                // reset returns false if the field is unreadable.
+                MaybeFireIndexFix.ResetFirePosIndex(robot);
             }
             catch (Exception ex)
             {
