@@ -164,6 +164,7 @@
     <Compile Include="GuidebotStuckReturn.cs" />
     <Compile Include="GuidebotAutoExit.cs" />
     <Compile Include="GuidebotSteering.cs" />
+    <Compile Include="GuidebotBnodes.cs" />
     <Compile Include="SwitchRotateOnce.cs" />
     <Compile Include="HatchHandlePress.cs" />
     <Compile Include="CircularDoor.cs" />

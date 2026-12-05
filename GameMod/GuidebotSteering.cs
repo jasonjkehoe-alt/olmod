@@ -519,6 +519,38 @@ namespace GameMod
         private const float kRecoveryAimReach = 1.0f;
         private const float kRecoveryGiveUpDistance = 2.0f;
 
+        // B-node terrain scaffolding (Dec 5): outside-waypoint chain
+        // state. The chain is the sidecar's ordered node list in
+        // travel order; s_bnodeIndex is the current waypoint (never
+        // moves backward on the same chain); s_bnodeGoalSeg is the
+        // far doorway's indoor segment, held in
+        // Robot.m_guidebot_goal_segment while the chain is active.
+        // Cleared on re-entry (the handoff) and on level change.
+        private static string s_bnodeChain;
+        private static Vector3[] s_bnodeNodes;
+        private static Vector3 s_bnodeDir;
+        private static int s_bnodeIndex;
+        private static int s_bnodeGoalSeg = -1;
+        private static bool s_bnodeReturning;
+        private static string s_bnodeLevel;
+
+        // B-node terrain scaffolding (Dec 5): follower tuning choice.
+        // TRUE = fly the sidecar's cost-shortest chains -- the long
+        // open-air legs D3's own costs prefer (103:22->103:3, 94 m;
+        // 103:22->103:5, 115 m); the bot is a flying robot, and the
+        // cost-shortest routes are also the Euclidean-shortest
+        // (investigation §5). FALSE = fly the ground-hugging
+        // alternatives instead (exit->46 via 103:13->103:10->103:3,
+        // ~115.6 m / cost 576 vs 112.6 m / cost 560; exit->13 via
+        // 103:13->103:10->103:3->103:4->103:5, ~266.5 m / cost 1329
+        // vs 239.5 m / cost 1195) -- selected by chain name
+        // ("<chain>_ground"). Sidecar v1 carries ONLY the
+        // cost-shortest chains, so flipping this to false with the
+        // v1 sidecar finds no chain and the rule fails open to stock;
+        // the ground variants need the converter to emit them.
+        // Either way the choice is one const, not a code change.
+        private const bool kBNodePreferOpenAir = true;
+
 
         static void Prefix(Robot __instance)
         {
@@ -532,6 +564,25 @@ namespace GameMod
             // gate keeps combat robots (and every other patch) untouched.
             if (!__instance.m_is_guide_bot)
                 return;
+
+            // ---- B-node terrain scaffolding (Dec 5): outside-waypoint
+            // rule. FIRST, before the resync and the crossings table:
+            // fromSeg/toSeg are meaningless outside (SegmentIndex is
+            // sticky), and the rule does not depend on the table. When
+            // the bot is outside all segments it walks the sidecar's
+            // B-node chain toward the far doorway nearest the player
+            // (or back to the exit when the player is inside); when
+            // the bot is inside again the rule clears its state and
+            // falls through to the normal rules (fail-open handoff).
+            // True = the chain owns the destination this tick.
+            Vector3 bnodeDest;
+            if (TryBNodeOutsideDestination(__instance, out bnodeDest))
+            {
+                SetDestination(__instance, bnodeDest,
+                    "bnode " + s_bnodeChain + " wp " + s_bnodeIndex + "/" +
+                    (s_bnodeNodes == null ? 0 : s_bnodeNodes.Length));
+                return;
+            }
 
             // ---- route-position resync (Step 2, Nov 22): re-sync
             // Global_path_index to the bot's actual route position
@@ -2697,6 +2748,380 @@ namespace GameMod
                 s_lastDest = key;
                 Debug.Log("[GuidebotSteering] overriding destination -> " +
                     dest.ToString() + " (" + what + ")");
+            }
+        }
+
+        // B-node terrain scaffolding (Dec 5): the outside-waypoint
+        // rule. Runs FIRST in PrefixInner, before the resync and the
+        // crossings table. Returns true while the chain owns the
+        // destination this tick (the caller calls SetDestination and
+        // returns); false means "not outside, or no chain" -- fall
+        // through to the normal rules, stock destination untouched.
+        //
+        //   (a) Outside test = a FRESH
+        //       FindSegmentContainingWorldPosition(botPos) == -1.
+        //       NEVER SegmentIndex / m_current_segment / m_my_seg --
+        //       all sticky (Q2 §2): a bot standing on the terrain
+        //       still reports its last inside segment (e.g. 782).
+        //   (b) Chain selection covers BOTH chains + reverses, picked
+        //       by objective -- see SelectBNodeChain. The bot joins
+        //       the chain at the node nearest it (3D), then advances
+        //       forward with the reach-based IsPassed pattern (the
+        //       final indoor node uses the tighter kCrossingReach, the
+        //       doorway pattern: it must be CROSSED, not parked on).
+        //   (c) Own terrain lift: raycast-down to ground + 2.5 m --
+        //       the LiftDestinationForTerrain pattern WITHOUT its
+        //       destSeg/IsTerrainCube early-return (it returns early
+        //       for points outside all segments, so it cannot be
+        //       reused as-is) -- plus the same straight-line clearance
+        //       guard from the bot to the lifted point.
+        //   (d) Holds a TO_GOAL submode (GO_TO_SURFACE outbound,
+        //       GO_TO_EXIT on the return) and a valid
+        //       m_guidebot_goal_segment while the chain is active, so
+        //       the 30 s deactivate timer cannot fire mid-chain and
+        //       SetPathSegmentInfo does not hit its goal-segment == -1
+        //       abort. Restore nothing on handoff -- stock re-derives
+        //       the goal when the chain ends.
+        //   (e) Fail-open handoff on re-entry: the moment the fresh
+        //       containment query returns a valid segment for the bot
+        //       again, the chain state is cleared and the rule returns
+        //       false -- stock re-paths within 3 s in TO_GOAL.
+        //   (f) Logs the chain's outside/waypoint state EVERY tick
+        //       while active (one compact line): the Dec 4 log's
+        //       probe gap must not repeat.
+        // Fail-open throughout: no sidecar, no chain, any exception
+        // -> stock destination untouched.
+        //
+        // NOTE on m_target_is_portal: the rule deliberately does NOT
+        // touch it. The flag drives stock DoPathFollow machinery
+        // whose destination output the prefix overwrites every tick
+        // while the chain is active; clearing it would only change
+        // which stale inside aim the postfix logs, never the bot's
+        // motion (the prefix owns m_next_destination_position at
+        // DoPathfindMovement time).
+        static bool TryBNodeOutsideDestination(Robot bot, out Vector3 dest)
+        {
+            dest = Vector3.zero;
+            try
+            {
+                Vector3 botPos = bot.transform.position;
+                LevelData ld = null;
+                try { ld = GameManager.m_level_data; } catch (Exception) { }
+                if (ld == null)
+                {
+                    ClearBNodeChain();
+                    return false;
+                }
+                // (a) Outside test: fresh containment, no hint, no
+                // sticky segment. -1 = outside every segment.
+                int botSeg = -1;
+                try { botSeg = ld.FindSegmentContainingWorldPosition(botPos); } catch (Exception) { }
+                if (botSeg >= 0)
+                {
+                    // (e) Re-entry handoff: the bot is inside a real
+                    // segment again. Clear the chain and fall through
+                    // to the normal rules; stock re-paths within 3 s
+                    // in TO_GOAL. No SetDestination.
+                    if (s_bnodeChain != null)
+                    {
+                        Debug.Log("[GuidebotBnodes] re-entry: bot inside seg " + botSeg +
+                            " at " + botPos.ToString() + " -- chain " + s_bnodeChain +
+                            " done, handing back to stock");
+                        ClearBNodeChain();
+                    }
+                    return false;
+                }
+                // Bot is outside. Load the graph (cached per level; a
+                // failed load is remembered, so this does not retry
+                // every frame).
+                GuidebotBnodes.BNodeGraph graph = GuidebotBnodes.GetGraph();
+                if (graph == null)
+                    return false;
+                if (s_bnodeChain != null && s_bnodeLevel != graph.Level)
+                    ClearBNodeChain();
+                s_bnodeLevel = graph.Level;
+
+                // Player position + inside test (fresh containment,
+                // same rule as the bot's). No player ship (or an
+                // exception) counts as "no chain is sensible".
+                Vector3 playerPos = Vector3.zero;
+                bool havePlayer = false;
+                bool playerInside = false;
+                try
+                {
+                    PlayerShip ship = GameManager.m_player_ship;
+                    if (ship != null)
+                    {
+                        playerPos = ship.c_transform_position;
+                        havePlayer = true;
+                        int playerSeg = -1;
+                        try { playerSeg = ld.FindSegmentContainingWorldPosition(playerPos); } catch (Exception) { }
+                        playerInside = (playerSeg >= 0);
+                    }
+                }
+                catch (Exception) { havePlayer = false; }
+
+                // (b) Chain selection (latched: the active chain only
+                // changes when the desired chain changes, so the bot
+                // cannot flip-flop mid-leg; a change re-joins at the
+                // node nearest the bot).
+                string want = SelectBNodeChain(graph, botPos, playerPos, havePlayer, playerInside);
+                if (want == null)
+                    return false;
+                if (want != s_bnodeChain || s_bnodeNodes == null)
+                {
+                    Vector3[] nodes = null;
+                    if (!GuidebotBnodes.TryGetChain(graph, want, out nodes) ||
+                        nodes == null || nodes.Length < 2)
+                        return false;
+                    s_bnodeChain = want;
+                    s_bnodeNodes = nodes;
+                    s_bnodeReturning = want.EndsWith("_to_exit");
+                    // Route direction (3D, first -> last node): the
+                    // IsPassed "beyond" test. 3D, not horizontal: the
+                    // big legs descend (103:22 y71 -> 103:3 y33), and
+                    // a bot hovering high over a waypoint must not
+                    // count as past it.
+                    Vector3 dir = nodes[nodes.Length - 1] - nodes[0];
+                    s_bnodeDir = (dir.sqrMagnitude < 1e-6f) ? Vector3.zero : dir.normalized;
+                    // Join at the node nearest the bot (3D), then
+                    // advance forward from there.
+                    s_bnodeIndex = 0;
+                    float best = float.MaxValue;
+                    for (int i = 0; i < nodes.Length; i++)
+                    {
+                        float d2 = (botPos - nodes[i]).sqrMagnitude;
+                        if (d2 < best) { best = d2; s_bnodeIndex = i; }
+                    }
+                    // (d) Goal segment: the far doorway's indoor
+                    // segment (the chain's last node, 0.15 m inside
+                    // the portal plane); fall back to the player's
+                    // sticky segment, then the bot's.
+                    s_bnodeGoalSeg = FindBNodeGoalSegment(ld, bot, nodes[nodes.Length - 1]);
+                    Debug.Log("[GuidebotBnodes] chain " + want + " selected (playerInside=" +
+                        playerInside + ", havePlayer=" + havePlayer + ") join wp " +
+                        s_bnodeIndex + "/" + nodes.Length + " goalSeg=" + s_bnodeGoalSeg);
+                }
+
+                // Advance: skip waypoints already passed (within
+                // reach of the LIFTED point -- the actual aim -- or
+                // beyond it along the 3D route direction). The final
+                // indoor node uses the tighter crossing reach.
+                int n = s_bnodeNodes.Length;
+                Vector3 target = Vector3.zero;
+                bool holdingFinal = false;
+                while (s_bnodeIndex < n)
+                {
+                    Vector3 wpRaw = s_bnodeNodes[s_bnodeIndex];
+                    float reach = (s_bnodeIndex == n - 1) ? kCrossingReach : kWaypointReach;
+                    Vector3 wp = LiftBNodeWaypoint(wpRaw, botPos);
+                    if (!IsPassed(wp, botPos, s_bnodeDir, true, reach))
+                    {
+                        target = wp;
+                        break;
+                    }
+                    s_bnodeIndex++;
+                }
+                if (s_bnodeIndex >= n)
+                {
+                    // All waypoints passed but the bot is STILL
+                    // outside (the doorway not yet crossed): keep
+                    // pushing at the final indoor node instead of
+                    // falling back to a stale stock aim -- the
+                    // handoff engages the moment containment goes
+                    // valid.
+                    holdingFinal = true;
+                    target = LiftBNodeWaypoint(s_bnodeNodes[n - 1], botPos);
+                }
+                // Push-through at the final node: within 1.5 m, aim
+                // 1.5 m beyond it along the final leg (the doorway
+                // pattern) so the bot gets a sustained push THROUGH
+                // the portal plane instead of parking on it.
+                if (s_bnodeIndex >= n - 1 &&
+                    Vector3.Distance(botPos, s_bnodeNodes[n - 1]) < kPushThroughRange &&
+                    n >= 2)
+                {
+                    Vector3 legDir = s_bnodeNodes[n - 1] - s_bnodeNodes[n - 2];
+                    if (legDir.sqrMagnitude > 1e-6f)
+                        target = s_bnodeNodes[n - 1] + legDir.normalized * kPushThroughDistance;
+                }
+
+                // (d) Hold a TO_GOAL submode + a valid goal segment
+                // while the chain is active. DoModeGuidebot refreshes
+                // the 30 s deactivate timer for any submode other
+                // than GO_TO_PLAYER / WANDER_NEAR_PLAYER, so holding
+                // GO_TO_SURFACE (outbound) / GO_TO_EXIT (return)
+                // keeps the timer from firing mid-chain. Set only on
+                // change (no write spam, no log spam).
+                AIGuidebotSubmodeType wantSub = s_bnodeReturning ?
+                    AIGuidebotSubmodeType.GO_TO_EXIT : AIGuidebotSubmodeType.GO_TO_SURFACE;
+                try
+                {
+                    if (Robot.AI_guidebot_submode != wantSub)
+                        Robot.AI_guidebot_submode = wantSub;
+                    if (s_bnodeGoalSeg >= 0 && Robot.m_guidebot_goal_segment != s_bnodeGoalSeg)
+                        Robot.m_guidebot_goal_segment = s_bnodeGoalSeg;
+                }
+                catch (Exception) { }
+
+                // (f) Per-tick log: one compact line per tick while
+                // the chain is active -- outside bool, chain name,
+                // waypoint index/total, bot pos, current waypoint,
+                // distance to it, submode.
+                float distToWp = Vector3.Distance(botPos, target);
+                Debug.Log("[GuidebotBnodes] outside=True chain=" + s_bnodeChain +
+                    " wp=" + (holdingFinal ? (n - 1) : s_bnodeIndex) + "/" + n +
+                    (holdingFinal ? " (holding-final)" : "") +
+                    " bot=" + botPos.ToString() +
+                    " wp=" + target.ToString() +
+                    " dist=" + distToWp.ToString("F2", CultureInfo.InvariantCulture) +
+                    " submode=" + wantSub.ToString());
+                dest = target;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[GuidebotBnodes] outside rule failed: " + ex.ToString());
+                return false;
+            }
+        }
+
+        static void ClearBNodeChain()
+        {
+            s_bnodeChain = null;
+            s_bnodeNodes = null;
+            s_bnodeDir = Vector3.zero;
+            s_bnodeIndex = 0;
+            s_bnodeGoalSeg = -1;
+            s_bnodeReturning = false;
+            s_bnodeLevel = null;
+        }
+
+        // Chain selection -- covers BOTH chains + reverses, picked by
+        // objective:
+        //   - player inside (fresh containment valid for the player),
+        //     or no player position to judge by: the bot returns
+        //     inside -- the reverse chain back to the exit whose
+        //     nodes run nearest the bot (tie: room 46, nearer and
+        //     ground-level).
+        //   - player outside: the outbound chain whose FAR end
+        //     (indoor node) is nearest (3D) to the player's current
+        //     world position; tie (or ambiguous) defaults to room 46
+        //     (nearer, ground-level).
+        // With kBNodePreferOpenAir false the ground-hugging variant
+        // names ("<chain>_ground") are selected instead; sidecar v1
+        // carries only the cost-shortest chains, so those lookups
+        // fail and SelectBNodeChain returns null (fail-open).
+        // Null = no chain is sensible -> stock destination untouched.
+        static string SelectBNodeChain(GuidebotBnodes.BNodeGraph graph, Vector3 botPos,
+            Vector3 playerPos, bool havePlayer, bool playerInside)
+        {
+            string suffix = kBNodePreferOpenAir ? "" : "_ground";
+            if (!havePlayer || playerInside)
+            {
+                string c46 = "room46_to_exit" + suffix;
+                string c13 = "room13_to_exit" + suffix;
+                float d46 = GuidebotBnodes.NearestChainDistance(graph, c46, botPos);
+                float d13 = GuidebotBnodes.NearestChainDistance(graph, c13, botPos);
+                if (d46 < 0f && d13 < 0f)
+                    return null;
+                if (d46 < 0f)
+                    return c13;
+                if (d13 < 0f)
+                    return c46;
+                return (d46 <= d13) ? c46 : c13;
+            }
+            Vector3 far46 = Vector3.zero;
+            Vector3 far13 = Vector3.zero;
+            bool have46 = GuidebotBnodes.TryGetChainEnd(graph, "exit_to_room46" + suffix, out far46);
+            bool have13 = GuidebotBnodes.TryGetChainEnd(graph, "exit_to_room13" + suffix, out far13);
+            if (!have46 && !have13)
+                return null;
+            if (!have46)
+                return "exit_to_room13" + suffix;
+            if (!have13)
+                return "exit_to_room46" + suffix;
+            float dist46 = Vector3.Distance(playerPos, far46);
+            float dist13 = Vector3.Distance(playerPos, far13);
+            return (dist46 <= dist13) ? "exit_to_room46" + suffix : "exit_to_room13" + suffix;
+        }
+
+        // The far doorway's indoor segment: the segment containing
+        // the chain's last node (0.15 m inside the portal plane).
+        // Fallbacks: the player's sticky segment, then the bot's.
+        // -1 when nothing valid is available (the caller then leaves
+        // m_guidebot_goal_segment alone).
+        static int FindBNodeGoalSegment(LevelData ld, Robot bot, Vector3 farIndoorNode)
+        {
+            try
+            {
+                int seg = -1;
+                try { seg = ld.FindSegmentContainingWorldPosition(farIndoorNode, bot.m_current_segment); } catch (Exception) { }
+                if (seg >= 0 && ld.Segments != null && seg < ld.Segments.Length)
+                    return seg;
+            }
+            catch (Exception) { }
+            try
+            {
+                PlayerShip ship = GameManager.m_player_ship;
+                if (ship != null)
+                {
+                    int playerSeg = ship.GetMovingObject().CurrentSegmentIndex;
+                    if (playerSeg >= 0)
+                        return playerSeg;
+                }
+            }
+            catch (Exception) { }
+            try
+            {
+                if (bot.m_current_segment >= 0)
+                    return bot.m_current_segment;
+            }
+            catch (Exception) { }
+            return -1;
+        }
+
+        // Own terrain lift for a B-node waypoint: raycast down from
+        // waypoint + 40y (mask everything except the robot layer,
+        // QueryTriggerInteraction.Ignore, 80 m) and aim at ground +
+        // 2.5 m -- the SAME pattern as LiftDestinationForTerrain, but
+        // WITHOUT its destSeg/IsTerrainCube early-return (it returns
+        // early for points outside all segments, so it cannot be
+        // reused as-is). Never lowers the waypoint; never lifts more
+        // than 20 m. The straight-line clearance guard from the bot
+        // to the lifted point (a hit means a ceiling/wall is in the
+        // way -- the seg-1389 chunk-11 slab lesson) leaves the
+        // waypoint unlifted. Fail-open: no ray hit or any exception
+        // leaves the waypoint alone.
+        static Vector3 LiftBNodeWaypoint(Vector3 wp, Vector3 botPos)
+        {
+            try
+            {
+                Vector3 origin = wp + new Vector3(0f, 40f, 0f);
+                int mask = ~(1 << 11); // everything except the robot layer
+                RaycastHit hit;
+                if (!Physics.Raycast(origin, Vector3.down, out hit, 80f, mask,
+                    QueryTriggerInteraction.Ignore))
+                    return wp; // no ground under the waypoint: leave it alone
+                float lifted = hit.point.y + 2.5f;
+                if (lifted <= wp.y || lifted > wp.y + 20f)
+                    return wp;
+                Vector3 liftedWp = new Vector3(wp.x, lifted, wp.z);
+                Vector3 toLifted = liftedWp - botPos;
+                float distToLifted = toLifted.magnitude;
+                if (distToLifted > 0.05f)
+                {
+                    RaycastHit guardHit;
+                    if (Physics.Raycast(botPos, toLifted / distToLifted,
+                            out guardHit, distToLifted, mask,
+                            QueryTriggerInteraction.Ignore))
+                        return wp; // blocked: a ceiling (or wall) is in the way
+                }
+                return liftedWp;
+            }
+            catch (Exception)
+            {
+                return wp;
             }
         }
 
