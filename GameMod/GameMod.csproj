@@ -176,6 +176,7 @@
     <Compile Include="PickupPopin.cs" />
     <Compile Include="SkyFarClip.cs" />
     <Compile Include="FireDamage.cs" />
+    <Compile Include="LiveLightProbe.cs" />
     <Compile Include="SkyboxFix.cs" />
     <Compile Include="SkyLightGate.cs" />
     <Compile Include="SwatterHp.cs" />
