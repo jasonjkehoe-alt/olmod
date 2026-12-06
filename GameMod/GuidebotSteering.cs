@@ -570,6 +570,16 @@ namespace GameMod
         // the chain-selection log line. Cleared with the chain.
         private static string s_bnodeJoinInfo;
 
+        // Room-13 chain fix, round 2 (Dec 5): the destination the
+        // chain owned on the last tick the outside rule ran (the
+        // lifted current waypoint). The DoPathFollow postfix
+        // re-asserts it after the stock follower runs each frame,
+        // so the stock destination cannot overwrite the chain's aim
+        // mid-chain (see ReassertBNodeDestination). Cleared with
+        // the chain; invalid until the rule has owned a tick.
+        private static Vector3 s_bnodeLastDest;
+        private static bool s_bnodeLastDestValid;
+
 
         static void Prefix(Robot __instance)
         {
@@ -2789,6 +2799,18 @@ namespace GameMod
         //       chain node, then the chain remainder, every leg
         //       subdivided to kBNodeMaxLeg (35 m) -- never a straight
         //       steer at a far chain node (the Dec 5 room-13 stall).
+        //       Outside means the node's D3 room is an outdoor room
+        //       from the sidecar's portal handoffs (room 103 here) --
+        //       see GuidebotBnodes.EnsureOutsideNodes. If no routed
+        //       join can be built the rule hands back to stock; it
+        //       never flies the raw chain.
+        //       While a chain is active the destination sticks: the
+        //       DoPathFollow postfix re-asserts the chain's aim after
+        //       the stock follower runs (ReassertBNodeDestination),
+        //       so the stock destination cannot overwrite it
+        //       mid-chain -- in the Dec 5 re-flight the frame-final
+        //       destination was the stock far-centre clamp, not the
+        //       chain's waypoint.
         //       It then advances forward with the reach-based
         //       IsPassed pattern (the final indoor node uses the
         //       tighter kCrossingReach, the doorway pattern: it must
@@ -2818,11 +2840,14 @@ namespace GameMod
         //
         // NOTE on m_target_is_portal: the rule deliberately does NOT
         // touch it. The flag drives stock DoPathFollow machinery
-        // whose destination output the prefix overwrites every tick
-        // while the chain is active; clearing it would only change
-        // which stale inside aim the postfix logs, never the bot's
-        // motion (the prefix owns m_next_destination_position at
-        // DoPathfindMovement time).
+        // whose destination output the movement prefix overwrites
+        // every tick while the chain is active, and whose
+        // post-movement overwrite the DoPathFollow postfix undoes
+        // by re-asserting the chain's aim (ReassertBNodeDestination);
+        // clearing it would only change which stale inside aim the
+        // stock code logs, never the bot's motion (the chain owns
+        // m_next_destination_position at movement time and again
+        // at the end of the frame).
         static bool TryBNodeOutsideDestination(Robot bot, out Vector3 dest)
         {
             dest = Vector3.zero;
@@ -2900,19 +2925,27 @@ namespace GameMod
                         return false;
                     string[] keys = null;
                     GuidebotBnodes.TryGetChainKeys(graph, want, out keys);
-                    // Room-13 chain fix (Dec 5): build the ROUTE --
-                    // join through intermediate outside NODEs, then
-                    // the chain remainder, every leg subdivided to
-                    // kBNodeMaxLeg -- instead of steering straight at
-                    // the nearest chain node (the Dec 5 stall: 115 m
-                    // straight across terrain the bot cannot cross).
-                    // Null = the route could not be built (no outside
-                    // nodes, no join path): fall back to the raw chain
-                    // nodes, i.e. the Dec 5 behaviour (direct join at
-                    // the nearest chain node, legs unsubdivided).
-                    Vector3[] route = BuildBNodeRoute(graph, ld, botPos, nodes, keys);
+                    // Room-13 chain fix (Dec 5, round 2): build the
+                    // ROUTE -- join through intermediate outside
+                    // NODEs, then the chain remainder, every leg
+                    // subdivided to kBNodeMaxLeg -- instead of
+                    // steering straight at the nearest chain node
+                    // (the Dec 5 stall: 115 m straight across
+                    // terrain the bot cannot cross). Null = no
+                    // routed join could be built (no outside nodes,
+                    // no outside chain node, no join path): hand
+                    // back to stock -- never fly the raw chain
+                    // nodes, and never steer at a far chain node,
+                    // subdivided or not.
+                    Vector3[] route = BuildBNodeRoute(graph, botPos, nodes, keys);
+                    if (route == null || route.Length < 2)
+                    {
+                        Debug.Log("[GuidebotBnodes] chain " + want + " not flown: no routed join " +
+                            (s_bnodeJoinInfo ?? "") + " -- handing back to stock");
+                        return false;
+                    }
                     s_bnodeChain = want;
-                    s_bnodeNodes = (route != null && route.Length >= 2) ? route : nodes;
+                    s_bnodeNodes = route;
                     s_bnodeReturning = want.EndsWith("_to_exit");
                     // Route direction (3D, first -> last node): the
                     // IsPassed "beyond" test. 3D, not horizontal: the
@@ -2937,7 +2970,7 @@ namespace GameMod
                     s_bnodeGoalSeg = FindBNodeGoalSegment(ld, bot, s_bnodeNodes[s_bnodeNodes.Length - 1]);
                     Debug.Log("[GuidebotBnodes] chain " + want + " selected (playerInside=" +
                         playerInside + ", havePlayer=" + havePlayer + ") route " +
-                        s_bnodeNodes.Length + " wps " + (s_bnodeJoinInfo ?? "(direct join)") +
+                        s_bnodeNodes.Length + " wps " + (s_bnodeJoinInfo ?? "(no routed join)") +
                         " goalSeg=" + s_bnodeGoalSeg);
                 }
 
@@ -3019,6 +3052,12 @@ namespace GameMod
                 // enabled (flag/key, default OFF). A no-op when off,
                 // and cleared with the chain (ClearBNodeChain).
                 GuidebotDebugBeams.Update(botPos, target, s_bnodeNodes, s_bnodeIndex);
+                // Round 2: remember the aim this tick -- the
+                // DoPathFollow postfix re-asserts it after the stock
+                // follower runs, so the chain's destination sticks
+                // while the chain is active.
+                s_bnodeLastDest = target;
+                s_bnodeLastDestValid = true;
                 dest = target;
                 return true;
             }
@@ -3039,20 +3078,84 @@ namespace GameMod
             s_bnodeReturning = false;
             s_bnodeLevel = null;
             s_bnodeJoinInfo = null;
+            s_bnodeLastDest = Vector3.zero;
+            s_bnodeLastDestValid = false;
             // The chain owned the destination; its beams go with it
             // (a no-op when the beams are off or were never drawn).
             GuidebotDebugBeams.Clear();
         }
 
-        // Room-13 chain fix (Dec 5): build the route the bot flies
-        // when a chain is (re)selected -- join + chain remainder,
-        // every leg subdivided to kBNodeMaxLeg. General rule, no
-        // room-13 values anywhere:
+        // Room-13 chain fix, round 2 (Dec 5): sticky destination
+        // override. While a chain is active the stock follower
+        // re-asserts its own destination AFTER the movement prefix
+        // every frame -- DoPathFollowPreDefined re-derives it from
+        // the stale inside route, RepairStaleDestination (inside
+        // the resync) repairs it to a route segment centre, and
+        // HoldPortalLine clamps it to a portal push-through point.
+        // In the Dec 5 re-flight the frame-final destination was
+        // the stock far-centre clamp (390.6, 54.8, 460.6), not the
+        // chain's waypoint, and the per-tick log showed the two
+        // systems alternating control. The movement prefix alone
+        // cannot fix that: it runs BEFORE the stock follower in
+        // the frame. This is called by the DoPathFollow postfix
+        // AFTER the stock follower (and after the resync) -- the
+        // last destination writer in the frame -- and re-asserts
+        // the chain's aim from the last tick the outside rule ran,
+        // so the frame-final destination is the chain's waypoint.
+        // The stock destination rewrites are skipped on the same
+        // frames (the postfix returns after this call): they read
+        // stale inside-segment state that is meaningless while the
+        // bot is outside. True = a chain is active and the
+        // destination was re-asserted; false = no chain -- the
+        // caller runs the stock HoldPortalLine / terrain lift /
+        // log as before. A level change since the chain was built
+        // clears the chain instead of re-asserting a stale aim.
+        // Fail-open: any exception leaves the stock destination
+        // in place (the movement prefix re-asserts the chain's aim
+        // again on the next tick it runs).
+        // Internal (not private): the DoPathFollow postfix calls it.
+        internal static bool ReassertBNodeDestination(Robot bot)
+        {
+            try
+            {
+                if (s_bnodeChain == null || s_bnodeNodes == null || !s_bnodeLastDestValid)
+                    return false;
+                if (s_bnodeLevel != null)
+                {
+                    string level = null;
+                    try
+                    {
+                        if (GameplayManager.Level != null)
+                            level = GameplayManager.Level.FileName;
+                    }
+                    catch (Exception) { }
+                    if (level != s_bnodeLevel)
+                    {
+                        ClearBNodeChain();
+                        return false;
+                    }
+                }
+                SetDestination(bot, s_bnodeLastDest,
+                    "bnode stick " + s_bnodeChain + " wp " + s_bnodeIndex + "/" + s_bnodeNodes.Length);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[GuidebotBnodes] sticky override failed: " + ex.ToString());
+                return false;
+            }
+        }
+
+        // Room-13 chain fix (Dec 5, round 2): build the route the
+        // bot flies when a chain is (re)selected -- join + chain
+        // remainder, every leg subdivided to kBNodeMaxLeg. General
+        // rule, no room-13 values anywhere:
         //
         //   1. Join target = the chain node nearest the bot (3D)
-        //      that is OUTSIDE (in the graph's outside set). The
-        //      chain's indoor endpoints can never be the target --
-        //      they fail the outside test by construction.
+        //      that is OUTSIDE (in the graph's outside set -- the
+        //      sidecar's outdoor-room nodes). The chain's indoor
+        //      endpoints can never be the target -- they fail the
+        //      outside test by construction.
         //   2. Join start = the outside node nearest the bot.
         //   3. Join path = the cost-shortest path (Dijkstra on the
         //      D3 edge cost) from start to target over OUTSIDE nodes
@@ -3072,22 +3175,33 @@ namespace GameMod
         //      kBNodeMaxLeg are split into equal sub-legs, so no
         //      straight steer is ever longer than the threshold.
         //
-        // Fail-open at every step: no chain keys, no outside set, no
-        // join path -> null, and the caller flies the raw chain
-        // (the Dec 5 direct join). s_bnodeJoinInfo records how the
-        // route was built (or why it fell back) for the selection
-        // log line. Never throws: any exception returns null.
-        static Vector3[] BuildBNodeRoute(GuidebotBnodes.BNodeGraph graph, LevelData ld,
+        // Fail-open at every step, and the failure mode changed in
+        // round 2: no chain keys, no outside set, no outside chain
+        // node, no join path -> null, and the caller hands back to
+        // stock. The fix #1 fallback (steer at the nearest chain
+        // node and subdivide from there) is GONE: a subdivided 167 m
+        // straight leg is still the original bug, and the Dec 5
+        // re-flight proved it -- the fallback fired, the bot sat at
+        // wp 0/11 for 23 ticks and re-entered after 2.5 m. The
+        // full-graph Dijkstra was considered as the fallback and
+        // rejected for the reason in (3): its path runs through the
+        // mine interior, so steering an outside bot along it would
+        // pin the bot on the mine wall -- the same failure in a new
+        // direction. Stock handoff is the only fallback.
+        // s_bnodeJoinInfo records how the route was built (or why
+        // it was not) for the selection log line. Never throws: any
+        // exception returns null.
+        static Vector3[] BuildBNodeRoute(GuidebotBnodes.BNodeGraph graph,
             Vector3 botPos, Vector3[] chainNodes, string[] chainKeys)
         {
-            s_bnodeJoinInfo = "(direct join: route not built)";
+            s_bnodeJoinInfo = "(no routed join: route not built)";
             try
             {
                 if (chainKeys == null || chainKeys.Length != chainNodes.Length)
                     return null;
-                if (!GuidebotBnodes.EnsureOutsideNodes(graph, ld))
+                if (!GuidebotBnodes.EnsureOutsideNodes(graph))
                 {
-                    s_bnodeJoinInfo = "(direct join: no outside nodes)";
+                    s_bnodeJoinInfo = "(no routed join: no outside nodes)";
                     return null;
                 }
                 HashSet<string> outside = graph.OutsideNodes;
@@ -3103,25 +3217,12 @@ namespace GameMod
                 }
                 if (joinIdx < 0)
                 {
-                    // No chain node tests outside (e.g. the doorway
-                    // nodes sit just inside a portal plane): join at
-                    // the nearest chain node overall and subdivide
-                    // from there -- still better than the raw chain.
-                    joinIdx = 0;
-                    float best = float.MaxValue;
-                    for (int i = 0; i < chainNodes.Length; i++)
-                    {
-                        float d2 = (botPos - chainNodes[i]).sqrMagnitude;
-                        if (d2 < best) { best = d2; joinIdx = i; }
-                    }
-                    var direct = new List<Vector3>();
-                    for (int i = joinIdx; i < chainNodes.Length; i++)
-                        direct.Add(chainNodes[i]);
-                    string subInfo = "";
-                    Vector3[] sub = SubdivideBNodeRoute(direct, botPos, out subInfo);
-                    s_bnodeJoinInfo = "(direct join at chain node " + chainKeys[joinIdx] +
-                        ": no outside chain node, " + subInfo + ")";
-                    return sub;
+                    // No chain node is outside: there is no routed
+                    // join to build. Hand back to stock (the caller
+                    // returns false) -- never steer at the nearest
+                    // chain node instead.
+                    s_bnodeJoinInfo = "(no routed join: no outside chain node)";
+                    return null;
                 }
                 string targetKey = chainKeys[joinIdx];
                 // (2) Join start: nearest OUTSIDE node to the bot.
@@ -3137,7 +3238,7 @@ namespace GameMod
                 }
                 if (startKey == null)
                 {
-                    s_bnodeJoinInfo = "(direct join: no outside start node)";
+                    s_bnodeJoinInfo = "(no routed join: no outside start node)";
                     return null;
                 }
                 // (3) Join path over outside nodes only.
@@ -3145,7 +3246,7 @@ namespace GameMod
                 if (!GuidebotBnodes.TryFindPath(graph, startKey, targetKey, outside, out joinPath) ||
                     joinPath == null || joinPath.Count == 0)
                 {
-                    s_bnodeJoinInfo = "(direct join: no outside path " + startKey +
+                    s_bnodeJoinInfo = "(no routed join: no outside path " + startKey +
                         " -> " + targetKey + ")";
                     return null;
                 }
@@ -3169,7 +3270,7 @@ namespace GameMod
             catch (Exception ex)
             {
                 Debug.Log("[GuidebotBnodes] route build failed: " + ex.ToString());
-                s_bnodeJoinInfo = "(direct join: route build threw)";
+                s_bnodeJoinInfo = "(no routed join: route build threw)";
                 return null;
             }
         }
@@ -3886,6 +3987,26 @@ namespace GameMod
                 if (__instance == null || !__instance.m_is_guide_bot)
                     return;
                 Robot_DoPathfindMovement_GuidebotSteering.ResyncPathIndex(__instance);
+                // Room-13 chain fix, round 2 (Dec 5): sticky B-node
+                // destination override. While a chain is active the
+                // stock follower has already re-asserted its own
+                // destination this frame (DoPathFollowPreDefined,
+                // RepairStaleDestination inside the resync above,
+                // HoldPortalLine, the terrain lift) -- in the Dec 5
+                // re-flight the frame-final destination was the
+                // stock far-centre clamp (390.6, 54.8, 460.6), not
+                // the chain's waypoint. Re-assert the chain's aim
+                // AFTER all of them -- this is the last destination
+                // writer in the frame -- and skip the stock
+                // destination rewrites on the same frames (they read
+                // stale inside-segment state that is meaningless
+                // while the bot is outside). The log line below then
+                // records the chain's aim, not the stock flip.
+                if (Robot_DoPathfindMovement_GuidebotSteering.ReassertBNodeDestination(__instance))
+                {
+                    Robot_DoPathfindMovement_GuidebotSteering.LogDestination(__instance);
+                    return;
+                }
                 // Portal-crossing fix (Nov 22): break the portal-centre
                 // <-> next-centre limit cycle and hold doorway crossings,
                 // before the log line -- so the line records the

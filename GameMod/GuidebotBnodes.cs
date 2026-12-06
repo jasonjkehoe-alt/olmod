@@ -48,11 +48,13 @@ namespace GameMod
         // Edges is the adjacency list (D3 cost per edge) keyed the
         // same way, for the join-path Dijkstra; ChainNodeKeys is the
         // parallel key list per chain (the chain's Vector3 arrays
-        // alone cannot address the graph). OutsideNodes is the
-        // lazily computed set of node keys that pass the fresh
-        // containment outside test (FindSegmentContainingWorldPosition
-        // == -1) -- the nodes an outside bot can actually fly to;
-        // null until computed for this level.
+        // alone cannot address the graph). NodeRooms maps each node
+        // key to its D3 room. OutdoorRooms is the set of D3 rooms
+        // the sidecar's portal handoffs name as the outdoor side of
+        // a doorway (room 103 on this level) -- a node is outside
+        // iff its room is in this set. OutsideNodes is the lazily
+        // computed set of outside node keys; null until computed
+        // for this level.
         internal class BNodeGraph
         {
             public string Level;
@@ -61,6 +63,8 @@ namespace GameMod
             public Dictionary<string, int> ChainCosts = new Dictionary<string, int>();
             public Dictionary<string, string[]> ChainNodeKeys = new Dictionary<string, string[]>();
             public Dictionary<string, List<BNodeEdge>> Edges = new Dictionary<string, List<BNodeEdge>>();
+            public Dictionary<string, int> NodeRooms = new Dictionary<string, int>();
+            public HashSet<int> OutdoorRooms;
             public HashSet<string> OutsideNodes;
             public int TotalNodes;
             public int TotalEdges;
@@ -357,6 +361,12 @@ namespace GameMod
                     Debug.Log("[GuidebotBnodes] bnodes slot " + slot.Key + " is not an array");
                     return null;
                 }
+                int roomNum = -1;
+                if (!int.TryParse(slot.Key, out roomNum))
+                {
+                    Debug.Log("[GuidebotBnodes] bnodes slot key " + slot.Key + " is not a room number");
+                    return null;
+                }
                 slotCounts[slot.Key] = nodes.Count;
                 for (int i = 0; i < nodes.Count; i++)
                 {
@@ -375,6 +385,7 @@ namespace GameMod
                     Vector3 p = new Vector3((float)pos[0], (float)pos[1], (float)pos[2]);
                     string key = slot.Key + ":" + i;
                     graph.Nodes[key] = p;
+                    graph.NodeRooms[key] = roomNum;
                     countedNodes++;
                     // Store the adjacency list (the second pass below
                     // validates every target resolves; the counts here
@@ -519,6 +530,56 @@ namespace GameMod
                     return null;
                 }
             }
+            // Handoffs: the portal handoffs name the outdoor room
+            // for each doorway (room 103 on this level -- the
+            // outdoor side of the exit, room 46, and room 13
+            // doorways). The outdoor-room set is what
+            // EnsureOutsideNodes classifies nodes by: a node is
+            // outside iff its D3 room is an outdoor room. Read
+            // from the sidecar, never a hand-fed room number and
+            // never a runtime geometric test -- the sidecar is the
+            // authority on which D3 room is the terrain. Every
+            // outdoor room must hold at least one node, or the
+            // outside set would be empty by construction.
+            JArray handoffs = root["handoffs"] as JArray;
+            if (handoffs == null || handoffs.Count == 0)
+            {
+                Debug.Log("[GuidebotBnodes] bnodes sidecar has no handoffs array");
+                return null;
+            }
+            var outdoorRooms = new HashSet<int>();
+            foreach (JToken handoffToken in handoffs)
+            {
+                JObject handoff = handoffToken as JObject;
+                if (handoff == null)
+                {
+                    Debug.Log("[GuidebotBnodes] bnodes handoff is not an object");
+                    return null;
+                }
+                JObject outdoor = handoff["outdoor"] as JObject;
+                if (outdoor == null)
+                {
+                    Debug.Log("[GuidebotBnodes] bnodes handoff has no outdoor object");
+                    return null;
+                }
+                int outdoorRoom = (int)outdoor["room"];
+                outdoorRooms.Add(outdoorRoom);
+            }
+            if (outdoorRooms.Count == 0)
+            {
+                Debug.Log("[GuidebotBnodes] bnodes handoffs name no outdoor room");
+                return null;
+            }
+            foreach (int outdoorRoom in outdoorRooms)
+            {
+                int nodeCount = 0;
+                if (!slotCounts.TryGetValue(outdoorRoom.ToString(), out nodeCount) || nodeCount == 0)
+                {
+                    Debug.Log("[GuidebotBnodes] bnodes outdoor room " + outdoorRoom + " has no nodes");
+                    return null;
+                }
+            }
+            graph.OutdoorRooms = outdoorRooms;
             return graph;
         }
 
@@ -543,14 +604,25 @@ namespace GameMod
 
         // Outside-node set for this level's graph, computed once and
         // cached on the graph (the graph itself is cached per level):
-        // every node whose position passes the SAME fresh-containment
-        // outside test the follower uses for the bot
-        // (FindSegmentContainingWorldPosition == -1). A node that
-        // throws, or a null LevelData, counts as inside (excluded) --
-        // the set can only shrink, never wrongly admit an indoor
-        // node. True when at least one outside node exists; false
-        // (empty set) means the caller must fall back to the direct
-        // chain join. Logged once per level.
+        // every node whose D3 room is an outdoor room from the
+        // sidecar's portal handoffs (room 103 on this level). This
+        // is correct by construction -- D3 NODEs in the outdoor
+        // room are on the terrain by definition -- and it gives
+        // ~23 outside nodes including all chain outdoor nodes.
+        //
+        // Round 2 (Dec 5): this REPLACES the fix #1 classification
+        // (a fresh containment test per node). That test asks
+        // whether a point sits inside the level's segment geometry,
+        // and the level's segment geometry covers the terrain where
+        // the chains run -- so only 2/390 nodes passed, no chain
+        // node was outside, and the join fell back to a straight
+        // steer at the nearest chain node (the Dec 5 re-flight:
+        // "outside nodes: 2 / 390", then a 167 m leg). The
+        // containment test is still the right test for the BOT's
+        // own position (it works there: the bot at the start-area
+        // mouth correctly returns -1) and for the player's -- it
+        // is kept for those, in GuidebotSteering.cs, and used
+        // NOWHERE in this file for nodes.
         //
         // WHY outside-only: the naive join (nearest node in the full
         // graph, then Dijkstra over all edges) routes an outside bot
@@ -559,28 +631,38 @@ namespace GameMod
         // room-13 join runs 33->31->29->28->27->26->25->20->11->10->13,
         // all indoor rooms the bot cannot fly through. The join may
         // only traverse nodes the bot could stand at while outside.
-        internal static bool EnsureOutsideNodes(BNodeGraph graph, LevelData ld)
+        // True when at least one outside node exists; false (empty
+        // set) means the caller must hand back to stock, never
+        // steer at a far chain node. Logged once per level.
+        internal static bool EnsureOutsideNodes(BNodeGraph graph)
         {
             if (graph == null)
                 return false;
             if (graph.OutsideNodes != null)
                 return graph.OutsideNodes.Count > 0;
             var outside = new HashSet<string>();
-            if (ld != null)
+            if (graph.OutdoorRooms != null)
             {
-                foreach (KeyValuePair<string, Vector3> kv in graph.Nodes)
+                foreach (KeyValuePair<string, int> kv in graph.NodeRooms)
                 {
-                    try
-                    {
-                        if (ld.FindSegmentContainingWorldPosition(kv.Value) == -1)
-                            outside.Add(kv.Key);
-                    }
-                    catch (Exception) { }
+                    if (graph.OutdoorRooms.Contains(kv.Value))
+                        outside.Add(kv.Key);
                 }
             }
             graph.OutsideNodes = outside;
+            string rooms = "";
+            if (graph.OutdoorRooms != null)
+            {
+                foreach (int room in graph.OutdoorRooms)
+                {
+                    if (rooms.Length > 0)
+                        rooms += ",";
+                    rooms += room.ToString();
+                }
+            }
             Debug.Log("[GuidebotBnodes] outside nodes: " + outside.Count + " / " +
-                graph.Nodes.Count + " for level " + graph.Level);
+                graph.Nodes.Count + " for level " + graph.Level +
+                " (outdoor rooms: " + rooms + ")");
             return outside.Count > 0;
         }
 
@@ -590,7 +672,8 @@ namespace GameMod
         // (the outside set for a join). O(V^2) over the graph's node
         // keys -- 390 nodes, run once per chain selection, never per
         // tick. False when either endpoint is missing, not allowed,
-        // or unreachable (the caller falls back to the direct join).
+        // or unreachable (the caller hands back to stock -- it never
+        // steers at a far chain node).
         // The returned list runs start -> goal inclusive.
         internal static bool TryFindPath(BNodeGraph graph, string startKey, string goalKey,
             HashSet<string> allowed, out List<string> path)
