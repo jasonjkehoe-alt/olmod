@@ -191,6 +191,13 @@ namespace GameMod {
             Debugging.Enabled = !Debugging.Enabled;
         }
 
+        // Room-13 chain fix (Dec 5): toggle the GuideBot steering
+        // debug beams (destination beam + route beam, default OFF).
+        // Same flag as the F6 key (GuidebotDebugBeams.Toggle).
+        static void CmdToggleGuidebotBeams() {
+            GuidebotDebugBeams.Toggle();
+        }
+
         static void CmdDumpSegments() {
             for (int segmentIndex = 0; segmentIndex < GameManager.m_level_data.Segments.Length; segmentIndex++) {
                 Debug.Log($"Segment Index: {segmentIndex}");
@@ -249,6 +256,7 @@ namespace GameMod {
             uConsole.RegisterCommand("mipmap_bias", "Set Mipmap bias (-16 ... 15.99)", new uConsole.DebugCommand(CmdMipmapBias));
             uConsole.RegisterCommand("reload_missions", "Reload missions", new uConsole.DebugCommand(CmdReloadMissions));
             uConsole.RegisterCommand("toggle_debugging", "Toggle the display of debugging info", new uConsole.DebugCommand(CmdToggleDebugging));
+            uConsole.RegisterCommand("guidebot_beams", "Toggle the GuideBot steering debug beams (destination + route)", new uConsole.DebugCommand(CmdToggleGuidebotBeams));
             uConsole.RegisterCommand("ui_color", "Set UI color #aabbcc", new uConsole.DebugCommand(CmdUIColor));
             uConsole.RegisterCommand("vr_scale", "Set VR scale (0.1 to 10)", new uConsole.DebugCommand(CmdVRScale));
             uConsole.RegisterCommand("xp", "Set XP", new uConsole.DebugCommand(CmdXP));

@@ -45,14 +45,34 @@ namespace GameMod
         // One loaded sidecar: node positions keyed "room:index", and
         // the canonical chains as ordered Vector3 arrays in travel
         // order (the stored node lists already are travel order).
+        // Edges is the adjacency list (D3 cost per edge) keyed the
+        // same way, for the join-path Dijkstra; ChainNodeKeys is the
+        // parallel key list per chain (the chain's Vector3 arrays
+        // alone cannot address the graph). OutsideNodes is the
+        // lazily computed set of node keys that pass the fresh
+        // containment outside test (FindSegmentContainingWorldPosition
+        // == -1) -- the nodes an outside bot can actually fly to;
+        // null until computed for this level.
         internal class BNodeGraph
         {
             public string Level;
             public Dictionary<string, Vector3> Nodes = new Dictionary<string, Vector3>();
             public Dictionary<string, Vector3[]> Chains = new Dictionary<string, Vector3[]>();
             public Dictionary<string, int> ChainCosts = new Dictionary<string, int>();
+            public Dictionary<string, string[]> ChainNodeKeys = new Dictionary<string, string[]>();
+            public Dictionary<string, List<BNodeEdge>> Edges = new Dictionary<string, List<BNodeEdge>>();
+            public HashSet<string> OutsideNodes;
             public int TotalNodes;
             public int TotalEdges;
+        }
+
+        // One directed B-node graph edge: target node key
+        // ("room:index") + D3 cost (aipath cost, ~5 per metre except
+        // cost-1 portal crossings).
+        internal class BNodeEdge
+        {
+            public string To;
+            public int Cost;
         }
 
         private static BNodeGraph s_graph;
@@ -353,9 +373,30 @@ namespace GameMod
                         return null;
                     }
                     Vector3 p = new Vector3((float)pos[0], (float)pos[1], (float)pos[2]);
-                    graph.Nodes[slot.Key + ":" + i] = p;
+                    string key = slot.Key + ":" + i;
+                    graph.Nodes[key] = p;
                     countedNodes++;
-                    countedEdges += JArrayCount(node["edges"]);
+                    // Store the adjacency list (the second pass below
+                    // validates every target resolves; the counts here
+                    // are the same recount the loader already did).
+                    var edgeList = new List<BNodeEdge>();
+                    JArray edgeArray = node["edges"] as JArray;
+                    if (edgeArray != null)
+                    {
+                        foreach (JToken edgeToken in edgeArray)
+                        {
+                            JObject edge = edgeToken as JObject;
+                            if (edge == null)
+                                continue;
+                            edgeList.Add(new BNodeEdge
+                            {
+                                To = ((int)edge["to_room"]).ToString() + ":" + (int)edge["to_index"],
+                                Cost = (int)edge["cost"],
+                            });
+                        }
+                    }
+                    graph.Edges[key] = edgeList;
+                    countedEdges += edgeList.Count;
                 }
             }
             if (countedNodes != totalNodes || countedEdges != totalEdges)
@@ -445,6 +486,7 @@ namespace GameMod
                     return null;
                 }
                 var pts = new Vector3[chainNodes.Count];
+                var keys = new string[chainNodes.Count];
                 for (int i = 0; i < chainNodes.Count; i++)
                 {
                     JArray pair = chainNodes[i] as JArray;
@@ -455,8 +497,9 @@ namespace GameMod
                     }
                     int room = (int)pair[0];
                     int index = (int)pair[1];
+                    keys[i] = room.ToString() + ":" + index;
                     Vector3 p = Vector3.zero;
-                    if (!graph.Nodes.TryGetValue(room.ToString() + ":" + index, out p))
+                    if (!graph.Nodes.TryGetValue(keys[i], out p))
                     {
                         Debug.Log("[GuidebotBnodes] bnodes chain " + chain.Key + " node " + i +
                             " (" + room + ":" + index + ") does not resolve");
@@ -465,6 +508,7 @@ namespace GameMod
                     pts[i] = p;
                 }
                 graph.Chains[chain.Key] = pts;
+                graph.ChainNodeKeys[chain.Key] = keys;
                 graph.ChainCosts[chain.Key] = cost;
             }
             foreach (string name in kChainNames)
@@ -484,6 +528,139 @@ namespace GameMod
             if (graph == null || string.IsNullOrEmpty(name))
                 return false;
             return graph.Chains.TryGetValue(name, out nodes) && nodes != null && nodes.Length >= 2;
+        }
+
+        // Parallel key list for a chain ("room:index" per node, travel
+        // order) -- the keys the join-path Dijkstra addresses. False
+        // when the chain is absent or has no stored keys.
+        internal static bool TryGetChainKeys(BNodeGraph graph, string name, out string[] keys)
+        {
+            keys = null;
+            if (graph == null || string.IsNullOrEmpty(name))
+                return false;
+            return graph.ChainNodeKeys.TryGetValue(name, out keys) && keys != null && keys.Length >= 2;
+        }
+
+        // Outside-node set for this level's graph, computed once and
+        // cached on the graph (the graph itself is cached per level):
+        // every node whose position passes the SAME fresh-containment
+        // outside test the follower uses for the bot
+        // (FindSegmentContainingWorldPosition == -1). A node that
+        // throws, or a null LevelData, counts as inside (excluded) --
+        // the set can only shrink, never wrongly admit an indoor
+        // node. True when at least one outside node exists; false
+        // (empty set) means the caller must fall back to the direct
+        // chain join. Logged once per level.
+        //
+        // WHY outside-only: the naive join (nearest node in the full
+        // graph, then Dijkstra over all edges) routes an outside bot
+        // THROUGH the mine -- from the Dec 5 stuck spot the nearest
+        // node is [34,4] (4.2 m) and the cost-shortest path to the
+        // room-13 join runs 33->31->29->28->27->26->25->20->11->10->13,
+        // all indoor rooms the bot cannot fly through. The join may
+        // only traverse nodes the bot could stand at while outside.
+        internal static bool EnsureOutsideNodes(BNodeGraph graph, LevelData ld)
+        {
+            if (graph == null)
+                return false;
+            if (graph.OutsideNodes != null)
+                return graph.OutsideNodes.Count > 0;
+            var outside = new HashSet<string>();
+            if (ld != null)
+            {
+                foreach (KeyValuePair<string, Vector3> kv in graph.Nodes)
+                {
+                    try
+                    {
+                        if (ld.FindSegmentContainingWorldPosition(kv.Value) == -1)
+                            outside.Add(kv.Key);
+                    }
+                    catch (Exception) { }
+                }
+            }
+            graph.OutsideNodes = outside;
+            Debug.Log("[GuidebotBnodes] outside nodes: " + outside.Count + " / " +
+                graph.Nodes.Count + " for level " + graph.Level);
+            return outside.Count > 0;
+        }
+
+        // Cost-shortest path (Dijkstra on the D3 edge cost, the same
+        // metric the sidecar's chains were computed with) from
+        // startKey to goalKey, traversing ONLY nodes in `allowed`
+        // (the outside set for a join). O(V^2) over the graph's node
+        // keys -- 390 nodes, run once per chain selection, never per
+        // tick. False when either endpoint is missing, not allowed,
+        // or unreachable (the caller falls back to the direct join).
+        // The returned list runs start -> goal inclusive.
+        internal static bool TryFindPath(BNodeGraph graph, string startKey, string goalKey,
+            HashSet<string> allowed, out List<string> path)
+        {
+            path = null;
+            if (graph == null || string.IsNullOrEmpty(startKey) ||
+                string.IsNullOrEmpty(goalKey) || allowed == null ||
+                !allowed.Contains(startKey) || !allowed.Contains(goalKey))
+                return false;
+            if (startKey == goalKey)
+            {
+                path = new List<string> { startKey };
+                return true;
+            }
+            var dist = new Dictionary<string, float>();
+            var prev = new Dictionary<string, string>();
+            var unvisited = new HashSet<string>();
+            foreach (string key in graph.Nodes.Keys)
+            {
+                if (!allowed.Contains(key))
+                    continue;
+                dist[key] = float.MaxValue;
+                unvisited.Add(key);
+            }
+            dist[startKey] = 0f;
+            while (unvisited.Count > 0)
+            {
+                string u = null;
+                float best = float.MaxValue;
+                foreach (string key in unvisited)
+                {
+                    float d = dist[key];
+                    if (d < best) { best = d; u = key; }
+                }
+                if (u == null || best == float.MaxValue)
+                    break;
+                unvisited.Remove(u);
+                if (u == goalKey)
+                    break;
+                List<BNodeEdge> edges = null;
+                if (!graph.Edges.TryGetValue(u, out edges) || edges == null)
+                    continue;
+                foreach (BNodeEdge edge in edges)
+                {
+                    if (!allowed.Contains(edge.To) || !dist.ContainsKey(edge.To))
+                        continue;
+                    float nd = best + edge.Cost;
+                    if (nd < dist[edge.To])
+                    {
+                        dist[edge.To] = nd;
+                        prev[edge.To] = u;
+                    }
+                }
+            }
+            if (!prev.ContainsKey(goalKey) && goalKey != startKey)
+                return false;
+            var rev = new List<string>();
+            string cur = goalKey;
+            rev.Add(cur);
+            while (cur != startKey)
+            {
+                string p = null;
+                if (!prev.TryGetValue(cur, out p) || p == null)
+                    return false;
+                cur = p;
+                rev.Add(cur);
+            }
+            rev.Reverse();
+            path = rev;
+            return true;
         }
 
         // Last node (travel order) of a chain -- the far doorway's

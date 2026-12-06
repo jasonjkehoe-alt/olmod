@@ -551,6 +551,25 @@ namespace GameMod
         // Either way the choice is one const, not a code change.
         private const bool kBNodePreferOpenAir = true;
 
+        // Room-13 chain fix (Dec 5): max straight leg on a built
+        // B-node route, in metres. ANY leg longer than this -- a
+        // chain leg, a join leg, or the first bot->node leg -- is
+        // subdivided into equal sub-legs at route-build time, so the
+        // bot never steers straight at a point more than ~35 m away
+        // across uncrossed terrain. 35 m sits inside the ~30-40 m
+        // band from the Dec 5 flight analysis (the room-13 stall was
+        // a 115 m straight steer; the 58 m and 94 m legs are the
+        // other proof cases) with margin under the 40 m bound the
+        // verifier enforces. One const, general rule: it applies to
+        // every chain and every join, not just room 13 -- no
+        // hand-fed positions, no per-room values.
+        private const float kBNodeMaxLeg = 35f;
+
+        // One-line summary of how the active route was built (join
+        // start -> join target, hop count, subdivided leg count), for
+        // the chain-selection log line. Cleared with the chain.
+        private static string s_bnodeJoinInfo;
+
 
         static void Prefix(Robot __instance)
         {
@@ -2765,10 +2784,15 @@ namespace GameMod
         //       still reports its last inside segment (e.g. 782).
         //   (b) Chain selection covers BOTH chains + reverses, picked
         //       by objective -- see SelectBNodeChain. The bot joins
-        //       the chain at the node nearest it (3D), then advances
-        //       forward with the reach-based IsPassed pattern (the
-        //       final indoor node uses the tighter kCrossingReach, the
-        //       doorway pattern: it must be CROSSED, not parked on).
+        //       via BuildBNodeRoute: the cost-shortest path through
+        //       intermediate OUTSIDE nodes to the nearest outside
+        //       chain node, then the chain remainder, every leg
+        //       subdivided to kBNodeMaxLeg (35 m) -- never a straight
+        //       steer at a far chain node (the Dec 5 room-13 stall).
+        //       It then advances forward with the reach-based
+        //       IsPassed pattern (the final indoor node uses the
+        //       tighter kCrossingReach, the doorway pattern: it must
+        //       be CROSSED, not parked on).
         //   (c) Own terrain lift: raycast-down to ground + 2.5 m --
         //       the LiftDestinationForTerrain pattern WITHOUT its
         //       destSeg/IsTerrainCube early-return (it returns early
@@ -2874,33 +2898,47 @@ namespace GameMod
                     if (!GuidebotBnodes.TryGetChain(graph, want, out nodes) ||
                         nodes == null || nodes.Length < 2)
                         return false;
+                    string[] keys = null;
+                    GuidebotBnodes.TryGetChainKeys(graph, want, out keys);
+                    // Room-13 chain fix (Dec 5): build the ROUTE --
+                    // join through intermediate outside NODEs, then
+                    // the chain remainder, every leg subdivided to
+                    // kBNodeMaxLeg -- instead of steering straight at
+                    // the nearest chain node (the Dec 5 stall: 115 m
+                    // straight across terrain the bot cannot cross).
+                    // Null = the route could not be built (no outside
+                    // nodes, no join path): fall back to the raw chain
+                    // nodes, i.e. the Dec 5 behaviour (direct join at
+                    // the nearest chain node, legs unsubdivided).
+                    Vector3[] route = BuildBNodeRoute(graph, ld, botPos, nodes, keys);
                     s_bnodeChain = want;
-                    s_bnodeNodes = nodes;
+                    s_bnodeNodes = (route != null && route.Length >= 2) ? route : nodes;
                     s_bnodeReturning = want.EndsWith("_to_exit");
                     // Route direction (3D, first -> last node): the
                     // IsPassed "beyond" test. 3D, not horizontal: the
                     // big legs descend (103:22 y71 -> 103:3 y33), and
                     // a bot hovering high over a waypoint must not
                     // count as past it.
-                    Vector3 dir = nodes[nodes.Length - 1] - nodes[0];
+                    Vector3 dir = s_bnodeNodes[s_bnodeNodes.Length - 1] - s_bnodeNodes[0];
                     s_bnodeDir = (dir.sqrMagnitude < 1e-6f) ? Vector3.zero : dir.normalized;
-                    // Join at the node nearest the bot (3D), then
-                    // advance forward from there.
+                    // The route starts in the bot's neighbourhood (the
+                    // first join waypoint, or the first subdivided
+                    // point on the bot->node leg), so the advance
+                    // starts at index 0; the loop below skips whatever
+                    // the bot already passed.
                     s_bnodeIndex = 0;
-                    float best = float.MaxValue;
-                    for (int i = 0; i < nodes.Length; i++)
-                    {
-                        float d2 = (botPos - nodes[i]).sqrMagnitude;
-                        if (d2 < best) { best = d2; s_bnodeIndex = i; }
-                    }
                     // (d) Goal segment: the far doorway's indoor
                     // segment (the chain's last node, 0.15 m inside
                     // the portal plane); fall back to the player's
-                    // sticky segment, then the bot's.
-                    s_bnodeGoalSeg = FindBNodeGoalSegment(ld, bot, nodes[nodes.Length - 1]);
+                    // sticky segment, then the bot's. The route's last
+                    // point IS the chain's last node (subdivision
+                    // preserves endpoints), so either array reads the
+                    // same point.
+                    s_bnodeGoalSeg = FindBNodeGoalSegment(ld, bot, s_bnodeNodes[s_bnodeNodes.Length - 1]);
                     Debug.Log("[GuidebotBnodes] chain " + want + " selected (playerInside=" +
-                        playerInside + ", havePlayer=" + havePlayer + ") join wp " +
-                        s_bnodeIndex + "/" + nodes.Length + " goalSeg=" + s_bnodeGoalSeg);
+                        playerInside + ", havePlayer=" + havePlayer + ") route " +
+                        s_bnodeNodes.Length + " wps " + (s_bnodeJoinInfo ?? "(direct join)") +
+                        " goalSeg=" + s_bnodeGoalSeg);
                 }
 
                 // Advance: skip waypoints already passed (within
@@ -2976,6 +3014,11 @@ namespace GameMod
                     " wp=" + target.ToString() +
                     " dist=" + distToWp.ToString("F2", CultureInfo.InvariantCulture) +
                     " submode=" + wantSub.ToString());
+                // Debug beams (room-13 fix): destination beam bot ->
+                // current aim + the remaining route polyline, when
+                // enabled (flag/key, default OFF). A no-op when off,
+                // and cleared with the chain (ClearBNodeChain).
+                GuidebotDebugBeams.Update(botPos, target, s_bnodeNodes, s_bnodeIndex);
                 dest = target;
                 return true;
             }
@@ -2995,6 +3038,180 @@ namespace GameMod
             s_bnodeGoalSeg = -1;
             s_bnodeReturning = false;
             s_bnodeLevel = null;
+            s_bnodeJoinInfo = null;
+            // The chain owned the destination; its beams go with it
+            // (a no-op when the beams are off or were never drawn).
+            GuidebotDebugBeams.Clear();
+        }
+
+        // Room-13 chain fix (Dec 5): build the route the bot flies
+        // when a chain is (re)selected -- join + chain remainder,
+        // every leg subdivided to kBNodeMaxLeg. General rule, no
+        // room-13 values anywhere:
+        //
+        //   1. Join target = the chain node nearest the bot (3D)
+        //      that is OUTSIDE (in the graph's outside set). The
+        //      chain's indoor endpoints can never be the target --
+        //      they fail the outside test by construction.
+        //   2. Join start = the outside node nearest the bot.
+        //   3. Join path = the cost-shortest path (Dijkstra on the
+        //      D3 edge cost) from start to target over OUTSIDE nodes
+        //      only. Never the full graph: from the Dec 5 stuck spot
+        //      the nearest node overall is [34,4] (4.2 m) and the
+        //      full-graph path to the room-13 join runs through
+        //      indoor rooms 33->31->29->28->27->26->25->20->11->10->13
+        //      -- walls the outside bot cannot fly through. The
+        //      outside-only path instead follows D3's own
+        //      traversable open-air edges (for the stuck spot:
+        //      103:20 -> 103:19 -> 103:15 -> 103:6 -> 103:5, around
+        //      the south side through the valley instead of straight
+        //      east across the ridge that pinned the bot).
+        //   4. Route = join path + chain nodes after the join target
+        //      (travel order, join target deduped), then Subdivide:
+        //      the first bot->node leg and every chain leg over
+        //      kBNodeMaxLeg are split into equal sub-legs, so no
+        //      straight steer is ever longer than the threshold.
+        //
+        // Fail-open at every step: no chain keys, no outside set, no
+        // join path -> null, and the caller flies the raw chain
+        // (the Dec 5 direct join). s_bnodeJoinInfo records how the
+        // route was built (or why it fell back) for the selection
+        // log line. Never throws: any exception returns null.
+        static Vector3[] BuildBNodeRoute(GuidebotBnodes.BNodeGraph graph, LevelData ld,
+            Vector3 botPos, Vector3[] chainNodes, string[] chainKeys)
+        {
+            s_bnodeJoinInfo = "(direct join: route not built)";
+            try
+            {
+                if (chainKeys == null || chainKeys.Length != chainNodes.Length)
+                    return null;
+                if (!GuidebotBnodes.EnsureOutsideNodes(graph, ld))
+                {
+                    s_bnodeJoinInfo = "(direct join: no outside nodes)";
+                    return null;
+                }
+                HashSet<string> outside = graph.OutsideNodes;
+                // (1) Join target: nearest OUTSIDE chain node.
+                int joinIdx = -1;
+                float bestTarget = float.MaxValue;
+                for (int i = 0; i < chainKeys.Length; i++)
+                {
+                    if (!outside.Contains(chainKeys[i]))
+                        continue;
+                    float d2 = (botPos - chainNodes[i]).sqrMagnitude;
+                    if (d2 < bestTarget) { bestTarget = d2; joinIdx = i; }
+                }
+                if (joinIdx < 0)
+                {
+                    // No chain node tests outside (e.g. the doorway
+                    // nodes sit just inside a portal plane): join at
+                    // the nearest chain node overall and subdivide
+                    // from there -- still better than the raw chain.
+                    joinIdx = 0;
+                    float best = float.MaxValue;
+                    for (int i = 0; i < chainNodes.Length; i++)
+                    {
+                        float d2 = (botPos - chainNodes[i]).sqrMagnitude;
+                        if (d2 < best) { best = d2; joinIdx = i; }
+                    }
+                    var direct = new List<Vector3>();
+                    for (int i = joinIdx; i < chainNodes.Length; i++)
+                        direct.Add(chainNodes[i]);
+                    string subInfo = "";
+                    Vector3[] sub = SubdivideBNodeRoute(direct, botPos, out subInfo);
+                    s_bnodeJoinInfo = "(direct join at chain node " + chainKeys[joinIdx] +
+                        ": no outside chain node, " + subInfo + ")";
+                    return sub;
+                }
+                string targetKey = chainKeys[joinIdx];
+                // (2) Join start: nearest OUTSIDE node to the bot.
+                string startKey = null;
+                float bestStart = float.MaxValue;
+                foreach (string key in outside)
+                {
+                    Vector3 p = Vector3.zero;
+                    if (!graph.Nodes.TryGetValue(key, out p))
+                        continue;
+                    float d2 = (botPos - p).sqrMagnitude;
+                    if (d2 < bestStart) { bestStart = d2; startKey = key; }
+                }
+                if (startKey == null)
+                {
+                    s_bnodeJoinInfo = "(direct join: no outside start node)";
+                    return null;
+                }
+                // (3) Join path over outside nodes only.
+                List<string> joinPath = null;
+                if (!GuidebotBnodes.TryFindPath(graph, startKey, targetKey, outside, out joinPath) ||
+                    joinPath == null || joinPath.Count == 0)
+                {
+                    s_bnodeJoinInfo = "(direct join: no outside path " + startKey +
+                        " -> " + targetKey + ")";
+                    return null;
+                }
+                // (4) Route = join path + chain remainder after the
+                // join target, then subdivide every leg.
+                var pts = new List<Vector3>();
+                foreach (string key in joinPath)
+                {
+                    Vector3 p = Vector3.zero;
+                    if (graph.Nodes.TryGetValue(key, out p))
+                        pts.Add(p);
+                }
+                for (int i = joinIdx + 1; i < chainNodes.Length; i++)
+                    pts.Add(chainNodes[i]);
+                string info = "";
+                Vector3[] route = SubdivideBNodeRoute(pts, botPos, out info);
+                s_bnodeJoinInfo = "(join " + startKey + " -> " + targetKey +
+                    " via " + (joinPath.Count - 1) + " hops, " + info + ")";
+                return route;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[GuidebotBnodes] route build failed: " + ex.ToString());
+                s_bnodeJoinInfo = "(direct join: route build threw)";
+                return null;
+            }
+        }
+
+        // Subdivide every leg of a waypoint list to at most
+        // kBNodeMaxLeg: for a leg A->B of length d, insert
+        // ceil(d / kBNodeMaxLeg) - 1 evenly spaced points, so the
+        // resulting sub-legs are all <= kBNodeMaxLeg. The FIRST leg
+        // runs from `fromPos` (the bot's position at route-build
+        // time) to pts[0] -- it is subdivided the same way, so the
+        // bot never steers straight at a first waypoint more than
+        // the threshold away either. Endpoints are preserved exactly
+        // (the route still ends at the chain's last node). `info`
+        // reports the input/output waypoint counts for the log.
+        static Vector3[] SubdivideBNodeRoute(List<Vector3> pts, Vector3 fromPos, out string info)
+        {
+            info = "";
+            var route = new List<Vector3>();
+            if (pts == null || pts.Count == 0)
+                return route.ToArray();
+            int subdivided = 0;
+            Vector3 prev = fromPos;
+            foreach (Vector3 pt in pts)
+            {
+                float d = Vector3.Distance(prev, pt);
+                if (d > kBNodeMaxLeg)
+                {
+                    int segs = (int)Math.Ceiling(d / kBNodeMaxLeg);
+                    if (segs < 2)
+                        segs = 2;
+                    for (int s = 1; s < segs; s++)
+                    {
+                        float t = (float)s / segs;
+                        route.Add(prev + (pt - prev) * t);
+                        subdivided++;
+                    }
+                }
+                route.Add(pt);
+                prev = pt;
+            }
+            info = pts.Count + " pts -> " + route.Count + " wps (" + subdivided + " subdivided)";
+            return route.ToArray();
         }
 
         // Chain selection -- covers BOTH chains + reverses, picked by
