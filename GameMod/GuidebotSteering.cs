@@ -348,6 +348,30 @@ namespace GameMod
     // through seg 8 (790->789 staging, 789->8, 8->791), forward
     // direction only; the return leg keeps stock behaviour.
     //
+    // Seg-8 own-centre stall fix (Dec 6) -- the Dec 6 flight log
+    // (5.3M lines) proves the bot stalls at seg 8, 13.4 m from the
+    // 8->791 portal, for 57+ s: the destination flips every tick
+    // between the portal centre (520.1, 49.0, 553.1) and the bot's
+    // OWN segment centre (514.0, 52.0, 566.5), the constant-magnitude
+    // AddForce cancels, and the bot coasts to a stop in open space
+    // and drifts back to its own centre. None of HoldPortalLine
+    // cases A/B/C fires for it (A: not a doorway-table leg; B: bot
+    // 13.4 m from the portal, not within 1.0 m; C: destination is
+    // the own centre at pos, not a pos+2 far centre). Fix: Case D
+    // in HoldPortalLine -- when the destination IS the bot's own
+    // segment centre while traversing a leg (pos+1 exists), hold
+    // the leg's push-through point (portal centre, or its baked
+    // crossing on a doorway leg, pushed 1.5 m beyond the plane
+    // along the portal normal) until the segment changes. General
+    // rule, no seg-8 values. Plus a postfix no-progress recovery
+    // (defense in depth): when the bot has not moved > 0.5 m in
+    // ~5 s with a destination > 1 m away, re-aim at the traversing
+    // leg's push-through point. Positional movement ONLY counts as
+    // progress -- the Dec 2 prefix recovery counts route-index
+    // changes as progress, and the index flips 46<->47<->48 every
+    // frame during the seg-8 stall, so that recovery never fired
+    // in the Dec 6 flight (0 "stuck-recovery" lines in 5.3M).
+    //
     // Fail-open: no table, unreadable table, or no matching entry -> the
     // stock destination is used unchanged. Only the GuideBot is affected
     // (m_is_guide_bot gate); every other robot is untouched, as are the
@@ -518,6 +542,23 @@ namespace GameMod
         private const float kRecoveryProgressDistance = 0.5f;
         private const float kRecoveryAimReach = 1.0f;
         private const float kRecoveryGiveUpDistance = 2.0f;
+
+        // No-progress recovery (Dec 6, seg-8 stall, defense in
+        // depth): postfix-level state. Fires when the bot has not
+        // moved > 0.5 m in ~5 s while a destination > 1 m away is
+        // set, and re-aims at the traversing leg's push-through
+        // point. Positional movement ONLY counts as progress -- the
+        // Dec 2 prefix recovery counts route-index changes as
+        // progress, and the index flips 46<->47<->48 every frame
+        // during the seg-8 stall, so that recovery never fired in
+        // the Dec 6 flight. A stale anchor (> 60 s, e.g. level load
+        // / bot deactivated and re-released) resets without firing.
+        private const float kNoProgressMoveDistance = 0.5f;
+        private const float kNoProgressWindowSeconds = 5.0f;
+        private const float kNoProgressStaleSeconds = 60.0f;
+        private static Vector3 s_noProgressAnchorPos;
+        private static float s_noProgressAnchorTime;
+        private static bool s_noProgressArmed;
 
         // B-node terrain scaffolding (Dec 5): outside-waypoint chain
         // state. The chain is the sidecar's ordered node list in
@@ -1587,7 +1628,7 @@ namespace GameMod
         // FixedUpdate, so the override set here is the destination the
         // NEXT movement frame flies toward -- the stock re-aim still fires
         // inside DoPathFollow, but its destination never survives to a
-        // movement frame. Three cases, all fail-open (any missing data
+        // movement frame. Four cases, all fail-open (any missing data
         // leaves the stock destination alone):
         //   A. Doorway hold: the traversing leg is a crossings-table
         //      DOORWAY entry (1442->1437, 1706->1707, 42->807, 217->213)
@@ -1633,6 +1674,34 @@ namespace GameMod
         //      are ~1.5 m apart, so the force builds in one
         //      direction where the far centre and the portal centre
         //      were far apart and cancelled.
+        //   D. Own-centre cycle-break (any leg, any level; Dec 6
+        //      seg-8 stall): the destination is the bot's OWN
+        //      segment centre (pos) while traversing a leg (pos+1
+        //      exists). The stock follower resolves the destination
+        //      via Global_path[Global_path_index], and ResyncPathIndex
+        //      pins the index to pos while the portal flag is false
+        //      -- so the pin makes the destination the bot's own
+        //      centre, and the destination flips portal centre <->
+        //      own centre every tick. The two aims are ~15 m apart
+        //      on 8->791, so the force cancels and the bot coasts
+        //      to a stop in open space 13.4 m from the portal, then
+        //      drifts back to its own centre and stops there. The
+        //      gate is the destination itself, like Case C: redirect
+        //      it to the same push-through point Case C uses (the
+        //      leg's portal centre, or its baked crossing on a
+        //      doorway leg, pushed 1.5 m beyond the plane along the
+        //      portal normal), re-asserted every frame until the
+        //      segment changes. The own centre is never a useful aim
+        //      while traversing a leg (it points back the way the
+        //      bot came), so this fires on the first own-centre
+        //      frame -- no flip detection is needed, and the
+        //      portal-centre frames need no override (the portal
+        //      centre and the push-through point are ~1.5 m apart,
+        //      so the force builds in one direction on every
+        //      frame). Does NOT fight the movement prefix: a staged
+        //      chute/doorway/ridge waypoint is never the own
+        //      centre, so this only corrects the stock follower's
+        //      own-centre re-aim.
         internal static void HoldPortalLine(Robot bot)
         {
             try
@@ -1840,10 +1909,182 @@ namespace GameMod
                         return;
                     }
                 }
+                // Case D -- own-centre cycle-break (any leg, any
+                // level; Dec 6 seg-8 stall). The gate is the
+                // destination itself, like Case C: when it is the
+                // bot's own segment centre while traversing a leg
+                // (pos+1 exists), redirect it to the same
+                // push-through point Case C uses, re-asserted every
+                // frame until the segment changes. The own centre
+                // is never a useful aim while traversing a leg.
+                Vector3 ownCentre;
+                if (TryGetSegmentCentre(fromSeg, out ownCentre) &&
+                    Vector3.Distance(dest, ownCentre) < 0.5f)
+                {
+                    Vector3 holdTarget;
+                    if (dw != null)
+                    {
+                        holdTarget = haveNormal
+                            ? dw.Crossing + portalNormal * kPushThroughDistance
+                            : dw.Crossing;
+                    }
+                    else
+                    {
+                        holdTarget = haveNormal
+                            ? pc + portalNormal * kPushThroughDistance
+                            : pc;
+                    }
+                    SetDestination(bot, holdTarget,
+                        "portal-crossing own-centre hold " + fromSeg + "->" + toSeg);
+                    return;
+                }
             }
             catch (Exception ex)
             {
                 Debug.Log("[GuidebotSteering] HoldPortalLine failed: " + ex.ToString());
+            }
+        }
+
+        // No-progress recovery (Dec 6, seg-8 stall, defense in
+        // depth). Runs in the DoPathFollow postfix, after
+        // HoldPortalLine and the terrain lift, before LogDestination
+        // -- so the log records the re-aim. Fires when the bot has
+        // not moved more than kNoProgressMoveDistance (0.5 m) in
+        // kNoProgressWindowSeconds (5 s) while a destination more
+        // than 1 m away is set: the bot is stalled on a constant aim
+        // (a limit cycle Case D does not cover, or a physically
+        // blocked portal). The action is a re-aim at the traversing
+        // leg's push-through point (the portal centre, or its baked
+        // crossing on a doorway leg, pushed 1.5 m beyond the plane
+        // along the portal normal) -- the portal line, which is the
+        // one direction that is clear in a tube. If there is no
+        // traversing leg or no portal centre, it logs and resets the
+        // anchor without re-aiming (fail-open: the stock destination
+        // stands). Positional movement ONLY counts as progress (the
+        // Dec 2 prefix recovery counts route-index changes as
+        // progress, and the index flips every frame during the seg-8
+        // stall, so that recovery never fired). Does NOT run on
+        // bnode-chain frames (the postfix returns early on
+        // chain-active frames before reaching here). A stale anchor
+        // (> 60 s, e.g. level load / bot deactivated and
+        // re-released) resets without firing. Re-arms after firing
+        // so a still-stuck bot fires again after another window.
+        // Internal (not private): the DoPathFollow postfix calls it.
+        internal static void NoProgressRecovery(Robot bot)
+        {
+            try
+            {
+                if (bot.Global_path == null || bot.Global_path_length <= 0)
+                {
+                    s_noProgressArmed = false;
+                    return;
+                }
+                Vector3 botPos = bot.transform.position;
+                Vector3 dest = bot.m_next_destination_position;
+                float now = Time.time;
+                if (!s_noProgressArmed)
+                {
+                    s_noProgressAnchorPos = botPos;
+                    s_noProgressAnchorTime = now;
+                    s_noProgressArmed = true;
+                    return;
+                }
+                // At the destination: not a stall. Reset the anchor.
+                if (Vector3.Distance(dest, botPos) <= 1.0f)
+                {
+                    s_noProgressAnchorPos = botPos;
+                    s_noProgressAnchorTime = now;
+                    return;
+                }
+                // Progress: moved > 0.5 m from the anchor. Reset it.
+                if (Vector3.Distance(botPos, s_noProgressAnchorPos) > kNoProgressMoveDistance)
+                {
+                    s_noProgressAnchorPos = botPos;
+                    s_noProgressAnchorTime = now;
+                    return;
+                }
+                float waited = now - s_noProgressAnchorTime;
+                // Stale anchor (level load / deactivation / long
+                // pause): reset without firing.
+                if (waited > kNoProgressStaleSeconds)
+                {
+                    s_noProgressAnchorPos = botPos;
+                    s_noProgressAnchorTime = now;
+                    return;
+                }
+                if (waited < kNoProgressWindowSeconds)
+                    return;
+                // Fire: re-aim at the traversing leg's push-through
+                // point (same point Case D holds).
+                int len = bot.Global_path_length;
+                int cur = bot.m_current_segment;
+                int pos = FindRoutePosition(bot, cur, bot.Global_path_index);
+                Vector3 target = Vector3.zero;
+                string legName = "?->?";
+                bool haveTarget = false;
+                if (pos >= 0 && pos + 1 < len)
+                {
+                    int fromSeg = bot.Global_path[pos];
+                    int toSeg = bot.Global_path[pos + 1];
+                    legName = fromSeg + "->" + toSeg;
+                    Vector3 pc;
+                    if (GetPortalCentre(bot, fromSeg, toSeg, out pc))
+                    {
+                        Vector3 normal;
+                        bool haveNormal = GetPortalNormal(fromSeg, toSeg, out normal);
+                        CrossingsTable table = GetTable();
+                        DoorwayEntry dw = null;
+                        if (table != null)
+                        {
+                            foreach (DoorwayEntry e in table.Doorways)
+                            {
+                                if ((e.From == fromSeg && e.To == toSeg) ||
+                                    (e.From == toSeg && e.To == fromSeg))
+                                { dw = e; break; }
+                            }
+                        }
+                        if (dw != null)
+                        {
+                            target = haveNormal
+                                ? dw.Crossing + normal * kPushThroughDistance
+                                : dw.Crossing;
+                        }
+                        else
+                        {
+                            target = haveNormal
+                                ? pc + normal * kPushThroughDistance
+                                : pc;
+                        }
+                        haveTarget = true;
+                    }
+                }
+                if (haveTarget)
+                {
+                    SetDestination(bot, target, "no-progress recovery " + legName);
+                    Debug.Log("[GuidebotSteering] no-progress recovery: bot at " + botPos.ToString() +
+                        " has not moved > " + kNoProgressMoveDistance + " m in " +
+                        waited.ToString("F1", CultureInfo.InvariantCulture) +
+                        " s, dest " + dest.ToString() + " " +
+                        Vector3.Distance(dest, botPos).ToString("F1", CultureInfo.InvariantCulture) +
+                        " m away; re-aiming at push-through " + target.ToString() + " (" + legName + ")");
+                }
+                else
+                {
+                    Debug.Log("[GuidebotSteering] no-progress recovery: bot at " + botPos.ToString() +
+                        " has not moved > " + kNoProgressMoveDistance + " m in " +
+                        waited.ToString("F1", CultureInfo.InvariantCulture) +
+                        " s, dest " + dest.ToString() + " " +
+                        Vector3.Distance(dest, botPos).ToString("F1", CultureInfo.InvariantCulture) +
+                        " m away; no traversing leg/portal, no re-aim (" + legName + ")");
+                }
+                // Re-arm: reset the anchor so a still-stuck bot fires
+                // again after another window.
+                s_noProgressAnchorPos = botPos;
+                s_noProgressAnchorTime = now;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[GuidebotSteering] no-progress recovery failed: " + ex.ToString());
             }
         }
 
@@ -4016,6 +4257,12 @@ namespace GameMod
                 // (buried portal centres), before the log line -- so
                 // the line records the lifted destination.
                 Robot_DoPathfindMovement_GuidebotSteering.LiftDestinationForTerrain(__instance);
+                // No-progress recovery (Dec 6, seg-8 stall, defense
+                // in depth): re-aim at the traversing leg's
+                // push-through point when the bot has not moved >
+                // 0.5 m in ~5 s with a destination > 1 m away, before
+                // the log line -- so the line records the re-aim.
+                Robot_DoPathfindMovement_GuidebotSteering.NoProgressRecovery(__instance);
                 // Destination logging (Nov 22, e5a796ff flight): after
                 // the resync, so the line records the destination the
                 // stock follower set for the next frame with the
