@@ -636,6 +636,56 @@ namespace GameMod
         private static Vector3 s_bnodeLastDest;
         private static bool s_bnodeLastDestValid;
 
+        // B-node re-entry grace (Dec 6): the chain does NOT hand
+        // back to stock the instant the bot is inside a segment
+        // again. The bot re-enters the mouth moving fast (flight 3:
+        // |v| = 13.3 m/s at seg 850, wp 0 still 33 m away, velocity
+        // 57 deg off the waypoint) and stock takes over before the
+        // chain can turn it -- the bot never follows the chain to
+        // the ledge. The grace holds the chain while the bot is
+        // inside until BOTH (1) it has been inside for
+        // kBNodeReentryGraceTicks consecutive ticks AND (2) it is
+        // deeper than the mouth segment (a different segment than
+        // the one it re-entered in) OR has advanced on the chain
+        // (waypoint index past its entry index, or velocity aligned
+        // with the current waypoint at kBNodeReentryAlignDot).
+        // Bouncing back outside resets the counter. A fail-open
+        // max hold (kBNodeReentryGraceMaxTicks) releases even if
+        // the motion conditions never fire, so a stuck bot is never
+        // pinned on the chain forever. General rule: no segment,
+        // coordinate, or chain names anywhere -- it is a property
+        // of the handoff, and applies to every chain.
+        //   N = 70: the steering tick runs once per rendered frame
+        //   at ~100-120 Hz on the flight machine (measured two
+        //   ways in flight 3: destination-change bursts of
+        //   101-121/s while weaving, and ~0.01 s between per-tick
+        //   bnode lines at |v| = 13 m/s), so 70 ticks is ~0.6 s.
+        //   The bot's turn under chain steering is ~0.75-1.0
+        //   deg/tick (flight 3, both episodes: heading -25 deg ->
+        //   -17 deg and -26 deg -> -15 deg over the ~8-12-tick
+        //   chain episodes, from 58 deg off the waypoint); the
+        //   constant-speed turn model dphi/dt = -k sin phi (k from
+        //   the slowest 0.75 deg/tick calibration) reaches dot 0.9
+        //   in ~60 ticks and dot 0.925 by tick 70, so 70 covers
+        //   the turn with margin (the faster calibration gives
+        //   dot 0.965 by tick 70). At 60 Hz it is ~1.2 s -- still
+        //   brief, and the bot travels only ~8 m inside in that
+        //   time (mouth seg -> next seg).
+        //   Align dot 0.7 (45.6 deg): the bug case enters at dot
+        //   0.53 (flight 3, both episodes), so 0.7 requires real
+        //   turning; the legitimate room-46 case enters at 0.93,
+        //   already above it, so the grace does not block a good
+        //   handoff.
+        private const int kBNodeReentryGraceTicks = 70;
+        private const float kBNodeReentryAlignDot = 0.7f;
+        private const int kBNodeReentryGraceMaxTicks = 300;
+        private static int s_bnodeGraceSeg = -1;
+        private static int s_bnodeGraceTicks;
+        private static Vector3 s_bnodeGraceEntryPos;
+        private static Vector3 s_bnodeGraceEntryVel;
+        private static float s_bnodeGraceEntryDot = -1f;
+        private static int s_bnodeGraceEntryIndex;
+
 
         static void Prefix(Robot __instance)
         {
@@ -3337,20 +3387,49 @@ namespace GameMod
                 // sticky segment. -1 = outside every segment.
                 int botSeg = -1;
                 try { botSeg = ld.FindSegmentContainingWorldPosition(botPos); } catch (Exception) { }
+                // (e) Re-entry grace (Dec 6): the bot is inside a
+                // real segment again, but the chain does NOT hand
+                // back yet. The first inside tick starts the grace
+                // (mouth segment, entry velocity / waypoint /
+                // alignment are recorded); later ticks count up
+                // while the chain keeps steering (inGrace falls
+                // through to the advance loop below). The release
+                // decision is made after the advance loop, once the
+                // current waypoint and the bot's velocity are known
+                // for this tick. No chain -> the old fail-open
+                // handoff: fall through to the normal rules, stock
+                // re-paths within 3 s in TO_GOAL.
+                bool inGrace = false;
                 if (botSeg >= 0)
                 {
-                    // (e) Re-entry handoff: the bot is inside a real
-                    // segment again. Clear the chain and fall through
-                    // to the normal rules; stock re-paths within 3 s
-                    // in TO_GOAL. No SetDestination.
-                    if (s_bnodeChain != null)
+                    if (s_bnodeChain != null && s_bnodeNodes != null && s_bnodeNodes.Length > 0)
                     {
-                        Debug.Log("[GuidebotBnodes] re-entry: bot inside seg " + botSeg +
-                            " at " + botPos.ToString() + " -- chain " + s_bnodeChain +
-                            " done, handing back to stock");
-                        ClearBNodeChain();
+                        if (s_bnodeGraceSeg < 0)
+                        {
+                            s_bnodeGraceSeg = botSeg;
+                            s_bnodeGraceTicks = 1;
+                            s_bnodeGraceEntryPos = botPos;
+                            s_bnodeGraceEntryVel = GetBotVelocity(bot);
+                            s_bnodeGraceEntryIndex = s_bnodeIndex;
+                            s_bnodeGraceEntryDot = BNodeGraceAlignDot(botPos, s_bnodeGraceEntryVel);
+                            Debug.Log("[GuidebotBnodes] re-entry: bot inside seg " + botSeg +
+                                " at " + botPos.ToString() + " -- chain " + s_bnodeChain +
+                                " grace holds (wp " + s_bnodeIndex + "/" + s_bnodeNodes.Length +
+                                ", entryDot=" + s_bnodeGraceEntryDot.ToString("F2", CultureInfo.InvariantCulture) +
+                                ") -- holding for " + kBNodeReentryGraceTicks + " ticks");
+                        }
+                        else
+                        {
+                            s_bnodeGraceTicks++;
+                        }
+                        inGrace = true;
                     }
-                    return false;
+                    else
+                    {
+                        if (s_bnodeChain != null)
+                            ClearBNodeChain();
+                        return false;
+                    }
                 }
                 // Bot is outside. Load the graph (cached per level; a
                 // failed load is remembered, so this does not retry
@@ -3361,6 +3440,17 @@ namespace GameMod
                 if (s_bnodeChain != null && s_bnodeLevel != graph.Level)
                     ClearBNodeChain();
                 s_bnodeLevel = graph.Level;
+                // Grace reset: the bot bounced back outside before
+                // the grace released -- the counter resets and the
+                // chain resumes its normal outside steering. Only
+                // when a grace was actually running.
+                if (s_bnodeChain != null && s_bnodeGraceSeg >= 0)
+                {
+                    Debug.Log("[GuidebotBnodes] re-entry grace reset: bot outside again (was seg " +
+                        s_bnodeGraceSeg + ", " + s_bnodeGraceTicks + " ticks) -- chain " +
+                        s_bnodeChain + " resumes");
+                    ResetBNodeGrace();
+                }
 
                 // Player position + inside test (fresh containment,
                 // same rule as the bot's). No player ship (or an
@@ -3386,7 +3476,11 @@ namespace GameMod
                 // changes when the desired chain changes, so the bot
                 // cannot flip-flop mid-leg; a change re-joins at the
                 // node nearest the bot).
-                string want = SelectBNodeChain(graph, botPos, playerPos, havePlayer, playerInside);
+                // In grace the latched chain stands: re-selecting
+                // could flip the chain or return null and drop it
+                // mid-grace. (want == s_bnodeChain and the nodes are
+                // set, so the build block below is skipped.)
+                string want = inGrace ? s_bnodeChain : SelectBNodeChain(graph, botPos, playerPos, havePlayer, playerInside);
                 if (want == null)
                     return false;
                 if (want != s_bnodeChain || s_bnodeNodes == null)
@@ -3489,6 +3583,45 @@ namespace GameMod
                         target = s_bnodeNodes[n - 1] + legDir.normalized * kPushThroughDistance;
                 }
 
+                // (e2) Re-entry grace release (Dec 6): while the
+                // grace is active the chain keeps steering (the
+                // advance loop above already ran on the latched
+                // route). Hand back only when the bot has been
+                // inside for kBNodeReentryGraceTicks consecutive
+                // ticks AND is deeper than the mouth segment, or
+                // has advanced on the chain (index past its entry
+                // index, or velocity aligned with the current
+                // waypoint), or the fail-open max hold expires.
+                // The release reason is logged for the flight log.
+                if (inGrace)
+                {
+                    Vector3 vel = GetBotVelocity(bot);
+                    float alignDot = -1f;
+                    {
+                        Vector3 toTarget = target - botPos;
+                        if (vel.sqrMagnitude >= 0.25f && toTarget.sqrMagnitude > 1e-6f)
+                            alignDot = Vector3.Dot(vel.normalized, toTarget.normalized);
+                    }
+                    bool deeper = (botSeg != s_bnodeGraceSeg);
+                    bool advanced = (s_bnodeIndex > s_bnodeGraceEntryIndex);
+                    bool aligned = (alignDot >= kBNodeReentryAlignDot);
+                    bool maxHold = (s_bnodeGraceTicks >= kBNodeReentryGraceMaxTicks);
+                    bool release = (s_bnodeGraceTicks >= kBNodeReentryGraceTicks &&
+                        (deeper || advanced || aligned)) || maxHold;
+                    if (release)
+                    {
+                        string reason = maxHold ? "max hold " + s_bnodeGraceTicks + " ticks"
+                            : "deeper=" + (deeper ? ("seg " + s_bnodeGraceSeg + "->" + botSeg) : "no") +
+                            ", advanced=" + (advanced ? ("wp " + s_bnodeGraceEntryIndex + "->" + s_bnodeIndex) : "no") +
+                            ", aligned=" + (aligned ? ("dot=" + alignDot.ToString("F2", CultureInfo.InvariantCulture)) : "no");
+                        Debug.Log("[GuidebotBnodes] re-entry grace released: bot inside seg " + botSeg +
+                            " at " + botPos.ToString() + " -- chain " + s_bnodeChain +
+                            " done after " + s_bnodeGraceTicks + " ticks (" + reason + ") -- handing back to stock");
+                        ClearBNodeChain();
+                        return false;
+                    }
+                }
+
                 // (d) Hold a TO_GOAL submode + a valid goal segment
                 // while the chain is active. DoModeGuidebot refreshes
                 // the 30 s deactivate timer for any submode other
@@ -3512,13 +3645,28 @@ namespace GameMod
                 // waypoint index/total, bot pos, current waypoint,
                 // distance to it, submode.
                 float distToWp = Vector3.Distance(botPos, target);
-                Debug.Log("[GuidebotBnodes] outside=True chain=" + s_bnodeChain +
-                    " wp=" + (holdingFinal ? (n - 1) : s_bnodeIndex) + "/" + n +
-                    (holdingFinal ? " (holding-final)" : "") +
-                    " bot=" + botPos.ToString() +
-                    " wp=" + target.ToString() +
-                    " dist=" + distToWp.ToString("F2", CultureInfo.InvariantCulture) +
-                    " submode=" + wantSub.ToString());
+                if (inGrace)
+                {
+                    Debug.Log("[GuidebotBnodes] grace hold chain=" + s_bnodeChain +
+                        " wp=" + (holdingFinal ? (n - 1) : s_bnodeIndex) + "/" + n +
+                        (holdingFinal ? " (holding-final)" : "") +
+                        " bot=" + botPos.ToString() +
+                        " wp=" + target.ToString() +
+                        " dist=" + distToWp.ToString("F2", CultureInfo.InvariantCulture) +
+                        " seg=" + botSeg +
+                        " tick=" + s_bnodeGraceTicks + "/" + kBNodeReentryGraceTicks +
+                        " submode=" + wantSub.ToString());
+                }
+                else
+                {
+                    Debug.Log("[GuidebotBnodes] outside=True chain=" + s_bnodeChain +
+                        " wp=" + (holdingFinal ? (n - 1) : s_bnodeIndex) + "/" + n +
+                        (holdingFinal ? " (holding-final)" : "") +
+                        " bot=" + botPos.ToString() +
+                        " wp=" + target.ToString() +
+                        " dist=" + distToWp.ToString("F2", CultureInfo.InvariantCulture) +
+                        " submode=" + wantSub.ToString());
+                }
                 // Debug beams (room-13 fix): destination beam bot ->
                 // current aim + the remaining route polyline, when
                 // enabled (flag/key, default OFF). A no-op when off,
@@ -3540,6 +3688,42 @@ namespace GameMod
             }
         }
 
+        // Re-entry grace (Dec 6): reset the grace state only.
+        // Called by ClearBNodeChain and by the outside-bounce reset.
+        static void ResetBNodeGrace()
+        {
+            s_bnodeGraceSeg = -1;
+            s_bnodeGraceTicks = 0;
+            s_bnodeGraceEntryPos = Vector3.zero;
+            s_bnodeGraceEntryVel = Vector3.zero;
+            s_bnodeGraceEntryDot = -1f;
+            s_bnodeGraceEntryIndex = 0;
+        }
+
+        // Re-entry grace (Dec 6): cosine between the bot's velocity
+        // and the direction to the chain's current waypoint (the
+        // lifted point -- the actual aim). 1.0 = flying straight at
+        // the waypoint; ~0.5 = the flight-3 entry misalignment.
+        // -1 when the bot is nearly still or the chain has no
+        // waypoint (alignment is meaningless -- never spuriously
+        // satisfied). Never throws.
+        static float BNodeGraceAlignDot(Vector3 botPos, Vector3 vel)
+        {
+            try
+            {
+                if (s_bnodeNodes == null || s_bnodeIndex < 0 || s_bnodeIndex >= s_bnodeNodes.Length)
+                    return -1f;
+                if (vel.sqrMagnitude < 0.25f)
+                    return -1f;
+                Vector3 wp = LiftBNodeWaypoint(s_bnodeNodes[s_bnodeIndex], botPos);
+                Vector3 toWp = wp - botPos;
+                if (toWp.sqrMagnitude < 1e-6f)
+                    return -1f;
+                return Vector3.Dot(vel.normalized, toWp.normalized);
+            }
+            catch (Exception) { return -1f; }
+        }
+
         static void ClearBNodeChain()
         {
             s_bnodeChain = null;
@@ -3552,6 +3736,7 @@ namespace GameMod
             s_bnodeJoinInfo = null;
             s_bnodeLastDest = Vector3.zero;
             s_bnodeLastDestValid = false;
+            ResetBNodeGrace();
             // The chain owned the destination; its beams go with it
             // (a no-op when the beams are off or were never drawn).
             GuidebotDebugBeams.Clear();
