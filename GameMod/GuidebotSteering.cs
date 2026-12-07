@@ -3632,7 +3632,22 @@ namespace GameMod
                 // could flip the chain or return null and drop it
                 // mid-grace. (want == s_bnodeChain and the nodes are
                 // set, so the build block below is skipped.)
-                string want = inGrace ? s_bnodeChain : SelectBNodeChain(graph, botPos, playerPos, havePlayer, playerInside);
+                // Chain-direction fix (Dec 7): the selection is
+                // goal-aware (see SelectBNodeChain) and reads the
+                // bot's submode -- but the chain engagement below
+                // OVERWRITES the submode (GO_TO_SURFACE outbound /
+                // GO_TO_EXIT on the return), so re-selecting every
+                // tick would read the overwritten submode and flip
+                // an outbound chain back to the exit (GO_TO_SURFACE
+                // maps to wantExit). Latch harder: select only at
+                // fresh engagement (no chain active); while a chain
+                // is active the latched chain stands. When the chain
+                // clears (re-entry handoff, level change) the next
+                // engagement re-selects with the bot's then-current
+                // (true) submode. Note the pre-existing comment
+                // above is now exact: the active chain NEVER
+                // changes mid-leg; it only changes at engagement.
+                string want = (inGrace || s_bnodeChain != null) ? s_bnodeChain : SelectBNodeChain(graph, botPos, playerPos, havePlayer, playerInside, Robot.AI_guidebot_submode);
                 if (want == null)
                     return false;
                 if (want != s_bnodeChain || s_bnodeNodes == null)
@@ -4135,27 +4150,90 @@ namespace GameMod
             return route.ToArray();
         }
 
-        // Chain selection -- covers BOTH chains + reverses, picked by
-        // objective:
-        //   - player inside (fresh containment valid for the player),
-        //     or no player position to judge by: the bot returns
-        //     inside -- the reverse chain back to the exit whose
-        //     nodes run nearest the bot (tie: room 46, nearer and
+        // Chain selection -- covers BOTH chains + reverses. Two
+        // orthogonal choices:
+        //   - DIRECTION (which end of the pair): from the bot's GOAL
+        //     (Dec 7, chain-direction fix). The pre-fix code decided
+        //     direction from the PLAYER's position alone (inside ->
+        //     *_to_exit, outside -> exit_to_room*), which is
+        //     goal-blind: in flight 6 the bot's submode was GO_TO_KEY
+        //     (goal 752, the key, inside the level) and the player
+        //     was inside, so it picked room13_to_exit (goalSeg 1708,
+        //     the forcefield exit) and the bot flew to the exit
+        //     instead of dipping down into the level through door #9.
+        //     The submode is the bot's objective: GO_TO_EXIT (or
+        //     GO_TO_SURFACE) means the exit/surface is the goal
+        //     (traverse toward the exit); GO_TO_KEY and the other
+        //     indoor objectives mean the goal is inside the level
+        //     (traverse toward a room/re-entry point). GO_TO_PLAYER
+        //     / WANDER_NEAR_PLAYER mean the goal IS the player, so
+        //     the direction follows the player (inside -> into the
+        //     level; outside -> to the exit). A 3D-distance rule
+        //     ("closest chain end to the goal") does NOT work: the
+        //     key (736.7, 37.0, 420.5) is 75 m from the exit end but
+        //     248 m from the room-13 end, so it would pick the exit
+        //     end -- the wrong direction. The submode is the only
+        //     signal that carries the objective.
+        //   - ROOM (13 vs 46): as before -- nearest chain to the bot
+        //     when there is no player or the player is inside; when
+        //     the player is outside and the direction is into the
+        //     level, the outbound chain whose FAR end (room node) is
+        //     nearest (3D) to the player. When the direction is to
+        //     the exit and the player is outside, both chains end at
+        //     the same exit, so the far end cannot discriminate the
+        //     room -- fall back to the chain nearest the bot.
+        //     Tie (or ambiguous) defaults to room 46 (nearer,
         //     ground-level).
-        //   - player outside: the outbound chain whose FAR end
-        //     (indoor node) is nearest (3D) to the player's current
-        //     world position; tie (or ambiguous) defaults to room 46
-        //     (nearer, ground-level).
         // With kBNodePreferOpenAir false the ground-hugging variant
         // names ("<chain>_ground") are selected instead; sidecar v1
         // carries only the cost-shortest chains, so those lookups
         // fail and SelectBNodeChain returns null (fail-open).
         // Null = no chain is sensible -> stock destination untouched.
+        // NOTE: the caller latches the chain (only selects at fresh
+        // engagement) because the engagement overwrites the submode
+        // (GO_TO_SURFACE outbound / GO_TO_EXIT on the return); a
+        // re-selection would read the overwritten submode and flip
+        // an outbound chain back to the exit.
         static string SelectBNodeChain(GuidebotBnodes.BNodeGraph graph, Vector3 botPos,
-            Vector3 playerPos, bool havePlayer, bool playerInside)
+            Vector3 playerPos, bool havePlayer, bool playerInside,
+            AIGuidebotSubmodeType botSubmode)
         {
             string suffix = kBNodePreferOpenAir ? "" : "_ground";
+            bool wantExit = ChainDirectionToExit(botSubmode, playerInside, havePlayer);
             if (!havePlayer || playerInside)
+            {
+                string c46 = (wantExit ? "room46_to_exit" : "exit_to_room46") + suffix;
+                string c13 = (wantExit ? "room13_to_exit" : "exit_to_room13") + suffix;
+                float d46 = GuidebotBnodes.NearestChainDistance(graph, c46, botPos);
+                float d13 = GuidebotBnodes.NearestChainDistance(graph, c13, botPos);
+                if (d46 < 0f && d13 < 0f)
+                    return null;
+                if (d46 < 0f)
+                    return c13;
+                if (d13 < 0f)
+                    return c46;
+                return (d46 <= d13) ? c46 : c13;
+            }
+            if (!wantExit)
+            {
+                Vector3 far46 = Vector3.zero;
+                Vector3 far13 = Vector3.zero;
+                bool have46 = GuidebotBnodes.TryGetChainEnd(graph, "exit_to_room46" + suffix, out far46);
+                bool have13 = GuidebotBnodes.TryGetChainEnd(graph, "exit_to_room13" + suffix, out far13);
+                if (!have46 && !have13)
+                    return null;
+                if (!have46)
+                    return "exit_to_room13" + suffix;
+                if (!have13)
+                    return "exit_to_room46" + suffix;
+                float dist46 = Vector3.Distance(playerPos, far46);
+                float dist13 = Vector3.Distance(playerPos, far13);
+                return (dist46 <= dist13) ? "exit_to_room46" + suffix : "exit_to_room13" + suffix;
+            }
+            // Player outside and direction is to the exit: both
+            // *_to_exit chains end at the same exit, so the far end
+            // cannot discriminate the room -- nearest chain to the
+            // bot instead.
             {
                 string c46 = "room46_to_exit" + suffix;
                 string c13 = "room13_to_exit" + suffix;
@@ -4169,19 +4247,41 @@ namespace GameMod
                     return c46;
                 return (d46 <= d13) ? c46 : c13;
             }
-            Vector3 far46 = Vector3.zero;
-            Vector3 far13 = Vector3.zero;
-            bool have46 = GuidebotBnodes.TryGetChainEnd(graph, "exit_to_room46" + suffix, out far46);
-            bool have13 = GuidebotBnodes.TryGetChainEnd(graph, "exit_to_room13" + suffix, out far13);
-            if (!have46 && !have13)
-                return null;
-            if (!have46)
-                return "exit_to_room13" + suffix;
-            if (!have13)
-                return "exit_to_room46" + suffix;
-            float dist46 = Vector3.Distance(playerPos, far46);
-            float dist13 = Vector3.Distance(playerPos, far13);
-            return (dist46 <= dist13) ? "exit_to_room46" + suffix : "exit_to_room13" + suffix;
+        }
+
+        // Chain direction (Dec 7, chain-direction fix): which end of
+        // the chain pair the bot traverses toward. True = toward the
+        // exit (*_to_exit); false = toward a room/re-entry point
+        // (exit_to_room*). Decided by the bot's submode (its
+        // objective), NOT by the player's position alone:
+        //   GO_TO_EXIT / GO_TO_SURFACE: the exit/surface is the goal.
+        //   GO_TO_KEY and every other indoor objective: the goal is
+        //     inside the level (a key, door, robot, powerup, ...).
+        //   GO_TO_PLAYER / WANDER_NEAR_PLAYER: the goal IS the
+        //     player, so the direction follows the player (inside ->
+        //     into the level; outside -> to the exit). No player to
+        //     judge by -> to the exit (fail-open, the pre-fix
+        //     behaviour for !havePlayer).
+        static bool ChainDirectionToExit(AIGuidebotSubmodeType botSubmode,
+            bool playerInside, bool havePlayer)
+        {
+            switch (botSubmode)
+            {
+                case AIGuidebotSubmodeType.GO_TO_EXIT:
+                case AIGuidebotSubmodeType.GO_TO_SURFACE:
+                    return true;
+                case AIGuidebotSubmodeType.GO_TO_KEY:
+                    return false;
+                case AIGuidebotSubmodeType.GO_TO_PLAYER:
+                case AIGuidebotSubmodeType.WANDER_NEAR_PLAYER:
+                    return !havePlayer || !playerInside;
+                default:
+                    // Every other submode is an indoor objective
+                    // (security door, reactor/boss, robot, armor,
+                    // energy/ammo, powerup, cryotube, energy center,
+                    // alien ship, go-away, none/start/napping).
+                    return false;
+            }
         }
 
         // The far doorway's indoor segment: the segment containing

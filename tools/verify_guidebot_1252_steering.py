@@ -62,11 +62,16 @@ Sections:
                 Proves the level re-aim alone is INSUFFICIENT for
                 this wedge -- the chain is the unblock, not a
                 nice-to-have. This is an honest negative control.
-       post-chain : chain waypoints (room13_to_exit, parsed FROM the
+       post-chain : chain waypoints (exit_to_room13, parsed FROM the
                 sidecar JSON, not hardcoded) from the stall ->
-                the bot flies south to the valley, east along the
-                chain, and REACHES the east building (final node).
-                Proves the fix unblocks the bot.
+                the bot flies south to the valley, then south to
+                door #9 ([103,0] -> [13,1]) and REACHES it. Proves
+                the fix unblocks the bot. (Updated Dec 7 by the
+                chain-direction fix: the direction is now goal-aware
+                -- GO_TO_KEY routes exit_to_room13 (into the level),
+                not room13_to_exit (to the exit). The old eastward
+                route is kept in the chain-direction verifier as the
+                reverse control.)
        control: seg-8 chute leg (waypoints parsed FROM the .cs) ->
                 the bot clears seg 8. Proves indoor navigation is
                 unaffected and the method distinguishes a clean leg.
@@ -275,6 +280,17 @@ def check_scope(repo):
         "GameMod/GuidebotSteering.cs",
         "tools/verify_guidebot_1252_steering.py",
         "docs/reports/guidebot-1252-steering-2026-12-07.md",
+        # Added Dec 7 (chain-direction job): the job build script is
+        # a 1252-job artifact; it was tracked after this verifier's
+        # scope list was written, so the list was stale without it.
+        "tools/build-guidebot-1252-steering.bat",
+        # Chain-direction job (Dec 7) files: this verifier's scope
+        # baseline (8cebc6f) predates that job, so its files appear
+        # in the diff. The chain-direction verifier's scope check is
+        # the current authority; these entries keep this list honest
+        # (the tree contains only GuideBot-job files vs 8cebc6f).
+        "tools/verify_guidebot_chain_direction.py",
+        "docs/reports/guidebot-chain-direction-2026-12-07.md",
     }
     bad = [c for c in changed if c not in allowed]
     print(f"git scope vs {base}: changed={changed}")
@@ -401,40 +417,38 @@ def run_sim_section(sp_path, bnodes_path, cs_path=None):
 
     # --- post-chain: chain waypoints from the sidecar ---
     # The bot's goal is the key (seg 752, east building), so it takes
-    # room13_to_exit (west -> east via the valley). Waypoints are
-    # parsed FROM the sidecar, not hardcoded.
-    wps = chain_waypoints(bnodes, "room13_to_exit")
-    print(f"chain room13_to_exit: {len(wps)} wps from sidecar: "
+    # exit_to_room13 (into the level, toward door #9). Waypoints are
+    # parsed FROM the sidecar, not hardcoded. (Direction updated
+    # Dec 7 by the chain-direction fix: the pre-fix rule picked
+    # room13_to_exit (to the exit) because it was goal-blind; the
+    # goal-aware rule picks exit_to_room13. The old eastward route
+    # is kept in verify_guidebot_chain_direction.py as the reverse
+    # control.)
+    wps = chain_waypoints(bnodes, "exit_to_room13")
+    print(f"chain exit_to_room13: {len(wps)} wps from sidecar: "
           + ", ".join(f"({w[0]:.0f},{w[1]:.0f},{w[2]:.0f})" for w in wps))
     # The join: the chain's BuildBNodeRoute joins via the nearest
     # outside node ([103,15]) then the chain remainder. Model the
     # join explicitly: stall -> [103,15] -> chain remainder.
     slots = bnodes["slots"]
     join = tuple(slots["103"][15]["pos"])
-    chain_nodes = wps  # [13,1], [103,0], [103,6], [103,5], [103,22], [103,1], [96,0]
-    # Route: join node, then the chain nodes after the join target.
+    chain_nodes = wps  # [96,0], [103,1], [103,22], [103,5], [103,6], [103,0], [13,1]
+    # Route: join node, then the chain nodes from the join target.
     # Join target = nearest outside chain node to the stall = [103,6]
-    # (34.9 m); remainder after it = [103,0], [13,1] is NOT the
-    # direction -- for room13_to_exit the chain runs west->east, so
-    # after [103,6] comes [103,5], [103,22], [103,1], [96,0].
+    # (34.9 m); remainder from it = [103,6], [103,0], [13,1] (south
+    # to door #9, into the level). The route does NOT go through
+    # [103,22] (the 1613 waypoint): the [103,5]->[103,22] leg
+    # pierces the chunk-11 slab and would pin the bot at Y 66.9.
     # Find [103,6]'s index in the chain and take the remainder.
-    chain_keys = bnodes["chains"]["room13_to_exit"]["nodes"]
+    chain_keys = bnodes["chains"]["exit_to_room13"]["nodes"]
     j = chain_keys.index([103, 6])
-    # Model the valley portion only: join -> [103,6] -> [103,5].
-    # Reaching [103,5] (553.7, 52.9, 464.2) proves the unblock: the
-    # bot left the wedge, descended to the valley, and is moving
-    # eastward along the chain past the ridge, into the eastern
-    # segments from which the stock BFS routes to the key WITHOUT
-    # via 1252->1247. The remaining climb ([103,5] -> [103,22] ->
-    # [103,1] -> [96,0], the east building) is NOT modelled here:
-    # those legs climb through/above the slab and need the DLL's
-    # LiftBNodeWaypoint + subdivision to fly faithfully; flight 3
-    # already proved the full chain completes (twice) once engaged.
-    # A straight-line sim would falsely stall on the climb.
-    route_wps = [join] + chain_nodes[j:j + 2]
-    # Also include the chain nodes before the join target that lie
-    # westward ([103,0]) -- the bot passes them on the way east only
-    # if the route goes there; the modelled route is join -> remainder.
+    # Model the valley + south portion: join -> [103,6] -> [103,0]
+    # -> [13,1]. Reaching [103,0] (539.5, 52.8, 569.4) proves the
+    # unblock: the bot left the wedge, descended to the valley, and
+    # dipped south toward door #9 / into the level, from which the
+    # stock BFS routes to the key WITHOUT via 1252->1247. The
+    # [103,0]->[13,1] hop is 0.4 m and passes with it.
+    route_wps = [join] + chain_nodes[j:]
     print(f"modelled chain route: {len(route_wps)} wps: "
           + ", ".join(f"({w[0]:.0f},{w[1]:.0f},{w[2]:.0f})" for w in route_wps))
     r3 = run_waypoint_sim(dm, route_wps, start, "1252-chain")
@@ -501,9 +515,9 @@ def run_sim_section(sp_path, bnodes_path, cs_path=None):
     checks.append(("post-level still STUCK (level aim alone insufficient -- wedge)",
                    pl["outcome"] == "STUCK"
                    and abs(pl["final_pos"][2] - 531.8) < 0.5))
-    # post-chain must reach [103,5] (valley + eastward progress)
+    # post-chain must reach [103,0] (valley + south to door #9)
     pc = results["post_chain"]
-    checks.append(("post-chain REACHED [103,5] (valley route unblocks, eastward)",
+    checks.append(("post-chain REACHED [103,0] (valley route unblocks, south to door #9)",
                    pc["outcome"] == "REACHED"
                    and pc["waypoints_passed"] == pc["waypoints_total"]))
     # control must clear seg 8 (not stall there)
