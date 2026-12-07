@@ -1,5 +1,272 @@
 MSBuild version 17.14.23+b0019275e for .NET Framework
+Build started 12/6/2026 9:25:52 PM.
 
+Project "C:\Users\admin\olmod\GameMod\GameMod.csproj" on node 1 (Restore target(s)).
+_GetAllRestoreProjectPathItems:
+  Determining projects to restore...
+Restore:
+  X.509 certificate chain validation will use the default trust store selected by .NET for code signing.
+  X.509 certificate chain validation will use the default trust store selected by .NET for timestamping.
+  Assets file has not changed. Skipping assets file writing. Path: C:\Users\admin\olmod\GameMod\obj\project.assets.json
+  Restored C:\Users\admin\olmod\GameMod\GameMod.csproj (in 85 ms).
+  
+  NuGet Config files used:
+      C:\Users\admin\AppData\Roaming\NuGet\NuGet.Config
+  
+  Feeds used:
+      https://api.nuget.org/v3/index.json
+  All projects are up-to-date for restore.
+Done Building Project "C:\Users\admin\olmod\GameMod\GameMod.csproj" (Restore target(s)).
+
+Build succeeded.
+    0 Warning(s)
+    0 Error(s)
+
+Time Elapsed 00:00:00.49
+RESTORE_EXIT=0 
+MSBuild version 17.14.23+b0019275e for .NET Framework
+Build started 12/6/2026 9:25:53 PM.
+
+Project "C:\Users\admin\olmod\GameMod\GameMod.csproj" on node 1 (Rebuild target(s)).
+CoreClean:
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\GameMod.dll".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\GameMod.pdb".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\0Harmony.dll".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.UI.dll".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.UIModule.dll".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.TextRenderingModule.dll".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.AnimationModule.dll".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.WindModule.dll".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\GalaxyCSharp.dll".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.Physics2DModule.dll".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\SQLite4Unity3d.dll".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.VRModule.dll".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.UnityAnalyticsModule.dll".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.ImageConversionModule.dll".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.JSONSerializeModule.dll".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.AccessibilityModule.dll".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.VehiclesModule.dll".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.ClothModule.dll".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.AIModule.dll".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.TerrainPhysicsModule.dll".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.ClusterInputModule.dll".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.ClusterRendererModule.dll".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.DirectorModule.dll".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.PerformanceReportingModule.dll".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.UnityConnectModule.dll".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.WebModule.dll".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.ARModule.dll".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.UIElementsModule.dll".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.StyleSheetsModule.dll".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.AssetBundleModule.dll".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.CrashReportingModule.dll".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.GameCenterModule.dll".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.GridModule.dll".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.InputModule.dll".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.ParticlesLegacyModule.dll".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.ScreenCaptureModule.dll".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.SharedInternalsModule.dll".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.SpriteMaskModule.dll".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.SpriteShapeModule.dll".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.TerrainModule.dll".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.TilemapModule.dll".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.UnityWebRequestAudioModule.dll".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.UnityWebRequestTextureModule.dll".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.VideoModule.dll".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.AudioModule.xml".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.CoreModule.xml".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.IMGUIModule.xml".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.UNETModule.xml".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.ParticleSystemModule.xml".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.PhysicsModule.xml".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.UnityWebRequestModule.xml".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.UnityWebRequestWWWModule.xml".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.UIModule.xml".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.TextRenderingModule.xml".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.AnimationModule.xml".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.WindModule.xml".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.Physics2DModule.xml".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.VRModule.xml".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.UnityAnalyticsModule.xml".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.ImageConversionModule.xml".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.JSONSerializeModule.xml".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.AccessibilityModule.xml".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.VehiclesModule.xml".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.ClothModule.xml".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.AIModule.xml".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.TerrainPhysicsModule.xml".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.ClusterInputModule.xml".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.ClusterRendererModule.xml".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.DirectorModule.xml".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.PerformanceReportingModule.xml".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.UnityConnectModule.xml".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.WebModule.xml".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.ARModule.xml".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.UIElementsModule.xml".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.StyleSheetsModule.xml".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.AssetBundleModule.xml".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.CrashReportingModule.xml".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.GameCenterModule.xml".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.GridModule.xml".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.InputModule.xml".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.ParticlesLegacyModule.xml".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.ScreenCaptureModule.xml".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.SharedInternalsModule.xml".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.SpriteMaskModule.xml".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.SpriteShapeModule.xml".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.TerrainModule.xml".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.TilemapModule.xml".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.UnityWebRequestAudioModule.xml".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.UnityWebRequestTextureModule.xml".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.VideoModule.xml".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\Assembly-CSharp-firstpass.dll".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\Assembly-CSharp.dll".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\DotNetZip.dll".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\Newtonsoft.Json.dll".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\Rewired_Core.dll".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.AudioModule.dll".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.CoreModule.dll".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.dll".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.IMGUIModule.dll".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.Networking.dll".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.ParticleSystemModule.dll".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.PhysicsModule.dll".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.UNETModule.dll".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.UnityWebRequestModule.dll".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.UnityWebRequestWWWModule.dll".
+  Deleting file "C:\Users\admin\olmod\GameMod\bin\Release\System.Runtime.Serialization.dll".
+  Deleting file "C:\Users\admin\olmod\GameMod\obj\Release\GameMod.dll".
+  Deleting file "C:\Users\admin\olmod\GameMod\obj\Release\GameMod.pdb".
+  Deleting file "C:\Users\admin\olmod\GameMod\obj\Release\GameMod.csproj.AssemblyReference.cache".
+  Deleting file "C:\Users\admin\olmod\GameMod\obj\Release\GameMod.csproj.CoreCompileInputs.cache".
+  Deleting file "C:\Users\admin\olmod\GameMod\obj\Release\GameMod.csproj.Up2Date".
+CoreCompile:
+  C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\MSBuild\Current\Bin\Roslyn\csc.exe /noconfig /nowarn:1701,1702 /fullpaths /nostdlib+ /errorreport:prompt /warn:4 /define:TRACE /highentropyva- /reference:C:\Users\admin\olmod\GameMod\0Harmony.dll /reference:"C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\Assembly-CSharp-firstpass.dll" /reference:"C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\Assembly-CSharp.dll" /reference:"C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\DotNetZip.dll" /reference:C:\Users\admin\.nuget\packages\microsoft.netframework.referenceassemblies.net35\1.0.3\build\.NETFramework\v3.5\mscorlib.dll /reference:"C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\Newtonsoft.Json.dll" /reference:"C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\Rewired_Core.dll" /reference:C:\Users\admin\.nuget\packages\microsoft.netframework.referenceassemblies.net35\1.0.3\build\.NETFramework\v3.5\System.Core.dll /reference:C:\Users\admin\.nuget\packages\microsoft.netframework.referenceassemblies.net35\1.0.3\build\.NETFramework\v3.5\System.Data.DataSetExtensions.dll /reference:C:\Users\admin\.nuget\packages\microsoft.netframework.referenceassemblies.net35\1.0.3\build\.NETFramework\v3.5\System.Data.dll /reference:C:\Users\admin\.nuget\packages\microsoft.netframework.referenceassemblies.net35\1.0.3\build\.NETFramework\v3.5\System.dll /reference:C:\Users\admin\.nuget\packages\microsoft.netframework.referenceassemblies.net35\1.0.3\build\.NETFramework\v3.5\System.Xml.dll /reference:C:\Users\admin\.nuget\packages\microsoft.netframework.referenceassemblies.net35\1.0.3\build\.NETFramework\v3.5\System.Xml.Linq.dll /reference:"C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.AnimationModule.dll" /reference:"C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.AudioModule.dll" /reference:"C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.CoreModule.dll" /reference:"C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.dll" /reference:"C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.ImageConversionModule.dll" /reference:"C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.IMGUIModule.dll" /reference:"C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.Networking.dll" /reference:"C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.ParticleSystemModule.dll" /reference:"C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.PhysicsModule.dll" /reference:"C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.UNETModule.dll" /reference:"C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.UnityWebRequestModule.dll" /reference:"C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.UnityWebRequestWWWModule.dll" /debug:pdbonly /filealign:512 /optimize+ /out:obj\Release\GameMod.dll /resource:Resources\meshes,GameMod.Resources.meshes /resource:Resources\datapani_frame1.png,GameMod.Resources.datapani_frame1.png /resource:Resources\datapani_frame2.png,GameMod.Resources.datapani_frame2.png /resource:Resources\datapani_frame3.png,GameMod.Resources.datapani_frame3.png /resource:Resources\pillar_frame1.png,GameMod.Resources.pillar_frame1.png /resource:Resources\pillar_frame2.png,GameMod.Resources.pillar_frame2.png /resource:Resources\pillar_frame3.png,GameMod.Resources.pillar_frame3.png /resource:Resources\pillar_frame4.png,GameMod.Resources.pillar_frame4.png /resource:Resources\pillar_frame5.png,GameMod.Resources.pillar_frame5.png /resource:Resources\pillar_frame6.png,GameMod.Resources.pillar_frame6.png /resource:Resources\pillar_frame7.png,GameMod.Resources.pillar_frame7.png /resource:Resources\matcen_frame1.png,GameMod.Resources.matcen_frame1.png /resource:Resources\matcen_frame2.png,GameMod.Resources.matcen_frame2.png /resource:Resources\matcen_frame3.png,GameMod.Resources.matcen_frame3.png /resource:Resources\matcen_frame4.png,GameMod.Resources.matcen_frame4.png /resource:Resources\matcen_frame5.png,GameMod.Resources.matcen_frame5.png /resource:Resources\matcen_frame6.png,GameMod.Resources.matcen_frame6.png /resource:Resources\matcen_frame7.png,GameMod.Resources.matcen_frame7.png /resource:Resources\matcen_frame8.png,GameMod.Resources.matcen_frame8.png /resource:Resources\matcen_frame9.png,GameMod.Resources.matcen_frame9.png /resource:Resources\matcen_frame10.png,GameMod.Resources.matcen_frame10.png /resource:Resources\matcen_frame11.png,GameMod.Resources.matcen_frame11.png /resource:Resources\matcen_frame12.png,GameMod.Resources.matcen_frame12.png /resource:Resources\matcen_frame13.png,GameMod.Resources.matcen_frame13.png /resource:Resources\matcen_frame14.png,GameMod.Resources.matcen_frame14.png /resource:Resources\matcen_frame15.png,GameMod.Resources.matcen_frame15.png /resource:Resources\matcen_frame16.png,GameMod.Resources.matcen_frame16.png /resource:Resources\matcen_frame17.png,GameMod.Resources.matcen_frame17.png /resource:Resources\matcen_frame18.png,GameMod.Resources.matcen_frame18.png /resource:Resources\matcen_frame19.png,GameMod.Resources.matcen_frame19.png /resource:Resources\matcen_frame20.png,GameMod.Resources.matcen_frame20.png /resource:Resources\matcen_frame21.png,GameMod.Resources.matcen_frame21.png /resource:Resources\matcen_frame22.png,GameMod.Resources.matcen_frame22.png /resource:Resources\matcen_frame23.png,GameMod.Resources.matcen_frame23.png /target:library /utf8output /deterministic+ /langversion:7.0 /analyzerconfig:C:\Users\admin\olmod\.editorconfig AddOnLevelSort.cs AmbientUnload.cs AxisCountFix.cs MouseSlidingFix.cs MPMatchInfo.cs MPServerOptimization.cs MPSpawnExtension.cs FramerateLimiter.cs MPEnhancedFirePacket.cs MPShips.cs MPColliderSwap.cs MPPacketStatus.cs Config.cs Console.cs Controllers.cs ControlsExt.cs CrusherTrails.cs HUDVelocity.cs DisableProfanityFilter.cs FixWidescreenDeathBars.cs MatchModeCTF.cs CustomDoorAutomap.cs CustomLevelResources.cs CustomMaterialCloneFix.cs DoorSkinFix.cs DoorPropMirror.cs MatcenSkinFix.cs MatcenD3BotFix.cs DisableTimeCheat.cs ExtendedConfig.cs FastLoad.cs FastUserLevelLoad.cs ConsoleMotion.cs DataClawMotion.cs LoginAlarm.cs RotatingLights.cs Room79PokeFix.cs BlackSteamDouble.cs TrapdoorMotion.cs FrameTime.cs GameMod.cs GSyncFix.cs GuidebotStuckReturn.cs GuidebotAutoExit.cs GuidebotSteering.cs GuidebotBnodes.cs GuidebotDebugBeams.cs SwitchRotateOnce.cs HatchHandlePress.cs CircularDoor.cs CombinedProbe.cs SkyProbe.cs ScreenProbe.cs DoorProbe.cs DoorProbe2.cs DoorProbe3.cs PickupPopin.cs SkyFarClip.cs FireDamage.cs LiveLightProbe.cs MaybeFireProbe.cs MaybeFireFinalizer.cs MaybeFireIndexFix.cs ReflectionProbeFix.cs SkyboxFix.cs SkyLightGate.cs SwatterHp.cs SwatterAim.cs TextureMotionManager.cs GlowColorMath.cs VariantShaderFix.cs RelentlessGoblin.cs JoystickCurveEditor.cs JoystickRotationFix.cs LevelError.cs MatchModeRace.cs MessageTypes.cs MoreAudio.cs MPAlwaysCloaked.cs MPAnticheat.cs MPAudioTaunts.cs MPAutomap.cs MPAutoSelection.cs MPAutoSelectionUI.cs MPBanPlayers.cs MPCeiling.cs MPChatCommands.cs MPClassic.cs MPClientExtrapolation.cs MPCloak.cs MPColoredPlayerNames.cs MPContinue.cs MPCreeperSync.cs MPCustomModeFile.cs MPDamageEffects.cs MPDeathExplosion.cs MPDeathReview.cs MPDeathRollSync.cs MPDirectionalWarning.cs MPErrorSmoothingFix.cs MPFixGhostProjectiles.cs MPHUDMessage.cs MPIPLogging.cs MPItemSpawns.cs MPDownloadLevelAlgorithm.cs MPLoadouts.cs MPLongPwd.cs MPMatchPresets.cs MPMatchTimeLimits.cs MPModifiers.cs MPModPrivateData.cs MPMonoDNSFix.cs MPNoDupes.cs MPNoPositionCompression.cs MPOpponentCockpits.cs MPPickupCheck.cs MPPrimaries.cs MPReduceJoinTimeout.cs MPRespawn.cs MPScoreboards.cs MPServerBrowser.cs MPSmash.cs MPSniperPackets.cs MPSoundExt.cs MPSoundOcclusion.cs MPSpawnInitialization.cs MPSpawnInvuln.cs MPSpew.cs MPSuddenDeath.cs MPSuperCheck.cs MPTags.cs MPThunderboltPassthrough.cs MPTriggers.cs MPDownloadLevel.cs MPInternet.cs MPJoinInProgress.cs MatchmakerLog.cs Monsterball.cs MPDoors.cs MPHoming.cs MPLavaTrack.cs MPLevelSelect.cs MPMaxPlayer.cs MPNegativeKills.cs MPNoNewWeaponSound.cs MPObserver.cs MPProjInit.cs MPPwdPaste.cs MPSetup.cs MPSkipClientResimulation.cs MPTeams.cs MPTeamsEnemyArrow.cs MPTweaks.cs MPUnlockAll.cs MPValidatePlayerNames.cs MPWeaponBehavior.cs MPWeaponCycling.cs MusicCustom.cs PoorMansProfiler.cs PrevWeaponFix.cs Properties\AssemblyInfo.cs PresetData.cs RearView.cs Debugging.cs ReversePatches.cs ServerCleanup.cs ServerPing.cs ServerPort.cs ServerStatLog.cs ServerTrackerPost.cs Menus.cs Shaders.cs SPThunderboltShakeFix.cs TelemetryMod.cs WarperOrientation.cs ExitCutscene.cs UIMeshColliderNoRender.cs VersionHandling\OlmodVersion.cs VersionHandling\PatchVersionInfo.cs VRScale.cs VSync.cs Boss2B.cs MatcenHp.cs
 C:\Users\admin\olmod\GameMod\GuidebotSteering.cs(4592,21): warning CS0162: Unreachable code detected [C:\Users\admin\olmod\GameMod\GameMod.csproj]
 C:\Users\admin\olmod\GameMod\MPLevelSelect.cs(14,29): warning CS0414: The field 'MPLevelSelect.filterNotFound' is assigned but its value is never used [C:\Users\admin\olmod\GameMod\GameMod.csproj]
+  CompilerServer: server - server processed compilation - GameMod
+_CopyFilesMarkedCopyLocal:
+  Copying file from "C:\Users\admin\olmod\GameMod\0Harmony.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\0Harmony.dll".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\Assembly-CSharp.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\Assembly-CSharp.dll".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\Assembly-CSharp-firstpass.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\Assembly-CSharp-firstpass.dll".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\DotNetZip.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\DotNetZip.dll".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\Newtonsoft.Json.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\Newtonsoft.Json.dll".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\Rewired_Core.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\Rewired_Core.dll".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.AnimationModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.AnimationModule.dll".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.AudioModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.AudioModule.dll".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.dll".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.CoreModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.CoreModule.dll".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.ImageConversionModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.ImageConversionModule.dll".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.IMGUIModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.IMGUIModule.dll".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.ParticleSystemModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.ParticleSystemModule.dll".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.Networking.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.Networking.dll".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.PhysicsModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.PhysicsModule.dll".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.UNETModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.UNETModule.dll".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.UnityWebRequestModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.UnityWebRequestModule.dll".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.UnityWebRequestWWWModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.UnityWebRequestWWWModule.dll".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.UI.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.UI.dll".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.UIModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.UIModule.dll".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.TextRenderingModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.TextRenderingModule.dll".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.WindModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.WindModule.dll".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\GalaxyCSharp.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\GalaxyCSharp.dll".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.Physics2DModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.Physics2DModule.dll".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\SQLite4Unity3d.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\SQLite4Unity3d.dll".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.VRModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.VRModule.dll".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.UnityAnalyticsModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.UnityAnalyticsModule.dll".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.JSONSerializeModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.JSONSerializeModule.dll".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\System.Runtime.Serialization.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\System.Runtime.Serialization.dll".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.AccessibilityModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.AccessibilityModule.dll".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.VehiclesModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.VehiclesModule.dll".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.ClothModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.ClothModule.dll".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.AIModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.AIModule.dll".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.TerrainPhysicsModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.TerrainPhysicsModule.dll".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.ClusterInputModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.ClusterInputModule.dll".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.ClusterRendererModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.ClusterRendererModule.dll".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.DirectorModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.DirectorModule.dll".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.PerformanceReportingModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.PerformanceReportingModule.dll".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.UnityConnectModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.UnityConnectModule.dll".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.WebModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.WebModule.dll".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.ARModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.ARModule.dll".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.UIElementsModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.UIElementsModule.dll".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.StyleSheetsModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.StyleSheetsModule.dll".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.AssetBundleModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.AssetBundleModule.dll".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.CrashReportingModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.CrashReportingModule.dll".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.GameCenterModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.GameCenterModule.dll".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.GridModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.GridModule.dll".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.InputModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.InputModule.dll".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.ParticlesLegacyModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.ParticlesLegacyModule.dll".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.ScreenCaptureModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.ScreenCaptureModule.dll".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.SharedInternalsModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.SharedInternalsModule.dll".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.SpriteMaskModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.SpriteMaskModule.dll".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.SpriteShapeModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.SpriteShapeModule.dll".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.TerrainModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.TerrainModule.dll".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.TilemapModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.TilemapModule.dll".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.UnityWebRequestAudioModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.UnityWebRequestAudioModule.dll".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.UnityWebRequestTextureModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.UnityWebRequestTextureModule.dll".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.VideoModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.VideoModule.dll".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.AudioModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.AudioModule.xml".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.AnimationModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.AnimationModule.xml".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.CoreModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.CoreModule.xml".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.ImageConversionModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.ImageConversionModule.xml".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.IMGUIModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.IMGUIModule.xml".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.UNETModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.UNETModule.xml".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.ParticleSystemModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.ParticleSystemModule.xml".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.PhysicsModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.PhysicsModule.xml".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.UnityWebRequestModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.UnityWebRequestModule.xml".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.UnityWebRequestWWWModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.UnityWebRequestWWWModule.xml".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.UIModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.UIModule.xml".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.TextRenderingModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.TextRenderingModule.xml".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.WindModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.WindModule.xml".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.Physics2DModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.Physics2DModule.xml".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.VRModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.VRModule.xml".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.UnityAnalyticsModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.UnityAnalyticsModule.xml".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.JSONSerializeModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.JSONSerializeModule.xml".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.AccessibilityModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.AccessibilityModule.xml".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.VehiclesModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.VehiclesModule.xml".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.ClothModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.ClothModule.xml".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.AIModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.AIModule.xml".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.TerrainPhysicsModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.TerrainPhysicsModule.xml".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.ClusterInputModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.ClusterInputModule.xml".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.ClusterRendererModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.ClusterRendererModule.xml".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.DirectorModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.DirectorModule.xml".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.PerformanceReportingModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.PerformanceReportingModule.xml".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.UnityConnectModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.UnityConnectModule.xml".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.WebModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.WebModule.xml".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.ARModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.ARModule.xml".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.UIElementsModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.UIElementsModule.xml".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.StyleSheetsModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.StyleSheetsModule.xml".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.AssetBundleModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.AssetBundleModule.xml".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.CrashReportingModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.CrashReportingModule.xml".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.GameCenterModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.GameCenterModule.xml".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.GridModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.GridModule.xml".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.InputModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.InputModule.xml".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.ParticlesLegacyModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.ParticlesLegacyModule.xml".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.ScreenCaptureModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.ScreenCaptureModule.xml".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.SpriteMaskModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.SpriteMaskModule.xml".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.SharedInternalsModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.SharedInternalsModule.xml".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.SpriteShapeModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.SpriteShapeModule.xml".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.TerrainModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.TerrainModule.xml".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.TilemapModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.TilemapModule.xml".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.UnityWebRequestAudioModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.UnityWebRequestAudioModule.xml".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.UnityWebRequestTextureModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.UnityWebRequestTextureModule.xml".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.VideoModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.VideoModule.xml".
+  Creating "C:\Users\admin\olmod\GameMod\obj\Release\GameMod.csproj.Up2Date" because "AlwaysCreate" was specified.
+  Touching "C:\Users\admin\olmod\GameMod\obj\Release\GameMod.csproj.Up2Date".
+CopyFilesToOutputDirectory:
+  Copying file from "C:\Users\admin\olmod\GameMod\obj\Release\GameMod.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\GameMod.dll".
   GameMod -> C:\Users\admin\olmod\GameMod\bin\Release\GameMod.dll
+  Copying file from "C:\Users\admin\olmod\GameMod\obj\Release\GameMod.pdb" to "C:\Users\admin\olmod\GameMod\bin\Release\GameMod.pdb".
+Done Building Project "C:\Users\admin\olmod\GameMod\GameMod.csproj" (Rebuild target(s)).
+
+Build succeeded.
+
+"C:\Users\admin\olmod\GameMod\GameMod.csproj" (Rebuild target) (1) ->
+(CoreCompile target) -> 
+  C:\Users\admin\olmod\GameMod\GuidebotSteering.cs(4592,21): warning CS0162: Unreachable code detected [C:\Users\admin\olmod\GameMod\GameMod.csproj]
+  C:\Users\admin\olmod\GameMod\MPLevelSelect.cs(14,29): warning CS0414: The field 'MPLevelSelect.filterNotFound' is assigned but its value is never used [C:\Users\admin\olmod\GameMod\GameMod.csproj]
+
+    2 Warning(s)
+    0 Error(s)
+
+Time Elapsed 00:00:00.83
+REBUILD_EXIT=0 
