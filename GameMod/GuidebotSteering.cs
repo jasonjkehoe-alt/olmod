@@ -622,6 +622,26 @@ namespace GameMod
         private static int s_bnodeIndex;
         private static int s_bnodeGoalSeg = -1;
         private static bool s_bnodeReturning;
+
+        // B-node goal restore (Dec 7, flight 8): the bot's objective
+        // as it stood when the chain engaged -- submode, goal segment
+        // and special goal segment -- saved at engagement, restored
+        // at the grace-release handoff. Flight 8 proved the restore
+        // is needed: the engagement overwrites the submode (GO_TO_KEY
+        // -> GO_TO_SURFACE) and the goal segment (752 -> the chain's
+        // goalSeg -> 0), and stock's GO_TO_SURFACE case clears
+        // m_guidebot_special_goal_segment (752 -> 0); after release
+        // nothing re-derives any of it (the GO_TO_KEY case only
+        // handles the key-pickup advance), so the bot sat
+        // GO_TO_SURFACE / goal 0 / special 0 for ~30 s and then
+        // stock derived GO_TO_EXIT instead of the key. The save is
+        // per-engagement (a later chain saves its own pre-chain
+        // objective -- never a hardcoded goal); valid only while a
+        // chain is active, cleared with the chain.
+        private static AIGuidebotSubmodeType s_bnodeSavedSubmode = AIGuidebotSubmodeType.NONE;
+        private static int s_bnodeSavedGoalSeg = -1;
+        private static int s_bnodeSavedSpecialGoalSeg = -1;
+        private static bool s_bnodeSavedValid;
         private static string s_bnodeLevel;
 
         // B-node terrain scaffolding (Dec 5): follower tuning choice.
@@ -3458,8 +3478,12 @@ namespace GameMod
         //       m_guidebot_goal_segment while the chain is active, so
         //       the 30 s deactivate timer cannot fire mid-chain and
         //       SetPathSegmentInfo does not hit its goal-segment == -1
-        //       abort. Restore nothing on handoff -- stock re-derives
-        //       the goal when the chain ends.
+        //       abort. The pre-chain objective is saved at engagement
+        //       and restored at the grace-release handoff (see the
+        //       s_bnodeSaved* fields): stock does NOT re-derive it --
+        //       flight 8 refuted that assumption (the bot stayed
+        //       GO_TO_SURFACE / goal 0 / special 0 for ~30 s after
+        //       release, then stock derived GO_TO_EXIT).
         //   (e) Fail-open handoff on re-entry: the moment the fresh
         //       containment query returns a valid segment for the bot
         //       again, the chain state is cleared and the rule returns
@@ -3687,6 +3711,27 @@ namespace GameMod
                         return false;
                     }
                     s_bnodeChain = want;
+                    // Goal restore (Dec 7, flight 8): save the bot's
+                    // pre-chain objective BEFORE the chain overwrites
+                    // any of it -- the (d) hold below writes the
+                    // submode and the goal segment on this same tick,
+                    // and stock's GO_TO_SURFACE case clears the
+                    // special goal segment, so the save must happen
+                    // here, at engagement, with the route known good.
+                    // Saved per-engagement: a later chain saves its
+                    // own pre-chain objective. Restored at the
+                    // grace-release handoff; cleared with the chain.
+                    try
+                    {
+                        s_bnodeSavedSubmode = Robot.AI_guidebot_submode;
+                        s_bnodeSavedGoalSeg = Robot.m_guidebot_goal_segment;
+                        s_bnodeSavedSpecialGoalSeg = Robot.m_guidebot_special_goal_segment;
+                        s_bnodeSavedValid = true;
+                        Debug.Log("[GuidebotBnodes] saved pre-chain goal: submode=" + s_bnodeSavedSubmode.ToString() +
+                            " goal=" + s_bnodeSavedGoalSeg + " special_goal=" + s_bnodeSavedSpecialGoalSeg +
+                            " (chain " + want + ")");
+                    }
+                    catch (Exception) { s_bnodeSavedValid = false; }
                     s_bnodeNodes = route;
                     s_bnodeReturning = want.EndsWith("_to_exit");
                     // Route direction (3D, first -> last node): the
@@ -3803,6 +3848,40 @@ namespace GameMod
                         Debug.Log("[GuidebotBnodes] re-entry grace released: bot inside seg " + botSeg +
                             " at " + botPos.ToString() + " -- chain " + s_bnodeChain +
                             " done after " + s_bnodeGraceTicks + " ticks (" + reason + ") -- handing back to stock");
+                        // Goal restore (Dec 7, flight 8): hand the
+                        // bot back its pre-chain objective. The chain
+                        // overwrote the submode and the goal segment
+                        // and stock's GO_TO_SURFACE case cleared the
+                        // special goal segment; stock does NOT
+                        // re-derive any of them after release (flight
+                        // 8: GO_TO_SURFACE / goal 0 / special 0 for
+                        // ~30 s, then GO_TO_EXIT -- the bot never went
+                        // through door #9 to the key). Restoring the
+                        // saved triple lets stock re-path to the true
+                        // objective on the next tick (the goal case
+                        // re-derives the goal segment from the special
+                        // goal segment on resume). General: whatever
+                        // the objective was when this chain engaged --
+                        // key, exit, reactor, player -- it is restored
+                        // verbatim; nothing is hardcoded. No restore
+                        // when nothing was saved (defensive; a chain
+                        // always saves at engagement).
+                        if (s_bnodeSavedValid)
+                        {
+                            try
+                            {
+                                Robot.AI_guidebot_submode = s_bnodeSavedSubmode;
+                                Robot.m_guidebot_goal_segment = s_bnodeSavedGoalSeg;
+                                Robot.m_guidebot_special_goal_segment = s_bnodeSavedSpecialGoalSeg;
+                                Debug.Log("[GuidebotBnodes] restored pre-chain goal: submode=" + s_bnodeSavedSubmode.ToString() +
+                                    " goal=" + s_bnodeSavedGoalSeg + " special_goal=" + s_bnodeSavedSpecialGoalSeg +
+                                    " (chain " + s_bnodeChain + " released)");
+                            }
+                            catch (Exception ex)
+                            {
+                                Debug.Log("[GuidebotBnodes] goal restore failed: " + ex.ToString());
+                            }
+                        }
                         ClearBNodeChain();
                         return false;
                     }
@@ -3919,6 +3998,10 @@ namespace GameMod
             s_bnodeIndex = 0;
             s_bnodeGoalSeg = -1;
             s_bnodeReturning = false;
+            s_bnodeSavedSubmode = AIGuidebotSubmodeType.NONE;
+            s_bnodeSavedGoalSeg = -1;
+            s_bnodeSavedSpecialGoalSeg = -1;
+            s_bnodeSavedValid = false;
             s_bnodeLevel = null;
             s_bnodeJoinInfo = null;
             s_bnodeLastDest = Vector3.zero;
