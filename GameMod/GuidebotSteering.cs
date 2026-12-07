@@ -575,6 +575,40 @@ namespace GameMod
         private static float s_noProgressAnchorTime;
         private static bool s_noProgressArmed;
 
+        // No-progress recovery hold (Dec 7, 1252 stall): the
+        // recovery's re-aim, re-asserted every frame while the bot
+        // is still in the same segment and the goal/path hasn't
+        // changed. The stock follower's ClearStalePortalFlag discards
+        // a one-frame re-aim -- the push-through point is 1.5 m from
+        // the portal centre, outside its 0.5 m tolerance -- so a
+        // single-frame re-aim never steers (flight 4: the recovery
+        // fired once and the aim lasted ~1 frame). Cleared when the
+        // bot changes segment, the goal/path changes, or the bot
+        // reaches the hold target. Only ever set by
+        // NoProgressRecovery. Never re-asserted on chain-active
+        // frames (the DoPathFollow postfix returns early on those
+        // before reaching NoProgressRecovery), so the hold can never
+        // fight the chain.
+        private static Vector3 s_recoveryHoldTarget;
+        private static int s_recoveryHoldSeg = -1;
+        private static int s_recoveryHoldGoalSeg = -1;
+        private static bool s_recoveryHoldValid;
+
+        // B-node chain stall request (Dec 7, 1252 stall): set by
+        // NoProgressRecovery when the bot stalls in an outdoor
+        // terrain segment. TryBNodeOutsideDestination honours it by
+        // engaging the chain from inside terrain. The stock BFS
+        // routes through a portal the bot cannot physically cross --
+        // the 1252->1247 portal is blocked across its full width by
+        // a ramp rising into the chunk-11 slab (y 67.5-68.0) -- so
+        // the bot needs the chain's valley route around the
+        // blockage, not another aim at the blocked portal. Cleared
+        // when the engagement is attempted (the recovery re-requests
+        // after its next window if the bot is still stuck) and in
+        // ClearBNodeChain. Fail-open: no sidecar / no chain / no
+        // join -> stock destination untouched.
+        private static bool s_bnodeChainStallRequest;
+
         // B-node terrain scaffolding (Dec 5): outside-waypoint chain
         // state. The chain is the sidecar's ordered node list in
         // travel order; s_bnodeIndex is the current waypoint (never
@@ -2122,11 +2156,39 @@ namespace GameMod
                 if (bot.Global_path == null || bot.Global_path_length <= 0)
                 {
                     s_noProgressArmed = false;
+                    s_recoveryHoldValid = false;
                     return;
                 }
                 Vector3 botPos = bot.transform.position;
                 Vector3 dest = bot.m_next_destination_position;
                 float now = Time.time;
+                // Recovery hold (Dec 7): re-assert the recovery aim
+                // every frame while the bot is still in the same
+                // segment and the goal/path hasn't changed. This is
+                // what makes the recovery steer -- a one-frame re-aim
+                // is discarded by ClearStalePortalFlag. The hold is
+                // the last destination writer in the frame on
+                // non-chain frames (NoProgressRecovery runs after
+                // HoldPortalLine and the terrain lift in the postfix).
+                if (s_recoveryHoldValid)
+                {
+                    int holdCur = bot.m_current_segment;
+                    int holdGoal = -1;
+                    if (bot.Global_path != null && bot.Global_path_length > 0)
+                        holdGoal = bot.Global_path[bot.Global_path_length - 1];
+                    bool holdDone = (holdCur != s_recoveryHoldSeg) ||
+                        (holdGoal != s_recoveryHoldGoalSeg) ||
+                        (Vector3.Distance(botPos, s_recoveryHoldTarget) <= 1.0f);
+                    if (holdDone)
+                    {
+                        s_recoveryHoldValid = false;
+                    }
+                    else
+                    {
+                        SetDestination(bot, s_recoveryHoldTarget, "no-progress recovery hold");
+                        return;
+                    }
+                }
                 if (!s_noProgressArmed)
                 {
                     s_noProgressAnchorPos = botPos;
@@ -2167,6 +2229,8 @@ namespace GameMod
                 Vector3 target = Vector3.zero;
                 string legName = "?->?";
                 bool haveTarget = false;
+                Vector3 pushNormal = Vector3.zero;
+                bool havePushNormal = false;
                 if (pos >= 0 && pos + 1 < len)
                 {
                     int fromSeg = bot.Global_path[pos];
@@ -2177,6 +2241,8 @@ namespace GameMod
                     {
                         Vector3 normal;
                         bool haveNormal = GetPortalNormal(fromSeg, toSeg, out normal);
+                        pushNormal = normal;
+                        havePushNormal = haveNormal;
                         CrossingsTable table = GetTable();
                         DoorwayEntry dw = null;
                         if (table != null)
@@ -2205,6 +2271,50 @@ namespace GameMod
                 }
                 if (haveTarget)
                 {
+                    // Level clamp (Dec 7, 1252 stall): when the
+                    // portal normal is mostly horizontal (a vertical
+                    // portal -- a doorway/wall opening, not a
+                    // floor/ceiling portal), the push-through point
+                    // must be at the bot's current height, not at the
+                    // portal centre's height. The portal centre can
+                    // sit inside solid collision -- the 1252->1247
+                    // centre at y=68.0 is inside the chunk-11 slab at
+                    // y 67.5-68.0 -- and a bot steering at a point
+                    // inside solid can never reach it. Level flight
+                    // lets the bot slide through the portal at its
+                    // current height instead of climbing into the
+                    // slab. Do not clamp for a floor/ceiling portal
+                    // (|normal.y| >= 0.5): there the height IS the
+                    // traversal.
+                    if (havePushNormal && Mathf.Abs(pushNormal.y) < 0.5f)
+                        target.y = botPos.y;
+                    // Recovery hold (Dec 7): remember the aim so it
+                    // is re-asserted every frame until the bot
+                    // changes segment, the goal/path changes, or the
+                    // bot reaches the target.
+                    s_recoveryHoldTarget = target;
+                    s_recoveryHoldSeg = cur;
+                    s_recoveryHoldGoalSeg = (len > 0) ? bot.Global_path[len - 1] : -1;
+                    s_recoveryHoldValid = true;
+                    // Chain request (Dec 7, 1252 stall): the bot is
+                    // stalled in an outdoor terrain segment. The
+                    // stock BFS routes through a portal the bot
+                    // cannot physically cross (a ramp rising into the
+                    // chunk-11 slab -- the 1252->1247 portal is
+                    // blocked across its full width), so a level
+                    // re-aim alone cannot free it (the sim proves a
+                    // level aim moves it 0.01 m in 5 s -- it is
+                    // wedged, not just mis-aimed). Ask the B-node
+                    // chain to take over: its valley route goes
+                    // around the blockage. The chain engages on the
+                    // next tick (PrefixInner); if it cannot engage
+                    // (no sidecar / no chain / no join) the level
+                    // re-aim above stands as the fallback.
+                    if (IsTerrainCube(cur))
+                    {
+                        s_bnodeChainStallRequest = true;
+                        Debug.Log("[GuidebotSteering] no-progress recovery: bot stalled in terrain seg " + cur + " -- requesting B-node chain (valley route around blocked portal " + legName + ")");
+                    }
                     SetDestination(bot, target, "no-progress recovery " + legName);
                     Debug.Log("[GuidebotSteering] no-progress recovery: bot at " + botPos.ToString() +
                         " has not moved > " + kNoProgressMoveDistance + " m in " +
@@ -3420,18 +3530,60 @@ namespace GameMod
                         }
                         else
                         {
-                            s_bnodeGraceTicks++;
+                            // Terrain suppression (Dec 7, 1252 stall):
+                            // do not count grace ticks while the bot
+                            // is in an outdoor terrain segment. The
+                            // grace is a re-entry hold for entering a
+                            // BUILDING (indoor); while the bot is still
+                            // outdoors in terrain, the chain must hold
+                            // -- counting here would let the grace
+                            // release mid-outdoor, handing back to
+                            // stock, whose BFS routes back through the
+                            // blocked portal. Ticks only accumulate
+                            // once the bot is in a non-terrain
+                            // (indoor) segment.
+                            if (!IsTerrainCube(botSeg))
+                                s_bnodeGraceTicks++;
                         }
                         inGrace = true;
                     }
                     else
                     {
-                        if (s_bnodeChain != null)
-                            ClearBNodeChain();
-                        return false;
+                        // Stall-requested chain engagement (Dec 7,
+                        // 1252 stall): the bot is inside a segment
+                        // (not outside), no chain is active, but the
+                        // no-progress recovery asked for the chain
+                        // because the bot stalled in outdoor terrain
+                        // on a portal the stock BFS routes through
+                        // but the bot cannot cross. Engage the chain
+                        // from inside terrain: the join route is built
+                        // from the bot's current position (the
+                        // outside-node graph does not require the bot
+                        // to be outside), and the valley route goes
+                        // around the blockage. Fail-open: if the
+                        // graph/chain/join is unavailable the code
+                        // below returns false and stock stands. The
+                        // request is consumed here (cleared) so a
+                        // failed engagement does not retry every
+                        // frame; the recovery re-requests after its
+                        // next window if the bot is still stuck.
+                        // inGrace stays false -- this is a fresh
+                        // engagement, not a re-entry.
+                        if (s_bnodeChainStallRequest && IsTerrainCube(botSeg))
+                        {
+                            s_bnodeChainStallRequest = false;
+                            Debug.Log("[GuidebotBnodes] stall request: engaging chain from inside terrain seg " + botSeg + " at " + botPos.ToString());
+                        }
+                        else
+                        {
+                            if (s_bnodeChain != null)
+                                ClearBNodeChain();
+                            return false;
+                        }
                     }
                 }
-                // Bot is outside. Load the graph (cached per level; a
+                // Bot is outside (or stall-requested from inside
+                // terrain). Load the graph (cached per level; a
                 // failed load is remembered, so this does not retry
                 // every frame).
                 GuidebotBnodes.BNodeGraph graph = GuidebotBnodes.GetGraph();
@@ -3593,7 +3745,17 @@ namespace GameMod
                 // index, or velocity aligned with the current
                 // waypoint), or the fail-open max hold expires.
                 // The release reason is logged for the flight log.
-                if (inGrace)
+                // Terrain suppression (Dec 7, 1252 stall): do not
+                // release the chain while the bot is in an outdoor
+                // terrain segment. The chain's valley route is the
+                // only way around the blocked portal; releasing here
+                // hands back to stock, whose BFS routes back through
+                // it (the BFS to the key goes via 1252->1247 from
+                // every western outdoor segment). The chain releases
+                // once the bot is in a non-terrain (indoor) segment
+                // -- the grace then counts and hands back for indoor
+                // navigation -- or on the fail-open max hold.
+                if (inGrace && !IsTerrainCube(botSeg))
                 {
                     Vector3 vel = GetBotVelocity(bot);
                     float alignDot = -1f;
@@ -3727,6 +3889,7 @@ namespace GameMod
         static void ClearBNodeChain()
         {
             s_bnodeChain = null;
+            s_bnodeChainStallRequest = false;
             s_bnodeNodes = null;
             s_bnodeDir = Vector3.zero;
             s_bnodeIndex = 0;
