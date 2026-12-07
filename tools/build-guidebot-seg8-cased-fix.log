@@ -1,0 +1,5 @@
+MSBuild version 17.14.23+b0019275e for .NET Framework
+
+C:\Users\admin\olmod\GameMod\GuidebotSteering.cs(4592,21): warning CS0162: Unreachable code detected [C:\Users\admin\olmod\GameMod\GameMod.csproj]
+C:\Users\admin\olmod\GameMod\MPLevelSelect.cs(14,29): warning CS0414: The field 'MPLevelSelect.filterNotFound' is assigned but its value is never used [C:\Users\admin\olmod\GameMod\GameMod.csproj]
+  GameMod -> C:\Users\admin\olmod\GameMod\bin\Release\GameMod.dll

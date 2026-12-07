@@ -469,6 +469,21 @@ namespace GameMod
         private const float kPushThroughRange = 1.5f;
         private const float kPushThroughDistance = 1.5f;
 
+        // Case E (Dec 6, seg-8 stall): a portal centre is a
+        // good aim only when it lines up with the onward
+        // exit. When the exit (toSeg->nextSeg portal centre)
+        // projected onto this portal's plane is further than
+        // this from the portal centre, the portal centre
+        // points the bot away from the exit (8->791: 16.8 m).
+        // 2.0 m sits well above aligned-portal noise (~1 m)
+        // and well below the misaligned cases (~16 m).
+        private const float kExitAlignThreshold = 2.0f;
+
+        // Case E (Dec 6): the exit-aligned aim is inset this
+        // far from the portal quad's edges, so the bot's
+        // 0.60 m radius clears the jamb when it crosses.
+        private const float kExitAlignInset = 0.75f;
+
         // Ridge proximity guard (Nov 22, d4491740 flight): the ridge
         // rule used to fire on the z-band alone, anywhere in the level
         // at that z -- including the spawn room, ~214 m west of the
@@ -1909,6 +1924,86 @@ namespace GameMod
                         return;
                     }
                 }
+                // Case E -- exit-aligned portal aim (any leg, any
+                // level; Dec 6 seg-8 stall). Case D never fires
+                // on 8->791, and the portal centre is the wrong
+                // aim there anyway. WHY Case D never fires:
+                // its gate tests whether the destination is
+                // the bot's own segment centre (within 0.5 m),
+                // but on this leg the destination is the seg-8
+                // chute's last waypoint (514.0, 52.0, 566.5),
+                // which is 28.7 m from the true seg-8 centre
+                // (488.9, 49.0, 553.1) -- the waypoint was
+                // mislabelled as the seg-8 centre in the
+                // analysis, but it is a waypoint near the
+                // north edge of seg 8, not the centre. The
+                // gate can never be satisfied by a chute
+                // waypoint. And even if it fired, it would
+                // aim at the portal centre (520.1, 49.0,
+                // 553.1), which is 16.8 m SOUTH of the only
+                // exit out of the 0.5 m seg-791 slab (the
+                // 791->792 doorway at Z ~569.4) -- aiming at
+                // the portal centre points the bot AWAY from
+                // the exit. This rule does not depend on the
+                // destination at all: when the onward exit
+                // (toSeg->nextSeg portal centre) projected
+                // onto this portal's plane is offset from
+                // the portal centre by more than
+                // kExitAlignThreshold, aim at the point on
+                // this portal's face that lines up with the
+                // exit (the projection, clamped inside the
+                // quad), pushed 1.5 m beyond the plane along
+                // the portal normal -- the same push-through
+                // point the other cases use. Re-asserted
+                // every frame until the segment changes, so
+                // the re-aim HOLDS persistently through the
+                // slit. General: reads only the route, the
+                // portal quads, and the portal normal -- no
+                // segment numbers or coordinates are
+                // hardcoded. Runs before Case D so the
+                // exit-aligned aim wins over the portal-
+                // centre aim on a misaligned leg; on an
+                // aligned leg it no-ops and Case D works as
+                // before. Does not override an active chute:
+                // the chute owns the destination while it
+                // applies (blade avoidance in seg 8), and
+                // Case E only fires once the chute has
+                // handed back to stock. Does not fire when
+                // the bot is already at the portal (within
+                // push-through range) -- the crossing point
+                // is already set by then.
+                if (haveNormal && pos + 2 < len &&
+                    Vector3.Distance(botPos, pc) > kPushThroughRange)
+                {
+                    int nextSeg = bot.Global_path[pos + 2];
+                    Vector3 exitCentre;
+                    if (GetPortalCentre(bot, toSeg, nextSeg, out exitCentre))
+                    {
+                        Vector3 chuteIgnored;
+                        bool chuteActive =
+                            TryChuteDestination(fromSeg, toSeg, botPos, out chuteIgnored) ||
+                            TrySeg87ChuteDestination(fromSeg, toSeg, botPos, out chuteIgnored) ||
+                            TryDescentDestination(fromSeg, toSeg, botPos, out chuteIgnored) ||
+                            TryTowerMazeDestination(fromSeg, toSeg, botPos, out chuteIgnored);
+                        if (!chuteActive)
+                        {
+                            Vector3 toExit = exitCentre - pc;
+                            float along = Vector3.Dot(toExit, portalNormal);
+                            Vector3 proj = exitCentre - portalNormal * along;
+                            float offset = Vector3.Distance(proj, pc);
+                            if (offset > kExitAlignThreshold)
+                            {
+                                Vector3 faceAim;
+                                if (TryClampPointToPortalQuad(bot, fromSeg, toSeg, proj, kExitAlignInset, out faceAim))
+                                {
+                                    SetDestination(bot, faceAim + portalNormal * kPushThroughDistance,
+                                        "portal-crossing exit-aligned aim " + fromSeg + "->" + toSeg);
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                }
                 // Case D -- own-centre cycle-break (any leg, any
                 // level; Dec 6 seg-8 stall). The gate is the
                 // destination itself, like Case C: when it is the
@@ -2208,6 +2303,142 @@ namespace GameMod
                 return true;
             }
             catch (Exception) { return false; }
+        }
+
+        // Portal quad (Case E, Dec 6): the four vertices of
+        // the portal shared by two segments, in order.
+        // Same side-finding as GetPortalCentre. Returns
+        // false when the two segments share no portal, or
+        // when any of the data is missing. Fail-open on any
+        // exception.
+        static bool TryGetPortalQuad(Robot bot, int fromSeg, int toSeg, out Vector3[] quad)
+        {
+            quad = null;
+            try
+            {
+                LevelData ld = null;
+                try { ld = GameManager.m_level_data; } catch (Exception) { }
+                if (ld == null || ld.Segments == null || ld.SegmentVerts == null)
+                    return false;
+                if (fromSeg < 0 || fromSeg >= ld.Segments.Length ||
+                    toSeg < 0 || toSeg >= ld.Segments.Length)
+                    return false;
+                int[] fromPorts = ld.Segments[fromSeg].Portals;
+                int[] toPorts = ld.Segments[toSeg].Portals;
+                int[] verts = ld.Segments[fromSeg].VertIndices;
+                if (fromPorts == null || toPorts == null || verts == null)
+                    return false;
+                int n = fromPorts.Length < 6 ? fromPorts.Length : 6;
+                int m = toPorts.Length < 6 ? toPorts.Length : 6;
+                for (int i = 0; i < n; i++)
+                {
+                    if (fromPorts[i] < 0)
+                        continue;
+                    for (int j = 0; j < m; j++)
+                    {
+                        if (toPorts[j] < 0)
+                            continue;
+                        if (fromPorts[i] == toPorts[j])
+                        {
+                            quad = new Vector3[4];
+                            for (int k = 0; k < 4; k++)
+                            {
+                                int vi = verts[SegmentData.SideVertexOrder[i][k]];
+                                quad[k] = ld.SegmentVerts[vi];
+                            }
+                            return true;
+                        }
+                    }
+                }
+                return false;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[GuidebotSteering] TryGetPortalQuad failed: " + ex.ToString());
+                return false;
+            }
+        }
+
+        // Clamp a point (on the shared portal's plane) to
+        // inside the portal quad, inset by `margin` from
+        // the edges, so the bot's 0.60 m radius clears the
+        // jamb. The quad is convex, so the clamped point is
+        // found by pulling the point toward the quad
+        // centroid until it is inside (binary search; the
+        // inside set is convex, so this is monotonic). A
+        // point already inside is returned unchanged.
+        // Returns false when the two segments share no
+        // portal or the data is missing. Fail-open on any
+        // exception.
+        static bool TryClampPointToPortalQuad(Robot bot, int fromSeg, int toSeg,
+            Vector3 point, float margin, out Vector3 clamped)
+        {
+            clamped = Vector3.zero;
+            try
+            {
+                Vector3[] quad;
+                if (!TryGetPortalQuad(bot, fromSeg, toSeg, out quad))
+                    return false;
+                Vector3 centroid = Vector3.zero;
+                for (int k = 0; k < 4; k++)
+                    centroid += quad[k];
+                centroid *= 0.25f;
+                Vector3 normal = Vector3.Cross(quad[1] - quad[0], quad[3] - quad[0]);
+                if (normal.sqrMagnitude < 1e-6f)
+                    return false;
+                normal.Normalize();
+                if (IsPointInsidePortalQuad(quad, normal, centroid, point, margin))
+                {
+                    clamped = point;
+                    return true;
+                }
+                if (!IsPointInsidePortalQuad(quad, normal, centroid, centroid, margin))
+                {
+                    clamped = centroid;
+                    return true;
+                }
+                float lo = 0f, hi = 1f;
+                for (int it = 0; it < 24; it++)
+                {
+                    float mid = (lo + hi) * 0.5f;
+                    Vector3 p = centroid + (point - centroid) * mid;
+                    if (IsPointInsidePortalQuad(quad, normal, centroid, p, margin))
+                        lo = mid;
+                    else
+                        hi = mid;
+                }
+                clamped = centroid + (point - centroid) * lo;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[GuidebotSteering] TryClampPointToPortalQuad failed: " + ex.ToString());
+                return false;
+            }
+        }
+
+        // Point-in-quad test (Case E helper): true when the
+        // point is at least `margin` inside every edge's
+        // half-plane (toward the centroid). The quad must
+        // be convex and its vertices in order.
+        static bool IsPointInsidePortalQuad(Vector3[] quad, Vector3 normal,
+            Vector3 centroid, Vector3 point, float margin)
+        {
+            for (int e = 0; e < 4; e++)
+            {
+                Vector3 a = quad[e];
+                Vector3 b = quad[(e + 1) % 4];
+                Vector3 edge = b - a;
+                Vector3 inward = Vector3.Cross(normal, edge);
+                if (inward.sqrMagnitude < 1e-9f)
+                    return false;
+                inward.Normalize();
+                if (Vector3.Dot(inward, centroid - a) < 0f)
+                    inward = -inward;
+                if (Vector3.Dot(point - a, inward) < margin)
+                    return false;
+            }
+            return true;
         }
 
         // Portal centre (portal-crossing fix, Nov 22): replicate stock
