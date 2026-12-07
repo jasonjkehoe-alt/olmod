@@ -101,7 +101,7 @@ Same 5-section structure as the chain-release verifier (1 build, 2 source, 3 DLL
 ## Build + commit
 
 - **New DLL: SHA-256 `c63fcfb1ba32433d010c9d5b56d8620a54e7ae94e3ba2cf822f1d8bc264aa9ba`, 2,116,608 B**, staged at `GameMod/bin/Release/GameMod.dll`.
-- **Commit `COMMIT_HASH_PLACEHOLDER`** on OLMod branch `live` (on top of `47c83c2`), local only, **never pushed**. 3 files: `GameMod/GuidebotSteering.cs`, `tools/verify_guidebot_chain_goal_restore.py` (new), `docs/reports/guidebot-chain-goal-restore-2026-12-07.md` (new).
+- **Commit `dc6f302`** on OLMod branch `live` (on top of `47c83c2`), local only, **never pushed**. 3 files: `GameMod/GuidebotSteering.cs`, `tools/verify_guidebot_chain_goal_restore.py` (new), `docs/reports/guidebot-chain-goal-restore-2026-12-07.md` (new).
 - **NOT deployed.** Live DLL verified on disk still `8375ce24…` (chain-release fix). Live .sp verified still `aac15204…` at both locations. No converter / .sp / .zip / sidecar / L2 changes. No bnode chain data changes.
 
 ## No-regression
