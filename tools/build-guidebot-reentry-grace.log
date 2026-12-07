@@ -1,5 +1,5 @@
 MSBuild version 17.14.23+b0019275e for .NET Framework
-Build started 12/6/2026 11:06:39 PM.
+Build started 12/6/2026 11:07:43 PM.
 
 Project "C:\Users\admin\olmod\GameMod\GameMod.csproj" on node 1 (Restore target(s)).
 _GetAllRestoreProjectPathItems:
@@ -8,7 +8,7 @@ Restore:
   X.509 certificate chain validation will use the default trust store selected by .NET for code signing.
   X.509 certificate chain validation will use the default trust store selected by .NET for timestamping.
   Assets file has not changed. Skipping assets file writing. Path: C:\Users\admin\olmod\GameMod\obj\project.assets.json
-  Restored C:\Users\admin\olmod\GameMod\GameMod.csproj (in 82 ms).
+  Restored C:\Users\admin\olmod\GameMod\GameMod.csproj (in 40 ms).
   
   NuGet Config files used:
       C:\Users\admin\AppData\Roaming\NuGet\NuGet.Config
@@ -22,10 +22,10 @@ Build succeeded.
     0 Warning(s)
     0 Error(s)
 
-Time Elapsed 00:00:00.51
+Time Elapsed 00:00:00.32
 RESTORE_EXIT=0 
 MSBuild version 17.14.23+b0019275e for .NET Framework
-Build started 12/6/2026 11:06:39 PM.
+Build started 12/6/2026 11:07:44 PM.
 
 Project "C:\Users\admin\olmod\GameMod\GameMod.csproj" on node 1 (Rebuild target(s)).
 CoreClean:
@@ -147,8 +147,8 @@ C:\Users\admin\olmod\GameMod\MPLevelSelect.cs(14,29): warning CS0414: The field 
   CompilerServer: server - server processed compilation - GameMod
 _CopyFilesMarkedCopyLocal:
   Copying file from "C:\Users\admin\olmod\GameMod\0Harmony.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\0Harmony.dll".
-  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\Assembly-CSharp.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\Assembly-CSharp.dll".
   Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\Assembly-CSharp-firstpass.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\Assembly-CSharp-firstpass.dll".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\Assembly-CSharp.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\Assembly-CSharp.dll".
   Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\DotNetZip.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\DotNetZip.dll".
   Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\Newtonsoft.Json.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\Newtonsoft.Json.dll".
   Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\Rewired_Core.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\Rewired_Core.dll".
@@ -171,27 +171,27 @@ _CopyFilesMarkedCopyLocal:
   Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\GalaxyCSharp.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\GalaxyCSharp.dll".
   Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.Physics2DModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.Physics2DModule.dll".
   Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\SQLite4Unity3d.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\SQLite4Unity3d.dll".
-  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.VRModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.VRModule.dll".
   Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.UnityAnalyticsModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.UnityAnalyticsModule.dll".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.VRModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.VRModule.dll".
   Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.JSONSerializeModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.JSONSerializeModule.dll".
   Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\System.Runtime.Serialization.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\System.Runtime.Serialization.dll".
   Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.AccessibilityModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.AccessibilityModule.dll".
   Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.VehiclesModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.VehiclesModule.dll".
   Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.ClothModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.ClothModule.dll".
   Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.AIModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.AIModule.dll".
-  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.TerrainPhysicsModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.TerrainPhysicsModule.dll".
   Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.ClusterInputModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.ClusterInputModule.dll".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.TerrainPhysicsModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.TerrainPhysicsModule.dll".
   Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.ClusterRendererModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.ClusterRendererModule.dll".
   Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.DirectorModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.DirectorModule.dll".
   Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.PerformanceReportingModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.PerformanceReportingModule.dll".
   Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.UnityConnectModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.UnityConnectModule.dll".
   Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.WebModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.WebModule.dll".
   Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.ARModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.ARModule.dll".
-  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.UIElementsModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.UIElementsModule.dll".
   Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.StyleSheetsModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.StyleSheetsModule.dll".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.UIElementsModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.UIElementsModule.dll".
   Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.AssetBundleModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.AssetBundleModule.dll".
-  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.CrashReportingModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.CrashReportingModule.dll".
   Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.GameCenterModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.GameCenterModule.dll".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.CrashReportingModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.CrashReportingModule.dll".
   Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.GridModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.GridModule.dll".
   Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.InputModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.InputModule.dll".
   Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.ParticlesLegacyModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.ParticlesLegacyModule.dll".
@@ -201,8 +201,8 @@ _CopyFilesMarkedCopyLocal:
   Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.SpriteShapeModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.SpriteShapeModule.dll".
   Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.TerrainModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.TerrainModule.dll".
   Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.TilemapModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.TilemapModule.dll".
-  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.UnityWebRequestTextureModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.UnityWebRequestTextureModule.dll".
   Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.UnityWebRequestAudioModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.UnityWebRequestAudioModule.dll".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.UnityWebRequestTextureModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.UnityWebRequestTextureModule.dll".
   Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.VideoModule.dll" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.VideoModule.dll".
   Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.AnimationModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.AnimationModule.xml".
   Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.AudioModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.AudioModule.xml".
@@ -216,12 +216,12 @@ _CopyFilesMarkedCopyLocal:
   Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.UnityWebRequestWWWModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.UnityWebRequestWWWModule.xml".
   Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.UIModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.UIModule.xml".
   Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.TextRenderingModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.TextRenderingModule.xml".
-  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.WindModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.WindModule.xml".
   Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.Physics2DModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.Physics2DModule.xml".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.WindModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.WindModule.xml".
   Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.VRModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.VRModule.xml".
-  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.JSONSerializeModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.JSONSerializeModule.xml".
   Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.UnityAnalyticsModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.UnityAnalyticsModule.xml".
   Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.AccessibilityModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.AccessibilityModule.xml".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.JSONSerializeModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.JSONSerializeModule.xml".
   Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.VehiclesModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.VehiclesModule.xml".
   Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.ClothModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.ClothModule.xml".
   Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.AIModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.AIModule.xml".
@@ -244,8 +244,8 @@ _CopyFilesMarkedCopyLocal:
   Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.ScreenCaptureModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.ScreenCaptureModule.xml".
   Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.SharedInternalsModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.SharedInternalsModule.xml".
   Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.SpriteMaskModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.SpriteMaskModule.xml".
-  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.TerrainModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.TerrainModule.xml".
   Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.SpriteShapeModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.SpriteShapeModule.xml".
+  Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.TerrainModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.TerrainModule.xml".
   Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.TilemapModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.TilemapModule.xml".
   Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.UnityWebRequestAudioModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.UnityWebRequestAudioModule.xml".
   Copying file from "C:\Program Files (x86)\Steam\steamapps\common\Overload\Overload_Data\Managed\UnityEngine.UnityWebRequestTextureModule.xml" to "C:\Users\admin\olmod\GameMod\bin\Release\UnityEngine.UnityWebRequestTextureModule.xml".
@@ -268,5 +268,5 @@ Build succeeded.
     2 Warning(s)
     0 Error(s)
 
-Time Elapsed 00:00:00.86
+Time Elapsed 00:00:00.76
 REBUILD_EXIT=0 
