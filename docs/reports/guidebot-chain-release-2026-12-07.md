@@ -90,7 +90,7 @@ The verifier has 5 sections (same structure as the chain-direction verifier: 1 b
 ## Build + commit
 
 - **New DLL: SHA-256 `8375ce2491b6c1b1cd0044b009d8b1dfc36c7dad2b1b5836aec3a5bc05aa2b77`, 2,115,584 B**, staged at `GameMod/bin/Release/GameMod.dll`.
-- **Commit `63b1ed5`** on OLMod branch `live` (on top of `4938805`), local only, **never pushed**. 3 files: `GameMod/GuidebotSteering.cs`, `tools/verify_guidebot_chain_release.py` (new), `docs/reports/guidebot-chain-release-2026-12-07.md` (new).
+- **Commit `16f6f1d`** on OLMod branch `live` (on top of `4938805`), local only, **never pushed**. 3 files: `GameMod/GuidebotSteering.cs`, `tools/verify_guidebot_chain_release.py` (new), `docs/reports/guidebot-chain-release-2026-12-07.md` (new).
 - **NOT deployed.** Live DLL verified on disk still `96accfa4…` (chain-direction fix). Live .sp verified still `aac15204…` at both locations. No converter / .sp / .zip / sidecar / L2 changes. No bnode chain data changes.
 
 ## No-regression
