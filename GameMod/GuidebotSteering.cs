@@ -3595,8 +3595,17 @@ namespace GameMod
                 // Grace reset: the bot bounced back outside before
                 // the grace released -- the counter resets and the
                 // chain resumes its normal outside steering. Only
-                // when a grace was actually running.
-                if (s_bnodeChain != null && s_bnodeGraceSeg >= 0)
+                // when a grace was actually running AND the bot is
+                // actually outside (botSeg < 0). The guard matters:
+                // this block sits AFTER the inside branch above, so
+                // without it the reset fires on the very tick the
+                // grace starts (or any tick the bot is inside) and
+                // zeroes the counter -- the grace can never reach
+                // 70 ticks and the chain can never release (flight
+                // 7: 10,580 resets, tick stuck at 0/70, 0 releases
+                // in every flight). The bot being inside is NOT a
+                // bounce; only a genuine outside reading resets.
+                if (botSeg < 0 && s_bnodeChain != null && s_bnodeGraceSeg >= 0)
                 {
                     Debug.Log("[GuidebotBnodes] re-entry grace reset: bot outside again (was seg " +
                         s_bnodeGraceSeg + ", " + s_bnodeGraceTicks + " ticks) -- chain " +
