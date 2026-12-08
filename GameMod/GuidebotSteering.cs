@@ -646,6 +646,38 @@ namespace GameMod
         // stuck, not just pausing, so 3 s is safe.
         private const float kRecoveryWedgedWindowSeconds = 3.0f;
 
+        // (Dec 7, seg-41 wedge job): wedge-cycle escalation. A wedged
+        // bot backs off to its segment centre, but the back-off only
+        // retreats it -- it does not lift it. When the portal ahead
+        // is a step-up (the next segment's floor rises and the
+        // following portal's bottom edge sits above the bot's flight
+        // height), the bot re-approaches at the same too-low height
+        // and re-pins at the same spot, forever: wedge -> back-off
+        // -> re-approach -> re-wedge. Flight 12 proved the cycle:
+        // the bot pinned at (631.3, 46.9, 483.0) in seg 41, backed
+        // off to (631.3, 46.6, 474.2) -- 1.6 m below the back-off
+        // target's height (48.2) -- and re-pinned at the same spot,
+        // because the back-off timed out (3.0 s) before the bot
+        // climbed and the re-approach was at the same low height.
+        // Track consecutive wedges at the same leg. On the 2nd wedge
+        // at the same leg, lift the bot (a positional nudge) to the
+        // crossing height so it clears the step. On the 3rd, stop
+        // recovering and let the 12 s stall -> teleport backstop fire
+        // (the teleport Jason kept). General rule: no hardcoded
+        // segments or coordinates; the leg, the crossing height and
+        // the ceiling clamp all come from the level data.
+        private static int s_wedgeLegFrom = -1;
+        private static int s_wedgeLegTo = -1;
+        private static int s_wedgeCount;
+        private static float s_wedgeLastTime;
+        private static int s_wedgeGiveUpLegFrom = -1;
+        private static int s_wedgeGiveUpLegTo = -1;
+        private static float s_wedgeGiveUpUntil;
+        private const float kWedgeCycleWindowSeconds = 60.0f;
+        private const int kWedgeNudgeCount = 2;
+        private const int kWedgeGiveUpCount = 3;
+        private const float kWedgeGiveUpSeconds = 15.0f;
+
         // B-node chain stall request (Dec 7, 1252 stall): set by
         // NoProgressRecovery when the bot stalls in an outdoor
         // terrain segment. TryBNodeOutsideDestination honours it by
@@ -2620,6 +2652,137 @@ namespace GameMod
                         if (wLd != null && wLd.Segments != null &&
                             cur >= 0 && cur < wLd.Segments.Length)
                         {
+                            // (Dec 7, seg-41 wedge job, Fix 5):
+                            // wedge-cycle escalation. The leg the bot
+                            // is traversing, from the route (pos/len
+                            // are in scope here; fromSeg/toSeg are
+                            // not -- they were declared inside the
+                            // pos-guard block above).
+                            int wFrom = cur;
+                            int wTo = -1;
+                            if (bot.Global_path != null && pos >= 0 &&
+                                pos < len)
+                            {
+                                wFrom = bot.Global_path[pos];
+                                if (pos + 1 < len)
+                                    wTo = bot.Global_path[pos + 1];
+                            }
+                            // Give-up in force for this leg: do not
+                            // recover at all -- sit still so the 12 s
+                            // stall -> teleport backstop can fire.
+                            // Re-arm the anchor so the recovery does
+                            // not spin, and return.
+                            if (wFrom == s_wedgeGiveUpLegFrom &&
+                                wTo == s_wedgeGiveUpLegTo &&
+                                now < s_wedgeGiveUpUntil)
+                            {
+                                s_noProgressAnchorPos = botPos;
+                                s_noProgressAnchorTime = now;
+                                s_noProgressAnchorDest = dest;
+                                s_noProgressAnchorDestDist =
+                                    Vector3.Distance(botPos, dest);
+                                return;
+                            }
+                            if (wFrom == s_wedgeLegFrom &&
+                                wTo == s_wedgeLegTo &&
+                                now - s_wedgeLastTime <=
+                                    kWedgeCycleWindowSeconds)
+                            {
+                                s_wedgeCount++;
+                            }
+                            else
+                            {
+                                s_wedgeLegFrom = wFrom;
+                                s_wedgeLegTo = wTo;
+                                s_wedgeCount = 1;
+                            }
+                            s_wedgeLastTime = now;
+                            // 3rd wedge at the same leg: the back-off
+                            // and the nudge have both failed to free
+                            // it. Give up for 15 s -- longer than
+                            // the 12 s stall sensor -- so the
+                            // teleport backstop can fire. The wedge
+                            // count stays, so a further wedge at
+                            // this leg after the window gives up
+                            // again until the bot moves or the leg
+                            // changes.
+                            if (s_wedgeCount >= kWedgeGiveUpCount)
+                            {
+                                s_wedgeGiveUpLegFrom = wFrom;
+                                s_wedgeGiveUpLegTo = wTo;
+                                s_wedgeGiveUpUntil =
+                                    now + kWedgeGiveUpSeconds;
+                                s_recoveryBackoffValid = false;
+                                s_recoveryHoldValid = false;
+                                Debug.Log("[GuidebotSteering] no-progress recovery: wedge escalation -- " +
+                                    s_wedgeCount + " wedges at leg " + legName +
+                                    " (seg " + cur + "); giving up for " +
+                                    kWedgeGiveUpSeconds.ToString("F0", CultureInfo.InvariantCulture) +
+                                    " s so the stall -> teleport backstop can fire");
+                                s_noProgressAnchorPos = botPos;
+                                s_noProgressAnchorTime = now;
+                                s_noProgressAnchorDest = dest;
+                                s_noProgressAnchorDestDist =
+                                    Vector3.Distance(botPos, dest);
+                                return;
+                            }
+                            // 2nd wedge at the same leg: the back-off
+                            // retreated the bot but it re-pinned at
+                            // the same low height -- the portal ahead
+                            // is a step-up and the bot is below the
+                            // clearance. Lift it (a positional nudge)
+                            // to the crossing height -- the higher of
+                            // the portal dest's height and the next
+                            // segment's centre height -- clamped so
+                            // the sphere stays below this segment's
+                            // ceiling. Then drive forward through
+                            // the portal at the new height instead of
+                            // backing off again.
+                            if (s_wedgeCount >= kWedgeNudgeCount)
+                            {
+                                float nudgeY = dest.y;
+                                if (wTo >= 0 && wTo < wLd.Segments.Length)
+                                {
+                                    float toCentreY =
+                                        wLd.Segments[wTo].Center.y;
+                                    if (toCentreY > nudgeY)
+                                        nudgeY = toCentreY;
+                                }
+                                float ceilY;
+                                if (TryGetSegmentMaxY(wLd, cur, out ceilY))
+                                {
+                                    float cap = ceilY - kBotRadius - 0.1f;
+                                    if (nudgeY > cap)
+                                        nudgeY = cap;
+                                }
+                                if (nudgeY > botPos.y + 0.1f)
+                                {
+                                    Vector3 nudgePos = botPos;
+                                    nudgePos.y = nudgeY;
+                                    if (bot.c_rigidbody != null)
+                                        bot.c_rigidbody.position = nudgePos;
+                                    else
+                                        bot.transform.position = nudgePos;
+                                    s_recoveryBackoffValid = false;
+                                    s_recoveryHoldValid = false;
+                                    Debug.Log("[GuidebotSteering] no-progress recovery: wedge escalation -- climb nudge at leg " +
+                                        legName + " (seg " + cur + ", wedge #" + s_wedgeCount +
+                                        "): lifting bot " + botPos.ToString() + " -> " +
+                                        nudgePos.ToString() + " to clear the step-up, then driving to " +
+                                        dest.ToString());
+                                    s_noProgressAnchorPos = nudgePos;
+                                    s_noProgressAnchorTime = now;
+                                    s_noProgressAnchorDest = dest;
+                                    s_noProgressAnchorDestDist =
+                                        Vector3.Distance(nudgePos, dest);
+                                    SetDestination(bot, dest,
+                                        "wedge escalation climb nudge");
+                                    return;
+                                }
+                                // Already at/above the crossing
+                                // height: the nudge cannot help.
+                                // Fall through to the normal back-off.
+                            }
                             Vector3 wBackoff = wLd.Segments[cur].Center;
                             s_recoveryBackoffTarget = wBackoff;
                             s_recoveryBackoffSeg = cur;
@@ -2936,6 +3099,37 @@ namespace GameMod
                 Debug.Log("[GuidebotSteering] TryClampPointToPortalQuad failed: " + ex.ToString());
                 return false;
             }
+        }
+
+        // Segment ceiling (seg-41 wedge job, Fix 5 helper): the
+        // maximum Y of a segment's vertices, from the level data.
+        // Used to clamp a climb nudge so the bot is never lifted
+        // into the segment's ceiling. Fail-open: false when the
+        // level data or the segment is missing.
+        static bool TryGetSegmentMaxY(LevelData ld, int seg, out float maxY)
+        {
+            maxY = 0f;
+            if (ld == null || ld.Segments == null || ld.SegmentVerts == null)
+                return false;
+            if (seg < 0 || seg >= ld.Segments.Length)
+                return false;
+            int[] verts = ld.Segments[seg].VertIndices;
+            if (verts == null || verts.Length == 0)
+                return false;
+            float m = float.MinValue;
+            for (int i = 0; i < verts.Length; i++)
+            {
+                int vi = verts[i];
+                if (vi < 0 || vi >= ld.SegmentVerts.Length)
+                    continue;
+                float y = ld.SegmentVerts[vi].y;
+                if (y > m)
+                    m = y;
+            }
+            if (m == float.MinValue)
+                return false;
+            maxY = m;
+            return true;
         }
 
         // Point-in-quad test (Case E helper): true when the
