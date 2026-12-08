@@ -3473,12 +3473,14 @@ namespace GameMod
         //       for points outside all segments, so it cannot be
         //       reused as-is) -- plus the same straight-line clearance
         //       guard from the bot to the lifted point.
-        //   (d) Holds a TO_GOAL submode (GO_TO_SURFACE outbound,
-        //       GO_TO_EXIT on the return) and a valid
-        //       m_guidebot_goal_segment while the chain is active, so
-        //       the 30 s deactivate timer cannot fire mid-chain and
-        //       SetPathSegmentInfo does not hit its goal-segment == -1
-        //       abort. The pre-chain objective is saved at engagement
+        //   (d) Holds a valid m_guidebot_goal_segment while
+        //       the chain is active, and refreshes the 30 s
+        //       deactivate timer directly, so the timer cannot fire
+        //       mid-chain and SetPathSegmentInfo does not hit its
+        //       goal-segment == -1 abort. It does NOT overwrite the
+        //       submode (Dec 7, Rank 2: the old GO_TO_SURFACE hold
+        //       made stock clear the special goal segment -- flight
+        //       8). The pre-chain objective is saved at engagement
         //       and restored at the grace-release handoff (see the
         //       s_bnodeSaved* fields): stock does NOT re-derive it --
         //       flight 8 refuted that assumption (the bot stayed
@@ -3538,7 +3540,17 @@ namespace GameMod
                 {
                     if (s_bnodeChain != null && s_bnodeNodes != null && s_bnodeNodes.Length > 0)
                     {
-                        if (s_bnodeGraceSeg < 0)
+                        // Terrain guard (Dec 7, Rank 2): never
+                        // START the grace inside an outdoor terrain
+                        // segment (1252/1433). The grace is a
+                        // re-entry hold for entering a BUILDING;
+                        // starting it in terrain records a terrain
+                        // mouth segment and makes `deeper` trivially
+                        // true on the first indoor segment. While the
+                        // bot is in terrain with no grace running the
+                        // init is skipped; the tick branch below is
+                        // already terrain-guarded, so nothing counts.
+                        if (s_bnodeGraceSeg < 0 && !IsTerrainCube(botSeg))
                         {
                             s_bnodeGraceSeg = botSeg;
                             s_bnodeGraceTicks = 1;
@@ -3652,7 +3664,13 @@ namespace GameMod
                         havePlayer = true;
                         int playerSeg = -1;
                         try { playerSeg = ld.FindSegmentContainingWorldPosition(playerPos); } catch (Exception) { }
-                        playerInside = (playerSeg >= 0);
+                        // Rank 2 (Dec 7): a terrain-cube segment
+                        // is NOT "inside" -- FindSegmentContaining-
+                        // WorldPosition returns a valid terrain
+                        // segment index outdoors, so the old test
+                        // read True on all 5 flight-9 engagements
+                        // while the player was flying in the canyon.
+                        playerInside = (playerSeg >= 0 && !IsTerrainCube(playerSeg));
                     }
                 }
                 catch (Exception) { havePlayer = false; }
@@ -3680,7 +3698,26 @@ namespace GameMod
                 // (true) submode. Note the pre-existing comment
                 // above is now exact: the active chain NEVER
                 // changes mid-leg; it only changes at engagement.
-                string want = (inGrace || s_bnodeChain != null) ? s_bnodeChain : SelectBNodeChain(graph, botPos, playerPos, havePlayer, playerInside, Robot.AI_guidebot_submode);
+                // Spawn-gap suppression (Dec 7, Rank 2): the bot
+                // reads outside (botSeg == -1) but is within probe
+                // distance of an indoor segment -- it is at a
+                // geometry crack between adjacent indoor segments
+                // (the seg 213/850 gap near spawn), not lost in the
+                // terrain. Do not engage a chain here; stock handles
+                // the doorway. Only at fresh engagement (no chain,
+                // not in grace): a chain already active resumes
+                // through the grace/bounce logic, and the
+                // stall-request path (botSeg >= 0, terrain) is
+                // unaffected.
+                if (botSeg < 0 && s_bnodeChain == null && !inGrace &&
+                    IsNearIndoorSegment(ld, botPos))
+                {
+                    Debug.Log("[GuidebotBnodes] spawn-gap suppression: bot outside at " + botPos.ToString() +
+                        " but within " + kBNodeGapProbe.ToString("F1", CultureInfo.InvariantCulture) +
+                        " m of an indoor segment -- not engaging a chain");
+                    return false;
+                }
+                string want = (inGrace || s_bnodeChain != null) ? s_bnodeChain : SelectBNodeChain(graph, ld, bot, botPos, playerPos, havePlayer, playerInside, Robot.AI_guidebot_submode, Robot.m_guidebot_special_goal_segment);
                 if (want == null)
                     return false;
                 if (want != s_bnodeChain || s_bnodeNodes == null)
@@ -3882,26 +3919,45 @@ namespace GameMod
                                 Debug.Log("[GuidebotBnodes] goal restore failed: " + ex.ToString());
                             }
                         }
+                        // Force a fresh re-path on the next tick
+                        // (Dec 7, Rank 2): restoring the saved
+                        // objective does not invalidate Global_path
+                        // or reset sub_move_timer, so stock keeps
+                        // flying the chain-era CreatePathToSegment(0)
+                        // path for up to 3 s (flight 9 cycle 1 flew
+                        // east on the stale path). -1 forces the
+                        // re-path immediately; the goal case
+                        // re-derives the goal segment from the
+                        // restored special goal.
+                        try { bot.sub_move_timer = -1f; } catch (Exception) { }
                         ClearBNodeChain();
                         return false;
                     }
                 }
 
-                // (d) Hold a TO_GOAL submode + a valid goal segment
-                // while the chain is active. DoModeGuidebot refreshes
-                // the 30 s deactivate timer for any submode other
-                // than GO_TO_PLAYER / WANDER_NEAR_PLAYER, so holding
-                // GO_TO_SURFACE (outbound) / GO_TO_EXIT (return)
-                // keeps the timer from firing mid-chain. Set only on
-                // change (no write spam, no log spam).
-                AIGuidebotSubmodeType wantSub = s_bnodeReturning ?
-                    AIGuidebotSubmodeType.GO_TO_EXIT : AIGuidebotSubmodeType.GO_TO_SURFACE;
+                // (d) Hold a valid goal segment while the chain
+                // is active, and keep the 30 s deactivate timer from
+                // firing mid-chain -- WITHOUT overwriting the
+                // submode. (Dec 7, Rank 2: the old code held
+                // GO_TO_SURFACE outbound / GO_TO_EXIT on the return,
+                // but stock's GO_TO_SURFACE case clears
+                // m_guidebot_special_goal_segment (= 0 on a level
+                // with no ScriptHologuidePosition), which is why the
+                // special goal was wiped to 0 in flight 8 and why
+                // stock ran CreatePathToSegment(0) 8 times in flight
+                // 9. The bot keeps its ACTUAL submode -- the saved
+                // pre-chain objective -- and the timer is refreshed
+                // directly, as GuidebotStuckReturn does.
+                // DoModeGuidebot already refreshes the timer for
+                // every submode other than GO_TO_PLAYER /
+                // WANDER_NEAR_PLAYER; the direct refresh covers
+                // those two as well.) Set only on change for the
+                // goal segment (no write spam, no log spam).
                 try
                 {
-                    if (Robot.AI_guidebot_submode != wantSub)
-                        Robot.AI_guidebot_submode = wantSub;
                     if (s_bnodeGoalSeg >= 0 && Robot.m_guidebot_goal_segment != s_bnodeGoalSeg)
                         Robot.m_guidebot_goal_segment = s_bnodeGoalSeg;
+                    RefreshDeactivateTimer();
                 }
                 catch (Exception) { }
 
@@ -3920,7 +3976,7 @@ namespace GameMod
                         " dist=" + distToWp.ToString("F2", CultureInfo.InvariantCulture) +
                         " seg=" + botSeg +
                         " tick=" + s_bnodeGraceTicks + "/" + kBNodeReentryGraceTicks +
-                        " submode=" + wantSub.ToString());
+                        " submode=" + Robot.AI_guidebot_submode.ToString());
                 }
                 else
                 {
@@ -3930,7 +3986,7 @@ namespace GameMod
                         " bot=" + botPos.ToString() +
                         " wp=" + target.ToString() +
                         " dist=" + distToWp.ToString("F2", CultureInfo.InvariantCulture) +
-                        " submode=" + wantSub.ToString());
+                        " submode=" + Robot.AI_guidebot_submode.ToString());
                 }
                 // Debug beams (room-13 fix): destination beam bot ->
                 // current aim + the remaining route polyline, when
@@ -4242,6 +4298,130 @@ namespace GameMod
             return route.ToArray();
         }
 
+        // Goal-component filter (Dec 7, Rank 2): among the
+        // candidate chains, keep only those whose far-end indoor
+        // segment can reach the bot's special goal segment WITHOUT
+        // leaving indoor volume (indoor reachability: no terrain
+        // cubes, no active forcefield). A chain whose far end is in
+        // a different indoor building (no indoor path to the goal)
+        // is dropped -- on D3 Level 1 that is exit_to_room13 for
+        // GO_TO_KEY (its far end, Room 13, is in Building A; the
+        // only route to the key goes back outside through the
+        // 1706<->1707 portal and across the terrain, which stock
+        // steering cannot fly), while exit_to_room46 reaches the
+        // key in 113 indoor hops. General: the far end comes from
+        // the chain's own last node, the reachability from the
+        // indoor BFS -- no segment, coordinate, or chain names.
+        // Fail-open: if the goal is unknown (<= 0), the check
+        // throws, a chain's far end cannot be contained, or NO
+        // candidate reaches the goal, the unfiltered candidates are
+        // returned and the existing proximity rule decides.
+        static string[] FilterChainsByGoal(GuidebotBnodes.BNodeGraph graph, LevelData ld, Robot bot, string[] candidates, int goalSeg)
+        {
+            if (candidates == null || candidates.Length == 0 || goalSeg <= 0 || ld == null || bot == null)
+                return candidates;
+            try
+            {
+                var kept = new List<string>();
+                foreach (string name in candidates)
+                {
+                    Vector3[] nodes = null;
+                    if (!GuidebotBnodes.TryGetChain(graph, name, out nodes) || nodes == null || nodes.Length < 2)
+                        continue;
+                    int farSeg = -1;
+                    try { farSeg = ld.FindSegmentContainingWorldPosition(nodes[nodes.Length - 1], bot.m_current_segment); } catch (Exception) { }
+                    if (farSeg < 0)
+                        continue;
+                    if (Pathfinding_FindShortestPath_ForcefieldAware.IsIndoorReachable(farSeg, goalSeg))
+                        kept.Add(name);
+                }
+                if (kept.Count > 0)
+                    return kept.ToArray();
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[GuidebotBnodes] goal-component chain filter failed: " + ex.ToString());
+            }
+            return candidates;
+        }
+
+        // Refresh the 30 s GuideBot deactivate timer directly (Dec 7,
+        // Rank 2): the (d) hold no longer overwrites the submode to
+        // GO_TO_SURFACE, so DoModeGuidebot does not refresh the timer
+        // for GO_TO_PLAYER / WANDER_NEAR_PLAYER -- the direct refresh
+        // covers every submode. Same pattern as GuidebotStuckReturn
+        // (reflection on the private static Robot field, cached,
+        // fail-open). The value is GameplayManager.m_game_time + 30,
+        // exactly what stock sets.
+        private static System.Reflection.FieldInfo s_deactivateTimerField;
+        private static bool s_deactivateTimerLookedUp;
+
+        internal static void RefreshDeactivateTimer()
+        {
+            try
+            {
+                if (!s_deactivateTimerLookedUp)
+                {
+                    s_deactivateTimerLookedUp = true;
+                    s_deactivateTimerField = typeof(Robot).GetField("m_guidebot_deactivate_timer",
+                        System.Reflection.BindingFlags.NonPublic |
+                        System.Reflection.BindingFlags.Static);
+                    if (s_deactivateTimerField == null)
+                    {
+                        Debug.Log("[GuidebotSteering] m_guidebot_deactivate_timer field not found -- timer refresh disabled");
+                    }
+                }
+                if (s_deactivateTimerField == null)
+                    return;
+                s_deactivateTimerField.SetValue(null, (float)GameplayManager.m_game_time + 30f);
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[GuidebotSteering] deactivate-timer refresh failed: " + ex.ToString());
+            }
+        }
+
+        // Spawn-gap probe distance (Dec 7, Rank 2): the bot reads
+        // outside (botSeg == -1) but is within this distance of an
+        // indoor segment -- a geometry crack, not open terrain.
+        private const float kBNodeGapProbe = 3.0f;
+
+        // Spawn-gap test (Dec 7, Rank 2): probe the six axis
+        // directions around the bot; true if any probe point lands
+        // inside a NON-TERRAIN segment. General: no segment numbers
+        // or coordinates -- it is a property of the bot's position
+        // relative to indoor volume. Fail-open: any exception returns
+        // false (do not suppress engagement on a lookup problem).
+        static bool IsNearIndoorSegment(LevelData ld, Vector3 botPos)
+        {
+            try
+            {
+                if (ld == null)
+                    return false;
+                Vector3[] offsets = new Vector3[]
+                {
+                    new Vector3(kBNodeGapProbe, 0f, 0f),
+                    new Vector3(-kBNodeGapProbe, 0f, 0f),
+                    new Vector3(0f, kBNodeGapProbe, 0f),
+                    new Vector3(0f, -kBNodeGapProbe, 0f),
+                    new Vector3(0f, 0f, kBNodeGapProbe),
+                    new Vector3(0f, 0f, -kBNodeGapProbe),
+                };
+                foreach (Vector3 off in offsets)
+                {
+                    int seg = -1;
+                    try { seg = ld.FindSegmentContainingWorldPosition(botPos + off); } catch (Exception) { }
+                    if (seg >= 0 && !IsTerrainCube(seg))
+                        return true;
+                }
+                return false;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
         // Chain selection -- covers BOTH chains + reverses. Two
         // orthogonal choices:
         //   - DIRECTION (which end of the pair): from the bot's GOAL
@@ -4252,7 +4432,7 @@ namespace GameMod
         //     (goal 752, the key, inside the level) and the player
         //     was inside, so it picked room13_to_exit (goalSeg 1708,
         //     the forcefield exit) and the bot flew to the exit
-        //     instead of dipping down into the level through door #9.
+        //     instead of crossing the terrain to the open Room 46 entrance.
         //     The submode is the bot's objective: GO_TO_EXIT (or
         //     GO_TO_SURFACE) means the exit/surface is the goal
         //     (traverse toward the exit); GO_TO_KEY and the other
@@ -4282,62 +4462,80 @@ namespace GameMod
         // fail and SelectBNodeChain returns null (fail-open).
         // Null = no chain is sensible -> stock destination untouched.
         // NOTE: the caller latches the chain (only selects at fresh
-        // engagement) because the engagement overwrites the submode
-        // (GO_TO_SURFACE outbound / GO_TO_EXIT on the return); a
-        // re-selection would read the overwritten submode and flip
-        // an outbound chain back to the exit.
-        static string SelectBNodeChain(GuidebotBnodes.BNodeGraph graph, Vector3 botPos,
+        // engagement). The engagement no longer overwrites the submode
+        // (Dec 7, Rank 2 dropped the GO_TO_SURFACE hold), but the
+        // latch stays: a mid-leg re-selection could still flip the
+        // chain if the submode changes (player command), and the
+        // active chain never changes mid-leg.
+        static string SelectBNodeChain(GuidebotBnodes.BNodeGraph graph, LevelData ld, Robot bot, Vector3 botPos,
             Vector3 playerPos, bool havePlayer, bool playerInside,
-            AIGuidebotSubmodeType botSubmode)
+            AIGuidebotSubmodeType botSubmode, int goalSeg)
         {
             string suffix = kBNodePreferOpenAir ? "" : "_ground";
             bool wantExit = ChainDirectionToExit(botSubmode, playerInside, havePlayer);
+            // The two chains in the chosen direction (room 46 vs room
+            // 13). The goal-component filter (Dec 7, Rank 2) drops
+            // any whose far-end indoor segment cannot reach the
+            // bot's special goal WITHOUT leaving indoor volume
+            // (indoor reachability: no terrain, no active
+            // forcefield) -- on D3 Level 1 that drops
+            // exit_to_room13 for GO_TO_KEY (Room 13 is in Building
+            // A; the only route to the key goes back outside) and
+            // keeps exit_to_room46 (Room 46 reaches the key in 113
+            // indoor hops). If none reaches, or the check is
+            // unavailable, the unfiltered pair stands and the
+            // proximity rule below decides (fail-open).
+            string c46 = (wantExit ? "room46_to_exit" : "exit_to_room46") + suffix;
+            string c13 = (wantExit ? "room13_to_exit" : "exit_to_room13") + suffix;
+            string[] reaching = FilterChainsByGoal(graph, ld, bot, new string[] { c46, c13 }, goalSeg);
+            if (reaching == null || reaching.Length == 0)
+                return null;
+            if (reaching.Length == 1)
+                return reaching[0];
+            // Two candidates in the chosen direction: the existing
+            // proximity rule decides.
             if (!havePlayer || playerInside)
             {
-                string c46 = (wantExit ? "room46_to_exit" : "exit_to_room46") + suffix;
-                string c13 = (wantExit ? "room13_to_exit" : "exit_to_room13") + suffix;
-                float d46 = GuidebotBnodes.NearestChainDistance(graph, c46, botPos);
-                float d13 = GuidebotBnodes.NearestChainDistance(graph, c13, botPos);
-                if (d46 < 0f && d13 < 0f)
+                float d0 = GuidebotBnodes.NearestChainDistance(graph, reaching[0], botPos);
+                float d1 = GuidebotBnodes.NearestChainDistance(graph, reaching[1], botPos);
+                if (d0 < 0f && d1 < 0f)
                     return null;
-                if (d46 < 0f)
-                    return c13;
-                if (d13 < 0f)
-                    return c46;
-                return (d46 <= d13) ? c46 : c13;
+                if (d0 < 0f)
+                    return reaching[1];
+                if (d1 < 0f)
+                    return reaching[0];
+                return (d0 <= d1) ? reaching[0] : reaching[1];
             }
             if (!wantExit)
             {
-                Vector3 far46 = Vector3.zero;
-                Vector3 far13 = Vector3.zero;
-                bool have46 = GuidebotBnodes.TryGetChainEnd(graph, "exit_to_room46" + suffix, out far46);
-                bool have13 = GuidebotBnodes.TryGetChainEnd(graph, "exit_to_room13" + suffix, out far13);
-                if (!have46 && !have13)
+                Vector3 far0 = Vector3.zero;
+                Vector3 far1 = Vector3.zero;
+                bool have0 = GuidebotBnodes.TryGetChainEnd(graph, reaching[0], out far0);
+                bool have1 = GuidebotBnodes.TryGetChainEnd(graph, reaching[1], out far1);
+                if (!have0 && !have1)
                     return null;
-                if (!have46)
-                    return "exit_to_room13" + suffix;
-                if (!have13)
-                    return "exit_to_room46" + suffix;
-                float dist46 = Vector3.Distance(playerPos, far46);
-                float dist13 = Vector3.Distance(playerPos, far13);
-                return (dist46 <= dist13) ? "exit_to_room46" + suffix : "exit_to_room13" + suffix;
+                if (!have0)
+                    return reaching[1];
+                if (!have1)
+                    return reaching[0];
+                float dist0 = Vector3.Distance(playerPos, far0);
+                float dist1 = Vector3.Distance(playerPos, far1);
+                return (dist0 <= dist1) ? reaching[0] : reaching[1];
             }
             // Player outside and direction is to the exit: both
             // *_to_exit chains end at the same exit, so the far end
             // cannot discriminate the room -- nearest chain to the
             // bot instead.
             {
-                string c46 = "room46_to_exit" + suffix;
-                string c13 = "room13_to_exit" + suffix;
-                float d46 = GuidebotBnodes.NearestChainDistance(graph, c46, botPos);
-                float d13 = GuidebotBnodes.NearestChainDistance(graph, c13, botPos);
-                if (d46 < 0f && d13 < 0f)
+                float d0 = GuidebotBnodes.NearestChainDistance(graph, reaching[0], botPos);
+                float d1 = GuidebotBnodes.NearestChainDistance(graph, reaching[1], botPos);
+                if (d0 < 0f && d1 < 0f)
                     return null;
-                if (d46 < 0f)
-                    return c13;
-                if (d13 < 0f)
-                    return c46;
-                return (d46 <= d13) ? c46 : c13;
+                if (d0 < 0f)
+                    return reaching[1];
+                if (d1 < 0f)
+                    return reaching[0];
+                return (d0 <= d1) ? reaching[0] : reaching[1];
             }
         }
 
@@ -4972,6 +5170,282 @@ namespace GameMod
             catch (System.Exception ex)
             {
                 Debug.Log("[GuidebotSteering] CreatePathToSegment postfix failed: " + ex.ToString());
+            }
+        }
+    }
+
+    // Forcefield-aware GuideBot BFS (Dec 7, fresh-eyes Rank 1):
+    // stock Forcefield.UpdateSegmentsForForcefields() marks active
+    // forcefield segments PathfindingType.GUIDEBOT_ONLY, and the BFS
+    // only blocks those when !is_guide_bot -- so the GuideBot's BFS
+    // treats sealed forcefields as open. On D3 Level 1 that makes the
+    // 60-hop shortcut through the sealed exit tube (1708 -> 775 ->
+    // 779) beat the 128-hop open Room 46 route, so the bot slams into
+    // the 1252 wedge and the exit_to_room13 chain loops it back to
+    // Building A's own exit (flight 9: 5 identical cycles). This
+    // prefix+postfix pair on Pathfinding.FindShortestPath runs a
+    // 2-pass BFS for the GuideBot only:
+    //   Pass 1: active forcefield segments are treated as NONE
+    //     (blocked), so the BFS finds a forcefield-free path when one
+    //     exists (after Forcefield #1 drops: the open 128-hop route
+    //     via Room 46, never visiting 1252 / 1613 / 1708 / 775).
+    //   Pass 2 (fallback): only if Pass 1 finds no path, the
+    //     forcefield segments are restored and the stock BFS runs --
+    //     so the bot still leads the player to a forcefield when no
+    //     open path exists (at level start, Forcefield #1 seals
+    //     Building A, so Pass 1 fails and Pass 2 routes to it).
+    // General: no segment numbers, coordinates, chain names, or
+    // forcefield IDs anywhere -- the active forcefields are
+    // enumerated live from the scene (FindObjectsOfType<Forcefield>,
+    // gameObject.activeSelf; Deactivate() calls c_go.SetActive(false),
+    // so an inactive gameObject means the forcefield is off).
+    // Fail-open: any exception leaves the stock call untouched, and
+    // the segment flags are always restored (the postfix restores
+    // before any Pass-2 re-run, in try/finally). Only is_guide_bot
+    // calls are touched; every other caller (robots, exit pathing)
+    // passes is_guide_bot: false and is untouched.
+    [HarmonyPatch(typeof(Pathfinding), "FindShortestPath")]
+    public class Pathfinding_FindShortestPath_ForcefieldAware
+    {
+        // Segments flipped by the outermost prefix, with their
+        // original Pathfinding values (restored by the postfix).
+        // Non-null only while a 2-pass is in flight.
+        internal static List<int> s_ffFlippedSegs;
+        internal static List<PathfindingType> s_ffFlippedOrig;
+        // Depth of nested FindShortestPath calls: the outermost call
+        // owns the flip; nested calls (there are none in the stock
+        // BFS, but the guard is cheap) neither flip nor restore.
+        internal static int s_ffBfsDepth;
+        // True while the postfix's Pass-2 re-run (or a helper's direct
+        // stock call) is executing: the prefix must not flip again
+        // inside it, or Pass 2 would not be stock.
+        internal static bool s_ffPass2Guard;
+
+        // Active forcefield segments, enumerated live (no hardcoding).
+        // A forcefield counts as active iff its gameObject is active.
+        internal static List<int> ActiveForcefieldSegments()
+        {
+            var segs = new List<int>();
+            try
+            {
+                Forcefield[] ffs = UnityEngine.Object.FindObjectsOfType<Forcefield>();
+                if (ffs == null)
+                    return segs;
+                LevelData ld = GameManager.m_level_data;
+                if (ld == null || ld.Segments == null)
+                    return segs;
+                foreach (Forcefield ff in ffs)
+                {
+                    if (ff == null)
+                        continue;
+                    try
+                    {
+                        if (ff.gameObject == null || !ff.gameObject.activeSelf)
+                            continue;
+                        int seg = ff.SegmentIndex;
+                        if (seg < 0 || seg >= ld.Segments.Length)
+                            continue;
+                        if (!segs.Contains(seg))
+                            segs.Add(seg);
+                    }
+                    catch (Exception) { }
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[GuidebotSteering] ActiveForcefieldSegments failed: " + ex.ToString());
+            }
+            return segs;
+        }
+
+        // Block the given segments (except the two named ones, which
+        // the stock BFS already exempts as start/end) by setting them
+        // to NONE, recording their original values for restore.
+        // Returns the flipped segments + originals via the out lists.
+        internal static void BlockForcefieldSegments(List<int> segs, int exceptA, int exceptB,
+            out List<int> flipped, out List<PathfindingType> orig)
+        {
+            flipped = new List<int>();
+            orig = new List<PathfindingType>();
+            try
+            {
+                LevelData ld = GameManager.m_level_data;
+                if (ld == null || ld.Segments == null || segs == null)
+                    return;
+                foreach (int seg in segs)
+                {
+                    if (seg == exceptA || seg == exceptB)
+                        continue;
+                    if (seg < 0 || seg >= ld.Segments.Length)
+                        continue;
+                    PathfindingType cur = ld.Segments[seg].Pathfinding;
+                    if (cur == PathfindingType.NONE)
+                        continue; // already blocked; nothing to record
+                    flipped.Add(seg);
+                    orig.Add(cur);
+                    ld.Segments[seg].Pathfinding = PathfindingType.NONE;
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[GuidebotSteering] BlockForcefieldSegments failed: " + ex.ToString());
+            }
+        }
+
+        // Restore segment flags recorded by BlockForcefieldSegments.
+        internal static void RestoreForcefieldSegments(List<int> flipped, List<PathfindingType> orig)
+        {
+            try
+            {
+                if (flipped == null || orig == null)
+                    return;
+                LevelData ld = GameManager.m_level_data;
+                if (ld == null || ld.Segments == null)
+                    return;
+                for (int i = 0; i < flipped.Count && i < orig.Count; i++)
+                {
+                    int seg = flipped[i];
+                    if (seg >= 0 && seg < ld.Segments.Length)
+                        ld.Segments[seg].Pathfinding = orig[i];
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[GuidebotSteering] RestoreForcefieldSegments failed: " + ex.ToString());
+            }
+        }
+
+        // Indoor reachability (Rank 2, goal-component chain
+        // selection, revised Dec 7): can the bot get from fromSeg to
+        // toSeg WITHOUT leaving indoor volume and WITHOUT crossing
+        // an active forcefield? This is the test the filter needs --
+        // NOT the plain forcefield-free BFS. The plain FF-free BFS
+        // is too permissive: the .overload graph has a direct
+        // 1706<->1707 portal that bypasses the Forcefield #1
+        // collider, so Room 13 "reaches" the key in 129 hops via the
+        // outdoor route -- but stock steering cannot fly that
+        // outdoor leg (it stalls at the 1249 wedge; Part 0). A chain
+        // whose far end only reaches the goal by going back outside
+        // has NOT delivered the bot to the goal's building. So the
+        // filter requires indoor reachability: block the active
+        // forcefield segments AND every terrain cube
+        // (IsTerrainCube), then run the stock pathfinder once and
+        // restore. The guard keeps the 2-pass prefix from flipping
+        // again inside the direct call. Fail-open: any exception (or
+        // an unknown/degenerate endpoint) returns true -- a lookup
+        // problem must never veto a chain.
+        internal static bool IsIndoorReachable(int fromSeg, int toSeg)
+        {
+            if (fromSeg < 0 || toSeg < 0 || fromSeg == toSeg)
+                return true;
+            List<int> flipped = null;
+            List<PathfindingType> orig = null;
+            try
+            {
+                LevelData ld = GameManager.m_level_data;
+                List<int> blocked = new List<int>(ActiveForcefieldSegments());
+                if (ld != null && ld.Segments != null)
+                {
+                    for (int i = 0; i < ld.Segments.Length; i++)
+                    {
+                        if (Robot_DoPathfindMovement_GuidebotSteering.IsTerrainCube(i))
+                            blocked.Add(i);
+                    }
+                }
+                // BlockForcefieldSegments is generic over the segment
+                // list (it flips any listed segment to NONE and
+                // records the originals); the name is historical.
+                BlockForcefieldSegments(blocked, fromSeg, toSeg,
+                    out flipped, out orig);
+                s_ffPass2Guard = true;
+                try
+                {
+                    int len;
+                    float dist;
+                    return Pathfinding.FindShortestPath(fromSeg, toSeg, -1, 9999f, null,
+                        out len, out dist, true);
+                }
+                finally { s_ffPass2Guard = false; }
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[GuidebotSteering] IsIndoorReachable failed: " + ex.ToString());
+                return true;
+            }
+            finally
+            {
+                RestoreForcefieldSegments(flipped, orig);
+            }
+        }
+
+        static void Prefix(int start_seg, int end_seg, bool is_guide_bot)
+        {
+            // Only the GuideBot's BFS, and only the outermost call.
+            if (!is_guide_bot || s_ffPass2Guard || s_ffBfsDepth > 0)
+                return;
+            try
+            {
+                List<int> flipped;
+                List<PathfindingType> orig;
+                BlockForcefieldSegments(ActiveForcefieldSegments(), start_seg, end_seg,
+                    out flipped, out orig);
+                if (flipped.Count == 0)
+                    return; // no active forcefields to block: Pass 1 IS stock
+                s_ffFlippedSegs = flipped;
+                s_ffFlippedOrig = orig;
+                s_ffBfsDepth = 1;
+                Debug.Log("[GuidebotSteering] forcefield BFS Pass 1: blocked " + flipped.Count +
+                    " active forcefield seg(s) (" + string.Join(",", flipped.ConvertAll(delegate (int s) { return s.ToString(); }).ToArray()) +
+                    ") for " + start_seg + " -> " + end_seg);
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[GuidebotSteering] forcefield BFS prefix failed: " + ex.ToString());
+            }
+        }
+
+        static void Postfix(int start_seg, int end_seg, int avoid_seg, float max_distance, int[] path,
+            ref int path_length, ref float path_distance, bool is_guide_bot, ref bool __result)
+        {
+            // Not ours (non-GuideBot call, nested call, or the prefix
+            // did not flip): nothing to restore or re-run.
+            if (s_ffBfsDepth == 0 || s_ffFlippedSegs == null)
+                return;
+            List<int> flipped = s_ffFlippedSegs;
+            List<PathfindingType> orig = s_ffFlippedOrig;
+            s_ffFlippedSegs = null;
+            s_ffFlippedOrig = null;
+            s_ffBfsDepth = 0;
+            try
+            {
+                // Restore FIRST: the Pass-2 re-run (and every later
+                // stock call) must see the stock flags.
+                RestoreForcefieldSegments(flipped, orig);
+                if (__result)
+                    return; // Pass 1 found a forcefield-free path: done
+                // Pass 1 found NO path: fall back to the stock BFS
+                // (Pass 2). The guard keeps the prefix from flipping
+                // again, so this is a clean stock call.
+                s_ffPass2Guard = true;
+                try
+                {
+                    int len2;
+                    float dist2;
+                    bool ok2 = Pathfinding.FindShortestPath(start_seg, end_seg, avoid_seg,
+                        max_distance, path, out len2, out dist2, is_guide_bot);
+                    __result = ok2;
+                    path_length = len2;
+                    path_distance = dist2;
+                    Debug.Log("[GuidebotSteering] forcefield BFS Pass 1 found no path for " +
+                        start_seg + " -> " + end_seg + " -- Pass 2 (stock) " +
+                        (ok2 ? ("found a path (" + len2 + " segs)") : "also found no path"));
+                }
+                finally { s_ffPass2Guard = false; }
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[GuidebotSteering] forcefield BFS postfix failed: " + ex.ToString());
+                // __result stays as Pass 1 left it; flags restored.
             }
         }
     }
