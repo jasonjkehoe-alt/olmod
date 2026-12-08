@@ -586,6 +586,13 @@ namespace GameMod
         private static Vector3 s_noProgressAnchorPos;
         private static float s_noProgressAnchorTime;
         private static bool s_noProgressArmed;
+        // (Dec 7, teleport-count job, T7): the destination the anchor
+        // was set against, and the bot's distance to it then. Progress
+        // is measured as getting closer to the destination, not as
+        // gross movement from the anchor (an oscillating bot moves
+        // grossly but never progresses toward its dest).
+        private static Vector3 s_noProgressAnchorDest;
+        private static float s_noProgressAnchorDestDist;
 
         // No-progress recovery hold (Dec 7, 1252 stall): the
         // recovery's re-aim, re-asserted every frame while the bot
@@ -605,6 +612,39 @@ namespace GameMod
         private static int s_recoveryHoldSeg = -1;
         private static int s_recoveryHoldGoalSeg = -1;
         private static bool s_recoveryHoldValid;
+        // Recovery-hold escalation + back-off (Dec 7, teleport-count
+        // job, T3/T4/T5/T6): the hold re-asserts the push-through aim,
+        // but a bot wedged against a wall/portal frame cannot move
+        // toward it at all -- the hold then re-asserts the same
+        // unreachable aim forever while the stall sensor counts down
+        // to a teleport. When the bot has not approached the hold
+        // target for 5 s, escalate: back off to the current segment's
+        // centre (open space, away from the wall/frame), hold there
+        // briefly, then let stock re-derive the dest so the bot
+        // re-approaches the portal from a clean centred position.
+        // The hold-start position/time/distance are recorded when the
+        // hold is set, so the escalation can tell a failing hold
+        // (no approach in 5 s) from a working one.
+        private static Vector3 s_recoveryHoldStartPos;
+        private static float s_recoveryHoldStartTime;
+        private static float s_recoveryHoldStartDist;
+        private static bool s_recoveryBackoffValid;
+        private static Vector3 s_recoveryBackoffTarget;
+        private static int s_recoveryBackoffSeg = -1;
+        private static int s_recoveryBackoffGoalSeg = -1;
+        private static float s_recoveryBackoffStartTime;
+        private const float kRecoveryHoldEscalateSeconds = 5.0f;
+        private const float kRecoveryBackoffSeconds = 3.0f;
+        private const float kRecoveryBackoffReach = 1.0f;
+        // (Dec 7, teleport-count job): a wedged bot -- in wall contact
+        // AND nearly still -- fires the recovery on a shorter window.
+        // The stock wall-contact trigger (3 stuck-resets) fires ~5-6 s
+        // after wedging, faster than the 12 s free-space sensor, so a
+        // 5 s recovery window + 5 s hold escalation (10 s) is too slow
+        // for a hard wedge (flight 11 T4/T5 teleported via wall-contact
+        // before the back-off ever fired). A wedged bot is clearly
+        // stuck, not just pausing, so 3 s is safe.
+        private const float kRecoveryWedgedWindowSeconds = 3.0f;
 
         // B-node chain stall request (Dec 7, 1252 stall): set by
         // NoProgressRecovery when the bot stalls in an outdoor
@@ -745,6 +785,25 @@ namespace GameMod
         private const int kBNodeReentryGraceTicks = 70;
         private const float kBNodeReentryAlignDot = 0.7f;
         private const int kBNodeReentryGraceMaxTicks = 300;
+        // Chain no-progress release (Dec 7, teleport-count job, T1):
+        // the grace only releases the chain once the bot is INSIDE a
+        // non-terrain segment, and the grace never even starts in
+        // terrain -- so a bot wedged on a chain waypoint in terrain
+        // (flight 11 T1: chain exit_to_room46 holding-final at the
+        // Room 46 waypoint, aiming across a solid wall in seg 1345)
+        // is pinned on the chain forever and the stall sensor fires.
+        // Release the chain when the bot has made no net progress
+        // (> 0.5 m from the anchor) for 8 s -- inside the 12 s stall
+        // window, so stock BFS gets a chance to route the bot (the
+        // forcefield-free BFS from the wedge routes via Room 46)
+        // before the teleport fires. 8 s is well above any legitimate
+        // chain pause (the bot flies ~5 m/s on a chain, so the anchor
+        // resets constantly in normal flight).
+        private const float kChainNoProgressSeconds = 8.0f;
+        private const float kChainNoProgressDistance = 0.5f;
+        private static Vector3 s_chainProgressAnchorPos;
+        private static float s_chainProgressAnchorTime;
+        private static bool s_chainProgressArmed;
         private static int s_bnodeGraceSeg = -1;
         private static int s_bnodeGraceTicks;
         private static Vector3 s_bnodeGraceEntryPos;
@@ -1291,6 +1350,56 @@ namespace GameMod
                         Vector3.Distance(botPos, dest) > 2.0f)
                     {
                         behind = 0;
+                    }
+                }
+                // (Dec 7, teleport-count job, T2): off-route stale
+                // destination. The scans above only repair a dest
+                // matching a route segment BEHIND the bot. A dest can
+                // also match the centre of a segment that is not on
+                // the route at all -- e.g. the route-origin segment
+                // of a path the bot left via a teleport (flight 11:
+                // dest was seg 1345's centre after the bot teleported
+                // onto a 1711->752 route that never contains 1345,
+                // and the dest flipped between that stale centre and
+                // the correct portal aim until the bot stalled).
+                // Such a dest can never be a legitimate forward aim
+                // (a forward aim is a route segment at-or-after pos,
+                // or a portal point -- neither is a segment centre
+                // off the route), so it is stale and is re-resolved
+                // forward the same way. The full-segment scan only
+                // runs when the route scans found nothing, and a
+                // centre match is unique (segment centres are metres
+                // apart), so the first match ends the scan.
+                if (behind < 0)
+                {
+                    int offRouteSeg = -1;
+                    for (int s = 0; s < ld.Segments.Length; s++)
+                    {
+                        if ((dest - ld.Segments[s].Center).sqrMagnitude > 0.25f)
+                            continue;
+                        bool onForwardRoute = false;
+                        for (int i = pos; i < len; i++)
+                        {
+                            if (bot.Global_path[i] == s) { onForwardRoute = true; break; }
+                        }
+                        if (!onForwardRoute)
+                            offRouteSeg = s;
+                        break;
+                    }
+                    if (offRouteSeg >= 0)
+                    {
+                        int nextOff = pos + 1;
+                        if (nextOff > len - 1)
+                            nextOff = len - 1;
+                        int nextOffSeg = bot.Global_path[nextOff];
+                        if (nextOffSeg < 0 || nextOffSeg >= ld.Segments.Length)
+                            return;
+                        bot.m_next_destination_position = ld.Segments[nextOffSeg].Center;
+                        SetTargetIsPortal(bot, false); // a segment centre, not a portal point
+                        Debug.Log("[GuidebotSteering] stale off-route destination repaired: dest was seg " +
+                            offRouteSeg + " centre (not on route), re-resolved to seg " + nextOffSeg +
+                            " centre (path pos " + nextOff + ", bot at pos " + pos + ")");
+                        return;
                     }
                 }
                 if (behind < 0)
@@ -2248,11 +2357,39 @@ namespace GameMod
                 {
                     s_noProgressArmed = false;
                     s_recoveryHoldValid = false;
+                    s_recoveryBackoffValid = false;
                     return;
                 }
                 Vector3 botPos = bot.transform.position;
                 Vector3 dest = bot.m_next_destination_position;
                 float now = Time.time;
+                // Recovery back-off (Dec 7, teleport-count job): the
+                // escalation's retreat to the current segment's
+                // centre, re-asserted every frame until the bot moves
+                // toward it, changes segment, the goal changes, or
+                // the back-off times out. Then the back-off clears
+                // and stock re-derives the dest (the bot re-approaches
+                // the portal from a clean centred position).
+                if (s_recoveryBackoffValid)
+                {
+                    int boCur = bot.m_current_segment;
+                    int boGoal = -1;
+                    if (bot.Global_path != null && bot.Global_path_length > 0)
+                        boGoal = bot.Global_path[bot.Global_path_length - 1];
+                    bool boDone = (boCur != s_recoveryBackoffSeg) ||
+                        (boGoal != s_recoveryBackoffGoalSeg) ||
+                        (Vector3.Distance(botPos, s_recoveryBackoffTarget) <= kRecoveryBackoffReach) ||
+                        (now - s_recoveryBackoffStartTime >= kRecoveryBackoffSeconds);
+                    if (boDone)
+                    {
+                        s_recoveryBackoffValid = false;
+                    }
+                    else
+                    {
+                        SetDestination(bot, s_recoveryBackoffTarget, "no-progress recovery back-off");
+                        return;
+                    }
+                }
                 // Recovery hold (Dec 7): re-assert the recovery aim
                 // every frame while the bot is still in the same
                 // segment and the goal/path hasn't changed. This is
@@ -2276,6 +2413,46 @@ namespace GameMod
                     }
                     else
                     {
+                        // (Dec 7, teleport-count job): hold escalation.
+                        // The hold is failing -- the bot has not
+                        // approached the hold target for 5 s, so it is
+                        // wedged, not just slow. Back off to the
+                        // current segment's centre (open space) to
+                        // free the wedge, then re-approach.
+                        float holdDistNow = Vector3.Distance(botPos, s_recoveryHoldTarget);
+                        if (now - s_recoveryHoldStartTime >= kRecoveryHoldEscalateSeconds &&
+                            s_recoveryHoldStartDist - holdDistNow < kNoProgressMoveDistance)
+                        {
+                            LevelData holdLd = null;
+                            try { holdLd = GameManager.m_level_data; } catch (Exception) { }
+                            Vector3 backoff = Vector3.zero;
+                            bool haveBackoff = false;
+                            if (holdLd != null && holdLd.Segments != null &&
+                                holdCur >= 0 && holdCur < holdLd.Segments.Length)
+                            {
+                                backoff = holdLd.Segments[holdCur].Center;
+                                haveBackoff = true;
+                            }
+                            if (haveBackoff)
+                            {
+                                s_recoveryBackoffTarget = backoff;
+                                s_recoveryBackoffSeg = holdCur;
+                                s_recoveryBackoffGoalSeg = holdGoal;
+                                s_recoveryBackoffStartTime = now;
+                                s_recoveryBackoffValid = true;
+                                s_recoveryHoldValid = false;
+                                SetDestination(bot, backoff, "no-progress recovery back-off");
+                                Debug.Log("[GuidebotSteering] no-progress recovery escalation: hold target " +
+                                    s_recoveryHoldTarget.ToString() + " not approached in " +
+                                    kRecoveryHoldEscalateSeconds.ToString("F1", CultureInfo.InvariantCulture) +
+                                    " s (bot wedged in seg " + holdCur + ") -- backing off to seg " +
+                                    holdCur + " centre " + backoff.ToString());
+                                return;
+                            }
+                            // No back-off point (no level data / bad
+                            // segment): leave the hold in place; the
+                            // teleport remains the backstop.
+                        }
                         SetDestination(bot, s_recoveryHoldTarget, "no-progress recovery hold");
                         return;
                     }
@@ -2284,6 +2461,8 @@ namespace GameMod
                 {
                     s_noProgressAnchorPos = botPos;
                     s_noProgressAnchorTime = now;
+                    s_noProgressAnchorDest = dest;
+                    s_noProgressAnchorDestDist = Vector3.Distance(botPos, dest);
                     s_noProgressArmed = true;
                     return;
                 }
@@ -2292,13 +2471,41 @@ namespace GameMod
                 {
                     s_noProgressAnchorPos = botPos;
                     s_noProgressAnchorTime = now;
+                    s_noProgressAnchorDest = dest;
+                    s_noProgressAnchorDestDist = Vector3.Distance(botPos, dest);
                     return;
                 }
-                // Progress: moved > 0.5 m from the anchor. Reset it.
-                if (Vector3.Distance(botPos, s_noProgressAnchorPos) > kNoProgressMoveDistance)
+                // Progress (Dec 7, teleport-count job, T7): the old
+                // test reset the anchor on GROSS movement (> 0.5 m
+                // from the anchor), so a bot oscillating in place --
+                // moving back and forth but never getting closer to
+                // its destination -- reset the anchor forever and the
+                // recovery never fired, while the stall sensor (net
+                // displacement over 12 s) still fired (flight 11 T7:
+                // the bot moved at 1.55 m/s but oscillated between the
+                // portal centre and the next segment centre and made
+                // no net progress). Progress now means getting CLOSER
+                // to the destination: reset only when the bot's
+                // distance to the dest has shrunk by > 0.5 m since
+                // the anchor was set. A changed destination (> 1.0 m
+                // from the anchored dest) also resets the anchor --
+                // the old progress measurement is invalid for a new
+                // dest.
+                if (Vector3.Distance(dest, s_noProgressAnchorDest) > 1.0f)
                 {
                     s_noProgressAnchorPos = botPos;
                     s_noProgressAnchorTime = now;
+                    s_noProgressAnchorDest = dest;
+                    s_noProgressAnchorDestDist = Vector3.Distance(botPos, dest);
+                    return;
+                }
+                float destDistNow = Vector3.Distance(botPos, dest);
+                if (s_noProgressAnchorDestDist - destDistNow > kNoProgressMoveDistance)
+                {
+                    s_noProgressAnchorPos = botPos;
+                    s_noProgressAnchorTime = now;
+                    s_noProgressAnchorDest = dest;
+                    s_noProgressAnchorDestDist = destDistNow;
                     return;
                 }
                 float waited = now - s_noProgressAnchorTime;
@@ -2308,9 +2515,24 @@ namespace GameMod
                 {
                     s_noProgressAnchorPos = botPos;
                     s_noProgressAnchorTime = now;
+                    s_noProgressAnchorDest = dest;
+                    s_noProgressAnchorDestDist = Vector3.Distance(botPos, dest);
                     return;
                 }
-                if (waited < kNoProgressWindowSeconds)
+                // (Dec 7, teleport-count job): a wedged bot -- in wall
+                // contact AND nearly still -- fires on a shorter window.
+                // The stock wall-contact trigger (3 stuck-resets) fires
+                // ~5-6 s after wedging, faster than the 12 s free-space
+                // sensor, so a 5 s window is too slow for a hard wedge
+                // (flight 11 T4/T5). A wedged bot is clearly stuck, not
+                // just pausing, so 3 s is safe. The window reduction
+                // applies in terrain too (it requests the chain sooner
+                // for a 1252-style blockage); only the direct back-off
+                // below is indoor-only.
+                bool wedged = GetCollidedStayCount(bot) > 0 &&
+                    GetBotVelocity(bot).sqrMagnitude < 0.25f; // |v| < 0.5 m/s
+                float window = wedged ? kRecoveryWedgedWindowSeconds : kNoProgressWindowSeconds;
+                if (waited < window)
                     return;
                 // Fire: re-aim at the traversing leg's push-through
                 // point (same point Case D holds).
@@ -2379,6 +2601,45 @@ namespace GameMod
                     // traversal.
                     if (havePushNormal && Mathf.Abs(pushNormal.y) < 0.5f)
                         target.y = botPos.y;
+                    // (Dec 7, teleport-count job): a wedged bot goes
+                    // straight to the back-off -- the push-through hold
+                    // cannot free a bot pinned against a wall, and the
+                    // wall-contact trigger fires before a 5 s hold
+                    // escalation (flight 11 T4/T5). Back off to the
+                    // current segment's centre now. Indoor only: a
+                    // wedged bot in TERRAIN needs the chain request
+                    // below (the 1252 fix), not a back-off -- the
+                    // back-off would bypass the chain and leave the bot
+                    // on the blocked BFS portal. The hold (and its
+                    // escalation) remain for bots that are stalled but
+                    // not wedged.
+                    if (wedged && !IsTerrainCube(cur))
+                    {
+                        LevelData wLd = null;
+                        try { wLd = GameManager.m_level_data; } catch (Exception) { }
+                        if (wLd != null && wLd.Segments != null &&
+                            cur >= 0 && cur < wLd.Segments.Length)
+                        {
+                            Vector3 wBackoff = wLd.Segments[cur].Center;
+                            s_recoveryBackoffTarget = wBackoff;
+                            s_recoveryBackoffSeg = cur;
+                            s_recoveryBackoffGoalSeg = (len > 0) ? bot.Global_path[len - 1] : -1;
+                            s_recoveryBackoffStartTime = now;
+                            s_recoveryBackoffValid = true;
+                            SetDestination(bot, wBackoff, "no-progress recovery back-off (wedged)");
+                            Debug.Log("[GuidebotSteering] no-progress recovery: bot wedged in seg " + cur +
+                                " (stay=" + GetCollidedStayCount(bot) + ") -- backing off to seg " +
+                                cur + " centre " + wBackoff.ToString() + " (" + legName + ")");
+                            // Re-arm so a still-stuck bot fires again after another window.
+                            s_noProgressAnchorPos = botPos;
+                            s_noProgressAnchorTime = now;
+                            s_noProgressAnchorDest = dest;
+                            s_noProgressAnchorDestDist = Vector3.Distance(botPos, dest);
+                            return;
+                        }
+                        // No back-off point (no level data / bad
+                        // segment): fall through to the hold.
+                    }
                     // Recovery hold (Dec 7): remember the aim so it
                     // is re-asserted every frame until the bot
                     // changes segment, the goal/path changes, or the
@@ -2387,6 +2648,13 @@ namespace GameMod
                     s_recoveryHoldSeg = cur;
                     s_recoveryHoldGoalSeg = (len > 0) ? bot.Global_path[len - 1] : -1;
                     s_recoveryHoldValid = true;
+                    // (Dec 7, teleport-count job): record the hold
+                    // start so the escalation can tell a failing hold
+                    // (no approach to the target in 5 s) from a
+                    // working one.
+                    s_recoveryHoldStartPos = botPos;
+                    s_recoveryHoldStartTime = now;
+                    s_recoveryHoldStartDist = Vector3.Distance(botPos, target);
                     // Chain request (Dec 7, 1252 stall): the bot is
                     // stalled in an outdoor terrain segment. The
                     // stock BFS routes through a portal the bot
@@ -2408,7 +2676,7 @@ namespace GameMod
                     }
                     SetDestination(bot, target, "no-progress recovery " + legName);
                     Debug.Log("[GuidebotSteering] no-progress recovery: bot at " + botPos.ToString() +
-                        " has not moved > " + kNoProgressMoveDistance + " m in " +
+                        " has not approached dest by > " + kNoProgressMoveDistance + " m in " +
                         waited.ToString("F1", CultureInfo.InvariantCulture) +
                         " s, dest " + dest.ToString() + " " +
                         Vector3.Distance(dest, botPos).ToString("F1", CultureInfo.InvariantCulture) +
@@ -2417,7 +2685,7 @@ namespace GameMod
                 else
                 {
                     Debug.Log("[GuidebotSteering] no-progress recovery: bot at " + botPos.ToString() +
-                        " has not moved > " + kNoProgressMoveDistance + " m in " +
+                        " has not approached dest by > " + kNoProgressMoveDistance + " m in " +
                         waited.ToString("F1", CultureInfo.InvariantCulture) +
                         " s, dest " + dest.ToString() + " " +
                         Vector3.Distance(dest, botPos).ToString("F1", CultureInfo.InvariantCulture) +
@@ -2427,6 +2695,8 @@ namespace GameMod
                 // again after another window.
                 s_noProgressAnchorPos = botPos;
                 s_noProgressAnchorTime = now;
+                s_noProgressAnchorDest = dest;
+                s_noProgressAnchorDestDist = Vector3.Distance(botPos, dest);
             }
             catch (Exception ex)
             {
@@ -3912,6 +4182,65 @@ namespace GameMod
                         target = s_bnodeNodes[n - 1] + legDir.normalized * kPushThroughDistance;
                 }
 
+                // (Dec 7, teleport-count job, T1): chain no-progress
+                // release. The grace release below only fires once the
+                // bot is inside a non-terrain segment, and the grace
+                // never starts in terrain -- so a bot wedged on a
+                // chain waypoint in terrain (flight 11 T1: chain
+                // exit_to_room46 holding-final at the Room 46
+                // waypoint, aiming across a solid wall in seg 1345)
+                // is pinned on the chain forever and the stall sensor
+                // fires. Release when the bot has made no net progress
+                // (> 0.5 m from the anchor) for 8 s, handing back to
+                // stock BFS (which routes around the wall the chain
+                // aims across) before the 12 s stall sensor fires.
+                // The anchor resets on any net movement, so normal
+                // chain flight (metres per second) never trips it.
+                // The goal restore mirrors the grace release: the
+                // chain overwrote the submode and goal, and stock
+                // needs the pre-chain objective to re-path.
+                {
+                    float chainNow = Time.time;
+                    if (!s_chainProgressArmed)
+                    {
+                        s_chainProgressAnchorPos = botPos;
+                        s_chainProgressAnchorTime = chainNow;
+                        s_chainProgressArmed = true;
+                    }
+                    else if (Vector3.Distance(botPos, s_chainProgressAnchorPos) > kChainNoProgressDistance)
+                    {
+                        s_chainProgressAnchorPos = botPos;
+                        s_chainProgressAnchorTime = chainNow;
+                    }
+                    else if (chainNow - s_chainProgressAnchorTime >= kChainNoProgressSeconds)
+                    {
+                        Debug.Log("[GuidebotBnodes] chain no-progress release: bot has not moved > " +
+                            kChainNoProgressDistance.ToString("F1", CultureInfo.InvariantCulture) +
+                            " m in " + kChainNoProgressSeconds.ToString("F1", CultureInfo.InvariantCulture) +
+                            " s toward wp " + (holdingFinal ? (n - 1) : s_bnodeIndex) + "/" + n +
+                            " -- chain " + s_bnodeChain + " done -- handing back to stock");
+                        if (s_bnodeSavedValid)
+                        {
+                            try
+                            {
+                                Robot.AI_guidebot_submode = s_bnodeSavedSubmode;
+                                Robot.m_guidebot_goal_segment = s_bnodeSavedGoalSeg;
+                                Robot.m_guidebot_special_goal_segment = s_bnodeSavedSpecialGoalSeg;
+                                Debug.Log("[GuidebotBnodes] restored pre-chain goal: submode=" + s_bnodeSavedSubmode.ToString() +
+                                    " goal=" + s_bnodeSavedGoalSeg + " special_goal=" + s_bnodeSavedSpecialGoalSeg +
+                                    " (chain " + s_bnodeChain + " released)");
+                            }
+                            catch (Exception ex)
+                            {
+                                Debug.Log("[GuidebotBnodes] goal restore failed: " + ex.ToString());
+                            }
+                        }
+                        try { bot.sub_move_timer = -1f; } catch (Exception) { }
+                        ClearBNodeChain();
+                        return false;
+                    }
+                }
+
                 // (e2) Re-entry grace release (Dec 6): while the
                 // grace is active the chain keeps steering (the
                 // advance loop above already ran on the latched
@@ -4133,6 +4462,7 @@ namespace GameMod
             s_bnodeJoinInfo = null;
             s_bnodeLastDest = Vector3.zero;
             s_bnodeLastDestValid = false;
+            s_chainProgressArmed = false;
             ResetBNodeGrace();
             // The chain owned the destination; its beams go with it
             // (a no-op when the beams are off or were never drawn).
