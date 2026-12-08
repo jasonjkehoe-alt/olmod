@@ -482,7 +482,19 @@ namespace GameMod
         // Case E (Dec 6): the exit-aligned aim is inset this
         // far from the portal quad's edges, so the bot's
         // 0.60 m radius clears the jamb when it crosses.
+        // (Dec 7, 919/322 portal loop): 0.75 m leaves only
+        // 0.15 m of clearance for the 0.60 m-radius bot, and
+        // the bot's actual path deviates from the aim by more
+        // than that (flight 10: centre 0.30 m left of the aim,
+        // body overlapping the frame by 0.19 m), so it clips
+        // the jamb and wedges. The inset must cover the bot
+        // radius PLUS a steering margin; kPortalAimInset is
+        // that radius-aware value and is what Case E clamps
+        // with now. kExitAlignInset is kept as the floor.
         private const float kExitAlignInset = 0.75f;
+        private const float kBotRadius = 0.60f;
+        private const float kAimEdgeMargin = 0.50f;
+        private const float kPortalAimInset = kBotRadius + kAimEdgeMargin;
 
         // Ridge proximity guard (Nov 22, d4491740 flight): the ridge
         // rule used to fire on the z-band alone, anywhere in the level
@@ -1374,7 +1386,24 @@ namespace GameMod
                 Vector3 toCentre;
                 if (TryGetSegmentCentre(toSeg, out toCentre))
                     atNext = Vector3.Distance(dest, toCentre) < 0.5f;
-                if (atPortal || atNext)
+                // (Dec 7, 919/322 portal loop): a portal-crossing aim
+                // (Case C/D/E) is the portal centre -- or an exit-aligned
+                // point inside the quad -- pushed 1.5 m beyond the plane,
+                // so it is never within 0.5 m of the portal centre and
+                // the flag was cleared on EVERY frame while a portal aim
+                // was active, defeating the portal-aware pull-back and
+                // churning the index. A destination belongs to this leg's
+                // crossing when, projected back onto the portal plane, it
+                // lies inside the quad and it sits within push-through
+                // distance beyond the plane. Only evaluated when the
+                // cheap tests above already failed (short-circuit), so
+                // the steady-flight cost is nil. A destination from some
+                // OTHER leg fails the inside/beyond test, so a genuinely
+                // stale flag is still cleared (Nov 23 Fix A preserved).
+                bool atPortalCrossing = false;
+                if (!atPortal && !atNext)
+                    atPortalCrossing = IsPortalCrossingAim(bot, fromSeg, toSeg, pc, dest);
+                if (atPortal || atNext || atPortalCrossing)
                     return; // belongs to the traversing leg -- keep the flag
                 SetTargetIsPortal(bot, false);
                 Debug.Log("[GuidebotSteering] stale portal flag cleared: dest " + dest.ToString() +
@@ -1383,6 +1412,48 @@ namespace GameMod
             catch (Exception ex)
             {
                 Debug.Log("[GuidebotSteering] stale portal flag check failed: " + ex.ToString());
+            }
+        }
+
+        // (Dec 7, 919/322 portal loop): true when `dest` is a
+        // portal-crossing aim for the leg fromSeg->toSeg -- i.e. the
+        // portal centre, or an exit-aligned point inside the quad,
+        // pushed through the plane toward toSeg (Case C/D/E). The
+        // test projects the destination back onto the portal plane
+        // and requires it to lie inside the quad, and requires the
+        // destination to sit within push-through distance beyond the
+        // plane. A destination for some OTHER leg fails the inside
+        // test (its projection lands outside this quad) or the
+        // beyond test, so a genuinely stale flag is still cleared.
+        // Fail-open: any read failure returns false.
+        internal static bool IsPortalCrossingAim(Robot bot, int fromSeg, int toSeg,
+            Vector3 portalCentre, Vector3 dest)
+        {
+            try
+            {
+                Vector3 normal;
+                if (!GetPortalNormal(fromSeg, toSeg, out normal))
+                    return false;
+                Vector3[] quad;
+                if (!TryGetPortalQuad(bot, fromSeg, toSeg, out quad))
+                    return false;
+                Vector3 centroid = Vector3.zero;
+                for (int k = 0; k < 4; k++)
+                    centroid += quad[k];
+                centroid *= 0.25f;
+                // Distance of the destination beyond the portal plane,
+                // toward toSeg (the normal is oriented that way).
+                float beyond = Vector3.Dot(dest - portalCentre, normal);
+                if (beyond < -0.5f || beyond > kPushThroughDistance + 0.5f)
+                    return false;
+                // Project the destination back onto the portal plane.
+                Vector3 proj = dest - normal * beyond;
+                return IsPointInsidePortalQuad(quad, normal, centroid, proj, 0.0f);
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[GuidebotSteering] IsPortalCrossingAim failed: " + ex.ToString());
+                return false;
             }
         }
 
@@ -2098,7 +2169,7 @@ namespace GameMod
                             if (offset > kExitAlignThreshold)
                             {
                                 Vector3 faceAim;
-                                if (TryClampPointToPortalQuad(bot, fromSeg, toSeg, proj, kExitAlignInset, out faceAim))
+                                if (TryClampPointToPortalQuad(bot, fromSeg, toSeg, proj, kPortalAimInset, out faceAim))
                                 {
                                     SetDestination(bot, faceAim + portalNormal * kPushThroughDistance,
                                         "portal-crossing exit-aligned aim " + fromSeg + "->" + toSeg);

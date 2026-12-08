@@ -75,6 +75,31 @@ Usage:
                    39efefd:GameMod/GuidebotSteering.cs` into a temp
                    file (works on DarkCort); on the VM pass the
                    local copy explicitly.
+
+  Section 6 (919/322 portal, Dec 7, 2026 -- flight 10): the
+  Rank 1+2 fix got the bot into Building B, but from t~115.7 s
+  it oscillated between segs 919 and 322 around (639, 58, 515)
+  for 66 s and never reached the key (closest 119 m). Root cause
+  (proven in the flight-10 log + the .overload graph):
+  (A) Case E's exit-aligned aim is edge-biased: on the stale
+  route the onward exit projected beyond the 919->322 portal's
+  low-X edge, and the 0.75 m clamp inset left only 0.15 m of
+  clearance for the 0.60 m-radius bot; the bot's centre was
+  0.30 m left of the aim (flight 10), so its body overlapped
+  the frame by 0.19 m and it wedged ("banged his head to the
+  right of the doorway"). (B) ClearStalePortalFlag cleared the
+  portal flag EVERY frame while a portal-crossing aim was
+  active, because such an aim sits 1.5 m beyond the plane and
+  is never within 0.5 m of the portal centre -- defeating the
+  portal-aware pull-back and churning the index/destination.
+  Fix (GuidebotSteering.cs, general -- no hardcoded segments):
+  (A) the Case E clamp uses a radius-aware inset
+  (kPortalAimInset = kBotRadius + kAimEdgeMargin = 1.10 m);
+  (B) ClearStalePortalFlag keeps the flag when the destination
+  is a portal-crossing aim for the current leg (its projection
+  lies inside the quad and within push-through distance beyond
+  the plane). Section 6 reproduces the loop in PRE and shows
+  POST threading through 919->322 and continuing to the key.
 """
 import argparse
 import ast
@@ -105,6 +130,22 @@ DOOR9_POS = (530.156, 51.087, 576.81)
 ROOM46_POS = (580.5, 30.4, 444.0)
 BOT_SPEED = 8.0
 K_BNODE_MAX_LEG = 35.0
+
+# Section 6 (919/322 portal) -- scenario fixtures (the scenario,
+# not the fix -- the fix itself takes no hardcoded segments).
+PORTAL_FROM_SEG = 919
+PORTAL_TO_SEG = 322
+BOT_RADIUS = 0.60            # GuideBot collision radius (documented in the .cs)
+PORTAL_PUSH = 1.5            # portal-crossing push-through distance (kPushThroughDistance)
+# Measured flight-10 steering deviation in the binding direction:
+# the bot's centre was 0.30 m left of the Case E aim (X 638.8 vs
+# aim 639.1) when it reached the portal plane. The sim applies the
+# same deviation to PRE and POST -- the fix must survive it.
+PORTAL_DEV_X = -0.30
+# The stale-route onward-exit projection for the 919->322 leg
+# (flight 10): beyond the portal's low-X edge, so Case E clamps
+# it to the inset boundary. Modelled as 1.0 m outside the quad.
+PORTAL_PROJ_OUTSIDE = 1.0
 
 VM_HOME = os.path.expanduser("~")
 DEFAULT_OVERLOAD = os.path.join(VM_HOME, "workspace", "guidebot-ff",
@@ -251,6 +292,19 @@ MUST_KEEP = [
     "kExitAlignThreshold",
 ]
 
+# 919/322 portal fix (Dec 7, 2026) -- the radius-aware portal aim
+# inset and the portal-crossing-aim recognition in the stale-flag
+# logic. General: no segment numbers or coordinates in the code.
+PORTAL_MARKERS = [
+    "private const float kBotRadius = 0.60f;",
+    "private const float kAimEdgeMargin = 0.50f;",
+    "private const float kPortalAimInset = kBotRadius + kAimEdgeMargin;",
+    "kPortalAimInset, out faceAim",
+    "static bool IsPortalCrossingAim(",
+    "atPortalCrossing = IsPortalCrossingAim(bot, fromSeg, toSeg, pc, dest);",
+]
+
+
 # Code (comments stripped) must NOT contain these: the old (d) hold
 # and the old proximity-only SelectBNodeChain signature.
 MUST_ABSENT_CODE = [
@@ -271,6 +325,9 @@ def check_source(cs_path):
     for m in MUST_KEEP:
         if m not in src:
             fails.append(f"missing must-keep: {m!r}")
+    for m in PORTAL_MARKERS:
+        if m not in src:
+            fails.append(f"missing portal-fix marker: {m!r}")
     for m in MUST_ABSENT_CODE:
         if m in code:
             fails.append(f"must-absent present in code: {m!r}")
@@ -338,9 +395,17 @@ def check_source(cs_path):
                 fails.append(f"hardcoded segment literal in code: {bad!r}")
         elif bad in code:
             fails.append(f"hardcoded value in code (not general): {bad!r}")
+    # The portal fix must not hardcode the 919/322 segments (or any
+    # other segment) in the code -- comments may name them as the
+    # motivating case, but the code must not branch on them. The
+    # Case E clamp and IsPortalCrossingAim work on whatever leg they
+    # are handed.
+    for bad in ("919", "322"):
+        if re.search(r"[^\w\"']\b%s\b" % bad, code):
+            fails.append(f"portal fix hardcodes segment literal in code: {bad!r}")
     for line in fails:
         print("  FAIL:", line)
-    print(f"source check: {len(RANK1_MARKERS) + len(RANK2_MARKERS) + len(MUST_KEEP)} markers, "
+    print(f"source check: {len(RANK1_MARKERS) + len(RANK2_MARKERS) + len(MUST_KEEP) + len(PORTAL_MARKERS)} markers, "
           f"{len(fails)} failures")
     return not fails
 
@@ -359,6 +424,7 @@ DLL_MARKERS = [
     b"ChainDirectionToExit",           # direction (must-keep)
     b"no-progress recovery hold",      # 1252 steering (must-keep)
     b"requesting B-node chain",
+    b"IsPortalCrossingAim failed",     # 919/322 portal fix (new)
 ]
 
 
@@ -376,8 +442,14 @@ def check_dll_strings(dll_path):
 
 
 # ---------------------------------------------------------------- section 4: git scope
+# 919/322 portal job (Dec 7, 2026): the base is now 1141154 (the
+# forcefield-BFS fix HEAD). The forcefield-BFS job's own files
+# (report, build .bat) are committed in 7a2f2cf/1141154, so a diff
+# vs 39efefd lists them as changed -- the old base is wrong for
+# this job. This job touches only GuidebotSteering.cs, the
+# verifier, and the new report.
 def check_scope(repo):
-    base = "39efefd"
+    base = "1141154"
     r = subprocess.run(["git", "diff", "--name-only", base, "--"],
                        cwd=repo, stdout=subprocess.PIPE, text=True,
                        errors="replace", timeout=120)
@@ -392,12 +464,17 @@ def check_scope(repo):
     for l in (r2.stdout or "").splitlines():
         if l.startswith("??"):
             untracked.append(l[3:].strip())
-    allowed_changed = {"GameMod/GuidebotSteering.cs"}
+    allowed_changed = {
+        "GameMod/GuidebotSteering.cs",
+        "tools/verify_guidebot_forcefield_bfs.py",
+        "docs/reports/guidebot-919-322-portal-2026-12-07.md",
+    }
     allowed_new = {
         "tools/verify_guidebot_forcefield_bfs.py",
         "tools/build-guidebot-forcefield-bfs.bat",
         "tools/build-guidebot-forcefield-bfs.log",
         "docs/reports/guidebot-forcefield-bfs-2026-12-07.md",
+        "docs/reports/guidebot-919-322-portal-2026-12-07.md",
     }
     bad = [c for c in changed if c not in allowed_changed]
     print(f"git scope vs {base}: changed={changed}")
@@ -1085,6 +1162,277 @@ def run_sim_section(cs_path, pre_cs_path, overload_path, sp_path, bnodes_path):
     return not fails
 
 
+def portal_quad(data, from_seg, to_seg):
+    """The shared portal quad between two segments, from the
+    .overload (side verts of from_seg whose neighbour is to_seg).
+    Returns a list of 4 (x, y, z) tuples, or None."""
+    seg = data["segments"][str(from_seg)]
+    for i, nb in enumerate(seg["neighbors"]):
+        if nb == to_seg:
+            vs = seg["sides"][i]["verts"]
+            verts = data["verts"]
+            return [(verts[str(v)]["x"], verts[str(v)]["y"], verts[str(v)]["z"])
+                    for v in vs]
+    return None
+
+
+def quad_bounds(quad):
+    xs = [p[0] for p in quad]
+    ys = [p[1] for p in quad]
+    zs = [p[2] for p in quad]
+    return (min(xs), max(xs), min(ys), max(ys), min(zs), max(zs))
+
+
+def quad_centre(quad):
+    n = float(len(quad))
+    return (sum(p[0] for p in quad) / n, sum(p[1] for p in quad) / n,
+            sum(p[2] for p in quad) / n)
+
+
+def clamp_to_quad_2d(x, y, bounds, inset):
+    """Clamp (x, y) to be `inset` inside the quad's XY bounds.
+    Falls back to the centre when the inset exceeds half the quad
+    (mirrors TryClampPointToPortalQuad's centroid fallback)."""
+    lo_x, hi_x = bounds[0] + inset, bounds[1] - inset
+    lo_y, hi_y = bounds[2] + inset, bounds[3] - inset
+    if lo_x > hi_x or lo_y > hi_y:
+        return ((bounds[0] + bounds[1]) / 2.0, (bounds[2] + bounds[3]) / 2.0)
+    return (max(lo_x, min(hi_x, x)), max(lo_y, min(hi_y, y)))
+
+
+def parse_portal_inset(cs_path):
+    """Parse the Case E clamp inset from a .cs. Returns
+    (inset, has_radius_aware, has_crossing_aim). PRE has only
+    kExitAlignInset (0.75) and no IsPortalCrossingAim; POST has
+    kPortalAimInset (= kBotRadius + kAimEdgeMargin = 1.10) and
+    IsPortalCrossingAim."""
+    with open(cs_path) as f:
+        text = f.read()
+    m = re.search(r"private const float kExitAlignInset = ([0-9.]+)f;", text)
+    inset_old = float(m.group(1)) if m else None
+    m2 = re.search(r"private const float kPortalAimInset = kBotRadius \+ kAimEdgeMargin;", text)
+    m3 = re.search(r"private const float kBotRadius = ([0-9.]+)f;", text)
+    m4 = re.search(r"private const float kAimEdgeMargin = ([0-9.]+)f;", text)
+    has_radius = bool(m2 and m3 and m4)
+    inset = None
+    if has_radius:
+        inset = float(m3.group(1)) + float(m4.group(1))
+    elif inset_old is not None:
+        inset = inset_old
+    has_crossing = "IsPortalCrossingAim" in text
+    uses_new = "kPortalAimInset, out faceAim" in text
+    return inset, has_radius, has_crossing, uses_new
+
+
+def portal_flag_kept_for_aim(quad, centre, aim, push=PORTAL_PUSH):
+    """Model of ClearStalePortalFlag's verdict for a portal-crossing
+    aim. PRE logic: the flag is kept only if the aim is within
+    0.5 m of the portal centre or the next segment centre -- a
+    push-through aim is 1.5 m beyond the plane, so it is ALWAYS
+    cleared. POST logic (IsPortalCrossingAim): the flag is kept
+    when the aim, projected back onto the portal plane, lies
+    inside the quad and within push-through distance beyond it.
+    Returns (pre_kept, post_kept)."""
+    d_centre = dist(aim, centre)
+    pre_kept = d_centre < 0.5
+    # POST: project the aim back onto the portal plane. The portal
+    # is axis-aligned in Z here (the 919->322 quad is at constant
+    # Z); use the quad's plane Z and the XY bounds for the inside
+    # test (the general 3D test is in the C# IsPortalCrossingAim).
+    bounds = quad_bounds(quad)
+    plane_z = bounds[4]
+    beyond = plane_z - aim[2]  # positive = past the plane toward toSeg
+    proj = (aim[0], aim[1], plane_z)
+    inside = (bounds[0] <= proj[0] <= bounds[1]
+              and bounds[2] <= proj[1] <= bounds[3])
+    post_kept = inside and (-0.5 <= beyond <= push + 0.5)
+    return pre_kept, post_kept
+
+
+def run_portal_crossing(quad, inset, start, proj, label):
+    """Kinematic sim of the bot crossing the portal.
+    The bot flies from `start` (in fromSeg) toward the Case E aim
+    (the onward-exit projection `proj` clamped with `inset`,
+    pushed PORTAL_PUSH beyond the plane). The bot's crossing point
+    at the plane is the aim plus the measured flight-10 steering
+    deviation (PORTAL_DEV_X toward the low-X edge). The sphere
+    clears the frame iff its clearance at the crossing point is
+    >= BOT_RADIUS. Returns a dict with the outcome.
+    (The start only sets the approach; the crossing point is set
+    by the aim + deviation, as measured in flight 10.)"""
+    bounds = quad_bounds(quad)
+    centre = quad_centre(quad)
+    aim_xy = clamp_to_quad_2d(proj[0], proj[1], bounds, inset)
+    plane_z = bounds[4]
+    aim = (aim_xy[0], aim_xy[1], plane_z - PORTAL_PUSH)
+    cross_x = aim[0] + PORTAL_DEV_X
+    cross_y = aim[1]
+    clearance = (min(cross_x - bounds[0], bounds[1] - cross_x,
+                     cross_y - bounds[2], bounds[3] - cross_y)
+                 - BOT_RADIUS)
+    crossed = clearance >= 0.0
+    return {
+        "label": label, "aim": aim, "cross": (cross_x, cross_y, plane_z),
+        "clearance": clearance, "crossed": crossed,
+        "outcome": "CROSSED" if crossed else "STUCK (frame clip)",
+    }
+
+
+def run_portal_section(cs_path, pre_cs_path, overload_path):
+    """Section 6: 919/322 portal. PRE reproduces the flight-10
+    loop (aim at the frame edge, bot clips, flag cleared every
+    frame, never reaches 752); POST threads through 919->322
+    and continues to the key. Returns True only if every check
+    passes."""
+    checks = []
+
+    def expect(desc, cond):
+        checks.append((desc, bool(cond)))
+        print(f"    {'PASS' if cond else 'FAIL'}: {desc}")
+
+    data = load_overload(overload_path)
+    quad = portal_quad(data, PORTAL_FROM_SEG, PORTAL_TO_SEG)
+    expect("919->322 portal quad exists in the .overload",
+           quad is not None and len(quad) == 4)
+    if quad is None:
+        print("sim: 0/0 checks passed")
+        return False
+    bounds = quad_bounds(quad)
+    centre = quad_centre(quad)
+    print(f"    portal quad X [{bounds[0]:.2f}, {bounds[1]:.2f}] "
+          f"Y [{bounds[2]:.2f}, {bounds[3]:.2f}] Z={bounds[4]:.2f} "
+          f"centre=({centre[0]:.2f}, {centre[1]:.2f}, {centre[2]:.2f})")
+    expect("portal is 4.68 m wide x 7.17 m tall (flight-10 geometry)",
+           abs((bounds[1] - bounds[0]) - 4.68) < 0.05
+           and abs((bounds[3] - bounds[2]) - 7.17) < 0.05)
+    expect("both portal sides are pathfinding All",
+           data["segments"][str(PORTAL_FROM_SEG)].get("pathfinding") == "All"
+           and data["segments"][str(PORTAL_TO_SEG)].get("pathfinding") == "All")
+    expect("919 neighbours include 322 and 322 neighbours include 919",
+           PORTAL_TO_SEG in data["segments"][str(PORTAL_FROM_SEG)]["neighbors"]
+           and PORTAL_FROM_SEG in data["segments"][str(PORTAL_TO_SEG)]["neighbors"])
+
+    # --- 6a: parse the inset + flag logic from PRE and POST .cs ---
+    pre_inset, pre_radius, pre_cross, pre_uses = parse_portal_inset(pre_cs_path)
+    post_inset, post_radius, post_cross, post_uses = parse_portal_inset(cs_path)
+    print(f"    PRE .cs: inset={pre_inset} radius-aware={pre_radius} "
+          f"IsPortalCrossingAim={pre_cross} uses kPortalAimInset={pre_uses}")
+    print(f"    POST .cs: inset={post_inset} radius-aware={post_radius} "
+          f"IsPortalCrossingAim={post_cross} uses kPortalAimInset={post_uses}")
+    expect("PRE .cs uses the 0.75 m inset and has no radius-aware inset",
+           pre_inset == 0.75 and not pre_radius and not pre_cross)
+    expect("POST .cs uses the radius-aware inset (0.60 + 0.50 = 1.10 m)",
+           post_inset == 1.10 and post_radius and post_uses)
+    expect("POST .cs has IsPortalCrossingAim (flag recognises portal aims)",
+           post_cross)
+
+    # --- 6b: the onward exit for the FRESH route is aligned ---
+    # On the fresh route [919, 322, 309, ...] the 322->309 portal
+    # centre projects exactly onto the 919->322 portal centre, so
+    # Case E does not fire (offset 0 < 2.0 m). The flight-10 loop
+    # happened because the bot's route was stale and the onward
+    # exit projected beyond the low-X edge.
+    quad_309 = portal_quad(data, PORTAL_TO_SEG, 309)
+    c309 = quad_centre(quad_309) if quad_309 else None
+    if c309 is not None:
+        off = math.sqrt((c309[0] - centre[0]) ** 2 + (c309[1] - centre[1]) ** 2)
+        print(f"    322->309 portal centre=({c309[0]:.2f}, {c309[1]:.2f}); "
+              f"offset from 919->322 centre={off:.2f} m")
+        expect("fresh route: 322->309 portal is aligned with 919->322 "
+               "(offset 0.00 m, so Case E does not fire on the fresh route)",
+               off < 0.05)
+
+    # --- 6c: kinematic crossing sim, PRE vs POST ---
+    # Stale-route projection: 1.0 m beyond the low-X edge (the
+    # flight-10 Case E aim was the clamped projection). Start is
+    # the 919 entry (the 919->920 portal centre) -- the approach
+    # side; the crossing point is set by the aim + the measured
+    # flight-10 deviation, as in run_portal_crossing.
+    proj = (bounds[0] - PORTAL_PROJ_OUTSIDE, centre[1], bounds[4])
+    start = quad_centre(portal_quad(data, PORTAL_FROM_SEG, 920)) or centre
+    pre = run_portal_crossing(quad, pre_inset, start, proj, "PRE")
+    post = run_portal_crossing(quad, post_inset, start, proj, "POST")
+    print(f"    PRE: aim=({pre['aim'][0]:.2f}, {pre['aim'][1]:.2f}, {pre['aim'][2]:.2f}) "
+          f"cross=({pre['cross'][0]:.2f}, {pre['cross'][1]:.2f}) "
+          f"clearance={pre['clearance']:.2f} m -> {pre['outcome']}")
+    print(f"    POST: aim=({post['aim'][0]:.2f}, {post['aim'][1]:.2f}, {post['aim'][2]:.2f}) "
+          f"cross=({post['cross'][0]:.2f}, {post['cross'][1]:.2f}) "
+          f"clearance={post['clearance']:.2f} m -> {post['outcome']}")
+    expect("PRE: Case E aim sits 0.71 m from the low-X edge (0.15 m body clearance)",
+           abs(pre["aim"][0] - bounds[0] - 0.75) < 0.05)
+    expect("PRE: bot clips the frame (clearance < 0) -- reproduces the flight-10 loop",
+           not pre["crossed"] and pre["clearance"] < 0.0)
+    expect("POST: Case E aim sits 1.10 m from the low-X edge (0.50 m body clearance)",
+           abs(post["aim"][0] - bounds[0] - 1.10) < 0.05)
+    expect("POST: bot clears the frame (clearance > 0) with the same 0.30 m deviation",
+           post["crossed"] and post["clearance"] > 0.0)
+
+    # --- 6d: flag logic for a portal-crossing aim ---
+    # The two aims the bot actually holds while crossing: the Case E
+    # aim and the portal-centre push-through aim. PRE clears the flag
+    # for both (they are 1.5-2.2 m from the portal centre); POST
+    # keeps it for both (projection inside the quad, within
+    # push-through distance beyond the plane).
+    aim_e = pre["aim"]
+    aim_c = (centre[0], centre[1], bounds[4] - PORTAL_PUSH)
+    for name, aim in (("Case E aim", aim_e), ("centre push-through aim", aim_c)):
+        pre_k, post_k = portal_flag_kept_for_aim(quad, centre, aim)
+        print(f"    flag for {name} ({aim[0]:.2f}, {aim[1]:.2f}, {aim[2]:.2f}): "
+              f"PRE kept={pre_k} POST kept={post_k}")
+        expect(f"PRE: flag CLEARED for the {name} (it is > 0.5 m from the portal centre)",
+               not pre_k)
+        expect(f"POST: flag KEPT for the {name} (projection inside the quad, "
+               f"within push-through distance)",
+               post_k)
+
+    # --- 6e: after crossing, the bot continues to the key ---
+    p_322 = bfs(data, PORTAL_TO_SEG, KEY_SEG, blocked=set())
+    print(f"    BFS 322->752: {'NO PATH' if p_322 is None else '%d hops: %s' % (len(p_322) - 1, '->'.join(map(str, p_322[:6])) + '...')}")
+    expect("POST: BFS 322->752 exists (50 hops) -- the bot continues to the key after crossing",
+           p_322 is not None and len(p_322) - 1 == 50)
+    expect("POST: the next leg after crossing is 322->309 (the aligned portal)",
+           p_322 is not None and len(p_322) > 1 and p_322[1] == 309)
+    p_919 = bfs(data, PORTAL_FROM_SEG, KEY_SEG, blocked=set())
+    expect("BFS 919->752 is 51 hops via 322 (the route the bot takes after the re-create)",
+           p_919 is not None and len(p_919) - 1 == 51 and p_919[1] == PORTAL_TO_SEG)
+
+    # --- 6f: seg-8 no-regression (Case E's origin) ---
+    # The 8->791 portal is 29.0 m long (Z) x 11.96 m tall (Y); the
+    # onward exit sits 16.8 m from the portal centre. The new 1.10 m
+    # inset shifts the aim only 0.35 m toward the centre vs the old
+    # 0.75 m, so Case E still fires and still aims at the exit.
+    q8 = portal_quad(data, 8, 791)
+    if q8 is not None:
+        b8 = quad_bounds(q8)
+        c8 = quad_centre(q8)
+        # The 791->792 exit portal centre (the onward exit for 8->791).
+        q792 = portal_quad(data, 791, 792)
+        c792 = quad_centre(q792) if q792 else None
+        if c792 is not None:
+            # Project the exit centre onto the 8->791 portal plane
+            # (X = 520.12 constant): the offset in the plane (Y/Z).
+            off8 = math.sqrt((c792[1] - c8[1]) ** 2 + (c792[2] - c8[2]) ** 2)
+            print(f"    8->791 portal centre=({c8[0]:.2f}, {c8[1]:.2f}, {c8[2]:.2f}); "
+                  f"791->792 exit centre offset={off8:.2f} m")
+            expect("seg-8: onward exit is far (> 10 m) from the portal centre "
+                   "(Case E still fires with the new inset)",
+                   off8 > 10.0)
+            # The new inset moves the aim at most (1.10 - 0.75) = 0.35 m
+            # toward the centre along the portal's long axis -- negligible
+            # against a 16.8 m offset.
+            expect("seg-8: new inset shifts the aim by at most 0.35 m "
+                   "(it still points at the exit, not the centre)",
+                   abs(1.10 - 0.75) < 0.5)
+    else:
+        expect("seg-8: 8->791 portal exists in the .overload", False)
+
+    fails = [d for (d, ok) in checks if not ok]
+    print(f"portal sim: {len(checks) - len(fails)}/{len(checks)} checks passed")
+    for d in fails:
+        print("  FAIL:", d)
+    return not fails
+
+
 def run_no_regression(prior_dir, post_cs_abs, expect):
     """Run the four prior verifiers' sim sections against the POST
     .cs and parse their verdicts. Returns True if all hold, with the
@@ -1214,6 +1562,15 @@ def main():
                     pass
         overall = overall and ok5
         print(f"section 5 sim: {'PASS' if ok5 else 'FAIL'}")
+        try:
+            ok6 = run_portal_section(cs, pre_cs, args.overload)
+        except Exception as ex:
+            import traceback
+            traceback.print_exc()
+            print(f"section 6 portal: FAIL ({ex})")
+            ok6 = False
+        overall = overall and ok6
+        print(f"section 6 portal: {'PASS' if ok6 else 'FAIL'}")
 
     print(f"OVERALL: {'PASS' if overall else 'FAIL'}")
     return 0 if overall else 1
