@@ -4376,6 +4376,67 @@ namespace GameMod
                         target = s_bnodeNodes[n - 1] + legDir.normalized * kPushThroughDistance;
                 }
 
+                // (Dec 8, Swatter-doorway stall) Holding-final in
+                // terrain: every waypoint is passed -- the chain has
+                // delivered the bot to the doorway area -- but the
+                // bot is inside a terrain cube, so the re-entry
+                // grace can never start (it only starts/counts in
+                // non-terrain segments) and the chain pins the bot
+                // on the final node until the 8 s no-progress
+                // release. Flight 13: 8 s at vel 0.00 under
+                // Swatter 1 at (575.6, 31.3, 445.0), aiming at the
+                // Room 46 doorway node (580.5, 30.4, 443.9) across
+                // the building wall -- there is no portal
+                // 1345->1710/1711, and the straight line crosses
+                // the solid west face of seg 1711 at x=576, 0.9 m
+                // north of the doorway. The bot is inside the
+                // segment graph, so stock BFS can route from here
+                // (flight 13 proved it: after the 8 s release
+                // stock routed 1345->1352->1414->1711->1710 and
+                // the bot crossed first try). Hand back to stock
+                // NOW, with the same goal restore + re-path as
+                // the other releases.
+                //   Why this does NOT contradict the (e2) terrain
+                // suppression: (e2) is about a MID-chain bot in
+                // western terrain -- releasing there hands back to
+                // stock, whose BFS routes back through the blocked
+                // 1252->1247 portal. This fires only while
+                // holding-final (all waypoints passed), i.e. the
+                // bot is already at the chain's end by the goal
+                // building, where stock routes FORWARD to the goal
+                // instead of back through the blocked portal.
+                // While the bot is outside (botSeg < 0) the
+                // holding-final push is still needed to cross the
+                // doorway, so this never fires there. General: no
+                // segment numbers, coordinates, or chain names --
+                // it is a property of the chain state and the
+                // bot's containment. Teleport untouched.
+                if (holdingFinal && botSeg >= 0 && IsTerrainCube(botSeg))
+                {
+                    Debug.Log("[GuidebotBnodes] holding-final in terrain seg " +
+                        botSeg + " -- chain " + s_bnodeChain +
+                        " done -- handing back to stock");
+                    if (s_bnodeSavedValid)
+                    {
+                        try
+                        {
+                            Robot.AI_guidebot_submode = s_bnodeSavedSubmode;
+                            Robot.m_guidebot_goal_segment = s_bnodeSavedGoalSeg;
+                            Robot.m_guidebot_special_goal_segment = s_bnodeSavedSpecialGoalSeg;
+                            Debug.Log("[GuidebotBnodes] restored pre-chain goal: submode=" + s_bnodeSavedSubmode.ToString() +
+                                " goal=" + s_bnodeSavedGoalSeg + " special_goal=" + s_bnodeSavedSpecialGoalSeg +
+                                " (chain " + s_bnodeChain + " released)");
+                        }
+                        catch (Exception ex)
+                        {
+                            Debug.Log("[GuidebotBnodes] goal restore failed: " + ex.ToString());
+                        }
+                    }
+                    try { bot.sub_move_timer = -1f; } catch (Exception) { }
+                    ClearBNodeChain();
+                    return false;
+                }
+
                 // (Dec 7, teleport-count job, T1): chain no-progress
                 // release. The grace release below only fires once the
                 // bot is inside a non-terrain segment, and the grace
