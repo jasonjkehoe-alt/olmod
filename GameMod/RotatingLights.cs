@@ -166,7 +166,7 @@ namespace GameMod
         private static readonly Vector3 kLensLocalPos = new Vector3(0f, -0.44f, 0.58f);
         private static readonly Vector3 kLensNormal = new Vector3(0f, -0.135f, 0.991f);
         // D3 generic light values (table.gam, verified Dec 3).
-        private const float kLightRange = 70.0f;
+        private const float kLightRange = 14.0f;
         private const float kLightSpotAngle = 60.0f;
         private const float kLightIntensity = 2.0f;
         private static readonly Color kLightColor = new Color(1.0f, 0.0f, 0.0f);
