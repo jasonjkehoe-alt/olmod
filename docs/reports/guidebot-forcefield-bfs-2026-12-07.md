@@ -122,7 +122,7 @@ Same 5-section structure as the prior GuideBot verifiers (1 build, 2 source, 3 D
 
 - **New DLL: SHA-256 `317218871548e713eb9ad9de376e6a242bba50b2ff485a7e05d901f00744a6b7`, 2,122,240 B**, staged at `GameMod/bin/Release/GameMod.dll`.
 - **Post-fix `.cs` SHA-256 `7653b4e503b5ce69bfce3f99b43d899a72e1f878a1e7e929e6685933beed1f45`** (pre-fix `74922768a91218754666a9432144fb1b658dda02fd15575fe1e87458376046a2`).
-- **Commit TBD** on OLMod branch `live` (on top of `39efefd`), local only, **never pushed**. 4 files: `GameMod/GuidebotSteering.cs` (+535/−61), `tools/verify_guidebot_forcefield_bfs.py` (new), `tools/build-guidebot-forcefield-bfs.bat` (new), `docs/reports/guidebot-forcefield-bfs-2026-12-07.md` (new).
+- **Commit 7a2f2cf** on OLMod branch `live` (on top of `39efefd`), local only, **never pushed**. 4 files: `GameMod/GuidebotSteering.cs` (+535/−61), `tools/verify_guidebot_forcefield_bfs.py` (new), `tools/build-guidebot-forcefield-bfs.bat` (new), `docs/reports/guidebot-forcefield-bfs-2026-12-07.md` (new).
 - **NOT deployed.** Live DLL verified on disk still `c63fcfb1…` (chain-goal-restore fix). Live .sp verified still `aac15204…` at both locations. No converter / .sp / .zip / sidecar / L2 changes. No bnode chain data changes.
 
 ## No-regression
