@@ -193,6 +193,7 @@
     <Compile Include="RelentlessGoblin.cs" />
     <Compile Include="JoystickCurveEditor.cs" />
     <Compile Include="JoystickRotationFix.cs" />
+    <Compile Include="LaserPickupUpgrade.cs" />
     <Compile Include="LevelError.cs" />
     <Compile Include="MatchModeRace.cs" />
     <Compile Include="MessageTypes.cs" />
