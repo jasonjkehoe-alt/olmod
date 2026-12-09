@@ -4363,6 +4363,61 @@ namespace GameMod
                     holdingFinal = true;
                     target = LiftBNodeWaypoint(s_bnodeNodes[n - 1], botPos);
                 }
+                // Terrain beeline (Dec 9, flight-14 fix): when the
+                // bot is outside/in terrain and the straight line
+                // from the bot to the chain's final node (the
+                // doorway) is clear, bypass the chain's waypoint
+                // advance and steer directly at the final node --
+                // open terrain is flown, not hopped cube to cube.
+                // Flight 14: the chain delivered the bot to 11 m
+                // from the Room 46 doorway (seg 1346, |v| ~15.5)
+                // and the IsPassed "beyond" plane test fired
+                // holding-final 10.5 m early; the Dec 8 hand-back
+                // then released to stock, whose A* routed east past
+                // Swatter 2 and wedged at seg 805. The beeline
+                // holds the doorway aim while the line is clear, so
+                // the hand-back never fires mid-approach (it is
+                // suppressed while beelining); the bot crosses the
+                // doorway and the re-entry grace takes over indoors.
+                // When the line is NOT clear -- the ridge between
+                // the exit and the valley, or the building wall when
+                // the bot is pressed against it as in flight 13 --
+                // the beeline does not engage and the chain's
+                // waypoints, and the Dec 8 hand-back, stand
+                // unchanged. The target is the chain's own final
+                // node (never a hardcoded point); the beeline does
+                // not touch the chain state, the goal, the
+                // no-progress release, the grace, the teleport, the
+                // converter, the .sp, or the sidecar. Fail-open: a
+                // blocked line or any exception falls through to
+                // the chain. No range cap: the raycast IS the guard
+                // (the room-13 stall was a long steer across
+                // terrain the line was NOT clear through).
+                bool beeline = false;
+                if ((botSeg < 0 || IsTerrainCube(botSeg)) && s_bnodeGoalSeg >= 0 && n >= 2)
+                {
+                    Vector3 finalWp = LiftBNodeWaypoint(s_bnodeNodes[n - 1], botPos);
+                    if (IsBNodeLineClear(botPos, finalWp))
+                    {
+                        beeline = true;
+                        holdingFinal = true;
+                        target = finalWp;
+                        // Push-through at the final node (same
+                        // rule as below, which keys off the
+                        // waypoint index and may not have caught
+                        // up yet): within 1.5 m, aim 1.5 m beyond
+                        // it along the final leg so the bot gets a
+                        // sustained push THROUGH the portal plane
+                        // instead of parking on it.
+                        if (Vector3.Distance(botPos, s_bnodeNodes[n - 1]) < kPushThroughRange)
+                        {
+                            Vector3 legDir = s_bnodeNodes[n - 1] - s_bnodeNodes[n - 2];
+                            if (legDir.sqrMagnitude > 1e-6f)
+                                target = s_bnodeNodes[n - 1] + legDir.normalized * kPushThroughDistance;
+                        }
+                    }
+                }
+
                 // Push-through at the final node: within 1.5 m, aim
                 // 1.5 m beyond it along the final leg (the doorway
                 // pattern) so the bot gets a sustained push THROUGH
@@ -4411,7 +4466,17 @@ namespace GameMod
                 // segment numbers, coordinates, or chain names --
                 // it is a property of the chain state and the
                 // bot's containment. Teleport untouched.
-                if (holdingFinal && botSeg >= 0 && IsTerrainCube(botSeg))
+                //   The `!beeline` guard (Dec 9, flight-14 fix):
+                // while the beeline is active the straight line to
+                // the doorway is clear and the bot is flying it --
+                // handing back here is exactly the flight-14
+                // failure (the bot was 11 m out at |v| ~15.5 and
+                // stock routed it east past Swatter 2). The
+                // hand-back fires only when the beeline is NOT
+                // active, i.e. the line is blocked -- the flight-13
+                // case, bot pressed against the wall with no
+                // flyable line to the doorway.
+                if (holdingFinal && botSeg >= 0 && IsTerrainCube(botSeg) && !beeline)
                 {
                     Debug.Log("[GuidebotBnodes] holding-final in terrain seg " +
                         botSeg + " -- chain " + s_bnodeChain +
@@ -4626,6 +4691,7 @@ namespace GameMod
                     Debug.Log("[GuidebotBnodes] grace hold chain=" + s_bnodeChain +
                         " wp=" + (holdingFinal ? (n - 1) : s_bnodeIndex) + "/" + n +
                         (holdingFinal ? " (holding-final)" : "") +
+                        (beeline ? " (beeline)" : "") +
                         " bot=" + botPos.ToString() +
                         " wp=" + target.ToString() +
                         " dist=" + distToWp.ToString("F2", CultureInfo.InvariantCulture) +
@@ -4638,6 +4704,7 @@ namespace GameMod
                     Debug.Log("[GuidebotBnodes] outside=True chain=" + s_bnodeChain +
                         " wp=" + (holdingFinal ? (n - 1) : s_bnodeIndex) + "/" + n +
                         (holdingFinal ? " (holding-final)" : "") +
+                        (beeline ? " (beeline)" : "") +
                         " bot=" + botPos.ToString() +
                         " wp=" + target.ToString() +
                         " dist=" + distToWp.ToString("F2", CultureInfo.InvariantCulture) +
@@ -5263,6 +5330,36 @@ namespace GameMod
             }
             catch (Exception) { }
             return -1;
+        }
+
+        // Terrain beeline (Dec 9, flight-14 fix): is the straight
+        // line from the bot to a target clear of collision? Same
+        // mask as LiftBNodeWaypoint (everything except the robot
+        // layer), triggers ignored. True when the ray reaches the
+        // target with no hit; false when anything -- the ridge, a
+        // building wall, the chunk-11 slab -- is in the way. Exact
+        // test, no tolerance: a hit even just short of the target
+        // is a wall face the bot cannot fly through (flight 13:
+        // the line to the doorway node crosses the solid west
+        // face of seg 1711 0.9 m north of the doorway). Fail-open:
+        // any exception returns false and the chain stands.
+        static bool IsBNodeLineClear(Vector3 from, Vector3 to)
+        {
+            try
+            {
+                Vector3 d = to - from;
+                float dist = d.magnitude;
+                if (dist < 0.05f)
+                    return true;
+                int mask = ~(1 << 11); // everything except the robot layer
+                RaycastHit hit;
+                return !Physics.Raycast(from, d / dist, out hit, dist, mask,
+                    QueryTriggerInteraction.Ignore);
+            }
+            catch (Exception)
+            {
+                return false;
+            }
         }
 
         // Own terrain lift for a B-node waypoint: raycast down from
