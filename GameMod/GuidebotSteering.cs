@@ -697,14 +697,20 @@ namespace GameMod
         // Dec 9 beeline + Dec 8 hand-back) =====
         //
         // Hard binary OUTDOOR vs INDOOR mode switch. When the bot is
-        // outdoors (current segment is a terrain cube, or -1 / outside
-        // all segments) the Autopilot owns the destination outright:
+        // outdoors (its position segment is a proven outdoor terrain
+        // cube) the Autopilot owns the destination outright:
         // it silences the RIDGE / DOORWAY / HoldPortalLine / stock-BFS
         // rules by returning from the prefix before any of them run,
         // and the DoPathFollow postfix re-asserts its aim last.
         // Release is ONLY deep inside a non-terrain indoor segment
         // (the funnel's commit segment), where it restores the saved
         // goal and runs a fresh CreatePathToSegment(goalSeg).
+        // (Dec 10, Flight 20: "or -1 / outside all segments" was
+        // removed from the gate above -- a bot in a gap between
+        // indoor segments is also outside all segments, and that
+        // false-engaged the Autopilot indoors. The gate now
+        // requires a proven outdoor terrain cube; see
+        // IsOutdoorTerrainCube.)
         //
         // The route is data-driven from the bnodes sidecar: the
         // clearance-validated live outdoor graph (every outdoor edge
@@ -772,6 +778,14 @@ namespace GameMod
         private static string s_apLevel;
         private static List<AutopilotFunnel> s_apFunnels;
         private static Dictionary<string, List<AutopilotEdge>> s_apClearAdj;
+        // Precomputed outdoor-terrain segment set (Dec 10, Flight 20):
+        // IsOutdoorTerrainCube is a HashSet lookup at gate time, not a
+        // per-frame scan. Built once per level by
+        // ComputeOutdoorTerrainSegs; null until built. The level key
+        // is the sidecar graph's Level (the same key
+        // EnsureAutopilotData uses for s_apLevel).
+        private static HashSet<int> s_apOutdoorTerrainSegs;
+        private static string s_apOutdoorTerrainLevel;
         private static Vector3[] s_apRoute;
         private static int s_apRouteIndex;
         private static int s_apFunnelIndex;
@@ -1586,6 +1600,8 @@ namespace GameMod
             s_apFunnels = null;
             s_apClearAdj = null;
             s_apLevel = null;
+            s_apOutdoorTerrainSegs = null;
+            s_apOutdoorTerrainLevel = null;
             // (Dec 9, Flight 18) Reset the remaining Autopilot fields
             // too -- they are benign once s_apEngaged=false, but a
             // stale commit segment / funnel name / saved goal must not
@@ -1873,12 +1889,24 @@ namespace GameMod
             {
                 int apSeg = __instance.m_current_segment;
                 Vector3 apPos = __instance.transform.position;
-                // Position-based outdoor test (Dec 9, Flight 18):
-                // m_current_segment is sticky -- the bot was physically
-                // in seg 81 while tracked as 1041, an indoor 16x8x16
-                // cube IsTerrainCube misreads as terrain. Gate
-                // engagement on the segment the bot's POSITION is in,
-                // not the tracked segment.
+                // Position-based outdoor test (Dec 9, Flight 18, as
+                // fixed Dec 10, Flight 20): m_current_segment is
+                // sticky -- the bot was physically in seg 81 while
+                // tracked as 1041, an indoor 16x8x16 cube
+                // IsTerrainCube misreads as terrain. Gate engagement
+                // on the segment the bot's POSITION is in, not the
+                // tracked segment.
+                // Flight 20 root cause: the old gate ALSO opened
+                // when apPosSeg < 0 ("no segment" = "outdoors").
+                // At engagement the bot was in a gap between
+                // segments (1.63 m from seg 213), so the lookup
+                // returned -1 and the gate engaged indoors. "No
+                // segment" is NOT "outdoors" -- an indoor bot in
+                // a segment gap is also outside all segments.
+                // Engage ONLY when the bot's position segment is a
+                // PROVEN outdoor terrain cube (IsOutdoorTerrainCube:
+                // size AND no indoor overlap OR an outdoor bnode
+                // inside).
                 int apPosSeg = -1;
                 try
                 {
@@ -1887,7 +1915,7 @@ namespace GameMod
                         apPosSeg = ld.FindSegmentContainingWorldPosition(apPos, apSeg);
                 }
                 catch (Exception) { }
-                if (apPosSeg < 0 || IsTerrainCube(apPosSeg))
+                if (apPosSeg >= 0 && IsOutdoorTerrainCube(apPosSeg))
                 {
                     if (!s_apEngaged)
                     {
@@ -2367,6 +2395,154 @@ namespace GameMod
             {
                 Debug.Log("[GuidebotSteering] terrain-cube check failed: " + ex.ToString());
                 return false;
+            }
+        }
+
+        // True when the segment is a PROVEN outdoor terrain cube
+        // (Dec 10, Flight 20): the size test AND (no >1 m^3 AABB
+        // overlap with any indoor segment OR the cube contains an
+        // outdoor-room bnode). The size test alone misclassifies
+        // indoor 16x8x16 cubes that overlap building interiors
+        // (seg 1041: 417 m^3 overlap with 5 Building A segments;
+        // 102 of the 687 cubes overlap buildings). The overlap test
+        // alone has 6/21 false negatives on the room-103 ground
+        // truth (cubes at building edges); the bnode clause fixes
+        // those. Combined: FP 0%, FN 0% on the 21-cube room-103
+        // ground truth (proven on disk, live .sp + bnodes sidecar).
+        // The outdoor set is precomputed once per level as a
+        // HashSet; the gate is then a lookup, not a per-frame scan.
+        // Fail-closed: any missing data (no graph, no level data,
+        // uncomputed set) returns false -- the gate stays shut and
+        // stock steering runs. Never returns true for seg < 0.
+        internal static bool IsOutdoorTerrainCube(int seg)
+        {
+            try
+            {
+                if (seg < 0)
+                    return false;
+                if (!IsTerrainCube(seg))
+                    return false;
+                GuidebotBnodes.BNodeGraph graph = GuidebotBnodes.GetGraph();
+                LevelData ld = null;
+                try { ld = GameManager.m_level_data; } catch (Exception) { }
+                if (graph == null || graph.Level == null || ld == null || ld.Segments == null)
+                    return false;
+                if (seg >= ld.Segments.Length)
+                    return false;
+                string level = graph.Level;
+                if (s_apOutdoorTerrainSegs == null || s_apOutdoorTerrainLevel != level)
+                {
+                    s_apOutdoorTerrainSegs = ComputeOutdoorTerrainSegs(graph, ld);
+                    s_apOutdoorTerrainLevel = level;
+                }
+                return s_apOutdoorTerrainSegs.Contains(seg);
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[GuidebotSteering] outdoor-terrain-cube check failed: " + ex.ToString());
+                return false;
+            }
+        }
+
+        // Build the outdoor-terrain segment set for one level
+        // (Dec 10, Flight 20). Called once per level, lazily, from
+        // IsOutdoorTerrainCube; the result is cached in
+        // s_apOutdoorTerrainSegs. Rule (proven on disk): a
+        // 16x8x16-sized cube is outdoor iff it contains an
+        // outdoor-room bnode OR its AABB overlaps no indoor
+        // (non-16x8x16-sized) segment by more than 1 m^3.
+        // "Outdoor room" is data-driven: any room in
+        // graph.OutdoorRooms (room 103 on L1) -- no room number is
+        // hardcoded. The overlap threshold is 1 m^3: the
+        // distribution over the 687 cubes is cleanly bimodal (585
+        // at 0, 2 at 1-10, 21 at 10-100, 79 >100), so 0/1/10 m^3
+        // give the same classification.
+        static HashSet<int> ComputeOutdoorTerrainSegs(GuidebotBnodes.BNodeGraph graph, LevelData ld)
+        {
+            HashSet<int> outdoor = new HashSet<int>();
+            try
+            {
+                if (graph == null || ld == null || ld.Segments == null)
+                    return outdoor;
+                // Outdoor-room bnode positions (data-driven).
+                List<Vector3> outdoorBnodes = new List<Vector3>();
+                if (graph.Nodes != null && graph.NodeRooms != null && graph.OutdoorRooms != null)
+                {
+                    foreach (KeyValuePair<string, Vector3> kv in graph.Nodes)
+                    {
+                        int room;
+                        if (graph.NodeRooms.TryGetValue(kv.Key, out room) &&
+                            graph.OutdoorRooms.Contains(room))
+                            outdoorBnodes.Add(kv.Value);
+                    }
+                }
+                int n = ld.Segments.Length;
+                for (int i = 0; i < n; i++)
+                {
+                    Vector3 size = ld.Segments[i].MaxCornerPos - ld.Segments[i].MinCornerPos;
+                    if (!(size.x >= 15f && size.x <= 17f &&
+                          size.y >= 7f && size.y <= 9f &&
+                          size.z >= 15f && size.z <= 17f))
+                        continue;
+                    Vector3 mn = ld.Segments[i].MinCornerPos;
+                    Vector3 mx = ld.Segments[i].MaxCornerPos;
+                    // Bnode clause: contains an outdoor-room bnode.
+                    bool hasOutdoorBnode = false;
+                    foreach (Vector3 p in outdoorBnodes)
+                    {
+                        if (p.x >= mn.x && p.x <= mx.x &&
+                            p.y >= mn.y && p.y <= mx.y &&
+                            p.z >= mn.z && p.z <= mx.z)
+                        {
+                            hasOutdoorBnode = true;
+                            break;
+                        }
+                    }
+                    if (hasOutdoorBnode)
+                    {
+                        outdoor.Add(i);
+                        continue;
+                    }
+                    // Overlap clause: no >1 m^3 overlap with any
+                    // indoor (non-terrain-sized) segment.
+                    bool overlapped = false;
+                    for (int j = 0; j < n; j++)
+                    {
+                        if (j == i)
+                            continue;
+                        Vector3 sj = ld.Segments[j].MaxCornerPos - ld.Segments[j].MinCornerPos;
+                        if (sj.x >= 15f && sj.x <= 17f &&
+                            sj.y >= 7f && sj.y <= 9f &&
+                            sj.z >= 15f && sj.z <= 17f)
+                            continue;
+                        Vector3 jmn = ld.Segments[j].MinCornerPos;
+                        Vector3 jmx = ld.Segments[j].MaxCornerPos;
+                        float ox = Mathf.Min(mx.x, jmx.x) - Mathf.Max(mn.x, jmn.x);
+                        if (ox <= 0f)
+                            continue;
+                        float oy = Mathf.Min(mx.y, jmx.y) - Mathf.Max(mn.y, jmn.y);
+                        if (oy <= 0f)
+                            continue;
+                        float oz = Mathf.Min(mx.z, jmx.z) - Mathf.Max(mn.z, jmn.z);
+                        if (oz <= 0f)
+                            continue;
+                        if (ox * oy * oz > 1f)
+                        {
+                            overlapped = true;
+                            break;
+                        }
+                    }
+                    if (!overlapped)
+                        outdoor.Add(i);
+                }
+                Debug.Log("[GuidebotAutopilot] outdoor terrain segs: " + outdoor.Count +
+                    " of " + n + " segments");
+                return outdoor;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[GuidebotAutopilot] ComputeOutdoorTerrainSegs failed: " + ex.ToString());
+                return outdoor;
             }
         }
 
