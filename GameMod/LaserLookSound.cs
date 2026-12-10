@@ -41,6 +41,22 @@
 // Projectile.Fire, decompile:88148-88152). Hit sound NOT swapped
 // (m_death_sfx is the shared impact_energy cue).
 //
+// WHY THE DEC 9 SOUND SWAP WAS WRONG (Dec 10 diagnosis, proven on disk):
+// the rework fixed the FIELD lookup (UnityAudio.m_sound_effects) but
+// indexed the array by SFXCue ordinals: arr[(int)SFXCue.weapon_impulse_lvl0]
+// (= 173) and arr[(int)SFXCue.weapon_impulse_lvl2a] (= 175). But the
+// array is indexed by SoundEffect, and in SoundEffect space 173 =
+// enemy_grunt_alert1 and 175 = enemy_grunt_alert3. So the live build
+// NEVER changed the laser fire (the laser reads SoundEffects 416-422,
+// untouched) AND clobbered two Grunt alert sounds with the D3 laser clip
+// (Grunts played a laser zap as their alert). The "fire sound swapped"
+// log line proved the write executed, not that it wrote the right slots.
+// The fix indexes by SoundEffect ordinals (416-422, verified against the
+// real Assembly-CSharp.dll), re-swaps per tier in ProjectileFirePatch.
+// Postfix (LEVEL_0 -> laser1.wav, LEVEL_1+ -> WpnSuperLaserC.wav --
+// table.gam: "Laser level 1" -> laser1.wav, "WpnPyroGLSuperLaser" ->
+// WpnSuperLaserC.wav), and never writes 173/175.
+//
 // Gating: SP only + level d3_sp_level01 only. On any other level load
 // the stock clips are restored, the prefab/pooled bolts are restored to
 // stock, and the cached D3 assets are dropped. Fail-open: every patch
@@ -91,9 +107,36 @@ namespace GameMod
         private static Mesh s_itemMesh;
         private static Material[] s_itemMaterials; // Super Laser powerup item
         private static AudioClip s_d3FireClip;
+        private static AudioClip s_d3SuperClip; // WpnSuperLaserC.wav (LEVEL_1+ fire sound)
         private static AudioClip s_d3HitClip; // loaded but NOT swapped (see header)
-        private static AudioClip s_stockFireLvl0;
-        private static AudioClip s_stockFireLvl2a;
+        // SoundEffect slots the laser fire actually reads. UnityAudio.
+        // m_sound_effects is indexed by SoundEffect, NOT by SFXCue (Dec 10:
+        // the Dec 9 swap wrote SFXCue ordinals 173/175, which are
+        // enemy_grunt_alert1/3 in SoundEffect space). Ordinals verified
+        // against the real Assembly-CSharp.dll (Dec 10 probe): high_fx1/2/3
+        // = 416/417/418 (random pick, vol 0.8-0.9), low_fx1 = 419
+        // (weapon_enemy2 / base cue), low_fx2 = 420 (lvl0 low),
+        // low_fx3 = 421 (lvl2a low), mid_r3 = 422. Slot 419 IS swapped
+        // too: D3 enemy lasers use the same laser sound family, so enemy
+        // impulse fire sounding like D3 is correct, not a regression.
+        // Declared as const ints (not a static array) so the ordinals are
+        // inlined as ldc.i4 constants in the swap methods' IL -- the
+        // verifier asserts them there (the check the rework verifier
+        // missed).
+        private const int kSlotHigh1 = (int)SoundEffect.wep_impulse_fire_high_fx1; // 416
+        private const int kSlotHigh2 = (int)SoundEffect.wep_impulse_fire_high_fx2; // 417
+        private const int kSlotHigh3 = (int)SoundEffect.wep_impulse_fire_high_fx3; // 418
+        private const int kSlotLow1 = (int)SoundEffect.wep_impulse_fire_low_fx1;   // 419
+        private const int kSlotLow2 = (int)SoundEffect.wep_impulse_fire_low_fx2;   // 420
+        private const int kSlotLow3 = (int)SoundEffect.wep_impulse_fire_low_fx3;   // 421
+        private const int kSlotMid = (int)SoundEffect.wep_impulse_fire_mid_r3;     // 422
+        // Captured stock clips for the seven fire slots, in slot order
+        // (High1, High2, High3, Low1, Low2, Low3, Mid). Captured once,
+        // before the first D3 write, so off-level restore is exact.
+        private static AudioClip[] s_stockFireClips;
+        // Tier whose fire clip is currently installed in the array (-1 =
+        // stock / none). The per-shot re-swap only writes on tier change.
+        private static int s_soundTier = -1;
         private static bool s_loaded;
         // Split diagnostic flags (Dec 9 bolt fix): the level-load prefab
         // swap and the per-shot bolt swap log independently, so the
@@ -175,6 +218,8 @@ namespace GameMod
                         s_d3FireClip = bundle.LoadAsset<AudioClip>("laser1");
                     if (s_d3HitClip == null)
                         s_d3HitClip = bundle.LoadAsset<AudioClip>("Lazor1Hit");
+                    if (s_d3SuperClip == null)
+                        s_d3SuperClip = bundle.LoadAsset<AudioClip>("WpnSuperLaserC");
                     if (s_blueMesh != null && s_blueMaterials != null &&
                         s_yellowMesh != null && s_yellowMaterials != null &&
                         s_itemMesh != null && s_itemMaterials != null &&
@@ -189,6 +234,7 @@ namespace GameMod
                     " itemMesh=" + (s_itemMesh != null) +
                     " itemMats=" + (s_itemMaterials != null) +
                     " fire=" + (s_d3FireClip != null) +
+                    " super=" + (s_d3SuperClip != null) +
                     " hit=" + (s_d3HitClip != null));
                 return s_blueMesh != null && s_yellowMesh != null;
             }
@@ -231,23 +277,46 @@ namespace GameMod
             }
         }
 
+        // Write one clip into all seven laser fire slots (416-422) and
+        // record the tier it belongs to. Captures the stock clips on first
+        // use (before the first D3 write). The slot writes use the
+        // kSlot* consts, so the ordinals are ldc.i4 constants in this
+        // method's IL -- the verifier asserts 416-422 present, 173/175
+        // absent (the check the rework verifier missed).
+        private static void InstallFireClip(AudioClip clip, int tier)
+        {
+            AudioClip[] arr = SoundEffectsArray();
+            if (arr == null || clip == null) return;
+            if (s_stockFireClips == null)
+            {
+                s_stockFireClips = new AudioClip[]
+                {
+                    arr[kSlotHigh1], arr[kSlotHigh2], arr[kSlotHigh3],
+                    arr[kSlotLow1], arr[kSlotLow2], arr[kSlotLow3],
+                    arr[kSlotMid],
+                };
+            }
+            arr[kSlotHigh1] = clip;
+            arr[kSlotHigh2] = clip;
+            arr[kSlotHigh3] = clip;
+            arr[kSlotLow1] = clip;
+            arr[kSlotLow2] = clip;
+            arr[kSlotLow3] = clip;
+            arr[kSlotMid] = clip;
+            s_soundTier = tier;
+        }
+
         private static void SwapFireSound(bool toD3)
         {
             try
             {
-                AudioClip[] arr = SoundEffectsArray();
-                if (arr == null) return;
-                int i0 = (int)SFXCue.weapon_impulse_lvl0;
-                int i2a = (int)SFXCue.weapon_impulse_lvl2a;
                 if (toD3)
                 {
-                    if (s_stockFireLvl0 == null) s_stockFireLvl0 = arr[i0];
-                    if (s_stockFireLvl2a == null) s_stockFireLvl2a = arr[i2a];
+                    // Level load: the player starts at LEVEL_0 (blue laser).
                     if (s_d3FireClip != null)
                     {
-                        arr[i0] = s_d3FireClip;
-                        arr[i2a] = s_d3FireClip;
-                        Debug.Log(kTag + " fire sound swapped to D3 laser1.wav");
+                        InstallFireClip(s_d3FireClip, 0);
+                        Debug.Log(kTag + " fire sound swapped to D3 laser1.wav (SoundEffect 416-422)");
                     }
                     else
                     {
@@ -256,13 +325,50 @@ namespace GameMod
                 }
                 else
                 {
-                    if (s_stockFireLvl0 != null) arr[i0] = s_stockFireLvl0;
-                    if (s_stockFireLvl2a != null) arr[i2a] = s_stockFireLvl2a;
+                    // Another level: restore the captured stock clips.
+                    AudioClip[] arr = SoundEffectsArray();
+                    if (arr != null && s_stockFireClips != null)
+                    {
+                        arr[kSlotHigh1] = s_stockFireClips[0];
+                        arr[kSlotHigh2] = s_stockFireClips[1];
+                        arr[kSlotHigh3] = s_stockFireClips[2];
+                        arr[kSlotLow1] = s_stockFireClips[3];
+                        arr[kSlotLow2] = s_stockFireClips[4];
+                        arr[kSlotLow3] = s_stockFireClips[5];
+                        arr[kSlotMid] = s_stockFireClips[6];
+                    }
+                    s_soundTier = -1;
                 }
             }
             catch (Exception ex)
             {
                 Debug.Log(kTag + " SwapFireSound failed (fail open): " + ex.Message);
+            }
+        }
+
+        // Per-tier fire sound (called from ProjectileFirePatch.Postfix when
+        // the tier changes): LEVEL_0 -> laser1.wav, LEVEL_1+ ->
+        // WpnSuperLaserC.wav. Both cues share slots 416/417/418/422, so the
+        // array must be re-swapped when the tier changes. Only the
+        // tier-change check runs per shot (cheap int compare); the array
+        // write + log run once per tier. The first shot after the R88
+        // pickup still plays the old tier's sound (the postfix runs after
+        // Fire plays it); every shot after plays the new one.
+        private static void SwapFireSoundForTier(WeaponUnlock lvl)
+        {
+            try
+            {
+                int tier = (int)lvl;
+                if (tier == s_soundTier) return;
+                AudioClip clip = IsYellow(lvl) ? s_d3SuperClip : s_d3FireClip;
+                if (clip == null) clip = s_d3FireClip; // Super clip missing: fall back to laser1
+                if (clip == null) return;
+                InstallFireClip(clip, tier);
+                Debug.Log(kTag + " fire sound swap: level=" + lvl + " clip=" + clip.name);
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " SwapFireSoundForTier failed (fail open): " + ex.Message);
             }
         }
 
@@ -541,7 +647,9 @@ namespace GameMod
                         s_itemMesh = null;
                         s_itemMaterials = null;
                         s_d3FireClip = null;
+                        s_d3SuperClip = null;
                         s_d3HitClip = null;
+                        s_soundTier = -1;
                         s_loaded = false;
                         s_prefabDiagLogged = false;
                         s_boltLoggedLevel = -1;
@@ -593,6 +701,12 @@ namespace GameMod
                         mats = yellow ? s_yellowMaterials : s_blueMaterials;
                         if (mesh == null || mats == null) return;
                     }
+                    // Per-tier fire sound: re-swap the array when the tier
+                    // changes (LEVEL_0 -> laser1, LEVEL_1+ -> Super Laser).
+                    // Runs after the clips are loaded (above) and before the
+                    // bolt visual, so the sound swaps even if the visual
+                    // fails on this shot.
+                    SwapFireSoundForTier(upgrade_lvl);
                     int quadsHidden;
                     Transform meshTr = ApplyD3BoltVisual(__instance.gameObject, mesh, mats, false, out quadsHidden);
                     if (meshTr == null) return;
