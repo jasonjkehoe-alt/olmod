@@ -722,6 +722,17 @@ namespace GameMod
         // this code and stays the safety net, exactly as Jason
         // decided Dec 7.
         private const float kApEdgeRadius = 0.75f;
+        // Default SphereCast mask: all layers except 11
+        // (ENEMY_MESH -- robot meshes, so the cast never hits
+        // the bot's own collider).
+        private const int kApDefaultMask = ~(1 << 11);
+        // Static-geometry mask: LEVEL only (layer 14) -- the .sp
+        // chunk MeshColliders the verifier swept. Used ONLY by
+        // EnsureAutopilotData (edge validation + approach check)
+        // so level-load funnel validation tests static geometry,
+        // not prefab colliders (forcefields at the mouths, the
+        // Swatter robot) that are temporary barriers, not walls.
+        private const int kApStaticMask = 1 << 14;
         private const float kApDirectRadius = 0.90f;
         private const float kApLookaheadRadius = 0.95f;
         private const float kApJoinRadius = 0.75f;
@@ -779,10 +790,19 @@ namespace GameMod
         // SphereCast clearance test along a straight leg. Mirrors
         // the verifier's sphere_sweep_clear: a continuous PhysX
         // SphereCast (which ignores colliders the sphere starts
-        // inside, matching the verifier's skip_start). Layer 11 is
-        // the robot layer -- excluded so the cast never hits the
-        // bot's own collider.
+        // inside, matching the verifier's skip_start). The 3-arg
+        // form uses kApDefaultMask (all layers except 11, the
+        // robot layer, so the cast never hits the bot's own
+        // collider) and is what every in-flight steering call
+        // uses. The 4-arg form takes an explicit mask; only
+        // EnsureAutopilotData passes kApStaticMask (LEVEL only)
+        // so level-load funnel validation tests static geometry.
         static bool IsSphereCastClear(Vector3 from, Vector3 to, float radius)
+        {
+            return IsSphereCastClear(from, to, radius, kApDefaultMask);
+        }
+
+        static bool IsSphereCastClear(Vector3 from, Vector3 to, float radius, int layerMask)
         {
             try
             {
@@ -792,7 +812,7 @@ namespace GameMod
                     return true;
                 RaycastHit hit;
                 return !Physics.SphereCast(from, radius, delta / dist,
-                    out hit, dist, ~(1 << 11));
+                    out hit, dist, layerMask);
             }
             catch (Exception)
             {
@@ -898,7 +918,7 @@ namespace GameMod
                         if (!graph.Nodes.TryGetValue(v, out pv))
                             continue;
                         float d = Vector3.Distance(kv.Value, pv);
-                        if (IsSphereCastClear(kv.Value, pv, kApEdgeRadius))
+                        if (IsSphereCastClear(kv.Value, pv, kApEdgeRadius, kApStaticMask))
                         {
                             List<AutopilotEdge> adj;
                             if (!s_apClearAdj.TryGetValue(u, out adj))
@@ -983,7 +1003,7 @@ namespace GameMod
                             Vector3 cand;
                             if (!graph.Nodes.TryGetValue(e.To, out cand))
                                 continue;
-                            if (!IsSphereCastClear(cand, mouthPos, kApEdgeRadius))
+                            if (!IsSphereCastClear(cand, mouthPos, kApEdgeRadius, kApStaticMask))
                                 continue;
                             approachKey = e.To;
                             approachPos = cand;
