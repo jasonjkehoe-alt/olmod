@@ -1,4 +1,4 @@
-// D3 LASER look + sound, REWORK (Dec 9, laser rework) -- Level 1 only.
+﻿// D3 LASER look + sound, REWORK (Dec 9, laser rework) -- Level 1 only.
 //
 // Settled D3 colors (blue start, yellow after the tower Super Laser
 // pickup -- Jason's in-game check Dec 9 ~17:47 CT; D3 source: the ship's
@@ -46,6 +46,18 @@
 // stock, and the cached D3 assets are dropped. Fail-open: every patch
 // is wrapped in try/catch. LASER ONLY -- no other weapon is touched
 // (no projdata override, no other cue, no other prefab).
+//
+// BOLT FIX (Dec 9-10): the rework swapped the D3 bolt into ALL THREE
+// children of stock proj_impulse without resetting their transforms,
+// so the 1.87 m Z-bolt became a 1.87 m x 1.87 m starburst (the quads'
+// 90-degree Y rotation + (4, 0.2, 1) scale, and _mesh's (20, 0.4, 0.4)
+// stretch). ApplyD3BoltVisual hides _quad1/_quad2 and resets _mesh to
+// identity (pos 0, rot identity, scale 1), so the bolt renders at its
+// true 1.87 m x 0.144 m. The bolt light (c_light) and the trail
+// emitter (m_trail_effect_pe via ParticleElement.SetParticleStartColor)
+// are tinted to match the tier. The shared s_diagLogged flag is split
+// (s_prefabDiagLogged + s_boltLoggedLevel) so the per-shot "bolt swap"
+// log actually fires once per tier.
 using System;
 using System.Reflection;
 using HarmonyLib;
@@ -80,16 +92,28 @@ namespace GameMod
         private static Material[] s_itemMaterials; // Super Laser powerup item
         private static AudioClip s_d3FireClip;
         private static AudioClip s_d3HitClip; // loaded but NOT swapped (see header)
-        private static Mesh s_stockBoltMesh;
-        private static Material[] s_stockBoltMaterials;
-        // Per-component stock capture for the shared prefab restore
-        // (the prefab may carry more than one mesh/material set).
-        private static Mesh[] s_stockPrefabMeshes;
-        private static Material[][] s_stockPrefabMats;
         private static AudioClip s_stockFireLvl0;
         private static AudioClip s_stockFireLvl2a;
         private static bool s_loaded;
-        private static bool s_diagLogged;
+        // Split diagnostic flags (Dec 9 bolt fix): the level-load prefab
+        // swap and the per-shot bolt swap log independently, so the
+        // per-shot log is no longer suppressed by the level-load swap.
+        private static bool s_prefabDiagLogged;
+        private static int s_boltLoggedLevel = -1;
+        // Stock capture for the proj_impulse 3-child visual (captured
+        // once, before the first modification, so off-level restore is
+        // exact).
+        private static bool s_stockCaptured;
+        private static Vector3 s_stockMeshPos;
+        private static Quaternion s_stockMeshRot;
+        private static Vector3 s_stockMeshScale;
+        private static Mesh s_stockMeshSharedMesh;
+        private static Material[] s_stockMeshSharedMats;
+        private static Color s_stockLightColor;
+        private static bool s_stockLightFound;
+        // Cached reflection for the private trail emitter field.
+        private static FieldInfo s_trailField;
+        private static bool s_trailFieldResolved;
 
         private static bool IsOurLevel()
         {
@@ -245,7 +269,9 @@ namespace GameMod
         // Swap EVERY MeshFilter/MeshRenderer under a root to the given
         // mesh/materials (includeInactive: the Dec 9 swap took only the
         // first component and missed the rendered bolt). Returns the
-        // number of MeshFilters swapped.
+        // number of MeshFilters swapped. Used ONLY by SwapPickupMesh
+        // (the single-mesh Item); the bolt uses ApplyD3BoltVisual,
+        // which hides the stock cross-quads and resets _mesh.
         private static int SwapAllMeshes(GameObject root, Mesh mesh, Material[] mats)
         {
             int n = 0;
@@ -260,6 +286,139 @@ namespace GameMod
             }
             return n;
         }
+        // Apply the D3 bolt visual to a proj_impulse root (prefab or
+        // fired instance). Stock proj_impulse carries the bolt in three
+        // children: _quad1/_quad2 (perpendicular cross-quads, 90-degree
+        // Y rotation, scale (4, 0.2, 1)) and _mesh (core001, 90-degree
+        // Y, scale (20, 0.4, 0.4)). The D3 bolt is Z-oriented at true
+        // size, so putting it into all three children unmodified made
+        // the 1.87 m starburst. Here the two quads are hidden and
+        // _mesh is reset to identity (pos 0, rot identity, scale 1),
+        // so the bolt renders at its true 1.87 m x 0.144 m. `shared`
+        // selects sharedMesh/sharedMaterials (prefab) vs mesh/materials
+        // (fired instance). Returns the _mesh Transform (null if not
+        // found) and sets quadsHidden to the number of quads hidden.
+        // Stock transforms are captured ONCE, before the first
+        // modification, so RestoreStockBoltVisual is exact.
+        private static Transform ApplyD3BoltVisual(GameObject root, Mesh mesh, Material[] mats, bool shared, out int quadsHidden)
+        {
+            quadsHidden = 0;
+            if (root == null || mesh == null || mats == null) return null;
+            try
+            {
+                Transform meshTr = root.transform.Find("_mesh");
+                if (meshTr == null) return null;
+                Transform q1 = root.transform.Find("_quad1");
+                Transform q2 = root.transform.Find("_quad2");
+                if (!s_stockCaptured)
+                {
+                    s_stockMeshPos = meshTr.localPosition;
+                    s_stockMeshRot = meshTr.localRotation;
+                    s_stockMeshScale = meshTr.localScale;
+                    MeshFilter mf0 = meshTr.GetComponent<MeshFilter>();
+                    MeshRenderer mr0 = meshTr.GetComponent<MeshRenderer>();
+                    if (mf0 != null) s_stockMeshSharedMesh = mf0.sharedMesh;
+                    if (mr0 != null) s_stockMeshSharedMats = mr0.sharedMaterials;
+                    Light light = root.GetComponentInChildren<Light>(true);
+                    if (light != null)
+                    {
+                        s_stockLightColor = light.color;
+                        s_stockLightFound = true;
+                    }
+                    s_stockCaptured = true;
+                }
+                if (q1 != null && q1.gameObject.activeSelf) { q1.gameObject.SetActive(false); quadsHidden++; }
+                if (q2 != null && q2.gameObject.activeSelf) { q2.gameObject.SetActive(false); quadsHidden++; }
+                meshTr.localPosition = Vector3.zero;
+                meshTr.localRotation = Quaternion.identity;
+                meshTr.localScale = Vector3.one;
+                MeshFilter mf = meshTr.GetComponent<MeshFilter>();
+                MeshRenderer mr = meshTr.GetComponent<MeshRenderer>();
+                if (mf != null)
+                {
+                    if (shared) mf.sharedMesh = mesh; else mf.mesh = mesh;
+                }
+                if (mr != null)
+                {
+                    if (shared) mr.sharedMaterials = mats; else mr.materials = mats;
+                }
+                return meshTr;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " ApplyD3BoltVisual failed (fail open): " + ex.Message);
+                return null;
+            }
+        }
+
+        // Restore the stock proj_impulse visual on a root (prefab or
+        // fired instance): re-enable the cross-quads, restore _mesh's
+        // captured transform/mesh/materials, and restore the light
+        // colour. No-op if stock was never captured.
+        private static void RestoreStockBoltVisual(GameObject root, bool shared)
+        {
+            if (root == null || !s_stockCaptured) return;
+            try
+            {
+                Transform meshTr = root.transform.Find("_mesh");
+                Transform q1 = root.transform.Find("_quad1");
+                Transform q2 = root.transform.Find("_quad2");
+                if (q1 != null && !q1.gameObject.activeSelf) q1.gameObject.SetActive(true);
+                if (q2 != null && !q2.gameObject.activeSelf) q2.gameObject.SetActive(true);
+                if (meshTr != null)
+                {
+                    meshTr.localPosition = s_stockMeshPos;
+                    meshTr.localRotation = s_stockMeshRot;
+                    meshTr.localScale = s_stockMeshScale;
+                    MeshFilter mf = meshTr.GetComponent<MeshFilter>();
+                    MeshRenderer mr = meshTr.GetComponent<MeshRenderer>();
+                    if (mf != null && s_stockMeshSharedMesh != null)
+                    {
+                        if (shared) mf.sharedMesh = s_stockMeshSharedMesh; else mf.mesh = s_stockMeshSharedMesh;
+                    }
+                    if (mr != null && s_stockMeshSharedMats != null)
+                    {
+                        if (shared) mr.sharedMaterials = s_stockMeshSharedMats; else mr.materials = s_stockMeshSharedMats;
+                    }
+                }
+                if (s_stockLightFound)
+                {
+                    Light light = root.GetComponentInChildren<Light>(true);
+                    if (light != null) light.color = s_stockLightColor;
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " RestoreStockBoltVisual failed (fail open): " + ex.Message);
+            }
+        }
+
+        // Re-colour the projectile's trail emitter to match the bolt
+        // (stock trail_impulse / trail_impulse_strong is hardcoded
+        // blue). m_trail_effect_pe is a private ParticleElement; its
+        // public SetParticleStartColor(Color) re-colours the trail.
+        // Fail-open: if the field is missing, the trail stays blue.
+        private static void TintTrail(Projectile proj, Color color)
+        {
+            try
+            {
+                if (!s_trailFieldResolved)
+                {
+                    s_trailField = typeof(Projectile).GetField("m_trail_effect_pe",
+                        BindingFlags.NonPublic | BindingFlags.Instance);
+                    s_trailFieldResolved = true;
+                }
+                if (s_trailField == null) return;
+                ParticleElement pe = s_trailField.GetValue(proj) as ParticleElement;
+                if (pe == null) return;
+                pe.SetParticleStartColor(color);
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " TintTrail failed (fail open): " + ex.Message);
+            }
+        }
+
 
         // Swap the R88 Superlaser pickup's meshes to the D3 Super Laser
         // POWERUP ITEM model (not a bolt). The Item's visible meshes live
@@ -293,8 +452,10 @@ namespace GameMod
         // are ProjectileManager.proj_list. This is the belt-and-braces
         // for the per-shot Fire postfix: the bolt is correct even before
         // the first shot, and any path that does not go through Fire is
-        // covered. Stock is captured per-component so the restore is
-        // exact. Logs a one-time diagnostic with the counts.
+        // covered. Uses ApplyD3BoltVisual / RestoreStockBoltVisual (hide
+        // the stock cross-quads, reset _mesh) -- NOT SwapAllMeshes,
+        // which put the Z-bolt into all three stretched children.
+        // Logs a one-time diagnostic with the counts.
         private static void SwapPrefabAndPooled(Mesh mesh, Material[] mats)
         {
             try
@@ -305,43 +466,11 @@ namespace GameMod
                     prefab = ProjectileManager.proj_prefabs[idx];
                 if (prefab != null)
                 {
-                    MeshFilter[] pfs = prefab.GetComponentsInChildren<MeshFilter>(true);
-                    MeshRenderer[] prs = prefab.GetComponentsInChildren<MeshRenderer>(true);
+                    int qh;
                     if (mesh != null)
-                    {
-                        if (s_stockPrefabMeshes == null)
-                        {
-                            s_stockPrefabMeshes = new Mesh[pfs.Length];
-                            for (int i = 0; i < pfs.Length; i++)
-                                s_stockPrefabMeshes[i] = pfs[i] != null ? pfs[i].sharedMesh : null;
-                            s_stockPrefabMats = new Material[prs.Length][];
-                            for (int i = 0; i < prs.Length; i++)
-                                s_stockPrefabMats[i] = prs[i] != null ? prs[i].sharedMaterials : null;
-                            if (pfs.Length > 0 && pfs[0] != null) s_stockBoltMesh = pfs[0].sharedMesh;
-                            if (prs.Length > 0 && prs[0] != null) s_stockBoltMaterials = prs[0].sharedMaterials;
-                        }
-                        foreach (MeshFilter mf in pfs)
-                        {
-                            if (mf != null) mf.sharedMesh = mesh;
-                        }
-                        foreach (MeshRenderer mr in prs)
-                        {
-                            if (mr != null) mr.sharedMaterials = mats;
-                        }
-                    }
-                    else if (s_stockPrefabMeshes != null)
-                    {
-                        for (int i = 0; i < pfs.Length && i < s_stockPrefabMeshes.Length; i++)
-                        {
-                            if (pfs[i] != null && s_stockPrefabMeshes[i] != null)
-                                pfs[i].sharedMesh = s_stockPrefabMeshes[i];
-                        }
-                        for (int i = 0; i < prs.Length && i < s_stockPrefabMats.Length; i++)
-                        {
-                            if (prs[i] != null && s_stockPrefabMats[i] != null)
-                                prs[i].sharedMaterials = s_stockPrefabMats[i];
-                        }
-                    }
+                        ApplyD3BoltVisual(prefab, mesh, mats, true, out qh);
+                    else
+                        RestoreStockBoltVisual(prefab, true);
                 }
                 int pooled = 0;
                 if (ProjectileManager.proj_list != null && idx < ProjectileManager.proj_list.Length &&
@@ -351,14 +480,21 @@ namespace GameMod
                     {
                         if (pe == null || pe.c_proj == null) continue;
                         if (mesh != null)
-                            pooled += SwapAllMeshes(pe.c_proj.gameObject, mesh, mats);
-                        else if (s_stockBoltMesh != null)
-                            pooled += SwapAllMeshes(pe.c_proj.gameObject, s_stockBoltMesh, s_stockBoltMaterials);
+                        {
+                            int qh;
+                            if (ApplyD3BoltVisual(pe.c_proj.gameObject, mesh, mats, false, out qh) != null)
+                                pooled++;
+                        }
+                        else
+                        {
+                            RestoreStockBoltVisual(pe.c_proj.gameObject, false);
+                            pooled++;
+                        }
                     }
                 }
-                if (!s_diagLogged)
+                if (!s_prefabDiagLogged)
                 {
-                    s_diagLogged = true;
+                    s_prefabDiagLogged = true;
                     Debug.Log(kTag + " prefab+pooled swap: mesh=" + (mesh != null ? mesh.name : "STOCK") +
                         " pooledMeshes=" + pooled);
                 }
@@ -406,10 +542,9 @@ namespace GameMod
                         s_itemMaterials = null;
                         s_d3FireClip = null;
                         s_d3HitClip = null;
-                        s_stockPrefabMeshes = null;
-                        s_stockPrefabMats = null;
                         s_loaded = false;
-                        s_diagLogged = false;
+                        s_prefabDiagLogged = false;
+                        s_boltLoggedLevel = -1;
                     }
                 }
                 catch (Exception ex)
@@ -422,8 +557,11 @@ namespace GameMod
         // Bolt visual: every Impulse shot on our level wears the D3 laser
         // mesh/materials for its level (LEVEL_0 blue, LEVEL_1+ yellow).
         // Off-level, a pooled projectile that still wears a D3 mesh is
-        // restored to stock. Swaps ALL mesh components (the Dec 9 swap
-        // took only the first and missed the rendered bolt).
+        // restored to stock. Uses ApplyD3BoltVisual (hides the stock
+        // cross-quads, resets _mesh to identity) -- NOT SwapAllMeshes,
+        // which put the Z-bolt into all three stretched children and
+        // made the starburst. The bolt light and trail are tinted to
+        // match the tier, and the "bolt swap" log fires once per tier.
         [HarmonyPatch(typeof(Projectile), "Fire")]
         public static class ProjectileFirePatch
         {
@@ -439,28 +577,38 @@ namespace GameMod
                         {
                             // Pooled projectile still wearing a D3 mesh on
                             // another level: restore stock.
-                            if (s_stockBoltMesh != null)
-                                SwapAllMeshes(__instance.gameObject, s_stockBoltMesh, s_stockBoltMaterials);
+                            RestoreStockBoltVisual(__instance.gameObject, false);
                         }
                         return;
                     }
-                    Mesh mesh = IsYellow(upgrade_lvl) ? s_yellowMesh : s_blueMesh;
-                    Material[] mats = IsYellow(upgrade_lvl) ? s_yellowMaterials : s_blueMaterials;
+                    bool yellow = IsYellow(upgrade_lvl);
+                    Mesh mesh = yellow ? s_yellowMesh : s_blueMesh;
+                    Material[] mats = yellow ? s_yellowMaterials : s_blueMaterials;
                     if (mesh == null || mats == null)
                     {
                         // Level-load hook missed (or bundle not ready):
                         // try once to load, then give up for this shot.
                         if (!LoadAssets()) return;
-                        mesh = IsYellow(upgrade_lvl) ? s_yellowMesh : s_blueMesh;
-                        mats = IsYellow(upgrade_lvl) ? s_yellowMaterials : s_blueMaterials;
+                        mesh = yellow ? s_yellowMesh : s_blueMesh;
+                        mats = yellow ? s_yellowMaterials : s_blueMaterials;
                         if (mesh == null || mats == null) return;
                     }
-                    int n = SwapAllMeshes(__instance.gameObject, mesh, mats);
-                    if (!s_diagLogged)
+                    int quadsHidden;
+                    Transform meshTr = ApplyD3BoltVisual(__instance.gameObject, mesh, mats, false, out quadsHidden);
+                    if (meshTr == null) return;
+                    Color boltColor = yellow ? new Color(1.0f, 0.95f, 0.25f) : new Color(0.25f, 0.45f, 1.0f);
+                    if (__instance.c_light != null)
+                        __instance.c_light.color = boltColor;
+                    TintTrail(__instance, boltColor);
+                    if ((int)upgrade_lvl != s_boltLoggedLevel)
                     {
-                        s_diagLogged = true;
+                        s_boltLoggedLevel = (int)upgrade_lvl;
                         Debug.Log(kTag + " bolt swap: level=" + upgrade_lvl +
-                            " mesh=" + mesh.name + " meshesSwapped=" + n);
+                            " mesh=" + mesh.name +
+                            " submeshes=" + mesh.subMeshCount + " mats=" + mats.Length +
+                            " meshLocalScale=" + meshTr.localScale +
+                            " meshLocalRot=" + meshTr.localRotation.eulerAngles +
+                            " quadsHidden=" + quadsHidden);
                     }
                 }
                 catch (Exception ex)
