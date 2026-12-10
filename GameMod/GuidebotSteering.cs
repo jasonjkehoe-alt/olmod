@@ -1586,6 +1586,65 @@ namespace GameMod
             s_apFunnels = null;
             s_apClearAdj = null;
             s_apLevel = null;
+            // (Dec 9, Flight 18) Reset the remaining Autopilot fields
+            // too -- they are benign once s_apEngaged=false, but a
+            // stale commit segment / funnel name / saved goal must not
+            // survive a level restart.
+            s_apRouteIndex = 0;
+            s_apFunnelIndex = 0;
+            s_apCommitSeg = -1;
+            s_apFunnelName = null;
+            s_apSavedSubmode = AIGuidebotSubmodeType.NONE;
+            s_apSavedGoalSeg = -1;
+            s_apSavedSpecialGoalSeg = -1;
+            s_apLastProgressPos = Vector3.zero;
+            s_apLastProgressTime = 0f;
+            s_apReplanCount = 0;
+            s_apLastDest = Vector3.zero;
+        }
+
+        // Per-run steering state reset (Dec 9, Flight 18): the
+        // recovery / wedge / no-progress statics are also per-run
+        // state that must not survive a level restart. Called from
+        // the StartLevel hook alongside ClearBNodeChain().
+        static void ClearRunState()
+        {
+            s_recoveryActive = false;
+            s_recoveryLegFrom = -1;
+            s_recoveryLegTo = -1;
+            s_recoveryAttempt = 0;
+            s_recoveryAim = Vector3.zero;
+            s_recoverySetTime = 0f;
+            s_recoveryStartPos = Vector3.zero;
+            s_recoveryCooldownUntil = 0f;
+            s_recoveryLastProgressPos = Vector3.zero;
+            s_recoveryLastProgressTime = 0f;
+            s_recoveryLastIndex = -1;
+            s_noProgressAnchorPos = Vector3.zero;
+            s_noProgressAnchorTime = 0f;
+            s_noProgressArmed = false;
+            s_noProgressAnchorDest = Vector3.zero;
+            s_noProgressAnchorDestDist = 0f;
+            s_recoveryHoldTarget = Vector3.zero;
+            s_recoveryHoldSeg = -1;
+            s_recoveryHoldGoalSeg = -1;
+            s_recoveryHoldValid = false;
+            s_recoveryHoldStartPos = Vector3.zero;
+            s_recoveryHoldStartTime = 0f;
+            s_recoveryHoldStartDist = 0f;
+            s_recoveryBackoffValid = false;
+            s_recoveryBackoffTarget = Vector3.zero;
+            s_recoveryBackoffSeg = -1;
+            s_recoveryBackoffGoalSeg = -1;
+            s_recoveryBackoffStartTime = 0f;
+            s_wedgeLegFrom = -1;
+            s_wedgeLegTo = -1;
+            s_wedgeCount = 0;
+            s_wedgeLastTime = 0f;
+            s_wedgeGiveUpLegFrom = -1;
+            s_wedgeGiveUpLegTo = -1;
+            s_wedgeGiveUpUntil = 0f;
+            s_bnodeChainStallRequest = false;
         }
 
         // B-node terrain scaffolding (Dec 5): outside-waypoint chain
@@ -1745,12 +1804,64 @@ namespace GameMod
             catch (Exception ex) { Debug.Log("[GuidebotSteering] prefix failed: " + ex.ToString()); }
         }
 
+        // Level-load reset (Dec 9, Flight 18): the GuideBot state is
+        // static, so it survives a level restart in the same game
+        // process. ClearAutopilot() existed but was never called (its
+        // only caller chain is dead code), so a restart steered the
+        // freshly spawned bot toward the previous run's stale
+        // destination -- the one-shot-per-launch bug. Same pattern as
+        // the SkyProbe / FireDamage StartLevel postfixes.
+        [HarmonyPatch(typeof(GameplayManager), "StartLevel")]
+        public static class StartLevelPatch
+        {
+            static void Postfix()
+            {
+                try
+                {
+                    // ClearBNodeChain calls ClearAutopilot() itself,
+                    // so one call covers both the Autopilot and the
+                    // (dead) chain state. ClearRunState covers the
+                    // recovery / wedge / no-progress statics.
+                    ClearBNodeChain();
+                    ClearRunState();
+                }
+                catch (Exception ex)
+                {
+                    Debug.Log("[GuidebotSteering] StartLevel reset failed: " + ex.ToString());
+                }
+            }
+        }
+
         static void PrefixInner(Robot __instance)
         {
             // GuideBot only. DoPathfindMovement runs for every robot; the
             // gate keeps combat robots (and every other patch) untouched.
             if (!__instance.m_is_guide_bot)
                 return;
+
+            // Release check (must run even indoors): if the Autopilot is
+            // engaged and the bot is now in the commit segment, release.
+            // This cannot live inside TryAutopilotDestination -- that is
+            // only called while the bot is in a terrain cube, and the
+            // release fires exactly when the bot goes indoors, which is
+            // when that gate closes. (Flight 18: the bot reached seg 263
+            // but the check never ran, so s_apEngaged stayed true and
+            // the postfix overwrote the destination 3,939 times.)
+            if (s_apEngaged)
+            {
+                LevelData ld = GameManager.m_level_data;
+                int botSeg = __instance.m_current_segment;
+                if (ld != null)
+                {
+                    int posSeg = -1;
+                    try { posSeg = ld.FindSegmentContainingWorldPosition(__instance.transform.position, botSeg); } catch (Exception) { }
+                    if ((posSeg == s_apCommitSeg || botSeg == s_apCommitSeg) &&
+                        posSeg >= 0 && !IsTerrainCube(posSeg))
+                    {
+                        ReleaseAutopilot(__instance);
+                    }
+                }
+            }
 
             // ---- Outdoor Autopilot (Dec 9): hard binary OUTDOOR vs
             // INDOOR switch. When the bot is outdoors (terrain
@@ -1761,9 +1872,23 @@ namespace GameMod
             // (TryBNodeOutsideDestination is now a stub).
             {
                 int apSeg = __instance.m_current_segment;
-                if (apSeg < 0 || IsTerrainCube(apSeg))
+                Vector3 apPos = __instance.transform.position;
+                // Position-based outdoor test (Dec 9, Flight 18):
+                // m_current_segment is sticky -- the bot was physically
+                // in seg 81 while tracked as 1041, an indoor 16x8x16
+                // cube IsTerrainCube misreads as terrain. Gate
+                // engagement on the segment the bot's POSITION is in,
+                // not the tracked segment.
+                int apPosSeg = -1;
+                try
                 {
-                    Vector3 apPos = __instance.transform.position;
+                    LevelData ld = GameManager.m_level_data;
+                    if (ld != null)
+                        apPosSeg = ld.FindSegmentContainingWorldPosition(apPos, apSeg);
+                }
+                catch (Exception) { }
+                if (apPosSeg < 0 || IsTerrainCube(apPosSeg))
+                {
                     if (!s_apEngaged)
                     {
                         if (TryEngageAutopilot(__instance, apSeg, apPos))
