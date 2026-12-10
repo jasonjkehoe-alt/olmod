@@ -66,8 +66,27 @@ namespace GameMod
             public Dictionary<string, int> NodeRooms = new Dictionary<string, int>();
             public HashSet<int> OutdoorRooms;
             public HashSet<string> OutsideNodes;
+            // Portal handoffs (Dec 9, Outdoor Autopilot): one per
+            // indoor/outdoor doorway, parsed from the sidecar's
+            // "handoffs" array -- name + indoor node key + outdoor
+            // node key ("room:index"). The Autopilot derives its
+            // 3-point Door-Mouth Funnel from each handoff (mouth =
+            // outdoor node, commit = indoor neighbour of the indoor
+            // node, approach = best outdoor neighbour of the mouth);
+            // no funnel coordinate is ever hardcoded.
+            public List<BNodeHandoff> Handoffs = new List<BNodeHandoff>();
             public int TotalNodes;
             public int TotalEdges;
+        }
+
+        // One portal handoff: the indoor/outdoor node pair at a
+        // doorway, named by the sidecar (exit / room46 / room13 on
+        // this level). Keys are "room:index" into BNodeGraph.Nodes.
+        internal class BNodeHandoff
+        {
+            public string Name;
+            public string IndoorKey;
+            public string OutdoorKey;
         }
 
         // One directed B-node graph edge: target node key
@@ -548,6 +567,7 @@ namespace GameMod
                 return null;
             }
             var outdoorRooms = new HashSet<int>();
+            var handoffsOut = new List<BNodeHandoff>();
             foreach (JToken handoffToken in handoffs)
             {
                 JObject handoff = handoffToken as JObject;
@@ -564,7 +584,37 @@ namespace GameMod
                 }
                 int outdoorRoom = (int)outdoor["room"];
                 outdoorRooms.Add(outdoorRoom);
+                // Autopilot funnel source (Dec 9): keep the full
+                // triple -- name + indoor key + outdoor key -- so
+                // the funnel is derived from the sidecar, never
+                // hardcoded. Both keys must resolve to loaded nodes.
+                JObject indoor = handoff["indoor"] as JObject;
+                if (indoor == null)
+                {
+                    Debug.Log("[GuidebotBnodes] bnodes handoff has no indoor object");
+                    return null;
+                }
+                string name = (string)handoff["name"];
+                int indoorRoom = (int)indoor["room"];
+                int indoorIndex = (int)indoor["index"];
+                int outdoorIndex = (int)outdoor["index"];
+                string indoorKey = indoorRoom + ":" + indoorIndex;
+                string outdoorKey = outdoorRoom + ":" + outdoorIndex;
+                if (string.IsNullOrEmpty(name) || !graph.Nodes.ContainsKey(indoorKey) ||
+                    !graph.Nodes.ContainsKey(outdoorKey))
+                {
+                    Debug.Log("[GuidebotBnodes] bnodes handoff " + name +
+                        " has an unresolvable node key (" + indoorKey + " / " + outdoorKey + ")");
+                    return null;
+                }
+                handoffsOut.Add(new BNodeHandoff
+                {
+                    Name = name,
+                    IndoorKey = indoorKey,
+                    OutdoorKey = outdoorKey,
+                });
             }
+            graph.Handoffs = handoffsOut;
             if (outdoorRooms.Count == 0)
             {
                 Debug.Log("[GuidebotBnodes] bnodes handoffs name no outdoor room");

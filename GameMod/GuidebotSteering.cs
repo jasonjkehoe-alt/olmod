@@ -693,6 +693,881 @@ namespace GameMod
         // join -> stock destination untouched.
         private static bool s_bnodeChainStallRequest;
 
+        // ===== Outdoor Autopilot (Dec 9, replaces the Dec 5 chain +
+        // Dec 9 beeline + Dec 8 hand-back) =====
+        //
+        // Hard binary OUTDOOR vs INDOOR mode switch. When the bot is
+        // outdoors (current segment is a terrain cube, or -1 / outside
+        // all segments) the Autopilot owns the destination outright:
+        // it silences the RIDGE / DOORWAY / HoldPortalLine / stock-BFS
+        // rules by returning from the prefix before any of them run,
+        // and the DoPathFollow postfix re-asserts its aim last.
+        // Release is ONLY deep inside a non-terrain indoor segment
+        // (the funnel's commit segment), where it restores the saved
+        // goal and runs a fresh CreatePathToSegment(goalSeg).
+        //
+        // The route is data-driven from the bnodes sidecar: the
+        // clearance-validated live outdoor graph (every outdoor edge
+        // SphereCast r=0.75 at level load; blocked edges pruned) plus
+        // a mandatory 3-point Door-Mouth Funnel per handoff
+        // (P_approach -> P_mouth -> P_commit). P_approach is the
+        // outdoor neighbour of the mouth with the smallest D3 edge
+        // cost whose leg to the mouth is SphereCast-clear; P_commit
+        // is the indoor neighbour of the handoff's indoor node.
+        // Arrival is pure radial (no global-chord IsPassed anywhere
+        // in the outdoor path); steering is velocity-damped with
+        // anti-overshoot (the verifier's exact formula).
+        //
+        // TeleportForward (GuidebotStuckReturn) is NOT touched by
+        // this code and stays the safety net, exactly as Jason
+        // decided Dec 7.
+        private const float kApEdgeRadius = 0.75f;
+        private const float kApDirectRadius = 0.90f;
+        private const float kApLookaheadRadius = 0.95f;
+        private const float kApJoinRadius = 0.75f;
+        private const float kApLiftRadius = 0.55f;
+        private const float kApLiftJoinRadius = 0.70f;
+        private const float kApTightRadius = 0.45f;
+        private const float kApAimDist = 10.0f;
+        private const float kApReachEnRoute = 2.5f;
+        private const float kApReachApproach = 1.8f;
+        private const float kApReachMouth = 1.5f;
+        private const float kApReachCommit = 1.0f;
+        private const float kApWallRadius = 1.3f;
+        private const float kApWallProbe = 1.6f;
+        private const float kApReplanSeconds = 2.5f;
+        private const int kApMaxReplans = 3;
+        private const float kApLiftHeight = 5.0f;
+        private const float kApLiftCeiling = 65.0f;
+
+        // One derived funnel per sidecar handoff.
+        private class AutopilotFunnel
+        {
+            public string Name;
+            public string ApproachKey;
+            public Vector3 ApproachPos;
+            public Vector3 MouthPos;
+            public Vector3 CommitPos;
+            public int CommitSeg = -1;
+        }
+
+        private class AutopilotEdge
+        {
+            public string To;
+            public float Dist;
+        }
+
+        private static bool s_apEngaged;
+        private static string s_apLevel;
+        private static List<AutopilotFunnel> s_apFunnels;
+        private static Dictionary<string, List<AutopilotEdge>> s_apClearAdj;
+        private static Vector3[] s_apRoute;
+        private static int s_apRouteIndex;
+        private static int s_apFunnelIndex;
+        private static int s_apCommitSeg = -1;
+        private static string s_apFunnelName;
+        private static AIGuidebotSubmodeType s_apSavedSubmode = AIGuidebotSubmodeType.NONE;
+        private static int s_apSavedGoalSeg = -1;
+        private static int s_apSavedSpecialGoalSeg = -1;
+        private static bool s_apSavedValid;
+        private static Vector3 s_apLastProgressPos;
+        private static float s_apLastProgressTime;
+        private static int s_apReplanCount;
+        private static Vector3 s_apLastDest;
+        private static bool s_apHaveLastDest;
+
+        // SphereCast clearance test along a straight leg. Mirrors
+        // the verifier's sphere_sweep_clear: a continuous PhysX
+        // SphereCast (which ignores colliders the sphere starts
+        // inside, matching the verifier's skip_start). Layer 11 is
+        // the robot layer -- excluded so the cast never hits the
+        // bot's own collider.
+        static bool IsSphereCastClear(Vector3 from, Vector3 to, float radius)
+        {
+            try
+            {
+                Vector3 delta = to - from;
+                float dist = delta.magnitude;
+                if (dist < 1e-4f)
+                    return true;
+                RaycastHit hit;
+                return !Physics.SphereCast(from, radius, delta / dist,
+                    out hit, dist, ~(1 << 11));
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
+        // Forcefield-aware indoor BFS distance (mirrors
+        // Pathfinding_FindShortestPath_ForcefieldAware.IsIndoorReachable
+        // but returns the path distance, -1 when unreachable).
+        // Used ONLY for door selection: pick the funnel whose commit
+        // segment has the shortest OPEN indoor path to the goal.
+        static float IndoorBfsDistance(int fromSeg, int toSeg)
+        {
+            if (fromSeg < 0 || toSeg < 0)
+                return -1f;
+            if (fromSeg == toSeg)
+                return 0f;
+            List<int> flipped = null;
+            List<PathfindingType> orig = null;
+            try
+            {
+                LevelData ld = GameManager.m_level_data;
+                List<int> blocked = new List<int>(
+                    Pathfinding_FindShortestPath_ForcefieldAware.ActiveForcefieldSegments());
+                if (ld != null && ld.Segments != null)
+                {
+                    for (int i = 0; i < ld.Segments.Length; i++)
+                    {
+                        if (IsTerrainCube(i))
+                            blocked.Add(i);
+                    }
+                }
+                Pathfinding_FindShortestPath_ForcefieldAware.BlockForcefieldSegments(
+                    blocked, fromSeg, toSeg, out flipped, out orig);
+                Pathfinding_FindShortestPath_ForcefieldAware.s_ffPass2Guard = true;
+                try
+                {
+                    int len;
+                    float dist;
+                    bool ok = Pathfinding.FindShortestPath(fromSeg, toSeg, -1, 9999f, null,
+                        out len, out dist, true);
+                    return ok ? dist : -1f;
+                }
+                finally { Pathfinding_FindShortestPath_ForcefieldAware.s_ffPass2Guard = false; }
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[GuidebotAutopilot] IndoorBfsDistance failed: " + ex.ToString());
+                return -1f;
+            }
+            finally
+            {
+                Pathfinding_FindShortestPath_ForcefieldAware.RestoreForcefieldSegments(flipped, orig);
+            }
+        }
+
+        // (Re)build the per-level Autopilot data: validate every
+        // outdoor edge with a SphereCast (r=0.75) and derive one
+        // funnel per sidecar handoff. A handoff whose approach leg
+        // is blocked is dropped (its doorway is not offered) --
+        // the exit handoff drops this way on this level because its
+        // only outdoor neighbour (103:22) sits in the Chunk-11 slab.
+        static bool EnsureAutopilotData(GuidebotBnodes.BNodeGraph graph, LevelData ld)
+        {
+            try
+            {
+                string level = (graph == null) ? null : graph.Level;
+                if (level == null || graph == null || ld == null)
+                    return false;
+                if (level == s_apLevel && s_apFunnels != null && s_apClearAdj != null)
+                    return true;
+                s_apLevel = level;
+                s_apFunnels = new List<AutopilotFunnel>();
+                s_apClearAdj = new Dictionary<string, List<AutopilotEdge>>();
+
+                // Validate every outdoor edge (both ends in an
+                // outdoor room). Blocked edges are pruned; the
+                // Dijkstra below only ever sees clear edges.
+                int pruned = 0;
+                int kept = 0;
+                if (graph.OutsideNodes == null)
+                    GuidebotBnodes.EnsureOutsideNodes(graph);
+                if (graph.OutsideNodes == null)
+                {
+                    Debug.Log("[GuidebotAutopilot] outside-node set unavailable -- cannot validate edges");
+                    return false;
+                }
+                foreach (KeyValuePair<string, Vector3> kv in graph.Nodes)
+                {
+                    string u = kv.Key;
+                    if (graph.OutsideNodes != null && !graph.OutsideNodes.Contains(u))
+                        continue;
+                    List<GuidebotBnodes.BNodeEdge> edges;
+                    if (!graph.Edges.TryGetValue(u, out edges) || edges == null)
+                        continue;
+                    foreach (GuidebotBnodes.BNodeEdge e in edges)
+                    {
+                        string v = e.To;
+                        if (graph.OutsideNodes != null && !graph.OutsideNodes.Contains(v))
+                            continue;
+                        Vector3 pv;
+                        if (!graph.Nodes.TryGetValue(v, out pv))
+                            continue;
+                        float d = Vector3.Distance(kv.Value, pv);
+                        if (IsSphereCastClear(kv.Value, pv, kApEdgeRadius))
+                        {
+                            List<AutopilotEdge> adj;
+                            if (!s_apClearAdj.TryGetValue(u, out adj))
+                            {
+                                adj = new List<AutopilotEdge>();
+                                s_apClearAdj[u] = adj;
+                            }
+                            adj.Add(new AutopilotEdge { To = v, Dist = d });
+                            kept++;
+                        }
+                        else
+                        {
+                            pruned++;
+                        }
+                    }
+                }
+
+                // Derive one funnel per handoff.
+                foreach (GuidebotBnodes.BNodeHandoff h in graph.Handoffs)
+                {
+                    Vector3 mouthPos, indoorPos;
+                    if (!graph.Nodes.TryGetValue(h.OutdoorKey, out mouthPos) ||
+                        !graph.Nodes.TryGetValue(h.IndoorKey, out indoorPos))
+                        continue;
+                    // P_commit: the indoor neighbour of the indoor
+                    // node, excluding the outdoor mouth.
+                    string commitKey = null;
+                    List<GuidebotBnodes.BNodeEdge> inEdges;
+                    if (graph.Edges.TryGetValue(h.IndoorKey, out inEdges) && inEdges != null)
+                    {
+                        foreach (GuidebotBnodes.BNodeEdge e in inEdges)
+                        {
+                            if (e.To == h.OutdoorKey)
+                                continue;
+                            int room;
+                            if (graph.NodeRooms.TryGetValue(e.To, out room) &&
+                                graph.OutdoorRooms != null && graph.OutdoorRooms.Contains(room))
+                                continue;
+                            commitKey = e.To;
+                            break;
+                        }
+                    }
+                    if (commitKey == null)
+                    {
+                        Debug.Log("[GuidebotAutopilot] handoff " + h.Name +
+                            ": no indoor commit neighbour for " + h.IndoorKey + " -- dropped");
+                        continue;
+                    }
+                    Vector3 commitPos;
+                    if (!graph.Nodes.TryGetValue(commitKey, out commitPos))
+                        continue;
+                    int commitSeg = -1;
+                    try { commitSeg = ld.FindSegmentContainingWorldPosition(commitPos); } catch (Exception) { }
+                    if (commitSeg < 0 || IsTerrainCube(commitSeg))
+                    {
+                        Debug.Log("[GuidebotAutopilot] handoff " + h.Name +
+                            ": commit " + commitKey + " is not in an indoor segment -- dropped");
+                        continue;
+                    }
+                    // P_approach: the outdoor neighbour of the mouth
+                    // with the smallest D3 edge cost whose leg to the
+                    // mouth is SphereCast-clear.
+                    string approachKey = null;
+                    Vector3 approachPos = Vector3.zero;
+                    int bestCost = int.MaxValue;
+                    List<GuidebotBnodes.BNodeEdge> outEdges;
+                    if (graph.Edges.TryGetValue(h.OutdoorKey, out outEdges) && outEdges != null)
+                    {
+                        // Smallest cost first: sort a copy by cost.
+                        List<GuidebotBnodes.BNodeEdge> sorted =
+                            new List<GuidebotBnodes.BNodeEdge>(outEdges);
+                        sorted.Sort(delegate (GuidebotBnodes.BNodeEdge a, GuidebotBnodes.BNodeEdge b)
+                        {
+                            return a.Cost.CompareTo(b.Cost);
+                        });
+                        foreach (GuidebotBnodes.BNodeEdge e in sorted)
+                        {
+                            int room;
+                            if (!graph.NodeRooms.TryGetValue(e.To, out room) ||
+                                graph.OutdoorRooms == null || !graph.OutdoorRooms.Contains(room))
+                                continue;
+                            Vector3 cand;
+                            if (!graph.Nodes.TryGetValue(e.To, out cand))
+                                continue;
+                            if (!IsSphereCastClear(cand, mouthPos, kApEdgeRadius))
+                                continue;
+                            approachKey = e.To;
+                            approachPos = cand;
+                            bestCost = e.Cost;
+                            break;
+                        }
+                    }
+                    if (approachKey == null)
+                    {
+                        Debug.Log("[GuidebotAutopilot] handoff " + h.Name +
+                            ": no clear approach neighbour for mouth " + h.OutdoorKey + " -- dropped");
+                        continue;
+                    }
+                    s_apFunnels.Add(new AutopilotFunnel
+                    {
+                        Name = h.Name,
+                        ApproachKey = approachKey,
+                        ApproachPos = approachPos,
+                        MouthPos = mouthPos,
+                        CommitPos = commitPos,
+                        CommitSeg = commitSeg,
+                    });
+                    Debug.Log("[GuidebotAutopilot] funnel " + h.Name + ": approach " + approachKey +
+                        " (cost " + bestCost + ") mouth " + h.OutdoorKey + " commit " + commitKey +
+                        " seg " + commitSeg);
+                }
+                Debug.Log("[GuidebotAutopilot] level " + level + ": outdoor edges kept " + kept +
+                    " pruned " + pruned + ", funnels " + s_apFunnels.Count);
+                return s_apFunnels.Count > 0;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[GuidebotAutopilot] EnsureAutopilotData failed: " + ex.ToString());
+                return false;
+            }
+        }
+
+        // Dijkstra over the clearance-validated outdoor graph.
+        // Returns the node-key path start -> goal inclusive, or null.
+        static List<string> DijkstraOutdoor(string startKey, string goalKey)
+        {
+            try
+            {
+                if (s_apClearAdj == null || startKey == null || goalKey == null)
+                    return null;
+                var dist = new Dictionary<string, float>();
+                var prev = new Dictionary<string, string>();
+                var visited = new HashSet<string>();
+                dist[startKey] = 0f;
+                while (true)
+                {
+                    string u = null;
+                    float best = float.MaxValue;
+                    foreach (KeyValuePair<string, float> kv in dist)
+                    {
+                        if (!visited.Contains(kv.Key) && kv.Value < best)
+                        {
+                            best = kv.Value;
+                            u = kv.Key;
+                        }
+                    }
+                    if (u == null)
+                        break;
+                    if (u == goalKey)
+                        break;
+                    visited.Add(u);
+                    List<AutopilotEdge> edges;
+                    if (!s_apClearAdj.TryGetValue(u, out edges) || edges == null)
+                        continue;
+                    foreach (AutopilotEdge e in edges)
+                    {
+                        float nd = dist[u] + e.Dist;
+                        float cur;
+                        if (!dist.TryGetValue(e.To, out cur) || nd < cur)
+                        {
+                            dist[e.To] = nd;
+                            prev[e.To] = u;
+                        }
+                    }
+                }
+                if (!dist.ContainsKey(goalKey))
+                    return null;
+                var path = new List<string>();
+                string cur2 = goalKey;
+                while (cur2 != null)
+                {
+                    path.Add(cur2);
+                    string p;
+                    prev.TryGetValue(cur2, out p);
+                    cur2 = p;
+                }
+                path.Reverse();
+                return path;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[GuidebotAutopilot] DijkstraOutdoor failed: " + ex.ToString());
+                return null;
+            }
+        }
+
+        // Pick the best entry node for a join: among outdoor nodes
+        // (nearest first), the one minimising
+        // dist(origin, node) + Dijkstra(node -> approach) whose leg
+        // from origin is SphereCast-clear at the given radius.
+        // Returns the Dijkstra chain (node keys, entry .. approach)
+        // or null. Mirrors the verifier's pick_best exactly.
+        static List<string> PickJoinChain(Vector3 origin, string approachKey,
+            float radius, GuidebotBnodes.BNodeGraph graph)
+        {
+            try
+            {
+                if (graph == null || graph.OutsideNodes == null)
+                    return null;
+                var cands = new List<KeyValuePair<float, string>>();
+                foreach (string k in graph.OutsideNodes)
+                {
+                    Vector3 p;
+                    if (!graph.Nodes.TryGetValue(k, out p))
+                        continue;
+                    cands.Add(new KeyValuePair<float, string>(Vector3.Distance(origin, p), k));
+                }
+                cands.Sort(delegate (KeyValuePair<float, string> a, KeyValuePair<float, string> b)
+                {
+                    return a.Key.CompareTo(b.Key);
+                });
+                float bestCost = float.MaxValue;
+                List<string> bestChain = null;
+                foreach (KeyValuePair<float, string> cand in cands)
+                {
+                    if (cand.Key > bestCost)
+                        break;
+                    List<string> chain = DijkstraOutdoor(cand.Value, approachKey);
+                    if (chain == null)
+                        continue;
+                    // Dijkstra distance = sum of leg lengths.
+                    float graphDist = 0f;
+                    for (int i = 0; i + 1 < chain.Count; i++)
+                    {
+                        Vector3 a, b;
+                        if (graph.Nodes.TryGetValue(chain[i], out a) &&
+                            graph.Nodes.TryGetValue(chain[i + 1], out b))
+                            graphDist += Vector3.Distance(a, b);
+                    }
+                    float total = cand.Key + graphDist;
+                    if (total >= bestCost)
+                        continue;
+                    Vector3 nodePos;
+                    if (!graph.Nodes.TryGetValue(cand.Value, out nodePos))
+                        continue;
+                    if (!IsSphereCastClear(origin, nodePos, radius))
+                        continue;
+                    bestCost = total;
+                    bestChain = chain;
+                }
+                return bestChain;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[GuidebotAutopilot] PickJoinChain failed: " + ex.ToString());
+                return null;
+            }
+        }
+
+        // Build the route for a funnel from the bot's position:
+        // direct SphereCast to P_approach, else a tiered join
+        // (clear join -> +5 m lift -> tight join -> nearest
+        // reachable fallback). Never returns NO_PATH while the
+        // outdoor graph is connected. Sets s_apRoute /
+        // s_apFunnelIndex (index of P_approach in the route).
+        static bool PlanAutopilotRoute(Vector3 botPos, string funnelName,
+            GuidebotBnodes.BNodeGraph graph)
+        {
+            try
+            {
+                AutopilotFunnel f = null;
+                if (s_apFunnels != null)
+                {
+                    foreach (AutopilotFunnel x in s_apFunnels)
+                    {
+                        if (x.Name == funnelName) { f = x; break; }
+                    }
+                }
+                if (f == null || graph == null)
+                    return false;
+                // Tier 1: direct to P_approach (r=0.90). Never skip
+                // P_approach -- the direct leg ends AT it.
+                if (IsSphereCastClear(botPos, f.ApproachPos, kApDirectRadius))
+                {
+                    s_apRoute = new Vector3[] { f.ApproachPos, f.MouthPos, f.CommitPos };
+                    s_apFunnelIndex = 0;
+                    s_apCommitSeg = f.CommitSeg;
+                    s_apFunnelName = f.Name;
+                    return true;
+                }
+                // Tier 2: clear join (r=0.75).
+                List<string> chain = PickJoinChain(botPos, f.ApproachKey, kApJoinRadius, graph);
+                var prefix = new List<Vector3>();
+                if (chain == null)
+                {
+                    // Tier 2b: climb 5 m to crest a local parapet.
+                    Vector3 liftPt = new Vector3(botPos.x,
+                        Mathf.Min(kApLiftCeiling, botPos.y + kApLiftHeight), botPos.z);
+                    if (IsSphereCastClear(botPos, liftPt, kApLiftRadius))
+                    {
+                        chain = PickJoinChain(liftPt, f.ApproachKey, kApLiftJoinRadius, graph);
+                        if (chain != null)
+                            prefix.Add(liftPt);
+                    }
+                }
+                if (chain == null)
+                {
+                    // Tier 3: tight join (r=0.45).
+                    chain = PickJoinChain(botPos, f.ApproachKey, kApTightRadius, graph);
+                }
+                if (chain == null && graph.OutsideNodes != null)
+                {
+                    // Fallback: nearest reachable outdoor node, no
+                    // clearance requirement on the join leg.
+                    var cands = new List<KeyValuePair<float, string>>();
+                    foreach (string k in graph.OutsideNodes)
+                    {
+                        Vector3 p;
+                        if (graph.Nodes.TryGetValue(k, out p))
+                            cands.Add(new KeyValuePair<float, string>(Vector3.Distance(botPos, p), k));
+                    }
+                    cands.Sort(delegate (KeyValuePair<float, string> a, KeyValuePair<float, string> b)
+                    {
+                        return a.Key.CompareTo(b.Key);
+                    });
+                    foreach (KeyValuePair<float, string> cand in cands)
+                    {
+                        chain = DijkstraOutdoor(cand.Value, f.ApproachKey);
+                        if (chain != null)
+                            break;
+                    }
+                }
+                if (chain == null)
+                    return false;
+                var wps = new List<Vector3>(prefix);
+                foreach (string k in chain)
+                {
+                    Vector3 p;
+                    if (graph.Nodes.TryGetValue(k, out p))
+                        wps.Add(p);
+                }
+                // The chain's last node IS P_approach (the Dijkstra
+                // goal), so the funnel index is the last chain node.
+                s_apFunnelIndex = wps.Count - 1;
+                wps.Add(f.MouthPos);
+                wps.Add(f.CommitPos);
+                s_apRoute = wps.ToArray();
+                s_apCommitSeg = f.CommitSeg;
+                s_apFunnelName = f.Name;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[GuidebotAutopilot] PlanAutopilotRoute failed: " + ex.ToString());
+                return false;
+            }
+        }
+
+        // Door selection: the funnel whose commit segment has the
+        // shortest OPEN forcefield-aware indoor BFS path to the goal.
+        // A funnel no route can reach indoors is never selected.
+        static AutopilotFunnel SelectAutopilotFunnel(int goalSeg)
+        {
+            try
+            {
+                if (s_apFunnels == null || goalSeg < 0)
+                    return null;
+                AutopilotFunnel best = null;
+                float bestDist = float.MaxValue;
+                foreach (AutopilotFunnel f in s_apFunnels)
+                {
+                    float d = IndoorBfsDistance(f.CommitSeg, goalSeg);
+                    if (d < 0f)
+                        continue;
+                    if (d < bestDist)
+                    {
+                        bestDist = d;
+                        best = f;
+                    }
+                }
+                return best;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[GuidebotAutopilot] SelectAutopilotFunnel failed: " + ex.ToString());
+                return null;
+            }
+        }
+
+        // Engage the Autopilot: the bot is outdoors and the goal is
+        // reachable indoors from some funnel's commit segment.
+        // Saves the bot's objective (submode / goal / special goal)
+        // for the release handoff. Returns false to fall back to
+        // stock steering.
+        static bool TryEngageAutopilot(Robot bot, int botSeg, Vector3 botPos)
+        {
+            try
+            {
+                if (bot == null || s_apEngaged)
+                    return false;
+                GuidebotBnodes.BNodeGraph graph = GuidebotBnodes.GetGraph();
+                LevelData ld = GameManager.m_level_data;
+                if (graph == null || ld == null)
+                    return false;
+                if (!EnsureAutopilotData(graph, ld))
+                    return false;
+                int goalSeg = Robot.m_guidebot_goal_segment;
+                if (goalSeg < 0)
+                    goalSeg = Robot.m_guidebot_special_goal_segment;
+                if (goalSeg < 0)
+                    return false;
+                AutopilotFunnel f = SelectAutopilotFunnel(goalSeg);
+                if (f == null)
+                    return false;
+                if (!PlanAutopilotRoute(botPos, f.Name, graph))
+                    return false;
+                s_apSavedSubmode = Robot.AI_guidebot_submode;
+                s_apSavedGoalSeg = Robot.m_guidebot_goal_segment;
+                s_apSavedSpecialGoalSeg = Robot.m_guidebot_special_goal_segment;
+                s_apSavedValid = true;
+                s_apRouteIndex = 0;
+                s_apReplanCount = 0;
+                s_apLastProgressPos = botPos;
+                s_apLastProgressTime = (float)GameplayManager.m_game_time;
+                s_apEngaged = true;
+                RefreshDeactivateTimer();
+                Debug.Log("[GuidebotAutopilot] ENGAGED funnel " + f.Name + " goal " + goalSeg +
+                    " route " + s_apRoute.Length + " wps funnelIdx " + s_apFunnelIndex +
+                    " commitSeg " + s_apCommitSeg + " from botSeg " + botSeg);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[GuidebotAutopilot] TryEngageAutopilot failed: " + ex.ToString());
+                return false;
+            }
+        }
+
+        // Release: restore the saved objective and run a fresh
+        // indoor path to the goal. Called ONLY once the bot is deep
+        // inside the commit segment.
+        static void ReleaseAutopilot(Robot bot)
+        {
+            try
+            {
+                string name = s_apFunnelName;
+                int commitSeg = s_apCommitSeg;
+                s_apEngaged = false;
+                s_apRoute = null;
+                s_apHaveLastDest = false;
+                if (s_apSavedValid)
+                {
+                    Robot.AI_guidebot_submode = s_apSavedSubmode;
+                    Robot.m_guidebot_goal_segment = s_apSavedGoalSeg;
+                    Robot.m_guidebot_special_goal_segment = s_apSavedSpecialGoalSeg;
+                    s_apSavedValid = false;
+                }
+                int goalSeg = Robot.m_guidebot_goal_segment;
+                if (goalSeg < 0)
+                    goalSeg = Robot.m_guidebot_special_goal_segment;
+                bot.sub_move_timer = -1f;
+                if (goalSeg >= 0)
+                {
+                    try
+                    {
+                        float actualDist;
+                        bot.CreatePathToSegment(goalSeg, 9999f, out actualDist);
+                    }
+                    catch (Exception) { }
+                }
+                RefreshDeactivateTimer();
+                Debug.Log("[GuidebotAutopilot] RELEASED funnel " + name + " at commitSeg " +
+                    commitSeg + " -- goal restored to " + goalSeg);
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[GuidebotAutopilot] ReleaseAutopilot failed: " + ex.ToString());
+                s_apEngaged = false;
+                s_apRoute = null;
+                s_apHaveLastDest = false;
+            }
+        }
+
+        // Mild local wall repulsion (D3-style): the closest wall
+        // within 1.3 m pushes the aim away from it. En-route only
+        // (never inside the doorway throat). Raycasts in 6 axis
+        // directions; the repulsion direction is away from the
+        // closest hit, strength (1.3 - clearance) / 1.3 * 1.2.
+        static bool TryWallRepulsion(Vector3 pos, out Vector3 repDir, out float clearance)
+        {
+            repDir = Vector3.zero;
+            clearance = 99f;
+            try
+            {
+                Vector3[] dirs = new Vector3[]
+                {
+                    Vector3.right, Vector3.left, Vector3.up,
+                    Vector3.down, Vector3.forward, Vector3.back,
+                };
+                float best = kApWallProbe;
+                Vector3 bestDir = Vector3.zero;
+                foreach (Vector3 d in dirs)
+                {
+                    RaycastHit hit;
+                    if (Physics.Raycast(pos, d, out hit, kApWallProbe, ~(1 << 11)))
+                    {
+                        if (hit.distance < best)
+                        {
+                            best = hit.distance;
+                            bestDir = -d;
+                        }
+                    }
+                }
+                if (bestDir != Vector3.zero && best < kApWallRadius)
+                {
+                    repDir = bestDir;
+                    clearance = best;
+                    return true;
+                }
+                return false;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
+        // One Autopilot tick: owns the destination. Returns false
+        // when the Autopilot is not active (or just released) so
+        // the caller falls through to stock steering.
+        static bool TryAutopilotDestination(Robot bot, out Vector3 dest)
+        {
+            dest = Vector3.zero;
+            try
+            {
+                if (!s_apEngaged || s_apRoute == null || s_apRoute.Length == 0)
+                    return false;
+                Vector3 botPos = bot.transform.position;
+                Vector3 vel = GetBotVelocity(bot);
+                LevelData ld = GameManager.m_level_data;
+                int botSeg = bot.m_current_segment;
+                // Release: deep inside the commit segment.
+                if (ld != null)
+                {
+                    int posSeg = -1;
+                    try { posSeg = ld.FindSegmentContainingWorldPosition(botPos, botSeg); } catch (Exception) { }
+                    if ((posSeg == s_apCommitSeg || botSeg == s_apCommitSeg) &&
+                        posSeg >= 0 && !IsTerrainCube(posSeg))
+                    {
+                        ReleaseAutopilot(bot);
+                        return false;
+                    }
+                }
+                float now = (float)GameplayManager.m_game_time;
+                // Stall / replan: no 1 m progress in 2.5 s.
+                if (Vector3.Distance(botPos, s_apLastProgressPos) > 1.0f)
+                {
+                    s_apLastProgressPos = botPos;
+                    s_apLastProgressTime = now;
+                }
+                else if (now - s_apLastProgressTime > kApReplanSeconds && s_apReplanCount < kApMaxReplans)
+                {
+                    s_apReplanCount++;
+                    GuidebotBnodes.BNodeGraph graph = GuidebotBnodes.GetGraph();
+                    if (graph != null && PlanAutopilotRoute(botPos, s_apFunnelName, graph))
+                    {
+                        s_apRouteIndex = 0;
+                        Debug.Log("[GuidebotAutopilot] replan #" + s_apReplanCount +
+                            " route " + s_apRoute.Length + " wps");
+                    }
+                    s_apLastProgressPos = botPos;
+                    s_apLastProgressTime = now;
+                }
+                // Safe lookahead ONLY among en-route waypoints --
+                // NEVER skip P_approach.
+                if (s_apRouteIndex < s_apFunnelIndex)
+                {
+                    for (int look = s_apFunnelIndex; look > s_apRouteIndex; look--)
+                    {
+                        if (IsSphereCastClear(botPos, s_apRoute[look], kApLookaheadRadius))
+                        {
+                            s_apRouteIndex = look;
+                            break;
+                        }
+                    }
+                }
+                // Pure radial arrival (no global-chord IsPassed).
+                Vector3 wp = s_apRoute[s_apRouteIndex];
+                float dWp = Vector3.Distance(botPos, wp);
+                float reach = (s_apRouteIndex < s_apFunnelIndex) ? kApReachEnRoute :
+                    (s_apRouteIndex == s_apFunnelIndex) ? kApReachApproach :
+                    (s_apRouteIndex == s_apFunnelIndex + 1) ? kApReachMouth : kApReachCommit;
+                if (s_apRouteIndex < s_apRoute.Length - 1 && dWp < reach)
+                {
+                    s_apRouteIndex++;
+                    wp = s_apRoute[s_apRouteIndex];
+                    dWp = Vector3.Distance(botPos, wp);
+                }
+                // Velocity-damped anti-overshoot steering (the
+                // verifier's exact formula). The stock accel the
+                // destination will draw is AI_path_move_speed *
+                // (1.5 - min(20, aimDist)/20) -- 20 at a 10 m aim --
+                // so the desired-speed cap is accelMag / drag (1.5).
+                Vector3 dirWp = wp - botPos;
+                if (dirWp.sqrMagnitude < 1e-9f)
+                    dirWp = Vector3.forward;
+                dirWp.Normalize();
+                float vAlong = Vector3.Dot(vel, dirWp);
+                Vector3 vPerp = vel - dirWp * vAlong;
+                float accelMag = bot.AI_path_move_speed *
+                    (1.5f - Mathf.Min(20f, kApAimDist) / 20f);
+                float maxSpd = accelMag / 1.5f;
+                float vDesMag;
+                if (s_apRouteIndex == s_apFunnelIndex)
+                    vDesMag = Mathf.Min(maxSpd, Mathf.Max(3.5f, dWp * 1.15f));
+                else if (s_apRouteIndex == s_apFunnelIndex + 1)
+                    vDesMag = Mathf.Min(10f, Mathf.Max(5f, dWp * 1.4f));
+                else
+                    vDesMag = Mathf.Min(maxSpd, Mathf.Max(5f, dWp * 1.6f));
+                Vector3 vDes = dirWp * vDesMag;
+                Vector3 steer = vDes - (vel * 0.85f + vPerp * 1.35f);
+                Vector3 aimDir = (steer.sqrMagnitude > 0.04f) ? steer.normalized : dirWp;
+                // Wall repulsion, en-route only.
+                if (s_apRouteIndex <= s_apFunnelIndex)
+                {
+                    Vector3 rep;
+                    float clr;
+                    if (TryWallRepulsion(botPos, out rep, out clr))
+                    {
+                        float wRep = (kApWallRadius - clr) / kApWallRadius * 1.2f;
+                        aimDir = (aimDir + rep * wRep).normalized;
+                    }
+                }
+                dest = botPos + aimDir * kApAimDist;
+                s_apLastDest = dest;
+                s_apHaveLastDest = true;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[GuidebotAutopilot] TryAutopilotDestination failed: " + ex.ToString());
+                return false;
+            }
+        }
+
+        // Postfix re-assert: while the Autopilot is active, the
+        // frame-final destination is the Autopilot's aim -- the
+        // stock follower (HoldPortalLine, terrain lift, stall
+        // recovery) must not overwrite it after the prefix.
+        internal static bool ReassertAutopilotDestination(Robot bot)
+        {
+            try
+            {
+                if (!s_apEngaged || !s_apHaveLastDest || bot == null)
+                    return false;
+                SetDestination(bot, s_apLastDest, "autopilot");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[GuidebotAutopilot] ReassertAutopilotDestination failed: " + ex.ToString());
+                return false;
+            }
+        }
+
+        // Clear Autopilot state on level change (same pattern as
+        // ClearBNodeChain). Safe to call any time; the next outdoor
+        // engagement rebuilds everything from the new sidecar.
+        internal static void ClearAutopilot()
+        {
+            s_apEngaged = false;
+            s_apRoute = null;
+            s_apHaveLastDest = false;
+            s_apSavedValid = false;
+            s_apFunnels = null;
+            s_apClearAdj = null;
+            s_apLevel = null;
+        }
+
         // B-node terrain scaffolding (Dec 5): outside-waypoint chain
         // state. The chain is the sidecar's ordered node list in
         // travel order; s_bnodeIndex is the current waypoint (never
@@ -857,6 +1732,47 @@ namespace GameMod
             if (!__instance.m_is_guide_bot)
                 return;
 
+            // ---- Outdoor Autopilot (Dec 9): hard binary OUTDOOR vs
+            // INDOOR switch. When the bot is outdoors (terrain
+            // segment, or -1 / outside all segments) the Autopilot
+            // owns the destination outright and every legacy rule
+            // below is silenced for this tick. This REPLACES the
+            // Dec 5 chain, the Dec 9 beeline and the Dec 8 hand-back
+            // (TryBNodeOutsideDestination is now a stub).
+            {
+                int apSeg = __instance.m_current_segment;
+                if (apSeg < 0 || IsTerrainCube(apSeg))
+                {
+                    Vector3 apPos = __instance.transform.position;
+                    if (!s_apEngaged)
+                    {
+                        if (TryEngageAutopilot(__instance, apSeg, apPos))
+                        {
+                            Vector3 apDest;
+                            if (TryAutopilotDestination(__instance, out apDest))
+                            {
+                                SetDestination(__instance, apDest, "autopilot");
+                                return;
+                            }
+                        }
+                        // Engagement failed: fall through to stock
+                        // (fail-open). Do NOT retry every frame --
+                        // the next outdoor tick re-attempts.
+                    }
+                    else
+                    {
+                        Vector3 apDest;
+                        if (TryAutopilotDestination(__instance, out apDest))
+                        {
+                            SetDestination(__instance, apDest, "autopilot");
+                            return;
+                        }
+                        // Released this tick (or failed): fall
+                        // through to stock steering.
+                    }
+                }
+            }
+
             // ---- B-node terrain scaffolding (Dec 5): outside-waypoint
             // rule. FIRST, before the resync and the crossings table:
             // fromSeg/toSeg are meaningless outside (SegmentIndex is
@@ -867,6 +1783,12 @@ namespace GameMod
             // the bot is inside again the rule clears its state and
             // falls through to the normal rules (fail-open handoff).
             // True = the chain owns the destination this tick.
+            // DELETED Dec 9 (Outdoor Autopilot): the chain, the
+            // beeline and the Dec 8 hand-back are replaced by the
+            // Autopilot above. TryBNodeOutsideDestination is a stub
+            // returning false; this call is kept only so the removal
+            // is visible at the call site. Remove entirely once the
+            // chain helpers are deleted.
             Vector3 bnodeDest;
             if (TryBNodeOutsideDestination(__instance, out bnodeDest))
             {
@@ -3320,6 +4242,33 @@ namespace GameMod
             if (rg.Waypoints == null || rg.Waypoints.Count == 0)
                 return false;
 
+            // RIDGE scope (Dec 9, Outdoor Autopilot): the rule fires
+            // ONLY when the bot's current leg IS a ridge leg
+            // (807->808, 808->43, 43->804, either direction). The
+            // z-band + proximity gate alone hijacked the bot in
+            // flight 16: in seg 1415 (route 1415->1414, not a ridge
+            // leg) it overrode the correct Room 46 route and sent
+            // the bot over the ridge to Swatter 2. During the
+            // legitimate climb the route leg IS a ridge leg, so the
+            // rule still fires there (fromSeg/toSeg come from the
+            // route via ResyncPathIndex, not the bot's physical
+            // segment in 1470).
+            bool legMatch = false;
+            if (fromSeg >= 0 && toSeg >= 0 && rg.Legs != null)
+            {
+                foreach (var leg in rg.Legs)
+                {
+                    if ((leg.From == fromSeg && leg.To == toSeg) ||
+                        (leg.From == toSeg && leg.To == fromSeg))
+                    {
+                        legMatch = true;
+                        break;
+                    }
+                }
+            }
+            if (!legMatch)
+                return false;
+
             // Travel direction: from the leg if it matches a ridge leg
             // (forward or reverse); otherwise default to forward
             // (spawn->key). The return leg (key->exit) always has a valid
@@ -4041,694 +4990,20 @@ namespace GameMod
         // stock code logs, never the bot's motion (the chain owns
         // m_next_destination_position at movement time and again
         // at the end of the frame).
+        // DELETED Dec 9 (Outdoor Autopilot): the Dec 5 B-node
+        // chain, the Dec 9 terrain beeline, the Dec 8 hand-back and
+        // the global-chord outdoor IsPassed advance are all replaced
+        // by the Outdoor Autopilot (TryEngageAutopilot /
+        // TryAutopilotDestination, top of PrefixInner). This stub
+        // stays so the call site and the chain helpers still compile
+        // -- it always returns false (fail-open to stock). The chain
+        // state fields and helpers below are unreachable dead code;
+        // delete them in a cleanup pass once the Autopilot is
+        // flight-proven.
         static bool TryBNodeOutsideDestination(Robot bot, out Vector3 dest)
         {
             dest = Vector3.zero;
-            try
-            {
-                Vector3 botPos = bot.transform.position;
-                LevelData ld = null;
-                try { ld = GameManager.m_level_data; } catch (Exception) { }
-                if (ld == null)
-                {
-                    ClearBNodeChain();
-                    return false;
-                }
-                // (a) Outside test: fresh containment, no hint, no
-                // sticky segment. -1 = outside every segment.
-                int botSeg = -1;
-                try { botSeg = ld.FindSegmentContainingWorldPosition(botPos); } catch (Exception) { }
-                // (e) Re-entry grace (Dec 6): the bot is inside a
-                // real segment again, but the chain does NOT hand
-                // back yet. The first inside tick starts the grace
-                // (mouth segment, entry velocity / waypoint /
-                // alignment are recorded); later ticks count up
-                // while the chain keeps steering (inGrace falls
-                // through to the advance loop below). The release
-                // decision is made after the advance loop, once the
-                // current waypoint and the bot's velocity are known
-                // for this tick. No chain -> the old fail-open
-                // handoff: fall through to the normal rules, stock
-                // re-paths within 3 s in TO_GOAL.
-                bool inGrace = false;
-                if (botSeg >= 0)
-                {
-                    if (s_bnodeChain != null && s_bnodeNodes != null && s_bnodeNodes.Length > 0)
-                    {
-                        // Terrain guard (Dec 7, Rank 2): never
-                        // START the grace inside an outdoor terrain
-                        // segment (1252/1433). The grace is a
-                        // re-entry hold for entering a BUILDING;
-                        // starting it in terrain records a terrain
-                        // mouth segment and makes `deeper` trivially
-                        // true on the first indoor segment. While the
-                        // bot is in terrain with no grace running the
-                        // init is skipped; the tick branch below is
-                        // already terrain-guarded, so nothing counts.
-                        if (s_bnodeGraceSeg < 0 && !IsTerrainCube(botSeg))
-                        {
-                            s_bnodeGraceSeg = botSeg;
-                            s_bnodeGraceTicks = 1;
-                            s_bnodeGraceEntryPos = botPos;
-                            s_bnodeGraceEntryVel = GetBotVelocity(bot);
-                            s_bnodeGraceEntryIndex = s_bnodeIndex;
-                            s_bnodeGraceEntryDot = BNodeGraceAlignDot(botPos, s_bnodeGraceEntryVel);
-                            Debug.Log("[GuidebotBnodes] re-entry: bot inside seg " + botSeg +
-                                " at " + botPos.ToString() + " -- chain " + s_bnodeChain +
-                                " grace holds (wp " + s_bnodeIndex + "/" + s_bnodeNodes.Length +
-                                ", entryDot=" + s_bnodeGraceEntryDot.ToString("F2", CultureInfo.InvariantCulture) +
-                                ") -- holding for " + kBNodeReentryGraceTicks + " ticks");
-                        }
-                        else
-                        {
-                            // Terrain suppression (Dec 7, 1252 stall):
-                            // do not count grace ticks while the bot
-                            // is in an outdoor terrain segment. The
-                            // grace is a re-entry hold for entering a
-                            // BUILDING (indoor); while the bot is still
-                            // outdoors in terrain, the chain must hold
-                            // -- counting here would let the grace
-                            // release mid-outdoor, handing back to
-                            // stock, whose BFS routes back through the
-                            // blocked portal. Ticks only accumulate
-                            // once the bot is in a non-terrain
-                            // (indoor) segment.
-                            if (!IsTerrainCube(botSeg))
-                                s_bnodeGraceTicks++;
-                        }
-                        inGrace = true;
-                    }
-                    else
-                    {
-                        // Stall-requested chain engagement (Dec 7,
-                        // 1252 stall): the bot is inside a segment
-                        // (not outside), no chain is active, but the
-                        // no-progress recovery asked for the chain
-                        // because the bot stalled in outdoor terrain
-                        // on a portal the stock BFS routes through
-                        // but the bot cannot cross. Engage the chain
-                        // from inside terrain: the join route is built
-                        // from the bot's current position (the
-                        // outside-node graph does not require the bot
-                        // to be outside), and the valley route goes
-                        // around the blockage. Fail-open: if the
-                        // graph/chain/join is unavailable the code
-                        // below returns false and stock stands. The
-                        // request is consumed here (cleared) so a
-                        // failed engagement does not retry every
-                        // frame; the recovery re-requests after its
-                        // next window if the bot is still stuck.
-                        // inGrace stays false -- this is a fresh
-                        // engagement, not a re-entry.
-                        if (s_bnodeChainStallRequest && IsTerrainCube(botSeg))
-                        {
-                            s_bnodeChainStallRequest = false;
-                            Debug.Log("[GuidebotBnodes] stall request: engaging chain from inside terrain seg " + botSeg + " at " + botPos.ToString());
-                        }
-                        else
-                        {
-                            if (s_bnodeChain != null)
-                                ClearBNodeChain();
-                            return false;
-                        }
-                    }
-                }
-                // Bot is outside (or stall-requested from inside
-                // terrain). Load the graph (cached per level; a
-                // failed load is remembered, so this does not retry
-                // every frame).
-                GuidebotBnodes.BNodeGraph graph = GuidebotBnodes.GetGraph();
-                if (graph == null)
-                    return false;
-                if (s_bnodeChain != null && s_bnodeLevel != graph.Level)
-                    ClearBNodeChain();
-                s_bnodeLevel = graph.Level;
-                // Grace reset: the bot bounced back outside before
-                // the grace released -- the counter resets and the
-                // chain resumes its normal outside steering. Only
-                // when a grace was actually running AND the bot is
-                // actually outside (botSeg < 0). The guard matters:
-                // this block sits AFTER the inside branch above, so
-                // without it the reset fires on the very tick the
-                // grace starts (or any tick the bot is inside) and
-                // zeroes the counter -- the grace can never reach
-                // 70 ticks and the chain can never release (flight
-                // 7: 10,580 resets, tick stuck at 0/70, 0 releases
-                // in every flight). The bot being inside is NOT a
-                // bounce; only a genuine outside reading resets.
-                if (botSeg < 0 && s_bnodeChain != null && s_bnodeGraceSeg >= 0)
-                {
-                    Debug.Log("[GuidebotBnodes] re-entry grace reset: bot outside again (was seg " +
-                        s_bnodeGraceSeg + ", " + s_bnodeGraceTicks + " ticks) -- chain " +
-                        s_bnodeChain + " resumes");
-                    ResetBNodeGrace();
-                }
-
-                // Player position + inside test (fresh containment,
-                // same rule as the bot's). No player ship (or an
-                // exception) counts as "no chain is sensible".
-                Vector3 playerPos = Vector3.zero;
-                bool havePlayer = false;
-                bool playerInside = false;
-                try
-                {
-                    PlayerShip ship = GameManager.m_player_ship;
-                    if (ship != null)
-                    {
-                        playerPos = ship.c_transform_position;
-                        havePlayer = true;
-                        int playerSeg = -1;
-                        try { playerSeg = ld.FindSegmentContainingWorldPosition(playerPos); } catch (Exception) { }
-                        // Rank 2 (Dec 7): a terrain-cube segment
-                        // is NOT "inside" -- FindSegmentContaining-
-                        // WorldPosition returns a valid terrain
-                        // segment index outdoors, so the old test
-                        // read True on all 5 flight-9 engagements
-                        // while the player was flying in the canyon.
-                        playerInside = (playerSeg >= 0 && !IsTerrainCube(playerSeg));
-                    }
-                }
-                catch (Exception) { havePlayer = false; }
-
-                // (b) Chain selection (latched: the active chain only
-                // changes when the desired chain changes, so the bot
-                // cannot flip-flop mid-leg; a change re-joins at the
-                // node nearest the bot).
-                // In grace the latched chain stands: re-selecting
-                // could flip the chain or return null and drop it
-                // mid-grace. (want == s_bnodeChain and the nodes are
-                // set, so the build block below is skipped.)
-                // Chain-direction fix (Dec 7): the selection is
-                // goal-aware (see SelectBNodeChain) and reads the
-                // bot's submode -- but the chain engagement below
-                // OVERWRITES the submode (GO_TO_SURFACE outbound /
-                // GO_TO_EXIT on the return), so re-selecting every
-                // tick would read the overwritten submode and flip
-                // an outbound chain back to the exit (GO_TO_SURFACE
-                // maps to wantExit). Latch harder: select only at
-                // fresh engagement (no chain active); while a chain
-                // is active the latched chain stands. When the chain
-                // clears (re-entry handoff, level change) the next
-                // engagement re-selects with the bot's then-current
-                // (true) submode. Note the pre-existing comment
-                // above is now exact: the active chain NEVER
-                // changes mid-leg; it only changes at engagement.
-                // Spawn-gap suppression (Dec 7, Rank 2): the bot
-                // reads outside (botSeg == -1) but is within probe
-                // distance of an indoor segment -- it is at a
-                // geometry crack between adjacent indoor segments
-                // (the seg 213/850 gap near spawn), not lost in the
-                // terrain. Do not engage a chain here; stock handles
-                // the doorway. Only at fresh engagement (no chain,
-                // not in grace): a chain already active resumes
-                // through the grace/bounce logic, and the
-                // stall-request path (botSeg >= 0, terrain) is
-                // unaffected.
-                if (botSeg < 0 && s_bnodeChain == null && !inGrace &&
-                    IsNearIndoorSegment(ld, botPos))
-                {
-                    Debug.Log("[GuidebotBnodes] spawn-gap suppression: bot outside at " + botPos.ToString() +
-                        " but within " + kBNodeGapProbe.ToString("F1", CultureInfo.InvariantCulture) +
-                        " m of an indoor segment -- not engaging a chain");
-                    return false;
-                }
-                string want = (inGrace || s_bnodeChain != null) ? s_bnodeChain : SelectBNodeChain(graph, ld, bot, botPos, playerPos, havePlayer, playerInside, Robot.AI_guidebot_submode, Robot.m_guidebot_special_goal_segment);
-                if (want == null)
-                    return false;
-                if (want != s_bnodeChain || s_bnodeNodes == null)
-                {
-                    Vector3[] nodes = null;
-                    if (!GuidebotBnodes.TryGetChain(graph, want, out nodes) ||
-                        nodes == null || nodes.Length < 2)
-                        return false;
-                    string[] keys = null;
-                    GuidebotBnodes.TryGetChainKeys(graph, want, out keys);
-                    // Room-13 chain fix (Dec 5, round 2): build the
-                    // ROUTE -- join through intermediate outside
-                    // NODEs, then the chain remainder, every leg
-                    // subdivided to kBNodeMaxLeg -- instead of
-                    // steering straight at the nearest chain node
-                    // (the Dec 5 stall: 115 m straight across
-                    // terrain the bot cannot cross). Null = no
-                    // routed join could be built (no outside nodes,
-                    // no outside chain node, no join path): hand
-                    // back to stock -- never fly the raw chain
-                    // nodes, and never steer at a far chain node,
-                    // subdivided or not.
-                    Vector3[] route = BuildBNodeRoute(graph, botPos, nodes, keys);
-                    if (route == null || route.Length < 2)
-                    {
-                        Debug.Log("[GuidebotBnodes] chain " + want + " not flown: no routed join " +
-                            (s_bnodeJoinInfo ?? "") + " -- handing back to stock");
-                        return false;
-                    }
-                    s_bnodeChain = want;
-                    // Goal restore (Dec 7, flight 8): save the bot's
-                    // pre-chain objective BEFORE the chain overwrites
-                    // any of it -- the (d) hold below writes the
-                    // submode and the goal segment on this same tick,
-                    // and stock's GO_TO_SURFACE case clears the
-                    // special goal segment, so the save must happen
-                    // here, at engagement, with the route known good.
-                    // Saved per-engagement: a later chain saves its
-                    // own pre-chain objective. Restored at the
-                    // grace-release handoff; cleared with the chain.
-                    try
-                    {
-                        s_bnodeSavedSubmode = Robot.AI_guidebot_submode;
-                        s_bnodeSavedGoalSeg = Robot.m_guidebot_goal_segment;
-                        s_bnodeSavedSpecialGoalSeg = Robot.m_guidebot_special_goal_segment;
-                        s_bnodeSavedValid = true;
-                        Debug.Log("[GuidebotBnodes] saved pre-chain goal: submode=" + s_bnodeSavedSubmode.ToString() +
-                            " goal=" + s_bnodeSavedGoalSeg + " special_goal=" + s_bnodeSavedSpecialGoalSeg +
-                            " (chain " + want + ")");
-                    }
-                    catch (Exception) { s_bnodeSavedValid = false; }
-                    s_bnodeNodes = route;
-                    s_bnodeReturning = want.EndsWith("_to_exit");
-                    // Route direction (3D, first -> last node): the
-                    // IsPassed "beyond" test. 3D, not horizontal: the
-                    // big legs descend (103:22 y71 -> 103:3 y33), and
-                    // a bot hovering high over a waypoint must not
-                    // count as past it.
-                    Vector3 dir = s_bnodeNodes[s_bnodeNodes.Length - 1] - s_bnodeNodes[0];
-                    s_bnodeDir = (dir.sqrMagnitude < 1e-6f) ? Vector3.zero : dir.normalized;
-                    // The route starts in the bot's neighbourhood (the
-                    // first join waypoint, or the first subdivided
-                    // point on the bot->node leg), so the advance
-                    // starts at index 0; the loop below skips whatever
-                    // the bot already passed.
-                    s_bnodeIndex = 0;
-                    // (d) Goal segment: the far doorway's indoor
-                    // segment (the chain's last node, 0.15 m inside
-                    // the portal plane); fall back to the player's
-                    // sticky segment, then the bot's. The route's last
-                    // point IS the chain's last node (subdivision
-                    // preserves endpoints), so either array reads the
-                    // same point.
-                    s_bnodeGoalSeg = FindBNodeGoalSegment(ld, bot, s_bnodeNodes[s_bnodeNodes.Length - 1]);
-                    Debug.Log("[GuidebotBnodes] chain " + want + " selected (playerInside=" +
-                        playerInside + ", havePlayer=" + havePlayer + ") route " +
-                        s_bnodeNodes.Length + " wps " + (s_bnodeJoinInfo ?? "(no routed join)") +
-                        " goalSeg=" + s_bnodeGoalSeg);
-                }
-
-                // Advance: skip waypoints already passed (within
-                // reach of the LIFTED point -- the actual aim -- or
-                // beyond it along the 3D route direction). The final
-                // indoor node uses the tighter crossing reach.
-                int n = s_bnodeNodes.Length;
-                Vector3 target = Vector3.zero;
-                bool holdingFinal = false;
-                while (s_bnodeIndex < n)
-                {
-                    Vector3 wpRaw = s_bnodeNodes[s_bnodeIndex];
-                    float reach = (s_bnodeIndex == n - 1) ? kCrossingReach : kWaypointReach;
-                    Vector3 wp = LiftBNodeWaypoint(wpRaw, botPos);
-                    if (!IsPassed(wp, botPos, s_bnodeDir, true, reach))
-                    {
-                        target = wp;
-                        break;
-                    }
-                    s_bnodeIndex++;
-                }
-                if (s_bnodeIndex >= n)
-                {
-                    // All waypoints passed but the bot is STILL
-                    // outside (the doorway not yet crossed): keep
-                    // pushing at the final indoor node instead of
-                    // falling back to a stale stock aim -- the
-                    // handoff engages the moment containment goes
-                    // valid.
-                    holdingFinal = true;
-                    target = LiftBNodeWaypoint(s_bnodeNodes[n - 1], botPos);
-                }
-                // Terrain beeline (Dec 9, flight-14 fix): when the
-                // bot is outside/in terrain and the straight line
-                // from the bot to the chain's final node (the
-                // doorway) is clear, bypass the chain's waypoint
-                // advance and steer directly at the final node --
-                // open terrain is flown, not hopped cube to cube.
-                // Flight 14: the chain delivered the bot to 11 m
-                // from the Room 46 doorway (seg 1346, |v| ~15.5)
-                // and the IsPassed "beyond" plane test fired
-                // holding-final 10.5 m early; the Dec 8 hand-back
-                // then released to stock, whose A* routed east past
-                // Swatter 2 and wedged at seg 805. The beeline
-                // holds the doorway aim while the line is clear, so
-                // the hand-back never fires mid-approach (it is
-                // suppressed while beelining); the bot crosses the
-                // doorway and the re-entry grace takes over indoors.
-                // When the line is NOT clear -- the ridge between
-                // the exit and the valley, or the building wall when
-                // the bot is pressed against it as in flight 13 --
-                // the beeline does not engage and the chain's
-                // waypoints, and the Dec 8 hand-back, stand
-                // unchanged. The target is the chain's own final
-                // node (never a hardcoded point); the beeline does
-                // not touch the chain state, the goal, the
-                // no-progress release, the grace, the teleport, the
-                // converter, the .sp, or the sidecar. Fail-open: a
-                // blocked line or any exception falls through to
-                // the chain. No range cap: the raycast IS the guard
-                // (the room-13 stall was a long steer across
-                // terrain the line was NOT clear through).
-                bool beeline = false;
-                if ((botSeg < 0 || IsTerrainCube(botSeg)) && s_bnodeGoalSeg >= 0 && n >= 2)
-                {
-                    Vector3 finalWp = LiftBNodeWaypoint(s_bnodeNodes[n - 1], botPos);
-                    if (IsBNodeLineClear(botPos, finalWp))
-                    {
-                        beeline = true;
-                        holdingFinal = true;
-                        target = finalWp;
-                        // Push-through at the final node (same
-                        // rule as below, which keys off the
-                        // waypoint index and may not have caught
-                        // up yet): within 1.5 m, aim 1.5 m beyond
-                        // it along the final leg so the bot gets a
-                        // sustained push THROUGH the portal plane
-                        // instead of parking on it.
-                        if (Vector3.Distance(botPos, s_bnodeNodes[n - 1]) < kPushThroughRange)
-                        {
-                            Vector3 legDir = s_bnodeNodes[n - 1] - s_bnodeNodes[n - 2];
-                            if (legDir.sqrMagnitude > 1e-6f)
-                                target = s_bnodeNodes[n - 1] + legDir.normalized * kPushThroughDistance;
-                        }
-                    }
-                }
-
-                // Push-through at the final node: within 1.5 m, aim
-                // 1.5 m beyond it along the final leg (the doorway
-                // pattern) so the bot gets a sustained push THROUGH
-                // the portal plane instead of parking on it.
-                if (s_bnodeIndex >= n - 1 &&
-                    Vector3.Distance(botPos, s_bnodeNodes[n - 1]) < kPushThroughRange &&
-                    n >= 2)
-                {
-                    Vector3 legDir = s_bnodeNodes[n - 1] - s_bnodeNodes[n - 2];
-                    if (legDir.sqrMagnitude > 1e-6f)
-                        target = s_bnodeNodes[n - 1] + legDir.normalized * kPushThroughDistance;
-                }
-
-                // (Dec 8, Swatter-doorway stall) Holding-final in
-                // terrain: every waypoint is passed -- the chain has
-                // delivered the bot to the doorway area -- but the
-                // bot is inside a terrain cube, so the re-entry
-                // grace can never start (it only starts/counts in
-                // non-terrain segments) and the chain pins the bot
-                // on the final node until the 8 s no-progress
-                // release. Flight 13: 8 s at vel 0.00 under
-                // Swatter 1 at (575.6, 31.3, 445.0), aiming at the
-                // Room 46 doorway node (580.5, 30.4, 443.9) across
-                // the building wall -- there is no portal
-                // 1345->1710/1711, and the straight line crosses
-                // the solid west face of seg 1711 at x=576, 0.9 m
-                // north of the doorway. The bot is inside the
-                // segment graph, so stock BFS can route from here
-                // (flight 13 proved it: after the 8 s release
-                // stock routed 1345->1352->1414->1711->1710 and
-                // the bot crossed first try). Hand back to stock
-                // NOW, with the same goal restore + re-path as
-                // the other releases.
-                //   Why this does NOT contradict the (e2) terrain
-                // suppression: (e2) is about a MID-chain bot in
-                // western terrain -- releasing there hands back to
-                // stock, whose BFS routes back through the blocked
-                // 1252->1247 portal. This fires only while
-                // holding-final (all waypoints passed), i.e. the
-                // bot is already at the chain's end by the goal
-                // building, where stock routes FORWARD to the goal
-                // instead of back through the blocked portal.
-                // While the bot is outside (botSeg < 0) the
-                // holding-final push is still needed to cross the
-                // doorway, so this never fires there. General: no
-                // segment numbers, coordinates, or chain names --
-                // it is a property of the chain state and the
-                // bot's containment. Teleport untouched.
-                //   The `!beeline` guard (Dec 9, flight-14 fix):
-                // while the beeline is active the straight line to
-                // the doorway is clear and the bot is flying it --
-                // handing back here is exactly the flight-14
-                // failure (the bot was 11 m out at |v| ~15.5 and
-                // stock routed it east past Swatter 2). The
-                // hand-back fires only when the beeline is NOT
-                // active, i.e. the line is blocked -- the flight-13
-                // case, bot pressed against the wall with no
-                // flyable line to the doorway.
-                if (holdingFinal && botSeg >= 0 && IsTerrainCube(botSeg) && !beeline)
-                {
-                    Debug.Log("[GuidebotBnodes] holding-final in terrain seg " +
-                        botSeg + " -- chain " + s_bnodeChain +
-                        " done -- handing back to stock");
-                    if (s_bnodeSavedValid)
-                    {
-                        try
-                        {
-                            Robot.AI_guidebot_submode = s_bnodeSavedSubmode;
-                            Robot.m_guidebot_goal_segment = s_bnodeSavedGoalSeg;
-                            Robot.m_guidebot_special_goal_segment = s_bnodeSavedSpecialGoalSeg;
-                            Debug.Log("[GuidebotBnodes] restored pre-chain goal: submode=" + s_bnodeSavedSubmode.ToString() +
-                                " goal=" + s_bnodeSavedGoalSeg + " special_goal=" + s_bnodeSavedSpecialGoalSeg +
-                                " (chain " + s_bnodeChain + " released)");
-                        }
-                        catch (Exception ex)
-                        {
-                            Debug.Log("[GuidebotBnodes] goal restore failed: " + ex.ToString());
-                        }
-                    }
-                    try { bot.sub_move_timer = -1f; } catch (Exception) { }
-                    ClearBNodeChain();
-                    return false;
-                }
-
-                // (Dec 7, teleport-count job, T1): chain no-progress
-                // release. The grace release below only fires once the
-                // bot is inside a non-terrain segment, and the grace
-                // never starts in terrain -- so a bot wedged on a
-                // chain waypoint in terrain (flight 11 T1: chain
-                // exit_to_room46 holding-final at the Room 46
-                // waypoint, aiming across a solid wall in seg 1345)
-                // is pinned on the chain forever and the stall sensor
-                // fires. Release when the bot has made no net progress
-                // (> 0.5 m from the anchor) for 8 s, handing back to
-                // stock BFS (which routes around the wall the chain
-                // aims across) before the 12 s stall sensor fires.
-                // The anchor resets on any net movement, so normal
-                // chain flight (metres per second) never trips it.
-                // The goal restore mirrors the grace release: the
-                // chain overwrote the submode and goal, and stock
-                // needs the pre-chain objective to re-path.
-                {
-                    float chainNow = Time.time;
-                    if (!s_chainProgressArmed)
-                    {
-                        s_chainProgressAnchorPos = botPos;
-                        s_chainProgressAnchorTime = chainNow;
-                        s_chainProgressArmed = true;
-                    }
-                    else if (Vector3.Distance(botPos, s_chainProgressAnchorPos) > kChainNoProgressDistance)
-                    {
-                        s_chainProgressAnchorPos = botPos;
-                        s_chainProgressAnchorTime = chainNow;
-                    }
-                    else if (chainNow - s_chainProgressAnchorTime >= kChainNoProgressSeconds)
-                    {
-                        Debug.Log("[GuidebotBnodes] chain no-progress release: bot has not moved > " +
-                            kChainNoProgressDistance.ToString("F1", CultureInfo.InvariantCulture) +
-                            " m in " + kChainNoProgressSeconds.ToString("F1", CultureInfo.InvariantCulture) +
-                            " s toward wp " + (holdingFinal ? (n - 1) : s_bnodeIndex) + "/" + n +
-                            " -- chain " + s_bnodeChain + " done -- handing back to stock");
-                        if (s_bnodeSavedValid)
-                        {
-                            try
-                            {
-                                Robot.AI_guidebot_submode = s_bnodeSavedSubmode;
-                                Robot.m_guidebot_goal_segment = s_bnodeSavedGoalSeg;
-                                Robot.m_guidebot_special_goal_segment = s_bnodeSavedSpecialGoalSeg;
-                                Debug.Log("[GuidebotBnodes] restored pre-chain goal: submode=" + s_bnodeSavedSubmode.ToString() +
-                                    " goal=" + s_bnodeSavedGoalSeg + " special_goal=" + s_bnodeSavedSpecialGoalSeg +
-                                    " (chain " + s_bnodeChain + " released)");
-                            }
-                            catch (Exception ex)
-                            {
-                                Debug.Log("[GuidebotBnodes] goal restore failed: " + ex.ToString());
-                            }
-                        }
-                        try { bot.sub_move_timer = -1f; } catch (Exception) { }
-                        ClearBNodeChain();
-                        return false;
-                    }
-                }
-
-                // (e2) Re-entry grace release (Dec 6): while the
-                // grace is active the chain keeps steering (the
-                // advance loop above already ran on the latched
-                // route). Hand back only when the bot has been
-                // inside for kBNodeReentryGraceTicks consecutive
-                // ticks AND is deeper than the mouth segment, or
-                // has advanced on the chain (index past its entry
-                // index, or velocity aligned with the current
-                // waypoint), or the fail-open max hold expires.
-                // The release reason is logged for the flight log.
-                // Terrain suppression (Dec 7, 1252 stall): do not
-                // release the chain while the bot is in an outdoor
-                // terrain segment. The chain's valley route is the
-                // only way around the blocked portal; releasing here
-                // hands back to stock, whose BFS routes back through
-                // it (the BFS to the key goes via 1252->1247 from
-                // every western outdoor segment). The chain releases
-                // once the bot is in a non-terrain (indoor) segment
-                // -- the grace then counts and hands back for indoor
-                // navigation -- or on the fail-open max hold.
-                if (inGrace && !IsTerrainCube(botSeg))
-                {
-                    Vector3 vel = GetBotVelocity(bot);
-                    float alignDot = -1f;
-                    {
-                        Vector3 toTarget = target - botPos;
-                        if (vel.sqrMagnitude >= 0.25f && toTarget.sqrMagnitude > 1e-6f)
-                            alignDot = Vector3.Dot(vel.normalized, toTarget.normalized);
-                    }
-                    bool deeper = (botSeg != s_bnodeGraceSeg);
-                    bool advanced = (s_bnodeIndex > s_bnodeGraceEntryIndex);
-                    bool aligned = (alignDot >= kBNodeReentryAlignDot);
-                    bool maxHold = (s_bnodeGraceTicks >= kBNodeReentryGraceMaxTicks);
-                    bool release = (s_bnodeGraceTicks >= kBNodeReentryGraceTicks &&
-                        (deeper || advanced || aligned)) || maxHold;
-                    if (release)
-                    {
-                        string reason = maxHold ? "max hold " + s_bnodeGraceTicks + " ticks"
-                            : "deeper=" + (deeper ? ("seg " + s_bnodeGraceSeg + "->" + botSeg) : "no") +
-                            ", advanced=" + (advanced ? ("wp " + s_bnodeGraceEntryIndex + "->" + s_bnodeIndex) : "no") +
-                            ", aligned=" + (aligned ? ("dot=" + alignDot.ToString("F2", CultureInfo.InvariantCulture)) : "no");
-                        Debug.Log("[GuidebotBnodes] re-entry grace released: bot inside seg " + botSeg +
-                            " at " + botPos.ToString() + " -- chain " + s_bnodeChain +
-                            " done after " + s_bnodeGraceTicks + " ticks (" + reason + ") -- handing back to stock");
-                        // Goal restore (Dec 7, flight 8): hand the
-                        // bot back its pre-chain objective. The chain
-                        // overwrote the submode and the goal segment
-                        // and stock's GO_TO_SURFACE case cleared the
-                        // special goal segment; stock does NOT
-                        // re-derive any of them after release (flight
-                        // 8: GO_TO_SURFACE / goal 0 / special 0 for
-                        // ~30 s, then GO_TO_EXIT -- the bot never went
-                        // through door #9 to the key). Restoring the
-                        // saved triple lets stock re-path to the true
-                        // objective on the next tick (the goal case
-                        // re-derives the goal segment from the special
-                        // goal segment on resume). General: whatever
-                        // the objective was when this chain engaged --
-                        // key, exit, reactor, player -- it is restored
-                        // verbatim; nothing is hardcoded. No restore
-                        // when nothing was saved (defensive; a chain
-                        // always saves at engagement).
-                        if (s_bnodeSavedValid)
-                        {
-                            try
-                            {
-                                Robot.AI_guidebot_submode = s_bnodeSavedSubmode;
-                                Robot.m_guidebot_goal_segment = s_bnodeSavedGoalSeg;
-                                Robot.m_guidebot_special_goal_segment = s_bnodeSavedSpecialGoalSeg;
-                                Debug.Log("[GuidebotBnodes] restored pre-chain goal: submode=" + s_bnodeSavedSubmode.ToString() +
-                                    " goal=" + s_bnodeSavedGoalSeg + " special_goal=" + s_bnodeSavedSpecialGoalSeg +
-                                    " (chain " + s_bnodeChain + " released)");
-                            }
-                            catch (Exception ex)
-                            {
-                                Debug.Log("[GuidebotBnodes] goal restore failed: " + ex.ToString());
-                            }
-                        }
-                        // Force a fresh re-path on the next tick
-                        // (Dec 7, Rank 2): restoring the saved
-                        // objective does not invalidate Global_path
-                        // or reset sub_move_timer, so stock keeps
-                        // flying the chain-era CreatePathToSegment(0)
-                        // path for up to 3 s (flight 9 cycle 1 flew
-                        // east on the stale path). -1 forces the
-                        // re-path immediately; the goal case
-                        // re-derives the goal segment from the
-                        // restored special goal.
-                        try { bot.sub_move_timer = -1f; } catch (Exception) { }
-                        ClearBNodeChain();
-                        return false;
-                    }
-                }
-
-                // (d) Hold a valid goal segment while the chain
-                // is active, and keep the 30 s deactivate timer from
-                // firing mid-chain -- WITHOUT overwriting the
-                // submode. (Dec 7, Rank 2: the old code held
-                // GO_TO_SURFACE outbound / GO_TO_EXIT on the return,
-                // but stock's GO_TO_SURFACE case clears
-                // m_guidebot_special_goal_segment (= 0 on a level
-                // with no ScriptHologuidePosition), which is why the
-                // special goal was wiped to 0 in flight 8 and why
-                // stock ran CreatePathToSegment(0) 8 times in flight
-                // 9. The bot keeps its ACTUAL submode -- the saved
-                // pre-chain objective -- and the timer is refreshed
-                // directly, as GuidebotStuckReturn does.
-                // DoModeGuidebot already refreshes the timer for
-                // every submode other than GO_TO_PLAYER /
-                // WANDER_NEAR_PLAYER; the direct refresh covers
-                // those two as well.) Set only on change for the
-                // goal segment (no write spam, no log spam).
-                try
-                {
-                    if (s_bnodeGoalSeg >= 0 && Robot.m_guidebot_goal_segment != s_bnodeGoalSeg)
-                        Robot.m_guidebot_goal_segment = s_bnodeGoalSeg;
-                    RefreshDeactivateTimer();
-                }
-                catch (Exception) { }
-
-                // (f) Per-tick log: one compact line per tick while
-                // the chain is active -- outside bool, chain name,
-                // waypoint index/total, bot pos, current waypoint,
-                // distance to it, submode.
-                float distToWp = Vector3.Distance(botPos, target);
-                if (inGrace)
-                {
-                    Debug.Log("[GuidebotBnodes] grace hold chain=" + s_bnodeChain +
-                        " wp=" + (holdingFinal ? (n - 1) : s_bnodeIndex) + "/" + n +
-                        (holdingFinal ? " (holding-final)" : "") +
-                        (beeline ? " (beeline)" : "") +
-                        " bot=" + botPos.ToString() +
-                        " wp=" + target.ToString() +
-                        " dist=" + distToWp.ToString("F2", CultureInfo.InvariantCulture) +
-                        " seg=" + botSeg +
-                        " tick=" + s_bnodeGraceTicks + "/" + kBNodeReentryGraceTicks +
-                        " submode=" + Robot.AI_guidebot_submode.ToString());
-                }
-                else
-                {
-                    Debug.Log("[GuidebotBnodes] outside=True chain=" + s_bnodeChain +
-                        " wp=" + (holdingFinal ? (n - 1) : s_bnodeIndex) + "/" + n +
-                        (holdingFinal ? " (holding-final)" : "") +
-                        (beeline ? " (beeline)" : "") +
-                        " bot=" + botPos.ToString() +
-                        " wp=" + target.ToString() +
-                        " dist=" + distToWp.ToString("F2", CultureInfo.InvariantCulture) +
-                        " submode=" + Robot.AI_guidebot_submode.ToString());
-                }
-                // Debug beams (room-13 fix): destination beam bot ->
-                // current aim + the remaining route polyline, when
-                // enabled (flag/key, default OFF). A no-op when off,
-                // and cleared with the chain (ClearBNodeChain).
-                GuidebotDebugBeams.Update(botPos, target, s_bnodeNodes, s_bnodeIndex);
-                // Round 2: remember the aim this tick -- the
-                // DoPathFollow postfix re-asserts it after the stock
-                // follower runs, so the chain's destination sticks
-                // while the chain is active.
-                s_bnodeLastDest = target;
-                s_bnodeLastDestValid = true;
-                dest = target;
-                return true;
-            }
-            catch (Exception ex)
-            {
-                Debug.Log("[GuidebotBnodes] outside rule failed: " + ex.ToString());
-                return false;
-            }
+            return false;
         }
 
         // Re-entry grace (Dec 6): reset the grace state only.
@@ -4786,6 +5061,8 @@ namespace GameMod
             s_bnodeLastDestValid = false;
             s_chainProgressArmed = false;
             ResetBNodeGrace();
+            // Outdoor Autopilot (Dec 9): same level-change clear.
+            ClearAutopilot();
             // The chain owned the destination; its beams go with it
             // (a no-op when the beams are off or were never drawn).
             GuidebotDebugBeams.Clear();
@@ -6226,6 +6503,18 @@ namespace GameMod
                 if (__instance == null || !__instance.m_is_guide_bot)
                     return;
                 Robot_DoPathfindMovement_GuidebotSteering.ResyncPathIndex(__instance);
+                // Outdoor Autopilot (Dec 9): while the Autopilot is
+                // active, the frame-final destination is its aim --
+                // the stock follower (HoldPortalLine, terrain lift,
+                // stall recovery) must not overwrite it after the
+                // prefix. Same last-writer pattern as the chain
+                // re-assert below; the Autopilot takes precedence
+                // (the chain is a stub now and never re-asserts).
+                if (Robot_DoPathfindMovement_GuidebotSteering.ReassertAutopilotDestination(__instance))
+                {
+                    Robot_DoPathfindMovement_GuidebotSteering.LogDestination(__instance);
+                    return;
+                }
                 // Room-13 chain fix, round 2 (Dec 5): sticky B-node
                 // destination override. While a chain is active the
                 // stock follower has already re-asserted its own
