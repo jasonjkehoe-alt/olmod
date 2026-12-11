@@ -8,6 +8,31 @@ namespace GameMod
     // Room-79 poke fix (Nov 29, 2026): hide room 79's faces from the
     // matcen tubes the way D3 does — by visibility, not by geometry.
     //
+    // UNIVERSALIZATION EXCEPTION (Jason, Dec 11, 2026): this file
+    // is the single deliberate hardcoded exception to the sidecar
+    // universalization program -- every other consumer reads level
+    // data from the bound sidecar; this one keeps its literals.
+    // Root cause pinned Dec 11 (report
+    // room79-pokefix-root-cause-2026-12-11.md, SHA-256
+    // 813c6fd2...): not a converter or data defect. Room 79's
+    // shell genuinely overlaps the matcen tubes (74/75) in D3's
+    // authored data; D3 hid it with per-frame portal-window face
+    // marking (runtime-only, no stored flag); Overload has no
+    // portal-window culling, so the poke renders. The intrusion
+    // condition is detectable at convert time in principle
+    // (6 candidate pairs in L1, 2 analogs in L2) but not safely
+    // gateable yet: candidates beyond room 79 are unprobed in
+    // flight, victim+neighbours gating would cut legitimate
+    // 2-hop portal visibility, and runtime mesh names are fragile
+    // editor-export numbering. Contract record:
+    // docs/sidecar-contract.md section 5 (converter repo).
+    // REVISIT TRIGGER: a second flight-proven poke (candidates
+    // L1 rooms 64/65/84, L2 rooms 21/25, or any future level) --
+    // then build the general Option B poke_regions[] sidecar
+    // section (schema_version bump) instead of a second
+    // hardcoded file. One hardcoded file is an exception; two
+    // would be a pattern done wrong.
+    //
     // Phase 0 (verified on disk, live .sp 28ed89b3):
     //   D3 room 79 (417 faces, centre (757.43, 42.61, 451.18)) sits
     //   underneath the matcen tubes (rooms 74/75). Its ceiling (y=49.02,
