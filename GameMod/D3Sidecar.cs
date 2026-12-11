@@ -16,8 +16,10 @@ namespace GameMod
     // converter loose beside the level's .sp and bound to the .sp
     // from the same convert. This loader is the first DLL consumer
     // infrastructure; SwatterAim + SwatterHp are the first consumers
-    // (swatters[]). Later consumers extend SidecarData section by
-    // section -- the parsed root is retained for that.
+    // (swatters[]), DataClawMotion + LoginAlarm the second
+    // (consoles[] / claws[] / alarm, Phase 2b-2). Later consumers
+    // extend SidecarData section by section -- the parsed root is
+    // retained for that.
     //
     // Resolution is STRICT and per-level only (contract section 1):
     // exactly "<Level.FileName>-sidecar.json" in the directory of the
@@ -99,6 +101,52 @@ namespace GameMod
             public int Segnum; // -1 when the record carries none
         }
 
+        // consoles[] record (contract section 4): one list serves
+        // DataClawMotion (role selects the animation variant) and
+        // LoginAlarm (the alarm record resolves to one of these).
+        // Role is primary_console | left_console | right_console |
+        // console; the named roles are unique per level (validated
+        // below), generic "console" records may repeat.
+        internal class ConsoleRecord
+        {
+            public string Role;
+            public string Name; // D3 object name, may be null
+            public Vector3 Pos;
+            public int Segnum; // -1 when the record carries none
+            public int MineIndex; // -1 when the record carries none
+        }
+
+        // claws[] record (contract section 4). Deep-validated and
+        // exposed, but no consumer reads claw positions yet:
+        // DataClawMotion finds the claw carrier by runtime search
+        // (nearest moving_sm0 to the touched console) and never
+        // had claw position literals to migrate. The records are
+        // here so a malformed section refuses like any other, and
+        // so a future consumer does not re-parse the root.
+        internal class ClawRecord
+        {
+            public string Name; // D3 object name, may be null
+            public Vector3 Pos;
+            public int Segnum; // -1 when the record carries none
+            public int MineIndex; // -1 when the record carries none
+        }
+
+        // alarm record (contract section 4): the D3 script
+        // event-audio mapping. Console is the consoles[] record
+        // console_pos/console_name resolved to during validation
+        // (the contract guarantees console_pos is identical to
+        // that record's pos; a sidecar where it resolves to no
+        // console, or to two, refuses). SirenFile/VoiceFile are
+        // bare .wav file names shipped next to GameMod.dll.
+        internal class AlarmRecord
+        {
+            public string ConsoleName; // may be null
+            public Vector3 ConsolePos;
+            public ConsoleRecord Console;
+            public string SirenFile;
+            public string VoiceFile;
+        }
+
         internal class SidecarData
         {
             public string LevelTag;
@@ -107,6 +155,9 @@ namespace GameMod
             public bool SpHashVerified; // false = logged hash gap
             public JObject Root; // retained for later consumers
             public List<SwatterRecord> Swatters = new List<SwatterRecord>();
+            public List<ConsoleRecord> Consoles = new List<ConsoleRecord>();
+            public List<ClawRecord> Claws = new List<ClawRecord>();
+            public AlarmRecord Alarm; // null = level has no alarm
 
             // Typed-then-nearest Swatter match (contract section 3):
             // the caller has already identified the candidate robot;
@@ -134,6 +185,34 @@ namespace GameMod
                     return false;
                 }
                 return matches == 1;
+            }
+
+            // Console match for a touched console carrier
+            // (contract section 3, typed-then-nearest): the carrier
+            // must sit within tolerance of exactly one consoles[]
+            // record; that record's role is the type. Two records
+            // within tolerance is ambiguous -- return null with
+            // ambiguous set (the caller logs) rather than guess
+            // which console was touched. On L1 the consoles are
+            // ~73-78 m apart, so this never triggers there.
+            public ConsoleRecord MatchConsole(Vector3 pos,
+                float tolerance, out bool ambiguous)
+            {
+                ambiguous = false;
+                ConsoleRecord found = null;
+                foreach (ConsoleRecord rec in Consoles)
+                {
+                    if (Vector3.Distance(pos, rec.Pos) <= tolerance)
+                    {
+                        if (found != null)
+                        {
+                            ambiguous = true;
+                            return null;
+                        }
+                        found = rec;
+                    }
+                }
+                return found;
             }
         }
 
@@ -314,6 +393,9 @@ namespace GameMod
                 " (" + sidecarPath + "): schema_version " + kSchemaVersion +
                 ", segments " + data.SegmentCount +
                 ", swatters " + data.Swatters.Count +
+                ", consoles " + data.Consoles.Count +
+                ", claws " + data.Claws.Count +
+                ", alarm " + (data.Alarm != null ? "yes" : "no") +
                 ", sp_sha256 " + (data.SpHashVerified
                     ? "verified against " + spHashSource
                     : "NOT verified (hash gap, see warning)"));
@@ -555,6 +637,212 @@ namespace GameMod
                         Segnum = segnum,
                     });
                 }
+
+                // consoles[] deep validation (Phase 2b-2 consumer):
+                // role in the contract set, 3 finite pos numbers,
+                // segnum in range when present, and each named role
+                // (primary/left/right) at most once -- DataClawMotion
+                // selects its animation variant by role, so a
+                // duplicate named role would be ambiguous data.
+                JArray consoles = (JArray)root["consoles"];
+                var namedRoles = new HashSet<string>();
+                for (int i = 0; i < consoles.Count; i++)
+                {
+                    JObject rec = consoles[i] as JObject;
+                    if (rec == null)
+                    {
+                        refusalReason = "consoles[" + i + "] is not an object";
+                        return null;
+                    }
+                    string role = GetString(rec, "role");
+                    if (role != "primary_console" &&
+                        role != "left_console" &&
+                        role != "right_console" && role != "console")
+                    {
+                        refusalReason = "consoles[" + i + "] role is " +
+                            (role ?? "<missing>") + ", expected " +
+                            "primary_console|left_console|right_console|console";
+                        return null;
+                    }
+                    if (role != "console" && !namedRoles.Add(role))
+                    {
+                        refusalReason = "consoles[" + i + "] duplicates " +
+                            "named role " + role;
+                        return null;
+                    }
+                    Vector3 pos;
+                    if (!GetPos(rec, out pos))
+                    {
+                        refusalReason = "consoles[" + i +
+                            "] pos is not 3 finite numbers";
+                        return null;
+                    }
+                    string name;
+                    if (!GetNullableString(rec, "name", out name))
+                    {
+                        refusalReason = "consoles[" + i +
+                            "] name is not a string or null";
+                        return null;
+                    }
+                    int segnum;
+                    if (!GetSegnum(rec, segmentCount, out segnum))
+                    {
+                        refusalReason = "consoles[" + i +
+                            "] segnum outside the level's segment " +
+                            "count " + segmentCount;
+                        return null;
+                    }
+                    int mineIndex;
+                    if (!GetNullableInt(rec, "mine_index", out mineIndex))
+                    {
+                        refusalReason = "consoles[" + i +
+                            "] mine_index is not an integer or null";
+                        return null;
+                    }
+                    data.Consoles.Add(new ConsoleRecord
+                    {
+                        Role = role,
+                        Name = name,
+                        Pos = pos,
+                        Segnum = segnum,
+                        MineIndex = mineIndex,
+                    });
+                }
+
+                // claws[] deep validation (Phase 2b-2): same shape
+                // discipline as consoles[], role fixed to dataclaw.
+                JArray claws = (JArray)root["claws"];
+                for (int i = 0; i < claws.Count; i++)
+                {
+                    JObject rec = claws[i] as JObject;
+                    if (rec == null)
+                    {
+                        refusalReason = "claws[" + i + "] is not an object";
+                        return null;
+                    }
+                    string role = GetString(rec, "role");
+                    if (role != "dataclaw")
+                    {
+                        refusalReason = "claws[" + i + "] role is " +
+                            (role ?? "<missing>") + ", expected dataclaw";
+                        return null;
+                    }
+                    Vector3 pos;
+                    if (!GetPos(rec, out pos))
+                    {
+                        refusalReason = "claws[" + i +
+                            "] pos is not 3 finite numbers";
+                        return null;
+                    }
+                    string name;
+                    if (!GetNullableString(rec, "name", out name))
+                    {
+                        refusalReason = "claws[" + i +
+                            "] name is not a string or null";
+                        return null;
+                    }
+                    int segnum;
+                    if (!GetSegnum(rec, segmentCount, out segnum))
+                    {
+                        refusalReason = "claws[" + i +
+                            "] segnum outside the level's segment " +
+                            "count " + segmentCount;
+                        return null;
+                    }
+                    int mineIndex;
+                    if (!GetNullableInt(rec, "mine_index", out mineIndex))
+                    {
+                        refusalReason = "claws[" + i +
+                            "] mine_index is not an integer or null";
+                        return null;
+                    }
+                    data.Claws.Add(new ClawRecord
+                    {
+                        Name = name,
+                        Pos = pos,
+                        Segnum = segnum,
+                        MineIndex = mineIndex,
+                    });
+                }
+
+                // alarm deep validation (Phase 2b-2 consumer): null
+                // is a level without the alarm (schema working, not
+                // missing data). Non-null must carry both audio file
+                // names (bare file names -- they are resolved next
+                // to GameMod.dll, never as paths) and a console_pos
+                // that resolves to exactly one consoles[] record,
+                // matching console_name when both name it. The
+                // emitter guarantees console_pos is identical to
+                // that record's pos and refuses to emit an alarm
+                // whose console was not emitted (contract sections
+                // 4/8); a sidecar violating that is stale or
+                // hand-broken and refuses whole, like any other
+                // binding failure.
+                JToken alarmToken = root["alarm"];
+                if (alarmToken.Type != JTokenType.Null)
+                {
+                    JObject alarm = alarmToken as JObject;
+                    if (alarm == null)
+                    {
+                        refusalReason = "alarm is not an object or null";
+                        return null;
+                    }
+                    string consoleName;
+                    if (!GetNullableString(alarm, "console_name",
+                            out consoleName))
+                    {
+                        refusalReason = "alarm console_name is not a " +
+                            "string or null";
+                        return null;
+                    }
+                    Vector3 consolePos;
+                    if (!GetPosArray(alarm["console_pos"], out consolePos))
+                    {
+                        refusalReason = "alarm console_pos is not 3 " +
+                            "finite numbers";
+                        return null;
+                    }
+                    string sirenFile = GetString(alarm, "siren_file");
+                    string voiceFile = GetString(alarm, "voice_file");
+                    if (!IsBareFileName(sirenFile) ||
+                        !IsBareFileName(voiceFile))
+                    {
+                        refusalReason = "alarm siren_file/voice_file " +
+                            "missing or not bare file names";
+                        return null;
+                    }
+                    ConsoleRecord resolved = null;
+                    foreach (ConsoleRecord rec in data.Consoles)
+                    {
+                        if (Vector3.Distance(rec.Pos, consolePos) > 0.001f)
+                            continue;
+                        if (!string.IsNullOrEmpty(consoleName) &&
+                            rec.Name != consoleName)
+                            continue;
+                        if (resolved != null)
+                        {
+                            refusalReason = "alarm console_pos resolves " +
+                                "to more than one consoles[] record";
+                            return null;
+                        }
+                        resolved = rec;
+                    }
+                    if (resolved == null)
+                    {
+                        refusalReason = "alarm console_pos resolves to " +
+                            "no consoles[] record; alarm and consoles " +
+                            "are not from the same convert";
+                        return null;
+                    }
+                    data.Alarm = new AlarmRecord
+                    {
+                        ConsoleName = consoleName,
+                        ConsolePos = consolePos,
+                        Console = resolved,
+                        SirenFile = sirenFile,
+                        VoiceFile = voiceFile,
+                    };
+                }
                 return data;
             }
             catch (Exception ex)
@@ -587,24 +875,79 @@ namespace GameMod
 
         private static bool GetPos(JObject rec, out Vector3 pos)
         {
+            return GetPosArray(rec["pos"], out pos);
+        }
+
+        private static bool GetPosArray(JToken token, out Vector3 pos)
+        {
             pos = Vector3.zero;
-            JArray array = rec["pos"] as JArray;
+            JArray array = token as JArray;
             if (array == null || array.Count != 3)
                 return false;
             float[] xyz = new float[3];
             for (int i = 0; i < 3; i++)
             {
-                JToken token = array[i];
-                if (token.Type != JTokenType.Integer &&
-                    token.Type != JTokenType.Float)
+                JToken elem = array[i];
+                if (elem.Type != JTokenType.Integer &&
+                    elem.Type != JTokenType.Float)
                     return false;
-                double v = (double)token;
+                double v = (double)elem;
                 if (double.IsNaN(v) || double.IsInfinity(v))
                     return false;
                 xyz[i] = (float)v;
             }
             pos = new Vector3(xyz[0], xyz[1], xyz[2]);
             return true;
+        }
+
+        // String-or-null field: absent or JSON null reads as null
+        // (the contract's "name or null" fields); any other JSON
+        // type is malformed data and fails validation.
+        private static bool GetNullableString(JObject obj, string field,
+            out string value)
+        {
+            value = null;
+            JToken token = obj[field];
+            if (token == null || token.Type == JTokenType.Null)
+                return true;
+            if (token.Type != JTokenType.String)
+                return false;
+            value = (string)token;
+            return true;
+        }
+
+        // Integer-or-null field, -1 when absent/null.
+        private static bool GetNullableInt(JObject obj, string field,
+            out int value)
+        {
+            value = -1;
+            JToken token = obj[field];
+            if (token == null || token.Type == JTokenType.Null)
+                return true;
+            return GetInt(obj, field, out value);
+        }
+
+        // segnum field: -1 when absent/null, else an int inside
+        // the level's segment count.
+        private static bool GetSegnum(JObject rec, int segmentCount,
+            out int segnum)
+        {
+            segnum = -1;
+            JToken token = rec["segnum"];
+            if (token == null || token.Type == JTokenType.Null)
+                return true;
+            return GetInt(rec, "segnum", out segnum) &&
+                segnum >= 0 && segnum < segmentCount;
+        }
+
+        // Alarm audio names are bare file names resolved next to
+        // GameMod.dll; a path (or traversal) in the sidecar is
+        // malformed data, not a load instruction.
+        private static bool IsBareFileName(string s)
+        {
+            return !string.IsNullOrEmpty(s) &&
+                s.IndexOf('/') < 0 && s.IndexOf('\\') < 0 &&
+                s != "." && s != "..";
         }
 
         private static bool IsSha256Hex(string s)

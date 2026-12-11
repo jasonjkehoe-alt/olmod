@@ -59,14 +59,22 @@ namespace GameMod
     // (the .sp wires TRIGGER:BOX -> the console's scripts; the claw has
     // no trigger of its own). The console carrier is found by PROXIMITY
     // (moving_sm1 within 2 m, exactly like ConsoleMotion). The scope gate
-    // is the console's POSITION: Primary (800.93, 23.33, 451.18), Left
-    // (732.81, 33.49, 414.76), Right (732.81, 33.49, 487.59) (level1.cpp
-    // Object_handles[17]/[13]/[15]); the consoles are ~73-78 m apart, so
-    // a 5 m gate is unambiguous and cannot cross-fire. The claw carrier
-    // is then the nearest moving_sm0 to THAT console (24.71 m; the other
-    // claws are ~100 m from any console). No hardcoded SEGMENT indices
-    // (they shift between builds); the positions are D3 data, stable
-    // across reconverts (the converter places props at exact D3 positions).
+    // is the sidecar consoles[] record the carrier sits on (Phase 2b-2,
+    // Universalization): the record's role (primary_console /
+    // left_console / right_console) selects the variant, replacing the
+    // three hardcoded console positions this file used to carry (the
+    // sidecar carries the precise emitted positions; the deleted
+    // literals were 2-dp roundings of them). The consoles are ~73-78 m
+    // apart, so a 5 m gate is unambiguous and cannot cross-fire. No
+    // bound sidecar = no claw animation (the loader logs the refusal
+    // loudly; there is no literal fallback). A generic "console" record
+    // does not animate a claw: the Primary/Left/Right variant split is
+    // D3 script semantics, and only the named roles carry it. The claw
+    // carrier is then the nearest moving_sm0 to THAT console (24.71 m;
+    // the other claws are ~100 m from any console) -- found by runtime
+    // search, as before; this file never had claw position literals, so
+    // claws[] positions are not consumed here. No hardcoded SEGMENT
+    // indices (they shift between builds).
     //
     // NOTE (shared prefab): entity_mine_21 is ONE prefab placed THREE
     // times by the .sp (Left room 0, Right room 89, Primary room 82).
@@ -79,7 +87,7 @@ namespace GameMod
     // T+22) is ALREADY WIRED in the .sp: the Primary console has TWO
     // trigger boxes (guids 333 + 334, seg 755); box 334 links to a SCRIPT
     // ACTIVATE_MATCEN (key 387, delay 22.0 s) targeting the MATCEN entity
-    // (key 322, at (742.21, 54.10, 451.18), m_active_at_start False,
+    // (key 322, m_active_at_start False,
     // RECOILB, max_alive 4). The converter built that chain; this patch
     // does NOT implement it and must not duplicate it.
     //
@@ -91,11 +99,8 @@ namespace GameMod
     public class TriggerBase_OnTrigger_DataClawMotion
     {
         private const float kSearchRadius = 2.0f;
-        // Console D3 positions (level1.cpp Object_handles[17]/[13]/[15]):
-        // PrimaryLoginSwitch, LeftConsoleSwitch, RightConsoleSwitch.
-        private static readonly Vector3 kPrimaryConsolePos = new Vector3(800.93f, 23.33f, 451.18f);
-        private static readonly Vector3 kLeftConsolePos = new Vector3(732.81f, 33.49f, 414.76f);
-        private static readonly Vector3 kRightConsolePos = new Vector3(732.81f, 33.49f, 487.59f);
+        // Console positions come from the sidecar consoles[] records
+        // (Phase 2b-2); the gate radius is generic tuning (class (a)).
         private const float kGateRadius = 5.0f;
         // Primary claw is 24.71 m from the Primary console; the other two
         // claws are ~100 m away from it. 30 m finds the Primary and no other.
@@ -124,18 +129,25 @@ namespace GameMod
             Transform consoleCarrier = FindConsoleCarrier(__instance.transform.position);
             if (consoleCarrier == null)
                 return;
-            // SCOPE GATE: which console was touched (5 m; the consoles are
-            // ~73-78 m apart, so exactly one gate can match). The Primary
-            // plays the 22 s track with the 0-7 replay; Left/Right play the
-            // 16 s track (no replay) — D3's timings (level1.cpp).
-            int variant; // 0 = Primary, 1 = Left, 2 = Right
-            if (Vector3.Distance(consoleCarrier.position, kPrimaryConsolePos) <= kGateRadius)
-                variant = 0;
-            else if (Vector3.Distance(consoleCarrier.position, kLeftConsolePos) <= kGateRadius)
-                variant = 1;
-            else if (Vector3.Distance(consoleCarrier.position, kRightConsolePos) <= kGateRadius)
-                variant = 2;
-            else
+            // SCOPE GATE: which console was touched, from the sidecar
+            // consoles[] records (5 m; the consoles are ~73-78 m apart,
+            // so exactly one record can match). The Primary plays the
+            // 22 s track with the 0-7 replay; Left/Right play the 16 s
+            // track (no replay) — D3's timings (level1.cpp). No bound
+            // sidecar (absent/refused -- the loader already logged it
+            // loudly) or no named console record here = feature off.
+            bool ambiguous;
+            int variant = VariantForConsole(D3Sidecar.Get(),
+                consoleCarrier.position, out ambiguous);
+            if (ambiguous)
+            {
+                Debug.Log("[DataClawMotion] console carrier at " +
+                    consoleCarrier.position + " matches more than one " +
+                    "sidecar consoles[] record within " + kGateRadius +
+                    " m; not animating (ambiguous data).");
+                return;
+            }
+            if (variant < 0)
                 return;
             string clawName = variant == 0 ? "Primary" : (variant == 1 ? "Left" : "Right");
             Transform clawCarrier = FindClawCarrier(consoleCarrier.position);
@@ -153,6 +165,33 @@ namespace GameMod
             motion.m_primary = (variant == 0);
             s_activated.Add(id);
             Debug.Log("[DataClawMotion] " + clawName + " claw activated at " + clawCarrier.position);
+        }
+
+        // Variant selection from sidecar data alone (no game state),
+        // so the offline verifier can drive the exact shipped gate:
+        // 0 = Primary, 1 = Left, 2 = Right, -1 = do not animate
+        // (no bound sidecar, no consoles[] record within the gate,
+        // or a generic "console" record, which carries no D3
+        // Primary/Left/Right script variant). Ambiguous (two records
+        // within the gate) also returns -1 with ambiguous set.
+        internal static int VariantForConsole(
+            D3Sidecar.SidecarData data, Vector3 consolePos,
+            out bool ambiguous)
+        {
+            ambiguous = false;
+            if (data == null)
+                return -1;
+            D3Sidecar.ConsoleRecord rec = data.MatchConsole(
+                consolePos, kGateRadius, out ambiguous);
+            if (rec == null)
+                return -1;
+            if (rec.Role == "primary_console")
+                return 0;
+            if (rec.Role == "left_console")
+                return 1;
+            if (rec.Role == "right_console")
+                return 2;
+            return -1;
         }
 
         static Transform FindConsoleCarrier(Vector3 triggerPos)
