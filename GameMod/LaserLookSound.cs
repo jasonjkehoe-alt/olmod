@@ -244,9 +244,19 @@ namespace GameMod
             }
         }
 
-        // Red clone of a source material: texture dropped (a blue body
-        // texture multiplied by red goes dark), colour + emission set
-        // red on whichever properties the shader exposes.
+        // Red clone of a source material, colour set red on whichever
+        // properties the shader exposes. Two material families:
+        //  - Stock laser shader (laser_projectile4/5, enemy vulcan /
+        //    impulse quads): the visible colour is _CoreColor +
+        //    _TintColor (enemy vulcan core is orange-yellow at
+        //    _CoreStrength 89) and _MainTex is the streak SHAPE. The
+        //    Dec 11 build set only _TintColor and dropped the texture,
+        //    leaving a big untextured orange-yellow blob (flight
+        //    Dec 11 ~11:24). Set the core red, keep the streak.
+        //  - Albedo-style materials (poc D3 bolt body, Standard
+        //    shader): a blue body texture multiplied by red goes dark,
+        //    so the texture is dropped and _Color/_EmissionColor carry
+        //    the red.
         private static Material RedClone(Material src)
         {
             if (src == null) return null;
@@ -256,8 +266,14 @@ namespace GameMod
                 return clone;
             clone = new Material(src);
             Color red = new Color(1.0f, 0.08f, 0.05f, 1.0f);
-            if (clone.HasProperty("_MainTex"))
+            if (clone.HasProperty("_CoreColor"))
+            {
+                clone.SetColor("_CoreColor", red);
+            }
+            else if (clone.HasProperty("_MainTex"))
+            {
                 clone.SetTexture("_MainTex", null);
+            }
             if (clone.HasProperty("_Color"))
                 clone.SetColor("_Color", red);
             if (clone.HasProperty("_EmissionColor"))
