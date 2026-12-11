@@ -21,7 +21,8 @@ namespace GameMod
     // the third (pits[], Phase 2b-3), DoorPropMirror the fourth
     // (doors[], Phase 2b-4), LaserLookSound + LaserPickupUpgrade
     // the fifth (sidecar presence as the D3-level gate, plus
-    // pickups[] role super_laser, Phase 2b-5). Later consumers
+    // pickups[] role super_laser, Phase 2b-5), RelentlessGoblin
+    // the sixth (relentless_spawns[], Phase 2b-6). Later consumers
     // extend SidecarData section by section -- the parsed root is
     // retained for that.
     //
@@ -248,6 +249,23 @@ namespace GameMod
             public string D3Name; // D3 object name, may be null
         }
 
+        // relentless_spawns[] record (contract section 4):
+        // per-level hand-table designations resolved by the
+        // converter to emitted ENEMY entities. Role is always
+        // relentless_spawn; name is the designation name (unique
+        // when present), enemy_type is the typed match key, and
+        // pos is the entity's post-clamp emitted position. An
+        // empty list is a level designating no relentless robot:
+        // schema working, feature off.
+        internal class RelentlessSpawnRecord
+        {
+            public string Name; // designation name, may be null
+            public Vector3 Pos;
+            public int Segnum; // -1 when the record carries none
+            public string EnemyType;
+            public int D3Index; // -1 when the record carries none
+        }
+
         // alarm record (contract section 4): the D3 script
         // event-audio mapping. Console is the consoles[] record
         // console_pos/console_name resolved to during validation
@@ -277,6 +295,8 @@ namespace GameMod
             public List<PitRecord> Pits = new List<PitRecord>();
             public List<DoorRecord> Doors = new List<DoorRecord>();
             public List<PickupRecord> Pickups = new List<PickupRecord>();
+            public List<RelentlessSpawnRecord> RelentlessSpawns =
+                new List<RelentlessSpawnRecord>();
             public AlarmRecord Alarm; // null = level has no alarm
 
             // Typed-then-nearest Swatter match (contract section 3):
@@ -462,6 +482,39 @@ namespace GameMod
                     }
                     return n;
                 }
+            }
+
+            // Relentless spawn match (contract section 3,
+            // typed-then-nearest): the caller has identified the
+            // candidate robot (including its always-pathfind
+            // flag); here the record's enemy_type must match the
+            // robot's type name AND the robot must sit within
+            // tolerance of exactly one relentless_spawns[]
+            // record. Two records within tolerance is ambiguous
+            // -- return null with ambiguous set (the caller logs)
+            // rather than guess which designation this robot is.
+            // An empty list matches nothing: feature off.
+            public RelentlessSpawnRecord MatchRelentlessSpawn(
+                Vector3 pos, string enemyTypeName, float tolerance,
+                out bool ambiguous)
+            {
+                ambiguous = false;
+                RelentlessSpawnRecord found = null;
+                foreach (RelentlessSpawnRecord rec in RelentlessSpawns)
+                {
+                    if (rec.EnemyType != enemyTypeName)
+                        continue;
+                    if (Vector3.Distance(pos, rec.Pos) <= tolerance)
+                    {
+                        if (found != null)
+                        {
+                            ambiguous = true;
+                            return null;
+                        }
+                        found = rec;
+                    }
+                }
+                return found;
             }
         }
 
@@ -649,6 +702,7 @@ namespace GameMod
                 " (" + data.MirrorableDoorCount + " mirrorable)" +
                 ", pickups " + data.Pickups.Count +
                 " (" + data.SuperLaserCount + " super_laser)" +
+                ", relentless_spawns " + data.RelentlessSpawns.Count +
                 ", alarm " + (data.Alarm != null ? "yes" : "no") +
                 ", sp_sha256 " + (data.SpHashVerified
                     ? "verified against " + spHashSource
@@ -1377,6 +1431,90 @@ namespace GameMod
                         Segnum = segnum,
                         ItemType = itemType,
                         D3Name = d3Name,
+                    });
+                }
+
+                // relentless_spawns[] deep validation (Phase 2b-6
+                // consumer): role relentless_spawn, designation
+                // name typed-or-null and unique when present (it
+                // names the design decision; a duplicate would be
+                // ambiguous data), 3 finite pos numbers, segnum
+                // in range when present, enemy_type required (the
+                // typed match key), d3_index typed-or-null and
+                // non-negative when present. Empty is valid: the
+                // level designates no relentless robot.
+                JArray relentlessSpawns =
+                    (JArray)root["relentless_spawns"];
+                var relentlessNames = new HashSet<string>();
+                for (int i = 0; i < relentlessSpawns.Count; i++)
+                {
+                    JObject rec = relentlessSpawns[i] as JObject;
+                    if (rec == null)
+                    {
+                        refusalReason = "relentless_spawns[" + i +
+                            "] is not an object";
+                        return null;
+                    }
+                    string role = GetString(rec, "role");
+                    if (role != "relentless_spawn")
+                    {
+                        refusalReason = "relentless_spawns[" + i +
+                            "] role is " + (role ?? "<missing>") +
+                            ", expected relentless_spawn";
+                        return null;
+                    }
+                    string name;
+                    if (!GetNullableString(rec, "name", out name) ||
+                        (name != null && name.Length == 0))
+                    {
+                        refusalReason = "relentless_spawns[" + i +
+                            "] name is not a non-empty string or null";
+                        return null;
+                    }
+                    if (name != null && !relentlessNames.Add(name))
+                    {
+                        refusalReason = "relentless_spawns[" + i +
+                            "] duplicate designation name '" + name + "'";
+                        return null;
+                    }
+                    Vector3 pos;
+                    if (!GetPos(rec, out pos))
+                    {
+                        refusalReason = "relentless_spawns[" + i +
+                            "] pos is not 3 finite numbers";
+                        return null;
+                    }
+                    int segnum;
+                    if (!GetSegnum(rec, segmentCount, out segnum))
+                    {
+                        refusalReason = "relentless_spawns[" + i +
+                            "] segnum outside the level's segment " +
+                            "count " + segmentCount;
+                        return null;
+                    }
+                    string enemyType = GetString(rec, "enemy_type");
+                    if (string.IsNullOrEmpty(enemyType))
+                    {
+                        refusalReason = "relentless_spawns[" + i +
+                            "] enemy_type missing";
+                        return null;
+                    }
+                    int d3Index;
+                    if (!GetNullableInt(rec, "d3_index", out d3Index) ||
+                        d3Index < -1)
+                    {
+                        refusalReason = "relentless_spawns[" + i +
+                            "] d3_index is not a non-negative integer " +
+                            "or null";
+                        return null;
+                    }
+                    data.RelentlessSpawns.Add(new RelentlessSpawnRecord
+                    {
+                        Name = name,
+                        Pos = pos,
+                        Segnum = segnum,
+                        EnemyType = enemyType,
+                        D3Index = d3Index,
                     });
                 }
 

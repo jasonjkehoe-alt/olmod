@@ -1,12 +1,14 @@
 using HarmonyLib;
 using Overload;
+using System.Collections.Generic;
 using System.Reflection;
 using UnityEngine;
 
 namespace GameMod
 {
-    // Relentless first Goblin (Nov 20, 2026): the FIRST Goblin in L1
-    // (room 32, [405.2, 54.7, 473.7]) must keep hunting the player even
+    // Relentless designated robot (Nov 20, 2026; universalized
+    // Phase 2b-6, Dec 11, 2026): a robot designated in the level
+    // sidecar's relentless_spawns[] must keep hunting the player even
     // when the player breaks line of sight -- never "forget" the player.
     // Jason's go Nov 20 ~19:55 ("Relentless would be nice").
     //
@@ -36,16 +38,15 @@ namespace GameMod
     //     gate: the bot must sleep normally until first contact, and only
     //     become relentless after that (otherwise it would hunt the player
     //     at spawn, ~49 m away, before the player has moved).
-    //   * AI_robot_station is FALSE for the first Goblin (0 Cmd 10
-    //     occurrences in the deployed .sp; absent from the GRUNTA
-    //     robotdata entry), so the STATION branch in DoModePathfind does
-    //     not apply. STATION is still intercepted here as a safety net.
-    //   * A robotdata change is REJECTED for this job: the GRUNTA entry
-    //     is type-wide, so any change there would make ALL 44 Goblins
-    //     relentless, not just the first one.
+    //   * AI_robot_station was FALSE for the original designated
+    //     robot, so the STATION branch in DoModePathfind did not
+    //     apply. STATION is still intercepted here as a safety net.
+    //   * A robotdata change is REJECTED: a robotdata entry is
+    //     type-wide, so any change there would make every robot of
+    //     that type relentless, not just the designated spawn(s).
     //
-    // APPROACH: a Harmony prefix on Robot.set_AI_mode. For the first
-    // Goblin only, after first contact, any transition to ASLEEP or
+    // APPROACH: a Harmony prefix on Robot.set_AI_mode. For a
+    // designated robot only, after first contact, any transition to ASLEEP or
     // STATION is redirected to PATHFIND (timer 0.5 s). The existing
     // AI_always_pathfind_to_player flag then makes DoModePathfind re-path
     // to the player's current segment every 5-6 s, and
@@ -54,14 +55,20 @@ namespace GameMod
     // the bot keeps closing in. Combat modes (APPROACH, CIRCLE, BACKOFF,
     // SEARCHING, ZIGZAG, ...) pass through untouched.
     //
-    // Identification: robot_type == GRUNTA (0) AND
-    // AI_always_pathfind_to_player == true AND the Robot's position is
-    // within 1.0 m of the first Goblin's spawn [405.2, 54.7, 473.7] at
-    // identification time. Only the first Goblin has the flag (exactly 1
-    // Cmd 10 occurrence in the deployed .sp, value True). The reference
-    // is cached once identified (the bot moves, so position is only
-    // checked at identification). The cache self-invalidates on level
-    // unload (a destroyed Unity object compares == null).
+    // Identification (Phase 2b-6): the level sidecar's
+    // relentless_spawns[] records are the designation (per-level
+    // hand-table data resolved by the converter to emitted ENEMY
+    // entities). A robot is designated when it carries
+    // AI_always_pathfind_to_player AND its robot_type name equals a
+    // record's enemy_type AND it sits within 1.0 m of exactly one
+    // such record at identification time. Two records within
+    // tolerance is ambiguous and refuses that match rather than
+    // guessing. References are cached once identified (robots move,
+    // so position is only checked at identification); destroyed
+    // references prune themselves on the next identification pass.
+    // No bound sidecar, an empty relentless_spawns[], or a refused
+    // sidecar = feature off (the loader logs refusal loudly); there
+    // is no literal fallback.
     //
     // Fail-open: the prefix body is wrapped in try/catch (same pattern as
     // SwitchRotateOnce/SwatterHp) -- a patch exception logs a tag and the
@@ -69,17 +76,16 @@ namespace GameMod
     [HarmonyPatch(typeof(Robot), "set_AI_mode")]
     public class Robot_set_AI_mode_RelentlessGoblin
     {
-        // First Goblin spawn (room 32), fixed D3 data.
-        private static readonly Vector3 kFirstGoblinSpawn =
-            new Vector3(405.2f, 54.7f, 473.7f);
-        // Position match tolerance (m), same as the Swatter patch.
+        // Position match tolerance (m) against the sidecar's
+        // relentless_spawns[] positions, same as the Swatter patch.
         private const float kMatchTolerance = 1.0f;
         // PATHFIND timer for a redirected transition (s). Short so the
         // always-pathfind re-path in DoModePathfind fires almost at once.
         private const float kRedirectPathfindTimer = 0.5f;
 
-        // Cached first-Goblin reference (null until identified).
-        private static Robot s_firstGoblin;
+        // Cached designated-robot references (empty until identified).
+        private static readonly List<Robot> s_relentlessRobots =
+            new List<Robot>();
 
         // Private Robot.m_has_seen_player (Robot L89594), read via
         // AccessTools (same reflection pattern the GameMod already uses
@@ -104,27 +110,38 @@ namespace GameMod
             if (__instance == null)
                 return true;
 
-            // Identify the first Goblin once (GRUNTA + the flag + at its
-            // spawn position). The bot moves, so position is only checked
-            // at identification; the reference is cached after that.
-            if (s_firstGoblin == null)
+            // Identify designated robots once (always-pathfind flag +
+            // sidecar enemy_type/position match). Robots move, so
+            // position is only checked at identification; references
+            // are cached after that.
+            if (!s_relentlessRobots.Contains(__instance))
             {
-                if (__instance.robot_type == EnemyType.GRUNTA
-                    && __instance.AI_always_pathfind_to_player
-                    && Vector3.Distance(__instance.transform.position, kFirstGoblinSpawn) <= kMatchTolerance)
+                D3Sidecar.RelentlessSpawnRecord record = null;
+                bool ambiguous = false;
+                if (__instance.AI_always_pathfind_to_player)
                 {
-                    s_firstGoblin = __instance;
-                    Debug.Log("[RelentlessGoblin] first Goblin identified at "
-                        + __instance.transform.position.ToString() + " ("
-                        + __instance.gameObject.name + ").");
+                    record = MatchRelentlessSpawn(D3Sidecar.Get(),
+                        __instance.transform.position,
+                        __instance.robot_type.ToString(), out ambiguous);
                 }
-                else
+                if (ambiguous)
                 {
+                    Debug.Log("[RelentlessGoblin] Robot at " +
+                        __instance.transform.position.ToString() +
+                        " is within tolerance of multiple sidecar " +
+                        "relentless_spawns records; refusing the " +
+                        "match rather than guessing.");
                     return true;
                 }
+                if (record == null)
+                    return true;
+                s_relentlessRobots.RemoveAll(robot => robot == null);
+                s_relentlessRobots.Add(__instance);
+                Debug.Log("[RelentlessGoblin] designated robot identified at "
+                    + __instance.transform.position.ToString() + " ("
+                    + __instance.gameObject.name + ", designation " +
+                    (record.Name ?? "<unnamed>") + ").");
             }
-            if (__instance != s_firstGoblin)
-                return true;
 
             // Only intercept "give up" transitions (ASLEEP / STATION).
             // Combat and hunting modes pass through untouched.
@@ -149,9 +166,24 @@ namespace GameMod
             AIModeType origMode = mode;
             mode = AIModeType.PATHFIND;
             timer = kRedirectPathfindTimer;
-            Debug.Log("[RelentlessGoblin] first Goblin tried to go " + origMode
+            Debug.Log("[RelentlessGoblin] designated robot tried to go " + origMode
                 + "; redirected to PATHFIND (relentless).");
             return true; // run the original with the modified args
+        }
+
+        // Factored gate for the offline verifier harness: null data
+        // (absent/refused sidecar) or an empty relentless_spawns[]
+        // matches nothing; otherwise typed-then-nearest via the
+        // loader record match.
+        internal static D3Sidecar.RelentlessSpawnRecord
+            MatchRelentlessSpawn(D3Sidecar.SidecarData data, Vector3 pos,
+                string enemyTypeName, out bool ambiguous)
+        {
+            ambiguous = false;
+            if (data == null || data.RelentlessSpawns.Count == 0)
+                return null;
+            return data.MatchRelentlessSpawn(pos, enemyTypeName,
+                kMatchTolerance, out ambiguous);
         }
 
         private static bool HasSeenPlayer(Robot robot)
