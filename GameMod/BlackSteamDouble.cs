@@ -32,10 +32,16 @@ namespace GameMod
     // live poc bb4d6f23 + level1.d3l v127 + the spewer census):
     //   room 25 south door (the ribbed tube): FirstDoubleSpewerA/B
     //   room 36 north door (the second ribbed tube): 2ndDoubleSpewerA/B
-    // 4 black spewers total. The white steam is 6 spewers
-    // (entity_mine_4: 2 in the start area, 4 in the fire room) and is
-    // HALVED by this gate (Dec 1): rate 10 -> 5 AND cap 31 -> 15
-    // (cap rounded down, the Nov 22 precedent of 15 -> 7 particles).
+    // 4 black spewers total. The white steam is 2 spewers
+    // (entity_mine_4: both in the start area, room 27, beside the pink
+    // fog) and is HALVED by this gate (Dec 1): rate 10 -> 5 AND cap
+    // 31 -> 15, then halved AGAIN Dec 10 (Jason): rate 5 -> 2.5 AND
+    // cap 15 -> 7 (the Nov 22 precedent of halving 15 to 7).
+    // CORRECTION Dec 10: an earlier version of this comment said 6 white
+    // spewers (2 start + 4 fire room). That was wrong: the .overload
+    // census (index 4 count 2) and the Flight 21/22 runtime logs
+    // ("halved (white): 2") prove only 2 mine_4 systems exist, both
+    // room 27. The fire-room spewers are the mine_3 flame jets below.
     // The flame jets are 4 more mine prefabs (entity_mine_3) and must
     // NOT change either.
     //
@@ -77,7 +83,8 @@ namespace GameMod
     // poc bb4d6f23 -- UnityPy dump, black-steam-gate-fix-2026-11-30.md):
     //   black mine_7: startColor (0.04-0.08, all channels dark) -> DOUBLE.
     //   white mine_4: startColor (0.75-0.96, all channels bright) -> HALVED
-    //     (Dec 1): rate 10 -> 5 AND cap 31 -> 15. White uses MIN RGB
+    //     (Dec 1; halved again Dec 10): rate 10 -> 2.5 AND cap 31 -> 7.
+    //     White uses MIN RGB
     //     >= 0.75, NOT max: the flame's max RGB is 1.0, so a max-based
     //     bright test would count flames as white.
     //   flame mine_3: startColor orange (R 1.0, G 0.35-0.85, B 0.05-0.15)
@@ -94,14 +101,15 @@ namespace GameMod
     // when the first scan finds no mine system at all it retries for a
     // few seconds, exactly like Room79PokeFixManager.
     //
-    // RE-SCAN (Dec 1, 2026 -- the fire-room white steam stayed full
-    // strength, Jason Dec 1 ~17:15: "Is only the white steam at the
-    // beginning"): the gate was one-shot at StartLevel -- if the first
-    // scan found ANY mine system it returned and never looked again.
-    // The start-area whites (2, room 27) exist at load and were halved,
-    // but the fire-room whites (4, room 45) live in a chunk unloaded at
-    // spawn, so they were never scanned (flight log Dec 1 ~17:07:
-    // halved (white): 2, not 6). The manager now re-scans every 5 s
+    // RE-SCAN (Dec 1, 2026 -- Jason Dec 1 ~17:15: "Is only the white
+    // steam at the beginning"): the gate was one-shot at StartLevel --
+    // if the first scan found ANY mine system it returned and never
+    // looked again. The start-area whites (2, room 27) exist at load
+    // and were halved; systems in chunks unloaded at spawn were never
+    // scanned. (Dec 1 believed the missing ones were 4 fire-room
+    // whites; Dec 10 proved there are none -- only 2 mine_4 exist --
+    // but the re-scan still stands: any mine system in a late-loading
+    // chunk is caught as it appears.) The manager now re-scans every 5 s
     // for the whole level, and every system it has already processed
     // is remembered by instance ID so it is never doubled/halved (or
     // re-counted) a second time. Instance IDs, not names: every spewer
@@ -137,8 +145,8 @@ namespace GameMod
         // they are back at their poc defaults.
         private static readonly HashSet<int> s_processedIds = new HashSet<int>();
         // Cumulative totals across all scans this level (the log's
-        // "doubled: 4 / halved (white): 6 / skipped (flame): 4" is the
-        // whole level, not one scan -- the fire-room whites arrive late).
+        // "doubled: 4 / halved (white): 2 / skipped (flame): 4" is the
+        // whole level, not one scan -- late-chunk systems arrive late).
         private static int s_totalDoubled;
         private static int s_totalHalvedWhite;
         private static int s_totalSkippedFlame;
@@ -151,11 +159,14 @@ namespace GameMod
         // The black new values are exactly 2x: rate 10 -> 20, cap 31 -> 62.
         private const float kNewRate = 20f;
         private const int kNewMaxParticles = 62;
-        // The white new values are exactly 1/2 (Dec 1, Jason): rate
-        // 10 -> 5, cap 31 -> 15 (cap rounded DOWN, 31 / 2 = 15.5 -> 15,
-        // the Nov 22 precedent of halving 15 particles to 7).
-        private const float kWhiteNewRate = 5f;
-        private const int kWhiteNewMaxParticles = 15;
+        // The white new values: halved Dec 1 (Jason), rate 10 -> 5, cap
+        // 31 -> 15 (cap rounded DOWN, 31 / 2 = 15.5 -> 15); halved AGAIN
+        // Dec 10 (Jason -- the start-area white beside the pink fog):
+        // rate 5 -> 2.5, cap 15 -> 7 (the Nov 22 precedent of halving
+        // 15 particles to 7). The gate ASSIGNS these constants; it never
+        // halves the current value, so re-scans cannot decay them.
+        private const float kWhiteNewRate = 2.5f;
+        private const int kWhiteNewMaxParticles = 7;
 
         // Colour gates on main.startColor.color. The startColor is a
         // random-between-two-colours range, but both ends sit on the
@@ -340,11 +351,12 @@ namespace GameMod
                 }
                 else if (isBright)
                 {
-                    // HALVE HERE (Dec 1, Jason): rate 10 -> 5 AND cap
-                    // 31 -> 15. Same cap-trap rule as the doubling: the
-                    // cap must change with the rate or the halving is
-                    // not exact (rate 5 alone leaves ~17 alive; capped
-                    // at 15 it is half the current 31).
+                    // HALVE HERE (Dec 1, Jason; halved AGAIN Dec 10):
+                    // rate 10 -> 2.5 AND cap 31 -> 7. Same cap-trap
+                    // rule as the doubling: the cap must change with
+                    // the rate or the halving is not exact (rate 2.5
+                    // alone leaves ~9 alive; capped at 7 it is half
+                    // the Dec-1 15).
                     var emission = ps.emission;
                     emission.rateOverTime = kWhiteNewRate;
                     var mainModule = ps.main;
@@ -385,8 +397,8 @@ namespace GameMod
             if (isRescan)
             {
                 // One line, with the cumulative totals -- this is the
-                // line the flight check greps for ("halved (white): 6"
-                // once the fire-room whites have loaded).
+                // line the flight check greps for ("halved (white): 2"
+                // -- the only two whites, both room 27).
                 Debug.Log("[BlackSteam] re-scan: " + doubled + " black doubled, " +
                     halvedWhite + " white halved, " + skippedFlame +
                     " flame skipped (late chunk load); totals doubled: " + s_totalDoubled +
@@ -398,7 +410,7 @@ namespace GameMod
             Debug.Log("[BlackSteam] doubled: " + s_totalDoubled +
                 " black mine particle system(s): rate 10 -> 20, maxParticles 31 -> 62.");
             Debug.Log("[BlackSteam] halved (white): " + s_totalHalvedWhite +
-                " white mine particle system(s): rate 10 -> 5, maxParticles 31 -> 15.");
+                " white mine particle system(s): rate 10 -> 2.5, maxParticles 31 -> 7.");
             Debug.Log("[BlackSteam] skipped (flame/other, unchanged): " + s_totalSkippedFlame +
                 " flame/other mine particle system(s).");
             if (s_totalMismatched > 0)
