@@ -186,6 +186,7 @@
     <Compile Include="ReflectionProbeFix.cs" />
     <Compile Include="SkyboxFix.cs" />
     <Compile Include="SkyLightGate.cs" />
+    <Compile Include="D3Sidecar.cs" />
     <Compile Include="SwatterHp.cs" />
     <Compile Include="SwatterAim.cs" />
     <Compile Include="TextureMotionManager.cs" />

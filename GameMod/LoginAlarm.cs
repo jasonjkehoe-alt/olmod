@@ -37,24 +37,134 @@ namespace GameMod
     // no "play sound on trigger" script type, and a .sp change would need
     // a reconvert + .sp deploy colliding with the staged Job C / EndSquids
     // .sp work. The DLL already detects the login event (the same
-    // TriggerBase.OnTrigger prefix + Primary-console proximity gate as
+    // TriggerBase.OnTrigger prefix + console proximity gate as
     // DataClawMotion), so the alarm rides that hook. Sounds are shipped
     // as .wav files next to GameMod.dll and loaded with the proven
     // MusicCustom WWW file:// pattern.
+    //
+    // Universalization Phase 2b-2 (Dec 11, 2026): the alarm console
+    // position and the two .wav file names are sidecar data now (the
+    // alarm record + its resolved consoles[] record), replacing the
+    // hardcoded Primary position (duplicated in DataClawMotion) and
+    // file-name constants this file used to carry. No bound sidecar,
+    // or a sidecar with alarm: null, = no login alarm on that level
+    // (the loader logs a refusal loudly; there is no literal
+    // fallback). RotatingLights reads LoginAlarmState.LoginLevel /
+    // AlarmOn exactly as before -- its gate inherits this resolution.
     //
     // Fail-open throughout: if the clips fail to load, the lights still
     // work and the log says so; the level never depends on this patch.
     public static class LoginAlarmState
     {
-        // PrimaryLoginSwitch D3 position (level1.cpp Object_handles[17]);
-        // the same gate DataClawMotion uses. The other two consoles are
-        // ~78 m away, so a 5 m gate is unambiguous.
-        internal static readonly Vector3 kPrimaryConsolePos = new Vector3(800.93f, 23.33f, 451.18f);
+        // Gate/search radii are generic tuning (class (a)); the alarm
+        // console position itself is sidecar data (Phase 2b-2). The
+        // other consoles are ~78 m away, so a 5 m gate is unambiguous.
         internal const float kPrimaryGateRadius = 5.0f;
         internal const float kSearchRadius = 2.0f;
 
         internal static bool AlarmOn { get; private set; }
-        internal static bool LoginLevel { get; set; }
+
+        // Resolved sidecar for this level (null until resolved, and
+        // null for good when the sidecar is absent/refused or the
+        // level carries no alarm record).
+        internal static D3Sidecar.SidecarData Data { get; private set; }
+
+        private static bool s_loginLevel;
+        private static bool s_resolved;
+        private static int s_resolveAttempts;
+        private static int s_nextResolveRetryMs;
+
+        // Is this the login level (a bound sidecar with an alarm
+        // record whose console carrier is present)? RotatingLights
+        // reads this every frame, so resolution is cached; while
+        // unresolved the getter retries at most once a second. The
+        // retry exists because StartLevel may run before the loader
+        // can see level geometry (its transient "geometry not
+        // ready" outcome): a one-shot resolution there could
+        // silently disable the alarm for the whole level. A refused
+        // sidecar is cached by the loader, so retries are cheap and
+        // log nothing; after a bounded number of attempts the alarm
+        // is declared off for the level, loudly, once.
+        internal static bool LoginLevel
+        {
+            get
+            {
+                if (!s_resolved)
+                    TryResolve(false);
+                return s_loginLevel;
+            }
+            set { s_loginLevel = value; }
+        }
+
+        // Monotonic millisecond clock for the retry throttle.
+        // Environment.TickCount, not Time.time: the LoginLevel
+        // getter must not depend on Unity main-thread state.
+        private static int NowMs()
+        {
+            return Environment.TickCount;
+        }
+
+        // Resolve the sidecar + alarm for this level: load the
+        // clips named by the alarm record, detect the login level,
+        // restore a post-login save. Idempotent once resolved.
+        internal static void TryResolve(bool force)
+        {
+            if (s_resolved)
+                return;
+            if (!force && (int)(NowMs() - s_nextResolveRetryMs) < 0)
+                return;
+            s_resolveAttempts++;
+            D3Sidecar.SidecarData data = D3Sidecar.Get();
+            if (data == null)
+            {
+                if (s_resolveAttempts >= 60)
+                {
+                    s_resolved = true;
+                    s_loginLevel = false;
+                    Debug.Log("[LoginAlarm] no bound sidecar after " +
+                        s_resolveAttempts + " attempts; login alarm " +
+                        "OFF for this level (see [D3Sidecar] refusal).");
+                }
+                else
+                {
+                    s_nextResolveRetryMs = NowMs() + 1000;
+                }
+                return;
+            }
+            s_resolved = true;
+            Data = data;
+            if (data.Alarm == null)
+            {
+                s_loginLevel = false;
+                Debug.Log("[LoginAlarm] sidecar for " + data.LevelTag +
+                    " has no alarm record; login alarm OFF.");
+                return;
+            }
+            LoginAlarmAudio.LoadClips(data.Alarm);
+            s_loginLevel = IsLoginLevel(data);
+            if (s_loginLevel)
+                RestoreIfAlreadyTriggered(data);
+            Debug.Log("[LoginAlarm] resolved: loginLevel=" + s_loginLevel +
+                " alarmOn=" + AlarmOn +
+                " alarmConsole=" + (data.Alarm.Console.Name ??
+                    data.Alarm.Console.Role) +
+                " siren=" + (LoginAlarmAudio.SirenClip != null) +
+                " voice=" + (LoginAlarmAudio.VoiceClip != null));
+        }
+
+        // Alarm-console gate from sidecar data alone (no game
+        // state), so the offline verifier can drive the exact
+        // shipped gate: true iff a bound sidecar carries an alarm
+        // record and pos sits within the gate radius of its
+        // resolved console. Null data / alarm: null = feature off.
+        internal static bool IsAlarmConsole(
+            D3Sidecar.SidecarData data, Vector3 pos)
+        {
+            if (data == null || data.Alarm == null)
+                return false;
+            return Vector3.Distance(pos, data.Alarm.Console.Pos) <=
+                kPrimaryGateRadius;
+        }
 
         // 2 s pulse cycle (OLF_PULSE, time_interval 1.0 s): 0 -> 1 over
         // 1 s, 1 -> 0 over the next 1 s. t = seconds since the alarm
@@ -76,14 +186,21 @@ namespace GameMod
         internal static void ResetForLevel()
         {
             AlarmOn = false;
-            LoginLevel = false;
+            s_loginLevel = false;
+            s_resolved = false;
+            s_resolveAttempts = 0;
+            s_nextResolveRetryMs = 0;
+            Data = null;
         }
 
-        // Is this the login level? The Primary console exists only in L1.
-        // The gating is L1-script-specific; other levels' rotators use
-        // the D3 generic light (red, 70 m, pulsing) from level start.
-        internal static bool IsLoginLevel()
+        // Is this the login level? A bound sidecar with an alarm
+        // record whose console carrier is present in the scene.
+        // Other levels' rotators use the D3 generic light (red,
+        // 70 m, pulsing) from level start.
+        internal static bool IsLoginLevel(D3Sidecar.SidecarData data)
         {
+            if (data == null || data.Alarm == null)
+                return false;
             try
             {
                 Transform[] all = UnityEngine.Object.FindObjectsOfType<Transform>();
@@ -91,7 +208,7 @@ namespace GameMod
                 {
                     if (t == null || t.name != "moving_sm1" || t.parent == null)
                         continue;
-                    if (Vector3.Distance(t.parent.position, kPrimaryConsolePos) <= kPrimaryGateRadius)
+                    if (IsAlarmConsole(data, t.parent.position))
                         return true;
                 }
             }
@@ -108,9 +225,11 @@ namespace GameMod
         // persists). Lights + siren restore; the voiceover does NOT
         // replay (it was a one-time line). The RotatingLight components
         // pick the state up in Update, so postfix order does not matter.
-        internal static void RestoreIfAlreadyTriggered()
+        internal static void RestoreIfAlreadyTriggered(
+            D3Sidecar.SidecarData data)
         {
-            if (!LoginLevel || AlarmOn)
+            if (data == null || data.Alarm == null || !s_loginLevel ||
+                AlarmOn)
                 return;
             try
             {
@@ -125,7 +244,8 @@ namespace GameMod
                 {
                     if (tb == null || tb.transform == null)
                         continue;
-                    if (Vector3.Distance(tb.transform.position, kPrimaryConsolePos) > kSearchRadius)
+                    if (Vector3.Distance(tb.transform.position,
+                            data.Alarm.Console.Pos) > kSearchRadius)
                         continue;
                     bool fired = false;
                     try { fired = (bool)f.GetValue(tb); }
@@ -145,12 +265,11 @@ namespace GameMod
         }
     }
 
-    // The alarm sounds. Clips are loaded once per level load from .wav
-    // files shipped next to GameMod.dll (see LoginAlarmAudio.LoadClips).
+    // The alarm sounds. Clips are loaded once per level load from the
+    // .wav files named by the sidecar alarm record, shipped next to
+    // GameMod.dll (see LoginAlarmAudio.LoadClips).
     public static class LoginAlarmAudio
     {
-        internal const string kSirenFile = "ambsirenbredacrop.wav";
-        internal const string kVoiceFile = "voxl01endlevel.wav";
         internal const float kSirenVolume = 1.0f;
         internal const float kVoiceVolume = 0.75f;
         internal const float kSirenMaxDistance = 150.0f;
@@ -166,18 +285,20 @@ namespace GameMod
             s_voicePlayed = false;
         }
 
-        internal static void LoadClips()
+        internal static void LoadClips(D3Sidecar.AlarmRecord alarm)
         {
             try
             {
-                string dir = ResolveSoundDir();
+                if (alarm == null)
+                    return;
+                string dir = ResolveSoundDir(alarm.SirenFile);
                 if (string.IsNullOrEmpty(dir))
                 {
                     Debug.Log("[LoginAlarm] audio: cannot resolve sound directory; sounds disabled.");
                     return;
                 }
-                SirenClip = LoadClip(Path.Combine(dir, kSirenFile), true);
-                VoiceClip = LoadClip(Path.Combine(dir, kVoiceFile), false);
+                SirenClip = LoadClip(Path.Combine(dir, alarm.SirenFile), true);
+                VoiceClip = LoadClip(Path.Combine(dir, alarm.VoiceFile), false);
                 Debug.Log("[LoginAlarm] audio: siren=" + (SirenClip != null ? SirenClip.length + "s" : "MISSING")
                     + " voice=" + (VoiceClip != null ? VoiceClip.length + "s" : "MISSING")
                     + " dir=" + dir);
@@ -191,14 +312,14 @@ namespace GameMod
         // Where the .wav files live: next to GameMod.dll. Primary path is
         // the assembly's own directory; fallback scans the install dir
         // for an olmod-* folder holding the siren (covers load-from-bytes).
-        private static string ResolveSoundDir()
+        private static string ResolveSoundDir(string sirenFile)
         {
             try
             {
                 string dir = null;
                 try { dir = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location); }
                 catch { }
-                if (!string.IsNullOrEmpty(dir) && File.Exists(Path.Combine(dir, kSirenFile)))
+                if (!string.IsNullOrEmpty(dir) && File.Exists(Path.Combine(dir, sirenFile)))
                     return dir;
                 string installDir = null;
                 try { installDir = Path.GetDirectoryName(Application.dataPath); }
@@ -207,7 +328,7 @@ namespace GameMod
                 {
                     foreach (string sub in Directory.GetDirectories(installDir, "olmod-*"))
                     {
-                        if (File.Exists(Path.Combine(sub, kSirenFile)))
+                        if (File.Exists(Path.Combine(sub, sirenFile)))
                             return sub;
                     }
                 }
@@ -338,8 +459,15 @@ namespace GameMod
             Transform consoleCarrier = FindConsoleCarrier(__instance.transform.position);
             if (consoleCarrier == null)
                 return;
-            // PILOT SCOPE GATE: only the Primary console starts the alarm.
-            if (Vector3.Distance(consoleCarrier.position, LoginAlarmState.kPrimaryConsolePos) > LoginAlarmState.kPrimaryGateRadius)
+            // Resolve the sidecar if StartLevel ran before the loader
+            // could (geometry transient); a console touch is rare, so
+            // force the attempt. No bound sidecar / no alarm record
+            // = feature off (refusal already logged loudly).
+            LoginAlarmState.TryResolve(true);
+            // SCOPE GATE: only the alarm record's console starts the
+            // alarm.
+            if (!LoginAlarmState.IsAlarmConsole(LoginAlarmState.Data,
+                    consoleCarrier.position))
                 return;
             LoginAlarmState.SetAlarm();
             LoginAlarmAudio.PlayVoiceover();
@@ -370,9 +498,12 @@ namespace GameMod
         }
     }
 
-    // Per-level setup: reset the alarm state, load the clips, detect the
-    // login level, restore a post-login save. Runs on every level load
-    // (the static state must not leak from one level to the next).
+    // Per-level setup: reset the alarm state and resolve the sidecar
+    // alarm (loads the clips, detects the login level, restores a
+    // post-login save). Runs on every level load (the static state
+    // must not leak from one level to the next). If the loader cannot
+    // resolve yet (geometry transient), LoginLevel's getter and the
+    // trigger prefix retry -- see LoginAlarmState.TryResolve.
     [HarmonyPatch(typeof(GameplayManager), "StartLevel")]
     public class GameplayManager_StartLevel_LoginAlarm
     {
@@ -382,9 +513,7 @@ namespace GameMod
             {
                 LoginAlarmState.ResetForLevel();
                 LoginAlarmAudio.ResetForLevel();
-                LoginAlarmAudio.LoadClips();
-                LoginAlarmState.LoginLevel = LoginAlarmState.IsLoginLevel();
-                LoginAlarmState.RestoreIfAlreadyTriggered();
+                LoginAlarmState.TryResolve(true);
                 Debug.Log("[LoginAlarm] StartLevel: loginLevel=" + LoginAlarmState.LoginLevel
                     + " alarmOn=" + LoginAlarmState.AlarmOn
                     + " siren=" + (LoginAlarmAudio.SirenClip != null)
