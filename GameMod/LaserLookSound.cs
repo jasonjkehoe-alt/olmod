@@ -63,6 +63,19 @@
 // is wrapped in try/catch. LASER ONLY -- no other weapon is touched
 // (no projdata override, no other cue, no other prefab).
 //
+// BOT RED LASER (Dec 11, Jason's go): the blue Gyro bots first met in
+// L1 (D3 RAS1 Light Security Flyer, GRUNTA brain) fired Laser Level 1 -
+// Red in D3 (table.gam weapon page: RedLaser.OOF; sound page "Laser
+// level 1" -> laser1.wav). In the conversion they fire proj_beam (.sp
+// Cmd 10) or proj_enemy_vulcan (robotdata, which ReadPresetData applies
+// over the .sp at level init) -- both blue-looking -- and matcen-variant
+// GRUNTAs fire proj_impulse, which this file recoloured blue/yellow with
+// no owner check. Fix: enemy GRUNTA (non-Swatter) beam/vulcan/impulse
+// shots on D3 levels get red-tinted bolts + the D3 laser1 fire sound
+// (cue slots swapped in a Fire Prefix, restored in the Postfix, so the
+// player's Lancer/Impulse sounds and the Swatter are untouched). The
+// player's laser is unchanged.
+//
 // BOLT FIX (Dec 9-10): the rework swapped the D3 bolt into ALL THREE
 // children of stock proj_impulse without resetting their transforms,
 // so the 1.87 m Z-bolt became a 1.87 m x 1.87 m starburst (the quads'
@@ -75,6 +88,7 @@
 // (s_prefabDiagLogged + s_boltLoggedLevel) so the per-shot "bolt swap"
 // log actually fires once per tier.
 using System;
+using System.Collections.Generic;
 using System.Reflection;
 using HarmonyLib;
 using Overload;
@@ -157,6 +171,16 @@ namespace GameMod
         // Cached reflection for the private trail emitter field.
         private static FieldInfo s_trailField;
         private static bool s_trailFieldResolved;
+        // Bot red laser (Dec 11): red material clones cached per source
+        // material, original renderer materials per pooled projectile
+        // instance (restored when a non-GRUNTA shot reuses the pool
+        // slot), and the cue-slot capture for the in-flight shot.
+        private static readonly Dictionary<int, Material> s_redMatCache =
+            new Dictionary<int, Material>();
+        private static readonly Dictionary<int, List<KeyValuePair<MeshRenderer, Material[]>>> s_origMats =
+            new Dictionary<int, List<KeyValuePair<MeshRenderer, Material[]>>>();
+        private static List<KeyValuePair<int, AudioClip>> s_cueCapture;
+        private static bool s_botRedLogged;
 
         private static bool IsOurLevel()
         {
@@ -168,6 +192,248 @@ namespace GameMod
             catch
             {
                 return false;
+            }
+        }
+
+
+        // Any converted D3 single-player level (d3_sp_level01, 02, ...).
+        // The player's laser rework stays L1-only (IsOurLevel); the bot
+        // red laser is a general D3 rule.
+        private static bool IsD3Level()
+        {
+            try
+            {
+                return !GameplayManager.IsMultiplayer &&
+                       GameplayManager.LevelFileName != null &&
+                       GameplayManager.LevelFileName.StartsWith("d3_sp_level");
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        // A Gyro shot: enemy GRUNTA (RAS1 Light Security Flyer) firing
+        // one of its laser-type projectiles. The Swatter shares the
+        // GRUNTA brain but is AI_robot_no_move (its D3 laser is green,
+        // Level 4) -- excluded. Super GRUNTA fires missile_pod, not in
+        // the type list. Stock levels are excluded by IsD3Level.
+        private static bool IsBotRedLaserShot(Projectile proj, GameObject owner, ProjTeam team)
+        {
+            try
+            {
+                if (proj == null || owner == null || team != ProjTeam.ENEMY)
+                    return false;
+                if (proj.m_type != ProjPrefab.proj_beam &&
+                    proj.m_type != ProjPrefab.proj_enemy_vulcan &&
+                    proj.m_type != ProjPrefab.proj_impulse)
+                    return false;
+                if (!IsD3Level())
+                    return false;
+                Robot robot = owner.GetComponent<Robot>();
+                if (robot == null)
+                    robot = owner.GetComponentInParent<Robot>();
+                if (robot == null)
+                    return false;
+                return robot.robot_type == EnemyType.GRUNTA &&
+                       !robot.AI_robot_no_move;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        // Red clone of a source material: texture dropped (a blue body
+        // texture multiplied by red goes dark), colour + emission set
+        // red on whichever properties the shader exposes.
+        private static Material RedClone(Material src)
+        {
+            if (src == null) return null;
+            int id = src.GetInstanceID();
+            Material clone;
+            if (s_redMatCache.TryGetValue(id, out clone) && clone != null)
+                return clone;
+            clone = new Material(src);
+            Color red = new Color(1.0f, 0.08f, 0.05f, 1.0f);
+            if (clone.HasProperty("_MainTex"))
+                clone.SetTexture("_MainTex", null);
+            if (clone.HasProperty("_Color"))
+                clone.SetColor("_Color", red);
+            if (clone.HasProperty("_EmissionColor"))
+                clone.SetColor("_EmissionColor", red);
+            if (clone.HasProperty("_TintColor"))
+                clone.SetColor("_TintColor", red);
+            s_redMatCache[id] = clone;
+            return clone;
+        }
+
+        // Tint every renderer on the projectile red, remembering the
+        // originals so a later non-GRUNTA shot from the same pool slot
+        // can restore them. For proj_impulse the D3 bolt mesh is used
+        // (same shape as the player's bolt, red materials).
+        private static void ApplyBotRedVisual(Projectile proj)
+        {
+            try
+            {
+                if (proj.m_type == ProjPrefab.proj_impulse &&
+                    s_blueMesh != null && s_blueMaterials != null)
+                {
+                    Material[] redMats = new Material[s_blueMaterials.Length];
+                    for (int i = 0; i < redMats.Length; i++)
+                        redMats[i] = RedClone(s_blueMaterials[i]);
+                    int qh;
+                    ApplyD3BoltVisual(proj.gameObject, s_blueMesh, redMats, false, out qh);
+                }
+                int instId = proj.GetInstanceID();
+                if (!s_origMats.ContainsKey(instId))
+                {
+                    List<KeyValuePair<MeshRenderer, Material[]>> orig =
+                        new List<KeyValuePair<MeshRenderer, Material[]>>();
+                    foreach (MeshRenderer mr in proj.GetComponentsInChildren<MeshRenderer>(true))
+                    {
+                        if (mr != null)
+                            orig.Add(new KeyValuePair<MeshRenderer, Material[]>(mr, mr.sharedMaterials));
+                    }
+                    s_origMats[instId] = orig;
+                }
+                foreach (MeshRenderer mr in proj.GetComponentsInChildren<MeshRenderer>(true))
+                {
+                    if (mr == null) continue;
+                    Material[] cur = mr.sharedMaterials;
+                    Material[] red = new Material[cur.Length];
+                    for (int i = 0; i < cur.Length; i++)
+                        red[i] = RedClone(cur[i]);
+                    mr.sharedMaterials = red;
+                }
+                if (proj.c_light != null)
+                    proj.c_light.color = new Color(1.0f, 0.1f, 0.05f);
+                TintTrail(proj, new Color(1.0f, 0.1f, 0.05f));
+                if (!s_botRedLogged)
+                {
+                    s_botRedLogged = true;
+                    Debug.Log(kTag + " bot red laser: GRUNTA " + proj.m_type +
+                        " bolt tinted red, fire sound laser1");
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " ApplyBotRedVisual failed (fail open): " + ex.Message);
+            }
+        }
+
+        // Restore a pooled projectile's original materials (a Swatter
+        // or player shot reusing a slot a Gyro reddened).
+        private static void RestoreOrigMats(Projectile proj)
+        {
+            try
+            {
+                List<KeyValuePair<MeshRenderer, Material[]>> orig;
+                if (!s_origMats.TryGetValue(proj.GetInstanceID(), out orig))
+                    return;
+                foreach (KeyValuePair<MeshRenderer, Material[]> kv in orig)
+                {
+                    if (kv.Key != null)
+                        kv.Key.sharedMaterials = kv.Value;
+                }
+                s_origMats.Remove(proj.GetInstanceID());
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " RestoreOrigMats failed (fail open): " + ex.Message);
+            }
+        }
+
+        // The cue Fire will actually play for this shot. proj_impulse:
+        // Fire sets weapon_impulse_lvl2a at LEVEL_2A, else
+        // weapon_impulse_lvl0 (decompile Projectile.Fire). proj_beam:
+        // LEVEL_2B sets weapon_lancer_lvl2b, else the prefab's
+        // m_firing_sfx stands. proj_enemy_vulcan: prefab m_firing_sfx.
+        private static SFXCue BotFireCue(Projectile proj, WeaponUnlock lvl)
+        {
+            if (proj.m_type == ProjPrefab.proj_impulse)
+                return lvl == WeaponUnlock.LEVEL_2A
+                    ? SFXCue.weapon_impulse_lvl2a
+                    : SFXCue.weapon_impulse_lvl0;
+            if (proj.m_type == ProjPrefab.proj_beam &&
+                lvl == WeaponUnlock.LEVEL_2B)
+                return SFXCue.weapon_lancer_lvl2b;
+            return proj.m_firing_sfx;
+        }
+
+        // Prefix half of the bot fire sound: install the D3 laser1 clip
+        // into every SoundEffect slot the firing cue reads (cue_data is
+        // public; the slots are whatever the preset says, no guessing),
+        // capturing the originals for the Postfix restore. The sound
+        // plays inside Fire, so the swap must bracket it. Restoring
+        // after Fire cannot affect the already-started AudioSource.
+        private static void SwapBotCueToLaser1(Projectile proj, WeaponUnlock lvl)
+        {
+            try
+            {
+                s_cueCapture = null;
+                if (s_d3FireClip == null)
+                {
+                    LoadAssets();
+                    if (s_d3FireClip == null) return;
+                }
+                AudioClip[] arr = SoundEffectsArray();
+                if (arr == null) return;
+                SFXCue cue = BotFireCue(proj, lvl);
+                if (cue == SFXCue.none) return;
+                if (SFXCueManager.cue_data == null ||
+                    (int)cue >= SFXCueManager.cue_data.Count)
+                    return;
+                SFXCueData data = SFXCueManager.cue_data[(int)cue];
+                if (data == null) return;
+                List<KeyValuePair<int, AudioClip>> capture =
+                    new List<KeyValuePair<int, AudioClip>>();
+                for (int i = 0; i < data.num_layers && i < data.layers.Length; i++)
+                {
+                    SFXCueLayer layer = data.layers[i];
+                    if (layer == null) continue;
+                    for (int j = 0; j < layer.num_elements && j < layer.elements.Length; j++)
+                    {
+                        SFXCueElement el = layer.elements[j];
+                        if (el == null) continue;
+                        int slot = (int)el.effect;
+                        if (slot < 0 || slot >= arr.Length) continue;
+                        bool seen = false;
+                        foreach (KeyValuePair<int, AudioClip> kv in capture)
+                            if (kv.Key == slot) { seen = true; break; }
+                        if (!seen)
+                            capture.Add(new KeyValuePair<int, AudioClip>(slot, arr[slot]));
+                        arr[slot] = s_d3FireClip;
+                    }
+                }
+                if (capture.Count > 0)
+                    s_cueCapture = capture;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " SwapBotCueToLaser1 failed (fail open): " + ex.Message);
+            }
+        }
+
+        private static void RestoreBotCue()
+        {
+            try
+            {
+                if (s_cueCapture == null) return;
+                AudioClip[] arr = SoundEffectsArray();
+                if (arr != null)
+                {
+                    foreach (KeyValuePair<int, AudioClip> kv in s_cueCapture)
+                    {
+                        if (kv.Key >= 0 && kv.Key < arr.Length)
+                            arr[kv.Key] = kv.Value;
+                    }
+                }
+                s_cueCapture = null;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " RestoreBotCue failed (fail open): " + ex.Message);
             }
         }
 
@@ -632,6 +898,17 @@ namespace GameMod
                             SwapPrefabAndPooled(s_blueMesh, s_blueMaterials);
                         }
                     }
+                    else if (IsD3Level())
+                    {
+                        // Another D3 level (e.g. L2): the player's laser
+                        // rework stays L1-only, but the bot red laser
+                        // needs the laser1 clip. Load assets only; swap
+                        // nothing player-facing. (If L1 was loaded before
+                        // in this session, restore its player swaps.)
+                        SwapFireSound(false);
+                        SwapPrefabAndPooled(null, null);
+                        LoadAssets();
+                    }
                     else
                     {
                         // Another level: restore the stock fire sound, the
@@ -653,6 +930,8 @@ namespace GameMod
                         s_loaded = false;
                         s_prefabDiagLogged = false;
                         s_boltLoggedLevel = -1;
+                        s_botRedLogged = false;
+                        s_cueCapture = null;
                     }
                 }
                 catch (Exception ex)
@@ -673,10 +952,47 @@ namespace GameMod
         [HarmonyPatch(typeof(Projectile), "Fire")]
         public static class ProjectileFirePatch
         {
-            public static void Postfix(Projectile __instance, WeaponUnlock upgrade_lvl)
+            // Bot red laser sound: bracket Fire with the cue-slot swap
+            // (the sound plays inside Fire). Owner/team are Fire's own
+            // parameters, bound by name.
+            public static void Prefix(Projectile __instance, GameObject owner,
+                ProjTeam team, WeaponUnlock upgrade_lvl)
             {
                 try
                 {
+                    if (IsBotRedLaserShot(__instance, owner, team))
+                        SwapBotCueToLaser1(__instance, upgrade_lvl);
+                }
+                catch (Exception ex)
+                {
+                    Debug.Log(kTag + " Projectile.Fire prefix failed (fail open): " + ex.Message);
+                }
+            }
+
+            public static void Postfix(Projectile __instance, GameObject owner,
+                ProjTeam team, WeaponUnlock upgrade_lvl)
+            {
+                try
+                {
+                    // Bot red laser: restore the cue slots, tint the bolt
+                    // red, and skip the player-laser logic entirely.
+                    if (IsBotRedLaserShot(__instance, owner, team))
+                    {
+                        RestoreBotCue();
+                        if (s_d3FireClip == null)
+                            LoadAssets();
+                        ApplyBotRedVisual(__instance);
+                        return;
+                    }
+                    // A non-Gyro beam/vulcan shot reusing a reddened pool
+                    // slot (Swatter, player Lancer): restore originals.
+                    if (__instance != null &&
+                        (__instance.m_type == ProjPrefab.proj_beam ||
+                         __instance.m_type == ProjPrefab.proj_enemy_vulcan))
+                    {
+                        RestoreOrigMats(__instance);
+                        return;
+                    }
                     if (__instance == null || __instance.m_type != ProjPrefab.proj_impulse)
                         return;
                     if (!IsOurLevel())
