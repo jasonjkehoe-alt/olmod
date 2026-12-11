@@ -18,7 +18,12 @@ namespace GameMod
     // infrastructure; SwatterAim + SwatterHp are the first consumers
     // (swatters[]), DataClawMotion + LoginAlarm the second
     // (consoles[] / claws[] / alarm, Phase 2b-2), TrapdoorMotion
-    // the third (pits[], Phase 2b-3). Later consumers
+    // the third (pits[], Phase 2b-3), DoorPropMirror the fourth
+    // (doors[], Phase 2b-4), LaserLookSound + LaserPickupUpgrade
+    // the fifth (sidecar presence as the D3-level gate, plus
+    // pickups[] role super_laser, Phase 2b-5), RelentlessGoblin
+    // the sixth (relentless_spawns[], Phase 2b-6), RotatingLights
+    // the seventh (terrain_bounds, Phase 2b-7). Later consumers
     // extend SidecarData section by section -- the parsed root is
     // retained for that.
     //
@@ -149,6 +154,119 @@ namespace GameMod
             public string D3Type; // may be null
         }
 
+        // doors[] record (contract section 4): one per emitted
+        // door -- native DOOR entities (role door) plus static
+        // prop doors with no DOOR entity (role static_prop_door).
+        // Kinematics is the door model table carried per door
+        // (motion_kind, travel, open/close/stay, leaf/latch names);
+        // null kinematics means "stock motion, no prop mirroring"
+        // (contract section 4), never zero travel. A circular_door
+        // record belongs in circular_doors[], never here: smuggled
+        // into doors[] it is malformed data and refuses whole,
+        // exactly like a circular role inside pits[].
+        internal class DoorRecord
+        {
+            public string Role; // door | static_prop_door
+            public Vector3 Pos;
+            public int Segnum; // -1 when the record carries none
+            public string Prefab; // stock prefab, may be null
+            public string D3Type; // may be null
+            public int MineIndex; // -1 when the record carries none
+            public int Portal; // -1 when the record carries none
+            public string Lock; // may be null
+            public bool HasKinematics;
+            public string MotionKind; // slide|split|iris|swing|static|circular
+            public string MotionAxis; // may be null
+            public bool TravelIsSplit;
+            public float TravelM; // scalar travel (slide/iris/...)
+            public float TravelUp; // split travels
+            public float TravelDown;
+            public float TravelLeft;
+            public float TravelRight;
+            public float OpenS;
+            public float CloseS;
+            public float StayS;
+            public float LatchTravelM; // 0 when none
+            public string D3Model; // may be null
+            public string Route; // stock | static_prop, may be null
+            public string LeafName; // slide leaf, may be null
+            public string TopLeafName; // split leaves, may be null
+            public string LeftLeafName;
+            public string RightLeafName;
+            public string BottomLeafName;
+            public string CenterLeafName; // nested center, may be null
+            public string LatchName; // may be null
+
+            // True iff DoorPropMirror can mirror this door: a
+            // native door whose kinematics route is the stock door
+            // (the invisible stock door keeps blocking/locking and
+            // the prop mirrors it) with a motion kind the mirror
+            // implements (slide = one leaf + optional latch;
+            // split = four leaves) and the leaf names to find the
+            // prop's leaves by. Everything else -- static prop
+            // doors, static/iris/swing/circular kinds, null
+            // kinematics, missing leaf names -- is stock motion
+            // with no prop mirroring, by data, not by position or
+            // room number.
+            public bool IsMirrorable
+            {
+                get
+                {
+                    if (Role != "door" || !HasKinematics ||
+                        Route != "stock" || OpenS <= 0f || CloseS <= 0f)
+                        return false;
+                    if (MotionKind == "slide")
+                        return !TravelIsSplit && TravelM > 0f &&
+                            !string.IsNullOrEmpty(LeafName);
+                    if (MotionKind == "split")
+                        return TravelIsSplit &&
+                            TravelUp > 0f && TravelDown > 0f &&
+                            TravelLeft > 0f && TravelRight > 0f &&
+                            !string.IsNullOrEmpty(TopLeafName) &&
+                            !string.IsNullOrEmpty(LeftLeafName) &&
+                            !string.IsNullOrEmpty(RightLeafName) &&
+                            !string.IsNullOrEmpty(BottomLeafName);
+                    return false;
+                }
+            }
+        }
+
+        // pickups[] record (contract section 4): every emitted
+        // ITEM. Role is super_laser | security_key |
+        // security_pass | pickup. The super_laser record(s) are
+        // the single source for LaserLookSound (pickup item mesh)
+        // + LaserPickupUpgrade (tier upgrade gate) -- the R88
+        // position literal those two files duplicated. Consumers
+        // key on role, not item_type alone (contract section 4:
+        // security passes emit as ENERGY with the role preserved
+        // via d3_name); the runtime ItemType check stays in the
+        // consumer (WEAPON_REFLEX for the Super Laser).
+        internal class PickupRecord
+        {
+            public string Role;
+            public Vector3 Pos;
+            public int Segnum; // -1 when the record carries none
+            public string ItemType; // Overload item type, may be null
+            public string D3Name; // D3 object name, may be null
+        }
+
+        // relentless_spawns[] record (contract section 4):
+        // per-level hand-table designations resolved by the
+        // converter to emitted ENEMY entities. Role is always
+        // relentless_spawn; name is the designation name (unique
+        // when present), enemy_type is the typed match key, and
+        // pos is the entity's post-clamp emitted position. An
+        // empty list is a level designating no relentless robot:
+        // schema working, feature off.
+        internal class RelentlessSpawnRecord
+        {
+            public string Name; // designation name, may be null
+            public Vector3 Pos;
+            public int Segnum; // -1 when the record carries none
+            public string EnemyType;
+            public int D3Index; // -1 when the record carries none
+        }
+
         // alarm record (contract section 4): the D3 script
         // event-audio mapping. Console is the consoles[] record
         // console_pos/console_name resolved to during validation
@@ -165,6 +283,20 @@ namespace GameMod
             public string VoiceFile;
         }
 
+        // terrain_bounds header record (contract section 2):
+        // {min, max, terrain_cube_count} over the level's
+        // terrain-cube segments, or null when the level has no
+        // terrain. RotatingLights gates its outdoor classification
+        // on containment in these bounds plus terrain-segment
+        // containment; the bounds AABB alone overlaps indoor space
+        // and must never classify by itself.
+        internal class TerrainBoundsRecord
+        {
+            public Vector3 Min;
+            public Vector3 Max;
+            public int TerrainCubeCount;
+        }
+
         internal class SidecarData
         {
             public string LevelTag;
@@ -176,7 +308,25 @@ namespace GameMod
             public List<ConsoleRecord> Consoles = new List<ConsoleRecord>();
             public List<ClawRecord> Claws = new List<ClawRecord>();
             public List<PitRecord> Pits = new List<PitRecord>();
+            public List<DoorRecord> Doors = new List<DoorRecord>();
+            public List<PickupRecord> Pickups = new List<PickupRecord>();
+            public List<RelentlessSpawnRecord> RelentlessSpawns =
+                new List<RelentlessSpawnRecord>();
             public AlarmRecord Alarm; // null = level has no alarm
+            public TerrainBoundsRecord TerrainBounds; // null = no terrain
+
+            // Inclusive containment in terrain_bounds; false when
+            // the level carries no terrain_bounds at all.
+            public bool IsInsideTerrainBounds(Vector3 pos)
+            {
+                if (TerrainBounds == null)
+                    return false;
+                Vector3 mn = TerrainBounds.Min;
+                Vector3 mx = TerrainBounds.Max;
+                return pos.x >= mn.x && pos.x <= mx.x &&
+                       pos.y >= mn.y && pos.y <= mx.y &&
+                       pos.z >= mn.z && pos.z <= mx.z;
+            }
 
             // Typed-then-nearest Swatter match (contract section 3):
             // the caller has already identified the candidate robot;
@@ -255,6 +405,145 @@ namespace GameMod
                         return true;
                 }
                 return false;
+            }
+
+            // Mirrorable-door match for a stock door root
+            // (contract section 3, typed-then-nearest): the record
+            // must be mirrorable (role/motion/route/leaf names --
+            // IsMirrorable) AND sit within tolerance of the door.
+            // Two mirrorable records within tolerance is ambiguous
+            // -- return null with ambiguous set (the caller logs)
+            // rather than guess which door this is. A circular
+            // door matches nothing: its record lives in
+            // circular_doors[], never parsed into Doors, and a
+            // circular motion_kind inside doors[] is not
+            // mirrorable. On L1 the nine mirrorable records are
+            // >= 7.3 m apart, so ambiguity never triggers there.
+            public DoorRecord MatchDoor(Vector3 pos,
+                float tolerance, out bool ambiguous)
+            {
+                ambiguous = false;
+                DoorRecord found = null;
+                foreach (DoorRecord rec in Doors)
+                {
+                    if (!rec.IsMirrorable)
+                        continue;
+                    if (Vector3.Distance(pos, rec.Pos) <= tolerance)
+                    {
+                        if (found != null)
+                        {
+                            ambiguous = true;
+                            return null;
+                        }
+                        found = rec;
+                    }
+                }
+                return found;
+            }
+
+            // True iff the sidecar carries a mirrorable door of
+            // this D3 type. The door-skin hook's type-keyed
+            // handoff gate (DoorPropMirror.IsCovert1PropDoor)
+            // consults this instead of a hardcoded type name: the
+            // type must exist as mirrorable data in THIS level's
+            // sidecar, and TrySetupForDoor still matches the
+            // individual door by position before mirroring.
+            public bool HasMirrorableDoorType(string d3Type)
+            {
+                if (string.IsNullOrEmpty(d3Type))
+                    return false;
+                foreach (DoorRecord rec in Doors)
+                {
+                    if (rec.IsMirrorable && rec.D3Type == d3Type)
+                        return true;
+                }
+                return false;
+            }
+
+            public int MirrorableDoorCount
+            {
+                get
+                {
+                    int n = 0;
+                    foreach (DoorRecord rec in Doors)
+                    {
+                        if (rec.IsMirrorable)
+                            n++;
+                    }
+                    return n;
+                }
+            }
+
+            // Super Laser pickup match (contract section 3,
+            // typed-then-nearest): the caller has identified the
+            // candidate item by runtime type (WEAPON_REFLEX);
+            // here it must sit within tolerance of a pickups[]
+            // record whose role is super_laser. A security key,
+            // pass, or ordinary pickup at the same spot matches
+            // nothing -- role is the type. Two super_laser
+            // records within tolerance is not ambiguity (both
+            // mean the same thing, like pits), so it still
+            // matches. A level with no super_laser record gets
+            // no pickup upgrade and no item-mesh swap; the D3
+            // laser look/sound gate is sidecar presence itself.
+            public bool MatchesSuperLaser(Vector3 pos,
+                float tolerance)
+            {
+                foreach (PickupRecord rec in Pickups)
+                {
+                    if (rec.Role != "super_laser")
+                        continue;
+                    if (Vector3.Distance(pos, rec.Pos) <= tolerance)
+                        return true;
+                }
+                return false;
+            }
+
+            public int SuperLaserCount
+            {
+                get
+                {
+                    int n = 0;
+                    foreach (PickupRecord rec in Pickups)
+                    {
+                        if (rec.Role == "super_laser")
+                            n++;
+                    }
+                    return n;
+                }
+            }
+
+            // Relentless spawn match (contract section 3,
+            // typed-then-nearest): the caller has identified the
+            // candidate robot (including its always-pathfind
+            // flag); here the record's enemy_type must match the
+            // robot's type name AND the robot must sit within
+            // tolerance of exactly one relentless_spawns[]
+            // record. Two records within tolerance is ambiguous
+            // -- return null with ambiguous set (the caller logs)
+            // rather than guess which designation this robot is.
+            // An empty list matches nothing: feature off.
+            public RelentlessSpawnRecord MatchRelentlessSpawn(
+                Vector3 pos, string enemyTypeName, float tolerance,
+                out bool ambiguous)
+            {
+                ambiguous = false;
+                RelentlessSpawnRecord found = null;
+                foreach (RelentlessSpawnRecord rec in RelentlessSpawns)
+                {
+                    if (rec.EnemyType != enemyTypeName)
+                        continue;
+                    if (Vector3.Distance(pos, rec.Pos) <= tolerance)
+                    {
+                        if (found != null)
+                        {
+                            ambiguous = true;
+                            return null;
+                        }
+                        found = rec;
+                    }
+                }
+                return found;
             }
         }
 
@@ -438,6 +727,14 @@ namespace GameMod
                 ", consoles " + data.Consoles.Count +
                 ", claws " + data.Claws.Count +
                 ", pits " + data.Pits.Count +
+                ", doors " + data.Doors.Count +
+                " (" + data.MirrorableDoorCount + " mirrorable)" +
+                ", pickups " + data.Pickups.Count +
+                " (" + data.SuperLaserCount + " super_laser)" +
+                ", relentless_spawns " + data.RelentlessSpawns.Count +
+                ", terrain_bounds " + (data.TerrainBounds == null
+                    ? "none"
+                    : data.TerrainBounds.TerrainCubeCount + " cubes") +
                 ", alarm " + (data.Alarm != null ? "yes" : "no") +
                 ", sp_sha256 " + (data.SpHashVerified
                     ? "verified against " + spHashSource
@@ -628,6 +925,66 @@ namespace GameMod
                 data.SegmentCount = segmentCount;
                 data.SpSha256 = spSha256.ToLowerInvariant();
                 data.Root = root;
+
+                // terrain_bounds deep validation (Phase 2b-7
+                // consumer): present in every schema_version 1
+                // sidecar (contract section 2 header), either null
+                // (level has no terrain) or {min, max,
+                // terrain_cube_count} with min <= max per axis and
+                // a positive cube count no larger than the segment
+                // count (terrain cubes are a subset of segments).
+                // The emitter only writes the object form when at
+                // least one terrain cube exists, so count 0 with
+                // bounds is malformed data, not an empty level.
+                JToken terrainBoundsToken = root["terrain_bounds"];
+                if (terrainBoundsToken == null)
+                {
+                    refusalReason = "required header 'terrain_bounds' missing";
+                    return null;
+                }
+                if (terrainBoundsToken.Type != JTokenType.Null)
+                {
+                    JObject terrainBounds =
+                        terrainBoundsToken as JObject;
+                    if (terrainBounds == null)
+                    {
+                        refusalReason = "terrain_bounds is not an object or null";
+                        return null;
+                    }
+                    Vector3 boundsMin, boundsMax;
+                    if (!GetPosArray(terrainBounds["min"], out boundsMin))
+                    {
+                        refusalReason = "terrain_bounds min is not 3 finite numbers";
+                        return null;
+                    }
+                    if (!GetPosArray(terrainBounds["max"], out boundsMax))
+                    {
+                        refusalReason = "terrain_bounds max is not 3 finite numbers";
+                        return null;
+                    }
+                    if (boundsMin.x > boundsMax.x ||
+                        boundsMin.y > boundsMax.y ||
+                        boundsMin.z > boundsMax.z)
+                    {
+                        refusalReason = "terrain_bounds min exceeds max";
+                        return null;
+                    }
+                    int terrainCubeCount;
+                    if (!GetInt(terrainBounds, "terrain_cube_count",
+                            out terrainCubeCount) ||
+                        terrainCubeCount <= 0 ||
+                        terrainCubeCount > segmentCount)
+                    {
+                        refusalReason = "terrain_bounds terrain_cube_count is not a positive integer within the segment count";
+                        return null;
+                    }
+                    data.TerrainBounds = new TerrainBoundsRecord
+                    {
+                        Min = boundsMin,
+                        Max = boundsMax,
+                        TerrainCubeCount = terrainCubeCount,
+                    };
+                }
 
                 JArray swatters = (JArray)root["swatters"];
                 for (int i = 0; i < swatters.Count; i++)
@@ -871,6 +1228,388 @@ namespace GameMod
                     });
                 }
 
+                // doors[] deep validation (Phase 2b-4 consumer):
+                // role door | static_prop_door (a circular_door
+                // record smuggled into doors[] refuses whole -- it
+                // does not become a mirrorable door), 3 finite pos
+                // numbers, segnum in range when present, typed-or-
+                // null prefab/d3_type/mine_index/portal/lock, and
+                // kinematics null (stock motion, no mirroring) or
+                // a well-formed object: motion_kind in the contract
+                // set, travel_m a non-negative number or an
+                // {up,down,left,right} object of them, open/close/
+                // stay non-negative numbers, leaf/latch names
+                // typed-or-null.
+                JArray doors = (JArray)root["doors"];
+                for (int i = 0; i < doors.Count; i++)
+                {
+                    JObject rec = doors[i] as JObject;
+                    if (rec == null)
+                    {
+                        refusalReason = "doors[" + i + "] is not an object";
+                        return null;
+                    }
+                    string role = GetString(rec, "role");
+                    if (role != "door" && role != "static_prop_door")
+                    {
+                        refusalReason = "doors[" + i + "] role is " +
+                            (role ?? "<missing>") +
+                            ", expected door|static_prop_door";
+                        return null;
+                    }
+                    Vector3 pos;
+                    if (!GetPos(rec, out pos))
+                    {
+                        refusalReason = "doors[" + i +
+                            "] pos is not 3 finite numbers";
+                        return null;
+                    }
+                    int segnum;
+                    if (!GetSegnum(rec, segmentCount, out segnum))
+                    {
+                        refusalReason = "doors[" + i +
+                            "] segnum outside the level's segment " +
+                            "count " + segmentCount;
+                        return null;
+                    }
+                    string prefab;
+                    string d3Type;
+                    string lockName;
+                    int mineIndex;
+                    int portal;
+                    if (!GetNullableString(rec, "prefab", out prefab) ||
+                        !GetNullableString(rec, "d3_type", out d3Type) ||
+                        !GetNullableString(rec, "lock", out lockName) ||
+                        !GetNullableInt(rec, "mine_index", out mineIndex) ||
+                        !GetNullableInt(rec, "portal", out portal))
+                    {
+                        refusalReason = "doors[" + i +
+                            "] prefab/d3_type/lock/mine_index/portal " +
+                            "is not typed-or-null";
+                        return null;
+                    }
+                    var door = new DoorRecord
+                    {
+                        Role = role,
+                        Pos = pos,
+                        Segnum = segnum,
+                        Prefab = prefab,
+                        D3Type = d3Type,
+                        MineIndex = mineIndex,
+                        Portal = portal,
+                        Lock = lockName,
+                    };
+                    JToken kinToken = rec["kinematics"];
+                    if (kinToken != null &&
+                        kinToken.Type != JTokenType.Null)
+                    {
+                        JObject kin = kinToken as JObject;
+                        if (kin == null)
+                        {
+                            refusalReason = "doors[" + i +
+                                "] kinematics is not an object or null";
+                            return null;
+                        }
+                        string kind = GetString(kin, "motion_kind");
+                        if (kind != "slide" && kind != "split" &&
+                            kind != "iris" && kind != "swing" &&
+                            kind != "static" && kind != "circular")
+                        {
+                            refusalReason = "doors[" + i +
+                                "] kinematics.motion_kind is " +
+                                (kind ?? "<missing>") +
+                                ", expected slide|split|iris|swing|" +
+                                "static|circular";
+                            return null;
+                        }
+                        door.HasKinematics = true;
+                        door.MotionKind = kind;
+                        string axis;
+                        string model;
+                        string route;
+                        string latchName;
+                        if (!GetNullableString(kin, "motion_axis",
+                                out axis) ||
+                            !GetNullableString(kin, "d3_model",
+                                out model) ||
+                            !GetNullableString(kin, "route", out route) ||
+                            !GetNullableString(kin, "latch_name",
+                                out latchName))
+                        {
+                            refusalReason = "doors[" + i +
+                                "] kinematics motion_axis/d3_model/" +
+                                "route/latch_name is not typed-or-null";
+                            return null;
+                        }
+                        door.MotionAxis = axis;
+                        door.D3Model = model;
+                        door.Route = route;
+                        door.LatchName = latchName;
+                        JToken travel = kin["travel_m"];
+                        JObject travelObj = travel as JObject;
+                        if (travelObj != null)
+                        {
+                            float up, down, left, right;
+                            if (!GetNonNegativeFloat(travelObj, "up",
+                                    out up) ||
+                                !GetNonNegativeFloat(travelObj, "down",
+                                    out down) ||
+                                !GetNonNegativeFloat(travelObj, "left",
+                                    out left) ||
+                                !GetNonNegativeFloat(travelObj, "right",
+                                    out right))
+                            {
+                                refusalReason = "doors[" + i +
+                                    "] kinematics.travel_m split values " +
+                                    "are not non-negative numbers";
+                                return null;
+                            }
+                            door.TravelIsSplit = true;
+                            door.TravelUp = up;
+                            door.TravelDown = down;
+                            door.TravelLeft = left;
+                            door.TravelRight = right;
+                        }
+                        else
+                        {
+                            float travelM;
+                            if (!GetNonNegativeFloat(kin, "travel_m",
+                                    out travelM))
+                            {
+                                refusalReason = "doors[" + i +
+                                    "] kinematics.travel_m is not a " +
+                                    "non-negative number or split object";
+                                return null;
+                            }
+                            door.TravelM = travelM;
+                        }
+                        float openS, closeS, stayS;
+                        if (!GetNonNegativeFloat(kin, "open_s",
+                                out openS) ||
+                            !GetNonNegativeFloat(kin, "close_s",
+                                out closeS) ||
+                            !GetNonNegativeFloat(kin, "stay_s",
+                                out stayS))
+                        {
+                            refusalReason = "doors[" + i +
+                                "] kinematics open_s/close_s/stay_s " +
+                                "are not non-negative numbers";
+                            return null;
+                        }
+                        door.OpenS = openS;
+                        door.CloseS = closeS;
+                        door.StayS = stayS;
+                        if (kin["latch_travel_m"] != null &&
+                            kin["latch_travel_m"].Type !=
+                                JTokenType.Null)
+                        {
+                            float latchTravel;
+                            if (!GetNonNegativeFloat(kin,
+                                    "latch_travel_m", out latchTravel))
+                            {
+                                refusalReason = "doors[" + i +
+                                    "] kinematics.latch_travel_m is " +
+                                    "not a non-negative number";
+                                return null;
+                            }
+                            door.LatchTravelM = latchTravel;
+                        }
+                        JToken leafToken = kin["leaf_names"];
+                        if (leafToken != null &&
+                            leafToken.Type != JTokenType.Null)
+                        {
+                            JObject leafNames = leafToken as JObject;
+                            if (leafNames == null)
+                            {
+                                refusalReason = "doors[" + i +
+                                    "] kinematics.leaf_names is not " +
+                                    "an object or null";
+                                return null;
+                            }
+                            string leaf, top, left, right, bottom,
+                                center;
+                            if (!GetNullableString(leafNames, "leaf",
+                                    out leaf) ||
+                                !GetNullableString(leafNames, "top",
+                                    out top) ||
+                                !GetNullableString(leafNames, "left",
+                                    out left) ||
+                                !GetNullableString(leafNames, "right",
+                                    out right) ||
+                                !GetNullableString(leafNames, "bottom",
+                                    out bottom) ||
+                                !GetNullableString(leafNames, "center",
+                                    out center))
+                            {
+                                refusalReason = "doors[" + i +
+                                    "] kinematics.leaf_names values " +
+                                    "are not typed-or-null";
+                                return null;
+                            }
+                            door.LeafName = leaf;
+                            door.TopLeafName = top;
+                            door.LeftLeafName = left;
+                            door.RightLeafName = right;
+                            door.BottomLeafName = bottom;
+                            door.CenterLeafName = center;
+                        }
+                    }
+                    data.Doors.Add(door);
+                }
+
+                // pickups[] deep validation (Phase 2b-5 consumer):
+                // role in the contract set, 3 finite pos numbers,
+                // item_type/d3_name typed-or-null. A super_laser
+                // role is what the laser consumers key on; an
+                // unknown role is malformed data and refuses
+                // whole, it does not silently become an ordinary
+                // pickup. Segnum range is enforced on super_laser
+                // records (the ones consumed); on ordinary
+                // pickups it is typed-or-null only -- an
+                // out-of-range segnum on an energy pickup must
+                // not refuse the whole level's D3 behaviour.
+                JArray pickups = (JArray)root["pickups"];
+                for (int i = 0; i < pickups.Count; i++)
+                {
+                    JObject rec = pickups[i] as JObject;
+                    if (rec == null)
+                    {
+                        refusalReason = "pickups[" + i + "] is not an object";
+                        return null;
+                    }
+                    string role = GetString(rec, "role");
+                    if (role != "super_laser" &&
+                        role != "security_key" &&
+                        role != "security_pass" && role != "pickup")
+                    {
+                        refusalReason = "pickups[" + i + "] role is " +
+                            (role ?? "<missing>") +
+                            ", expected super_laser|security_key|" +
+                            "security_pass|pickup";
+                        return null;
+                    }
+                    Vector3 pos;
+                    if (!GetPos(rec, out pos))
+                    {
+                        refusalReason = "pickups[" + i +
+                            "] pos is not 3 finite numbers";
+                        return null;
+                    }
+                    int segnum;
+                    bool segOk = role == "super_laser"
+                        ? GetSegnum(rec, segmentCount, out segnum)
+                        : GetNullableInt(rec, "segnum", out segnum);
+                    if (!segOk)
+                    {
+                        refusalReason = "pickups[" + i +
+                            "] segnum outside the level's segment " +
+                            "count " + segmentCount;
+                        return null;
+                    }
+                    string itemType;
+                    string d3Name;
+                    if (!GetNullableString(rec, "item_type",
+                            out itemType) ||
+                        !GetNullableString(rec, "d3_name", out d3Name))
+                    {
+                        refusalReason = "pickups[" + i +
+                            "] item_type/d3_name is not typed-or-null";
+                        return null;
+                    }
+                    data.Pickups.Add(new PickupRecord
+                    {
+                        Role = role,
+                        Pos = pos,
+                        Segnum = segnum,
+                        ItemType = itemType,
+                        D3Name = d3Name,
+                    });
+                }
+
+                // relentless_spawns[] deep validation (Phase 2b-6
+                // consumer): role relentless_spawn, designation
+                // name typed-or-null and unique when present (it
+                // names the design decision; a duplicate would be
+                // ambiguous data), 3 finite pos numbers, segnum
+                // in range when present, enemy_type required (the
+                // typed match key), d3_index typed-or-null and
+                // non-negative when present. Empty is valid: the
+                // level designates no relentless robot.
+                JArray relentlessSpawns =
+                    (JArray)root["relentless_spawns"];
+                var relentlessNames = new HashSet<string>();
+                for (int i = 0; i < relentlessSpawns.Count; i++)
+                {
+                    JObject rec = relentlessSpawns[i] as JObject;
+                    if (rec == null)
+                    {
+                        refusalReason = "relentless_spawns[" + i +
+                            "] is not an object";
+                        return null;
+                    }
+                    string role = GetString(rec, "role");
+                    if (role != "relentless_spawn")
+                    {
+                        refusalReason = "relentless_spawns[" + i +
+                            "] role is " + (role ?? "<missing>") +
+                            ", expected relentless_spawn";
+                        return null;
+                    }
+                    string name;
+                    if (!GetNullableString(rec, "name", out name) ||
+                        (name != null && name.Length == 0))
+                    {
+                        refusalReason = "relentless_spawns[" + i +
+                            "] name is not a non-empty string or null";
+                        return null;
+                    }
+                    if (name != null && !relentlessNames.Add(name))
+                    {
+                        refusalReason = "relentless_spawns[" + i +
+                            "] duplicate designation name '" + name + "'";
+                        return null;
+                    }
+                    Vector3 pos;
+                    if (!GetPos(rec, out pos))
+                    {
+                        refusalReason = "relentless_spawns[" + i +
+                            "] pos is not 3 finite numbers";
+                        return null;
+                    }
+                    int segnum;
+                    if (!GetSegnum(rec, segmentCount, out segnum))
+                    {
+                        refusalReason = "relentless_spawns[" + i +
+                            "] segnum outside the level's segment " +
+                            "count " + segmentCount;
+                        return null;
+                    }
+                    string enemyType = GetString(rec, "enemy_type");
+                    if (string.IsNullOrEmpty(enemyType))
+                    {
+                        refusalReason = "relentless_spawns[" + i +
+                            "] enemy_type missing";
+                        return null;
+                    }
+                    int d3Index;
+                    if (!GetNullableInt(rec, "d3_index", out d3Index) ||
+                        d3Index < -1)
+                    {
+                        refusalReason = "relentless_spawns[" + i +
+                            "] d3_index is not a non-negative integer " +
+                            "or null";
+                        return null;
+                    }
+                    data.RelentlessSpawns.Add(new RelentlessSpawnRecord
+                    {
+                        Name = name,
+                        Pos = pos,
+                        Segnum = segnum,
+                        EnemyType = enemyType,
+                        D3Index = d3Index,
+                    });
+                }
+
                 // alarm deep validation (Phase 2b-2 consumer): null
                 // is a level without the alarm (schema working, not
                 // missing data). Non-null must carry both audio file
@@ -1003,6 +1742,25 @@ namespace GameMod
                 xyz[i] = (float)v;
             }
             pos = new Vector3(xyz[0], xyz[1], xyz[2]);
+            return true;
+        }
+
+        // Non-negative finite number field (door kinematics
+        // travels/durations): absent, non-numeric, NaN/infinite,
+        // or negative is malformed data and fails validation.
+        private static bool GetNonNegativeFloat(JObject obj,
+            string field, out float value)
+        {
+            value = 0f;
+            JToken token = obj[field];
+            if (token == null ||
+                (token.Type != JTokenType.Integer &&
+                 token.Type != JTokenType.Float))
+                return false;
+            double v = (double)token;
+            if (double.IsNaN(v) || double.IsInfinity(v) || v < 0.0)
+                return false;
+            value = (float)v;
             return true;
         }
 

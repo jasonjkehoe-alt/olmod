@@ -284,34 +284,11 @@ namespace GameMod
         {
             try
             {
-                // Debug key F7 (unbound in Overload): toggle the Main
-                // Camera GlobalFog image effect live + log. Proves the
-                // sky-circle cause mid-flight if the circle persists
-                // after the level-load fix. Checked every frame, outside
-                // the 5 s gate, so it responds immediately.
-                if (Input.GetKeyDown(KeyCode.F7))
-                {
-                    try
-                    {
-                        Behaviour gf = null;
-                        Camera cam = Camera.main;
-                        if (cam != null)
-                            gf = cam.GetComponent("GlobalFog") as Behaviour;
-                        if (gf != null)
-                        {
-                            gf.enabled = !gf.enabled;
-                            Debug.Log("[SKY FIX] F7 GlobalFog toggled enabled=" + gf.enabled);
-                        }
-                        else
-                        {
-                            Debug.Log("[SKY FIX] F7 GlobalFog not found on Main Camera");
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        Debug.Log("[SKY FIX] F7 toggle failed: " + ex.ToString());
-                    }
-                }
+                // F7 GlobalFog debug toggle REMOVED Dec 11, 2026: it
+                // re-enabled GlobalFog mid-flight (Jason's F5/F6/F7/F8
+                // sequence), bringing back the sky circle after the
+                // level-load fix had disabled it. Debug-build territory;
+                // the load-time disable below is the only fog path now.
                 if (GameManager.m_player_ship == null)
                     return;
                 if (Time.time < m_nextCheck)

@@ -55,6 +55,17 @@ namespace GameMod
     // 752 into L2), logs the goal source on change, and revalidates
     // a cached exit goal against key presence.
     //
+    // v5 (this build): the RENDER SIZE, per the render diagnosis
+    // ~/workspace/flight-video/nav-arrow-render-diagnosis-2026-12-11.md.
+    // v4's logic was flight-proven end to end (toggle, goal, path,
+    // hiding all logged Dec 11 ~16:16) but the arrow was never seen:
+    // DrawSpriteUIRotated multiplies w/h by the sprite's atlas size,
+    // and sprite 81 is only 29x53 atlas pixels (InitAtlas0), so the
+    // old kChevronSize 0.02 drew a ~1.2x2.1 UI-unit speck (2-3 px)
+    // on the 1280x768 UI space. The HOLOGUIDE wheel draws the same
+    // sprite at 0.12. v5 uses 0.40 (full extent ~23x42 UI units)
+    // and logs the first drawn frame per transition.
+    //
     // What it does: while toggled on, it projects the NEXT PORTAL on the
     // player's path to the goal onto the screen; when the portal is
     // off-screen (or behind the ship) it draws a chevron (sprite 81)
@@ -151,7 +162,11 @@ namespace GameMod
         public static bool Enabled = false;
 
         private const int kChevronSprite = 81;
-        private const float kChevronSize = 0.02f;
+        // DrawSpriteUIRotated scales w/h by the sprite's atlas size
+        // (sprite 81 = 29x53 px, InitAtlas0), so this is NOT UI units:
+        // 0.40 -> half-extents 11.6 x 21.2 UI units on the 1280x768
+        // UI space. The old 0.02 was a 2-3 px speck (v5 diagnosis).
+        private const float kChevronSize = 0.40f;
         private const float kEdgeMargin = 28f;
         private const float kRecomputeInterval = 0.5f;
         private const int kPathBufferSize = 1000;
@@ -210,6 +225,7 @@ namespace GameMod
         private static string s_lastNoPortalKey = null;
         private static float s_lastNoPortalLogTime = -9999f;
         private static bool s_hideLogged = false;
+        private static bool s_drawLogged = false;
         private static string s_lastNoGoalKey = null;
         private static float s_lastNoGoalLogTime = -9999f;
 
@@ -226,6 +242,7 @@ namespace GameMod
             s_pathValid = false;
             s_pathTier = 0;
             s_targetValid = false;
+            s_drawLogged = false;
         }
 
         private static void ResetCache(LevelData ld)
@@ -387,9 +404,17 @@ namespace GameMod
                 if (!TryProjectTarget(out uiPos, out rotation))
                 {
                     LogOnScreenHide();
+                    s_drawLogged = false; // hidden: next draw logs again.
                     return;
                 }
                 s_hideLogged = false; // arrow drawn: re-arm the once-per-transition log.
+                if (!s_drawLogged)
+                {
+                    s_drawLogged = true;
+                    Debug.Log("[NavEdgeArrow] arrow drawn uiPos=(" +
+                        uiPos.x.ToString("F1") + "," + uiPos.y.ToString("F1") +
+                        ") size=" + kChevronSize.ToString("F2"));
+                }
                 UIManager.DrawSpriteUIRotated(uiPos, kChevronSize, kChevronSize,
                     rotation, UIManager.m_col_ui4, 1f, kChevronSprite);
             }
