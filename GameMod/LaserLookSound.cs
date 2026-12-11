@@ -1,4 +1,4 @@
-﻿// D3 LASER look + sound, REWORK (Dec 9, laser rework) -- Level 1 only.
+﻿// D3 LASER look + sound, REWORK (Dec 9, laser rework).
 //
 // Settled D3 colors (blue start, yellow after the tower Super Laser
 // pickup -- Jason's in-game check Dec 9 ~17:47 CT; D3 source: the ship's
@@ -57,11 +57,22 @@
 // table.gam: "Laser level 1" -> laser1.wav, "WpnPyroGLSuperLaser" ->
 // WpnSuperLaserC.wav), and never writes 173/175.
 //
-// Gating: SP only + level d3_sp_level01 only. On any other level load
-// the stock clips are restored, the prefab/pooled bolts are restored to
-// stock, and the cached D3 assets are dropped. Fail-open: every patch
-// is wrapped in try/catch. LASER ONLY -- no other weapon is touched
-// (no projdata override, no other cue, no other prefab).
+// Gating (Universalization Phase 2b-5, Dec 11): SP only + a bound D3
+// sidecar present (D3Sidecar.Get() != null) -- the sidecar's presence
+// IS the "is a D3-converted level" signal, replacing the old
+// level-name gates (the exact L1 name for the player laser and the
+// name-prefix for the bot red laser). The Super Laser pickup position
+// comes from pickups[role=super_laser], the single source shared
+// with LaserPickupUpgrade. No sidecar / refused sidecar = feature
+// OFF, loudly logged by the loader, no literal fallback: the player
+// sees the stock Overload Impulse bolt and hears the stock fire
+// sound, the pickup keeps its stock model and stock Reflex-unlock
+// behaviour, and Gyro bolts stay stock-coloured with stock sound.
+// On any other (addon) level load the stock clips are restored, the
+// prefab/pooled bolts are restored to stock, and the cached D3
+// assets are dropped. Fail-open: every patch is wrapped in
+// try/catch. LASER ONLY -- no other weapon is touched (no projdata
+// override, no other cue, no other prefab).
 //
 // BOT RED LASER (Dec 11, Jason's go): the blue Gyro bots first met in
 // L1 (D3 RAS1 Light Security Flyer, GRUNTA brain) fired Laser Level 1 -
@@ -99,11 +110,10 @@ namespace GameMod
     public static class LaserLookSound
     {
         private const string kTag = "[D3LaserLook]";
-        private const string kLevel = "d3_sp_level01";
-        // R88 Superlaser pickup (same position as LaserPickupUpgrade).
-        private const float kPickupX = 735.5594f;
-        private const float kPickupY = 37.8575f;
-        private const float kPickupZ = 482.9797f;
+        // Super Laser pickup match radius (class (a) tuning, audit
+        // section 2.8). The pickup POSITION is level data and comes
+        // from the sidecar pickups[role=super_laser] record -- the
+        // same record LaserPickupUpgrade gates on.
         private const float kPickupRadius = 2.0f;
 
         // LEVEL_0 -> blue, LEVEL_1+ -> yellow (D3: start blue, Super
@@ -182,12 +192,24 @@ namespace GameMod
         private static List<KeyValuePair<int, AudioClip>> s_cueCapture;
         private static bool s_botRedLogged;
 
-        private static bool IsOurLevel()
+        // The D3-level gate (Phase 2b-5): a bound sidecar present
+        // for the loaded level. Stock (non-addon) and multiplayer
+        // levels return false WITHOUT consulting the loader, so a
+        // stock level never earns a sidecar REFUSED log line; an
+        // addon level with no sidecar, or a refused one, logs
+        // loudly once in the loader and gets stock laser behaviour
+        // (feature off, no literal fallback, no half-applied swap:
+        // every swap below is behind this gate).
+        private static bool IsD3Level()
         {
             try
             {
-                return !GameplayManager.IsMultiplayer &&
-                       GameplayManager.LevelFileName == kLevel;
+                if (GameplayManager.IsMultiplayer)
+                    return false;
+                if (GameplayManager.Level == null ||
+                    !GameplayManager.Level.IsAddOn)
+                    return false;
+                return D3Sidecar.Get() != null;
             }
             catch
             {
@@ -195,22 +217,32 @@ namespace GameMod
             }
         }
 
-
-        // Any converted D3 single-player level (d3_sp_level01, 02, ...).
-        // The player's laser rework stays L1-only (IsOurLevel); the bot
-        // red laser is a general D3 rule.
-        private static bool IsD3Level()
+        // Player laser gate. Was the exact L1 level name; now the
+        // same sidecar-presence gate as the bot red laser -- the
+        // D3 laser is a general D3 rule, and a converted level
+        // with a bound sidecar gets it. Name retained for the
+        // call sites below.
+        private static bool IsOurLevel()
         {
-            try
-            {
-                return !GameplayManager.IsMultiplayer &&
-                       GameplayManager.LevelFileName != null &&
-                       GameplayManager.LevelFileName.StartsWith("d3_sp_level");
-            }
-            catch
-            {
-                return false;
-            }
+            return IsD3Level();
+        }
+
+        // Pure gate helpers (no Unity engine calls beyond the
+        // Vector3 value type) so the offline verifier harness can
+        // drive the exact shipped logic against synthetic sidecar
+        // data: feature on iff data is present, and a pickup item
+        // is the Super Laser iff it sits within kPickupRadius of
+        // a pickups[role=super_laser] record.
+        internal static bool HasD3Laser(D3Sidecar.SidecarData data)
+        {
+            return data != null;
+        }
+
+        internal static bool IsSuperLaserPickup(
+            D3Sidecar.SidecarData data, Vector3 pos)
+        {
+            return data != null &&
+                   data.MatchesSuperLaser(pos, kPickupRadius);
         }
 
         // A Gyro shot: enemy GRUNTA (RAS1 Light Security Flyer) firing
@@ -808,20 +840,28 @@ namespace GameMod
         }
 
 
-        // Swap the R88 Superlaser pickup's meshes to the D3 Super Laser
+        // Swap the Super Laser pickup's meshes to the D3 Super Laser
         // POWERUP ITEM model (not a bolt). The Item's visible meshes live
-        // under m_mesh_normal / m_mesh_super.
+        // under m_mesh_normal / m_mesh_super. Typed-then-nearest
+        // (contract section 3): the item must be WEAPON_REFLEX (the
+        // runtime type the converter emits the Super Laser as) AND
+        // sit within kPickupRadius of a sidecar super_laser record
+        // -- radius-only matching could swap a neighbouring pickup
+        // on a level with tight powerup spacing. No sidecar / no
+        // super_laser record = no swap, stock item model.
         private static void SwapPickupMesh()
         {
             try
             {
                 if (s_itemMesh == null || s_itemMaterials == null) return;
-                Vector3 target = new Vector3(kPickupX, kPickupY, kPickupZ);
+                D3Sidecar.SidecarData data = D3Sidecar.Get();
+                if (data == null || data.SuperLaserCount == 0) return;
                 int swapped = 0;
                 foreach (Item item in UnityEngine.Object.FindObjectsOfType<Item>())
                 {
                     if (item == null || item.c_transform == null) continue;
-                    if (Vector3.Distance(item.c_transform.position, target) > kPickupRadius)
+                    if (item.m_type != ItemType.WEAPON_REFLEX) continue;
+                    if (!IsSuperLaserPickup(data, item.c_transform.position))
                         continue;
                     swapped += SwapAllMeshes(item.gameObject, s_itemMesh, s_itemMaterials);
                 }
@@ -904,8 +944,13 @@ namespace GameMod
             {
                 try
                 {
-                    if (IsOurLevel())
+                    if (IsD3Level())
                     {
+                        // Bound sidecar present: the full D3 laser
+                        // (player blue start, pickup item model if
+                        // the level carries a super_laser record,
+                        // bot red laser assets) applies on this
+                        // level, whichever D3 level it is.
                         if (LoadAssets())
                         {
                             SwapPickupMesh();
@@ -913,17 +958,6 @@ namespace GameMod
                             // Starting level is LEVEL_0 (blue).
                             SwapPrefabAndPooled(s_blueMesh, s_blueMaterials);
                         }
-                    }
-                    else if (IsD3Level())
-                    {
-                        // Another D3 level (e.g. L2): the player's laser
-                        // rework stays L1-only, but the bot red laser
-                        // needs the laser1 clip. Load assets only; swap
-                        // nothing player-facing. (If L1 was loaded before
-                        // in this session, restore its player swaps.)
-                        SwapFireSound(false);
-                        SwapPrefabAndPooled(null, null);
-                        LoadAssets();
                     }
                     else
                     {

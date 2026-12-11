@@ -5,19 +5,28 @@ using UnityEngine;
 
 namespace GameMod
 {
-    // D3 laser build (Dec 9, 2026, Jason's go, v3 laser-only): the tower-room
-    // Superlaser pickup in R88 (RightConsoleRoom) is a D3 laser powerup, not
-    // a Reflex unlock. On grab it sets the player's Impulse tier LEVEL_0 ->
-    // LEVEL_1 (laser 1 -> 2) and does NOT unlock Reflex — like Descent 3, a
+    // D3 laser build (Dec 9, 2026, Jason's go, v3 laser-only): the
+    // Super Laser pickup (in L1, the tower-room pickup in R88
+    // RightConsoleRoom) is a D3 laser powerup, not a Reflex unlock.
+    // On grab it sets the player's Impulse tier LEVEL_0 -> LEVEL_1
+    // (laser 1 -> 2) and does NOT unlock Reflex -- like Descent 3, a
     // laser powerup upgrades your laser and nothing else. Consequence
-    // (intended, Jason Dec 9 ~11:24): Reflex is no longer obtainable in SP
-    // Level 1 — the Superlaser was the only Reflex pickup there.
+    // (intended, Jason Dec 9 ~11:24): Reflex is no longer obtainable
+    // in SP Level 1 -- the Superlaser was the only Reflex pickup
+    // there.
     //
-    // One patch, one place: a Harmony Prefix on Item.OnTriggerEnter, gated
-    // by level name (d3_sp_level01) AND position (within 2 m of the R88
-    // Superlaser at (735.5594, 37.8575, 482.9797), live .sp entity_item_reflex,
-    // .overload segnum 760). The Afterburner orb in R45 (fire room) is NOT
-    // this pickup and is untouched by this patch.
+    // One patch, one place: a Harmony Prefix on Item.OnTriggerEnter.
+    // Gate (Universalization Phase 2b-5, Dec 11): SP addon level
+    // with a bound D3 sidecar, the WEAPON_REFLEX item type, AND
+    // position within 2 m of a sidecar pickups[role=super_laser]
+    // record (the single source shared with LaserLookSound's item
+    // mesh swap; in L1 that record is the R88 pickup). The old
+    // level-name + pinned-position literals are deleted. No
+    // sidecar / refused sidecar / no super_laser record = the
+    // original runs untouched: the player gets the stock Reflex
+    // unlock, exactly as on a stock level -- no half-applied
+    // upgrade. Other pickups (e.g. the L1 Afterburner orb) are NOT
+    // this pickup and are untouched by this patch.
     //
     // When the gate matches, the Prefix skips the original and performs the
     // whole pickup itself (same structure as MPSpew_Item_OnTriggerEnter,
@@ -28,15 +37,30 @@ namespace GameMod
     [HarmonyPatch(typeof(Item), "OnTriggerEnter")]
     public class LaserPickupUpgrade_Item_OnTriggerEnter
     {
-        // R88 Superlaser pickup position (live .sp, entity_item_reflex).
-        private static readonly Vector3 kLaserPickupPos = new Vector3(735.5594f, 37.8575f, 482.9797f);
+        // Super Laser match radius (class (a) tuning). The pickup
+        // position itself is level data: sidecar
+        // pickups[role=super_laser].
         private const float kGateRadius = 2.0f;
-        private const string kLevelFileName = "d3_sp_level01";
 
         private static readonly MethodInfo s_itemIsReachable =
             typeof(Item).GetMethod("ItemIsReachable", BindingFlags.NonPublic | BindingFlags.Instance);
         private static readonly MethodInfo s_playItemPickupFX =
             typeof(Item).GetMethod("PlayItemPickupFX", BindingFlags.NonPublic | BindingFlags.Instance);
+
+        // Pure gate helper (no Unity engine calls beyond the
+        // Vector3 value type) so the offline verifier harness can
+        // drive the exact shipped logic against synthetic sidecar
+        // data. True iff a bound sidecar is present AND pos sits
+        // within kGateRadius of a super_laser record. The caller
+        // has already checked the runtime item type
+        // (WEAPON_REFLEX) -- typed first, then nearest (contract
+        // section 3).
+        internal static bool IsSuperLaserPickup(
+            D3Sidecar.SidecarData data, Vector3 pos)
+        {
+            return data != null &&
+                   data.MatchesSuperLaser(pos, kGateRadius);
+        }
 
         static bool Prefix(Item __instance, Collider other)
         {
@@ -50,12 +74,17 @@ namespace GameMod
 
         static bool PrefixInner(Item __instance, Collider other)
         {
-            // Gate: SP only, our level only, the WEAPON_REFLEX pickup only,
-            // and only at the R88 Superlaser position.
+            // Gate: SP only, addon level with a bound sidecar only,
+            // the WEAPON_REFLEX pickup only, and only at a sidecar
+            // super_laser record's position. Stock levels return
+            // before the loader is consulted (no REFUSED log spam);
+            // an addon level with no/refused sidecar logs loudly
+            // once in the loader and the stock pickup runs.
             if (GameplayManager.IsMultiplayer) return true;
             if (__instance == null || __instance.m_type != ItemType.WEAPON_REFLEX) return true;
-            if (GameplayManager.Level == null || GameplayManager.LevelFileName != kLevelFileName) return true;
-            if (Vector3.Distance(__instance.transform.position, kLaserPickupPos) > kGateRadius) return true;
+            if (GameplayManager.Level == null || !GameplayManager.Level.IsAddOn) return true;
+            if (!IsSuperLaserPickup(D3Sidecar.Get(),
+                    __instance.transform.position)) return true;
 
             // We own this pickup. Replicate the original's guards; if they
             // fail, let the original run (it returns early the same way).

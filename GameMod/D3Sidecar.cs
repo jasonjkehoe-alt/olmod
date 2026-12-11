@@ -19,7 +19,9 @@ namespace GameMod
     // (swatters[]), DataClawMotion + LoginAlarm the second
     // (consoles[] / claws[] / alarm, Phase 2b-2), TrapdoorMotion
     // the third (pits[], Phase 2b-3), DoorPropMirror the fourth
-    // (doors[], Phase 2b-4). Later consumers
+    // (doors[], Phase 2b-4), LaserLookSound + LaserPickupUpgrade
+    // the fifth (sidecar presence as the D3-level gate, plus
+    // pickups[] role super_laser, Phase 2b-5). Later consumers
     // extend SidecarData section by section -- the parsed root is
     // retained for that.
     //
@@ -227,6 +229,25 @@ namespace GameMod
             }
         }
 
+        // pickups[] record (contract section 4): every emitted
+        // ITEM. Role is super_laser | security_key |
+        // security_pass | pickup. The super_laser record(s) are
+        // the single source for LaserLookSound (pickup item mesh)
+        // + LaserPickupUpgrade (tier upgrade gate) -- the R88
+        // position literal those two files duplicated. Consumers
+        // key on role, not item_type alone (contract section 4:
+        // security passes emit as ENERGY with the role preserved
+        // via d3_name); the runtime ItemType check stays in the
+        // consumer (WEAPON_REFLEX for the Super Laser).
+        internal class PickupRecord
+        {
+            public string Role;
+            public Vector3 Pos;
+            public int Segnum; // -1 when the record carries none
+            public string ItemType; // Overload item type, may be null
+            public string D3Name; // D3 object name, may be null
+        }
+
         // alarm record (contract section 4): the D3 script
         // event-audio mapping. Console is the consoles[] record
         // console_pos/console_name resolved to during validation
@@ -255,6 +276,7 @@ namespace GameMod
             public List<ClawRecord> Claws = new List<ClawRecord>();
             public List<PitRecord> Pits = new List<PitRecord>();
             public List<DoorRecord> Doors = new List<DoorRecord>();
+            public List<PickupRecord> Pickups = new List<PickupRecord>();
             public AlarmRecord Alarm; // null = level has no alarm
 
             // Typed-then-nearest Swatter match (contract section 3):
@@ -397,6 +419,45 @@ namespace GameMod
                     foreach (DoorRecord rec in Doors)
                     {
                         if (rec.IsMirrorable)
+                            n++;
+                    }
+                    return n;
+                }
+            }
+
+            // Super Laser pickup match (contract section 3,
+            // typed-then-nearest): the caller has identified the
+            // candidate item by runtime type (WEAPON_REFLEX);
+            // here it must sit within tolerance of a pickups[]
+            // record whose role is super_laser. A security key,
+            // pass, or ordinary pickup at the same spot matches
+            // nothing -- role is the type. Two super_laser
+            // records within tolerance is not ambiguity (both
+            // mean the same thing, like pits), so it still
+            // matches. A level with no super_laser record gets
+            // no pickup upgrade and no item-mesh swap; the D3
+            // laser look/sound gate is sidecar presence itself.
+            public bool MatchesSuperLaser(Vector3 pos,
+                float tolerance)
+            {
+                foreach (PickupRecord rec in Pickups)
+                {
+                    if (rec.Role != "super_laser")
+                        continue;
+                    if (Vector3.Distance(pos, rec.Pos) <= tolerance)
+                        return true;
+                }
+                return false;
+            }
+
+            public int SuperLaserCount
+            {
+                get
+                {
+                    int n = 0;
+                    foreach (PickupRecord rec in Pickups)
+                    {
+                        if (rec.Role == "super_laser")
                             n++;
                     }
                     return n;
@@ -586,6 +647,8 @@ namespace GameMod
                 ", pits " + data.Pits.Count +
                 ", doors " + data.Doors.Count +
                 " (" + data.MirrorableDoorCount + " mirrorable)" +
+                ", pickups " + data.Pickups.Count +
+                " (" + data.SuperLaserCount + " super_laser)" +
                 ", alarm " + (data.Alarm != null ? "yes" : "no") +
                 ", sp_sha256 " + (data.SpHashVerified
                     ? "verified against " + spHashSource
@@ -1246,6 +1309,75 @@ namespace GameMod
                         }
                     }
                     data.Doors.Add(door);
+                }
+
+                // pickups[] deep validation (Phase 2b-5 consumer):
+                // role in the contract set, 3 finite pos numbers,
+                // item_type/d3_name typed-or-null. A super_laser
+                // role is what the laser consumers key on; an
+                // unknown role is malformed data and refuses
+                // whole, it does not silently become an ordinary
+                // pickup. Segnum range is enforced on super_laser
+                // records (the ones consumed); on ordinary
+                // pickups it is typed-or-null only -- an
+                // out-of-range segnum on an energy pickup must
+                // not refuse the whole level's D3 behaviour.
+                JArray pickups = (JArray)root["pickups"];
+                for (int i = 0; i < pickups.Count; i++)
+                {
+                    JObject rec = pickups[i] as JObject;
+                    if (rec == null)
+                    {
+                        refusalReason = "pickups[" + i + "] is not an object";
+                        return null;
+                    }
+                    string role = GetString(rec, "role");
+                    if (role != "super_laser" &&
+                        role != "security_key" &&
+                        role != "security_pass" && role != "pickup")
+                    {
+                        refusalReason = "pickups[" + i + "] role is " +
+                            (role ?? "<missing>") +
+                            ", expected super_laser|security_key|" +
+                            "security_pass|pickup";
+                        return null;
+                    }
+                    Vector3 pos;
+                    if (!GetPos(rec, out pos))
+                    {
+                        refusalReason = "pickups[" + i +
+                            "] pos is not 3 finite numbers";
+                        return null;
+                    }
+                    int segnum;
+                    bool segOk = role == "super_laser"
+                        ? GetSegnum(rec, segmentCount, out segnum)
+                        : GetNullableInt(rec, "segnum", out segnum);
+                    if (!segOk)
+                    {
+                        refusalReason = "pickups[" + i +
+                            "] segnum outside the level's segment " +
+                            "count " + segmentCount;
+                        return null;
+                    }
+                    string itemType;
+                    string d3Name;
+                    if (!GetNullableString(rec, "item_type",
+                            out itemType) ||
+                        !GetNullableString(rec, "d3_name", out d3Name))
+                    {
+                        refusalReason = "pickups[" + i +
+                            "] item_type/d3_name is not typed-or-null";
+                        return null;
+                    }
+                    data.Pickups.Add(new PickupRecord
+                    {
+                        Role = role,
+                        Pos = pos,
+                        Segnum = segnum,
+                        ItemType = itemType,
+                        D3Name = d3Name,
+                    });
                 }
 
                 // alarm deep validation (Phase 2b-2 consumer): null
