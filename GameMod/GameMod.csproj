@@ -137,6 +137,7 @@
     <Compile Include="ControlsExt.cs" />
     <Compile Include="CrusherTrails.cs" />
     <Compile Include="HUDVelocity.cs" />
+    <Compile Include="NavEdgeArrow.cs" />
     <Compile Include="DisableProfanityFilter.cs" />
     <Compile Include="FixWidescreenDeathBars.cs" />
     <Compile Include="MatchModeCTF.cs" />

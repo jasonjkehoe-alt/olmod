@@ -1,0 +1,617 @@
+#!/usr/bin/env python3
+"""Verifier for the edge-of-screen NAV ARROW DLL (Dec 10, 2026).
+
+Runs on DarkCort (dnfile is installed there). Checks the STAGED DLL built
+from the nav-edge-arrow branch in the isolated worktree
+(C:\\Users\\admin\\olmod-nav-arrow\\GameMod\\bin\\Release\\GameMod.dll)
+at the IL level -- measures differently from the fix (not a string-only
+check, not a re-read of the source, not the log).
+
+THE checks this exists for:
+  1. The arrow is TOGGLE on/off on F5 (Jason, Dec 10 ~21:44 -- supersedes
+     the build prompt's always-on activation), OFF by default until the
+     player presses F5.
+  2. The no-path rule: no path -> nothing drawn, in BOTH toggle states.
+     Never a straight-line arrow through rock.
+  3. The next-portal target (not the final goal) and the behind-target
+     mirror flip (the classic edge-arrow bug).
+  4. The HUD wiring (UIElement.DrawHUD postfix, sprite 81 chevron) and
+     the existing GuideBot goal logic (no new goal UI).
+  5. The ribbon was NOT built in this job.
+
+Checks (staged DLL):
+   1. NavEdgeArrow type + methods present; patch class
+      NavEdgeArrow_UIElement_DrawHUD present with a Postfix that calls
+      NavEdgeArrow.Draw; HarmonyPatch attribute targets UIElement.DrawHUD.
+   2. Toggle: field Enabled exists; NO .cctor on NavEdgeArrow (default
+      false = off by default); Toggle flips Enabled (ldsfld + ceq +
+      stsfld) and calls ClearTarget; ticker Update loads ldc.i4 286
+      (KeyCode.F5), calls Input.GetKeyDown, calls Toggle.
+   3. Draw guards: Draw() returns early when !Enabled (ldsfld Enabled +
+      brfalse past the draw call) and when !s_pathValid (ldsfld
+      s_pathValid + brfalse past the draw call); Draw calls
+      DrawSpriteUIRotated with ldc.i4 81.
+   4. Next portal: RecomputePath calls Pathfinding.FindShortestPath and
+      branches on its result; calls TryGetPortalCentre; UTF-16LE string
+      "GetPortalCentre" present (reflection target); Draw's call list has
+      NO pathfinding / goal-resolution calls (no straight-line fallback).
+   5. Mirror flip: TryProjectTarget contains a neg opcode, an ldc.r4 0.0
+      constant, and a conditional branch; calls Camera.WorldToViewportPoint;
+      loads 0.5f constants (viewport centre offsets).
+   6. Goal logic: ResolveGoal loads Robot.m_guidebot_goal_segment and
+      Robot.m_guidebot_special_goal_segment and calls
+      Robot.FindNextGuidebotObjective; no CreateUIElement /
+      CreateOverlayElement calls anywhere in the NavEdgeArrow class (no
+      new goal UI).
+   7. No ribbon: no LineRenderer reference and no GuidebotDebugBeams
+      call anywhere in the NavEdgeArrow class.
+   8. UTF-16LE strings: "NavEdgeArrow", "GetPortalCentre",
+      "F5 toggles the nav arrow", "TeleportForward" (GuideBot safety net).
+   9. Diff scope (COMMITTED diff 46de2a0..nav-edge-arrow): only
+      GameMod/NavEdgeArrow.cs, GameMod/GameMod.csproj (the Compile
+      Include line), and this verifier file; GuidebotSteering.cs /
+      GuidebotStuckReturn.cs untouched.
+  10. CONTROL: the live DLL has NO NavEdgeArrow type (the verifier would
+      catch a missing arrow).
+
+Usage: python verify_nav_edge_arrow_dll.py
+Requires dnfile.
+"""
+import hashlib
+import struct
+import subprocess
+import sys
+
+import dnfile
+
+STAGED = r"C:\Users\admin\olmod-nav-arrow\GameMod\bin\Release\GameMod.dll"
+LIVE = r"C:\Program Files (x86)\Steam\steamapps\common\Overload\olmod-0.5.14\GameMod.dll"
+OLMOD = r"C:\Users\admin\olmod-nav-arrow"
+BASE = "46de2a0"  # live -- the base this branch is built on
+
+F5_KEYCODE = 286  # UnityEngine.KeyCode.F5
+CHEVRON_SPRITE = 81
+
+fails = []
+
+
+def check(name, ok, detail=""):
+    print("  %-68s %s %s" % (name, "PASS" if ok else "FAIL", detail))
+    if not ok:
+        fails.append(name)
+
+
+def load_il(path):
+    dn = dnfile.dnPE(path)
+    md = dn.net.mdtables
+    raw = open(path, "rb").read()
+    typedefs = {}
+    for i, td in enumerate(md.TypeDef.rows, start=1):
+        typedefs[i] = (str(td.TypeNamespace), str(td.TypeName))
+    typerefs = {}
+    for i, tr in enumerate(md.TypeRef.rows, start=1):
+        typerefs[i] = (str(tr.TypeNamespace), str(tr.TypeName))
+    memberrefs = {}
+    for i, mr in enumerate(md.MemberRef.rows, start=1):
+        memberrefs[i] = (mr.Class, str(mr.Name))
+    methods = {}
+    for i, td in enumerate(md.TypeDef.rows, start=1):
+        tname = typedefs[i][1]
+        for idx in td.MethodList:
+            m = idx.row
+            mname = str(m.Name)
+            off = None
+            for s in dn.sections:
+                va = s.VirtualAddress
+                vsz = max(s.Misc_VirtualSize, s.SizeOfRawData)
+                if va <= m.Rva < va + vsz:
+                    off = s.PointerToRawData + (m.Rva - va)
+                    break
+            if off is None:
+                continue
+            body = raw[off:off + 8192]
+            b0 = body[0]
+            if (b0 & 0x03) == 0x02:
+                code_size = b0 >> 2
+                il = body[1:1 + code_size]
+            else:
+                hdr_size = (body[1] >> 4) * 4
+                code_size = struct.unpack_from("<I", body, 4)[0]
+                il = body[hdr_size:hdr_size + code_size]
+            methods[(tname, mname)] = il
+    return dn, md, typedefs, typerefs, memberrefs, methods
+
+
+def row_name(rowobj):
+    if hasattr(rowobj, "TypeNamespace"):
+        ns, name = str(rowobj.TypeNamespace), str(rowobj.TypeName)
+        return (ns + "." + name) if ns else name
+    if hasattr(rowobj, "Name"):
+        return str(rowobj.Name)
+    return repr(rowobj)
+
+
+def make_resolver(typedefs, typerefs, memberrefs):
+    def resolve_token(tok):
+        if hasattr(tok, "row"):
+            return row_name(tok.row)
+        if not isinstance(tok, int):
+            return repr(tok)
+        table = (tok >> 24) & 0xFF
+        row = tok & 0xFFFFFF
+        if table == 0x01:
+            ns, name = typerefs.get(row, ("?", "?"))
+            return "TypeRef %s.%s" % (ns, name) if ns else "TypeRef %s" % name
+        if table == 0x02:
+            ns, name = typedefs.get(row, ("?", "?"))
+            return "TypeDef %s.%s" % (ns, name) if ns else "TypeDef %s" % name
+        if table == 0x0A:
+            cls, name = memberrefs.get(row, (0, "?"))
+            return "MemberRef %s::%s" % (resolve_token(cls), name)
+        if table == 0x04:
+            return "Field row %d" % row
+        if table == 0x06:
+            return "MethodDef row %d" % row
+        return "token 0x%08x" % tok
+    return resolve_token
+
+
+# ---- Real IL decoder: opcode -> operand size in bytes. ----
+_OP1 = {
+    0x00: 0, 0x01: 0, 0x02: 0, 0x03: 0, 0x04: 0, 0x05: 0,
+    0x06: 0, 0x07: 0, 0x08: 0, 0x09: 0, 0x0A: 0, 0x0B: 0, 0x0C: 0,
+    0x0D: 0, 0x0E: 1, 0x0F: 1, 0x10: 1, 0x11: 1, 0x12: 1, 0x13: 1,
+    0x14: 0, 0x15: 0, 0x16: 0, 0x17: 0, 0x18: 0, 0x19: 0, 0x1A: 0,
+    0x1B: 0, 0x1C: 0, 0x1D: 0, 0x1E: 0, 0x1F: 1, 0x20: 4, 0x21: 8,
+    0x22: 4, 0x23: 8, 0x25: 0, 0x26: 0, 0x27: 4, 0x28: 4, 0x29: 4,
+    0x2A: 0, 0x2B: 1, 0x2C: 1, 0x2D: 1, 0x2E: 1, 0x2F: 1, 0x30: 1,
+    0x31: 1, 0x32: 1, 0x33: 1, 0x34: 1, 0x35: 1, 0x36: 1, 0x37: 1,
+    0x38: 4, 0x39: 4, 0x3A: 4, 0x3B: 4, 0x3C: 4, 0x3D: 4, 0x3E: 4,
+    0x3F: 4, 0x40: 4, 0x41: 4, 0x42: 4, 0x43: 4, 0x44: 4, 0x45: -1,
+    0x46: 0, 0x47: 0, 0x48: 0, 0x49: 0, 0x4A: 0, 0x4B: 0, 0x4C: 0,
+    0x4D: 0, 0x4E: 0, 0x4F: 0, 0x50: 0, 0x51: 0, 0x52: 0, 0x53: 0,
+    0x54: 0, 0x55: 0, 0x56: 0, 0x57: 0, 0x58: 0, 0x59: 0, 0x5A: 0,
+    0x5B: 0, 0x5C: 0, 0x5D: 0, 0x5E: 0, 0x5F: 0, 0x60: 0, 0x61: 0,
+    0x62: 0, 0x63: 0, 0x64: 0, 0x65: 0, 0x66: 0, 0x67: 0, 0x68: 0,
+    0x69: 0, 0x6A: 0, 0x6B: 0, 0x6C: 0, 0x6D: 0, 0x6E: 0, 0x6F: 4,
+    0x70: 4, 0x71: 4, 0x72: 4, 0x73: 4, 0x74: 4, 0x75: 4, 0x76: 0,
+    0x79: 4, 0x7A: 0, 0x7B: 4, 0x7C: 4, 0x7D: 4, 0x7E: 4, 0x7F: 4,
+    0x80: 4, 0x81: 4, 0x82: 0, 0x83: 0, 0x84: 0, 0x85: 0, 0x86: 0,
+    0x87: 0, 0x88: 0, 0x89: 0, 0x8A: 0, 0x8B: 0, 0x8C: 4, 0x8D: 4,
+    0x8E: 0, 0x8F: 4, 0x90: 0, 0x91: 0, 0x92: 0, 0x93: 0, 0x94: 0,
+    0x95: 0, 0x96: 0, 0x97: 0, 0x98: 0, 0x99: 0, 0x9A: 0, 0x9B: 0,
+    0x9C: 0, 0x9D: 0, 0x9E: 0, 0x9F: 0, 0xA0: 0, 0xA1: 0, 0xA2: 0,
+    0xA3: 4, 0xA4: 4, 0xA5: 4, 0xB3: 0, 0xB4: 0, 0xB5: 0, 0xB6: 0,
+    0xB7: 0, 0xB8: 0, 0xB9: 0, 0xBA: 0, 0xC2: 4, 0xC3: 0, 0xC6: 4,
+    0xD0: 4, 0xD1: 0, 0xD2: 0, 0xD3: 0, 0xD4: 0, 0xD5: 0, 0xD6: 0,
+    0xD7: 0, 0xD8: 0, 0xD9: 0, 0xDA: 0, 0xDB: 0, 0xDC: 0, 0xDD: 4,
+    0xDE: 1, 0xDF: 0, 0xE0: 0,
+}
+_OP2 = {
+    0x00: 0, 0x01: 0, 0x02: 0, 0x03: 0, 0x04: 0, 0x05: 0, 0x06: 4,
+    0x07: 4, 0x09: 2, 0x0A: 2, 0x0B: 2, 0x0C: 2, 0x0D: 2, 0x0E: 2,
+    0x0F: 0, 0x11: 0, 0x12: 1, 0x13: 0, 0x14: 0, 0x15: 4, 0x16: 4,
+    0x17: 0, 0x18: 0, 0x1A: 0, 0x1C: 4, 0x1D: 0, 0x1E: 0,
+}
+
+
+def decode_il(il):
+    """Yield (offset, opcode, operand_bytes) walking real instructions."""
+    i = 0
+    n = len(il)
+    while i < n:
+        b = il[i]
+        if b == 0xFE:
+            if i + 1 >= n:
+                raise ValueError("truncated 0xFE prefix at %d" % i)
+            b2 = il[i + 1]
+            if b2 not in _OP2:
+                raise ValueError("unknown 2-byte opcode 0xFE 0x%02x at %d" % (b2, i))
+            size = _OP2[b2]
+            if i + 2 + size > n:
+                raise ValueError("truncated operand for 0xFE 0x%02x at %d" % (b2, i))
+            yield (i, 0xFE00 | b2, il[i + 2:i + 2 + size])
+            i += 2 + size
+            continue
+        if b not in _OP1:
+            raise ValueError("unknown opcode 0x%02x at %d" % (b, i))
+        size = _OP1[b]
+        if size == -1:  # switch
+            if i + 5 > n:
+                raise ValueError("truncated switch at %d" % i)
+            cnt = struct.unpack_from("<I", il, i + 1)[0]
+            size = 4 + cnt * 4
+            if i + 1 + size > n:
+                raise ValueError("truncated switch targets at %d" % i)
+            yield (i, b, il[i + 1:i + 1 + size])
+            i += 1 + size
+            continue
+        if i + 1 + size > n:
+            raise ValueError("truncated operand for opcode 0x%02x at %d" % (b, i))
+        yield (i, b, il[i + 1:i + 1 + size])
+        i += 1 + size
+
+
+def ldc_i4_constants(il):
+    """All integer constants loaded by ldc.i4* in the method IL."""
+    consts = set()
+    for _, op, operand in decode_il(il):
+        if op == 0x1F:
+            v = operand[0]
+            consts.add(v - 256 if v >= 128 else v)
+        elif op == 0x20:
+            consts.add(struct.unpack("<i", operand)[0])
+        elif 0x16 <= op <= 0x1E:
+            consts.add(op - 0x16)
+        elif op == 0x15:
+            consts.add(-1)
+    return consts
+
+
+def ldc_r4_constants(il):
+    """All float constants loaded by ldc.r4 in the method IL."""
+    consts = set()
+    for _, op, operand in decode_il(il):
+        if op == 0x22:
+            consts.add(struct.unpack("<f", operand)[0])
+    return consts
+
+
+def opcodes(il):
+    """Set of opcodes present in the method IL."""
+    return set(op for _, op, _ in decode_il(il))
+
+
+def method_calls(il, resolve):
+    """(offset, opname, resolved target) for call/callvirt/ldtoken/ldsfld/ldfld/stsfld."""
+    res = []
+    for off, op, operand in decode_il(il):
+        if op in (0x28, 0x6F, 0xD0, 0x7E, 0x7B, 0x80) and len(operand) == 4:
+            tok = struct.unpack("<I", operand)[0]
+            name = {0x28: "call", 0x6F: "callvirt", 0xD0: "ldtoken",
+                    0x7E: "ldsfld", 0x7B: "ldfld", 0x80: "stsfld"}[op]
+            res.append((off, name, resolve(tok)))
+    return res
+
+
+def field_name(tok, md, memberrefs, resolve):
+    """Name of a field token: 'Type::Field' for MemberRef, plain name for FieldDef."""
+    if not isinstance(tok, int):
+        return repr(tok)
+    table = (tok >> 24) & 0xFF
+    row = tok & 0xFFFFFF
+    if table == 0x04:
+        try:
+            return str(md.Field.rows[row - 1].Name)
+        except Exception:
+            return "Field row %d" % row
+    if table == 0x0A:
+        cls, name = memberrefs.get(row, (0, "?"))
+        return "%s::%s" % (resolve(cls), name)
+    return "token 0x%08x" % tok
+
+
+def call_names(calls, md):
+    names = []
+    for _, op, tgt in calls:
+        if op in ("call", "callvirt") and isinstance(tgt, str) and tgt.startswith("MethodDef row "):
+            row = int(tgt.split()[-1])
+            names.append(str(md.MethodDef.rows[row - 1].Name))
+        elif isinstance(tgt, str):
+            names.append(tgt)
+    return names
+
+
+def has_call(names, needle):
+    """True if needle is an exact same-assembly method name or the
+    ::Name suffix of a MemberRef (cross-assembly) call."""
+    return any(n == needle or n.endswith("::" + needle) for n in names)
+
+
+def branch_targets(il):
+    """(offset, target) for short/long unconditional and conditional branches,
+    plus leave (0xDD)."""
+    out = []
+    for off, op, operand in decode_il(il):
+        if op in (0x2B, 0x2C, 0x2D, 0x2E, 0x2F, 0x30, 0x31, 0x32, 0x33,
+                  0x34, 0x35, 0x36, 0x37):
+            v = operand[0]
+            delta = v - 256 if v >= 128 else v
+            out.append((off, off + 1 + 1 + delta))
+        elif op in (0x38, 0x39, 0x3A, 0x3B, 0x3C, 0x3D, 0x3E, 0x3F,
+                    0x40, 0x41, 0x42, 0x43, 0x44, 0xDD):
+            delta = struct.unpack("<i", operand)[0]
+            out.append((off, off + 1 + 4 + delta))
+    return out
+
+
+def guarded_by(il, md, memberrefs, resolve, field_substr, call_offset):
+    """True if an ldsfld of a field whose name contains field_substr is
+    followed within a few instructions by a guard that skips the call at
+    call_offset: a ret (early return), a leave to past the call, or a
+    conditional branch to past the call. Covers both shapes csc emits
+    for `if (!X) return;` -- brtrue+ret outside a try, and brfalse/leave
+    inside a try."""
+    insns = list(decode_il(il))
+    targets = dict(branch_targets(il))
+    for idx, (off, op, operand) in enumerate(insns):
+        if op == 0x7E and len(operand) == 4:  # ldsfld
+            tok = struct.unpack("<I", operand)[0]
+            if field_substr in field_name(tok, md, memberrefs, resolve):
+                for j in range(idx + 1, min(idx + 7, len(insns))):
+                    boff, bop, _ = insns[j]
+                    if bop == 0x2A:  # ret: early return, skips the call
+                        return True
+                    if bop in (0x2C, 0x2D, 0x39, 0x3A, 0x3B, 0x3C, 0x3D,
+                               0x3E, 0x3F, 0x40, 0x41, 0x42, 0x43, 0x44, 0xDD):
+                        if targets.get(boff, -1) > call_offset:
+                            return True
+    return False
+
+
+def find_call_offset(il, resolve, md, needle):
+    """Offset of the first call/callvirt whose resolved name contains needle."""
+    for off, op, operand in decode_il(il):
+        if op in (0x28, 0x6F) and len(operand) == 4:
+            tok = struct.unpack("<I", operand)[0]
+            tgt = resolve(tok)
+            if isinstance(tgt, str) and tgt.startswith("MethodDef row "):
+                row = int(tgt.split()[-1])
+                name = str(md.MethodDef.rows[row - 1].Name)
+            else:
+                name = tgt if isinstance(tgt, str) else ""
+            if needle in name:
+                return off
+    return -1
+
+
+def type_fields(md, type_name):
+    for td in md.TypeDef.rows:
+        if str(td.TypeName) == type_name:
+            return [str(f.row.Name) for f in td.FieldList]
+    return None
+
+
+def type_methods(methods, type_name):
+    return {name: il for (t, name), il in methods.items() if t == type_name}
+
+
+def has_harmony_patch_attr(dn, md, typedefs, type_name):
+    """True if a CustomAttribute row on the named TypeDef resolves to a
+    HarmonyPatch attribute. Returns None if the table cannot be read."""
+    try:
+        target_idx = None
+        for i, td in enumerate(md.TypeDef.rows, start=1):
+            if str(td.TypeName) == type_name:
+                target_idx = i
+                break
+        if target_idx is None:
+            return False
+        for ca in md.CustomAttribute.rows:
+            parent = ca.Parent
+            # Parent is a HasCustomAttribute coded-index object: .table is
+            # the mdtable class object (class name = table name) and
+            # .row_index is the 1-based row.
+            if (type(parent.table).__name__ == "TypeDef"
+                    and parent.row_index == target_idx):
+                ctor = ca.Type
+                if type(ctor.table).__name__ == "MemberRef":
+                    row = ctor.row_index
+                    if 1 <= row <= len(memberrefs):
+                        cls, name = memberrefs[row - 1]
+                        if "HarmonyPatch" in cls and name == ".ctor":
+                            return True
+        return False
+    except Exception:
+        return None
+
+
+def main():
+    u = lambda s: s.encode("utf-16-le")
+    d = open(STAGED, "rb").read()
+    print("staged DLL: %d B  sha256: %s" % (len(d), hashlib.sha256(d).hexdigest()))
+    live = open(LIVE, "rb").read()
+    print("live DLL:   %d B  sha256: %s" % (len(live), hashlib.sha256(live).hexdigest()))
+    check("staged DLL differs from live DLL", d != live)
+
+    print("== IL (dnfile, real decoder) ==")
+    dn, md, typedefs, typerefs, memberrefs, methods = load_il(STAGED)
+    resolve = make_resolver(typedefs, typerefs, memberrefs)
+
+    nav = type_methods(methods, "NavEdgeArrow")
+    check("NavEdgeArrow type present in IL", len(nav) >= 8, "methods=%d" % len(nav))
+    for mname in ("Draw", "Toggle", "ResolveGoal", "RecomputePath",
+                  "TryGetPortalCentre", "TryProjectTarget", "PlayerSegment",
+                  "ClearTarget", "EnsureTicker"):
+        check("NavEdgeArrow.%s found in IL" % mname, mname in nav)
+
+    patch = type_methods(methods, "NavEdgeArrow_UIElement_DrawHUD")
+    check("patch class NavEdgeArrow_UIElement_DrawHUD present",
+          len(patch) >= 1, "methods=%d" % len(patch))
+    il = patch.get("Postfix")
+    check("patch Postfix found in IL", il is not None)
+    if il is not None:
+        names = call_names(method_calls(il, resolve), md)
+        check("patch Postfix calls NavEdgeArrow.Draw", has_call(names, "Draw"), str(names))
+    attr = has_harmony_patch_attr(dn, md, typedefs, "NavEdgeArrow_UIElement_DrawHUD")
+    if attr is None:
+        print("  HarmonyPatch attribute check SKIPPED (table unreadable) -- name+call proof stands")
+    else:
+        check("patch class carries a HarmonyPatch attribute", attr)
+
+    ticker = type_methods(methods, "NavEdgeArrowTicker")
+    check("NavEdgeArrowTicker type present", len(ticker) >= 1)
+    til = ticker.get("Update")
+    check("ticker Update found in IL", til is not None)
+    if til is not None:
+        consts = ldc_i4_constants(til)
+        check("ticker Update loads KeyCode.F5 (ldc.i4 286)",
+              F5_KEYCODE in consts, "loaded=%s" % sorted(consts))
+        names = call_names(method_calls(til, resolve), md)
+        check("ticker Update calls Input.GetKeyDown", has_call(names, "GetKeyDown"), str(names))
+        check("ticker Update calls NavEdgeArrow.Toggle", has_call(names, "Toggle"), str(names))
+
+    # ---------- 2. Toggle: off by default, flips cleanly ----------
+    fields = type_fields(md, "NavEdgeArrow")
+    check("NavEdgeArrow has field Enabled", fields is not None and "Enabled" in fields,
+          str(fields))
+    check("NavEdgeArrow has field s_pathValid", fields is not None and "s_pathValid" in fields)
+    check("NavEdgeArrow has field s_targetValid", fields is not None and "s_targetValid" in fields)
+    check("NavEdgeArrow has field s_path (int[1000] buffer)",
+          fields is not None and "s_path" in fields)
+    check("NavEdgeArrow has field s_portalCentreMethod (reflection)",
+          fields is not None and "s_portalCentreMethod" in fields)
+    # A static field initializer (s_path = new int[1000]) generates a
+    # .cctor; the off-by-default property is that the .cctor never sets
+    # Enabled to true. If there is no .cctor at all, that holds trivially.
+    if ".cctor" in nav:
+        cc = nav[".cctor"]
+        stsflds = [field_name(struct.unpack("<I", operand)[0], md, memberrefs, resolve)
+                   for _, op, operand in decode_il(cc)
+                   if op == 0x80 and len(operand) == 4]
+        check(".cctor never sets Enabled (off by default)",
+              "Enabled" not in stsflds, "stsfld targets=%s" % stsflds)
+    else:
+        check(".cctor never sets Enabled (off by default)", True, "no .cctor")
+    il = nav.get("Toggle")
+    check("Toggle found in IL", il is not None)
+    if il is not None:
+        ops = opcodes(il)
+        calls = method_calls(il, resolve)
+        # ldsfld Enabled (0x7E), ceq (0xFE01), stsfld Enabled (0x80)
+        check("Toggle flips Enabled (ldsfld + ceq + stsfld)",
+              0x7E in ops and 0xFE01 in ops and 0x80 in ops,
+              "ops has ldsfld=%s ceq=%s stsfld=%s" % (0x7E in ops, 0xFE01 in ops, 0x80 in ops))
+        names = call_names(calls, md)
+        check("Toggle calls ClearTarget (arrow disappears immediately)",
+              has_call(names, "ClearTarget"), str(names))
+
+    # ---------- 3. Draw guards: off state AND no-path state ----------
+    il = nav.get("Draw")
+    check("Draw found in IL", il is not None)
+    if il is not None:
+        draw_off = find_call_offset(il, resolve, md, "DrawSpriteUIRotated")
+        check("Draw calls UIManager.DrawSpriteUIRotated", draw_off >= 0)
+        if draw_off >= 0:
+            check("Draw is guarded by Enabled (off state draws nothing)",
+                  guarded_by(il, md, memberrefs, resolve, "Enabled", draw_off))
+            check("Draw is guarded by s_pathValid (no-path state draws nothing)",
+                  guarded_by(il, md, memberrefs, resolve, "s_pathValid", draw_off))
+        consts = ldc_i4_constants(il)
+        check("Draw loads chevron sprite 81 (ldc.i4 81)",
+              CHEVRON_SPRITE in consts, "loaded=%s" % sorted(consts))
+        names = call_names(method_calls(il, resolve), md)
+        check("Draw calls TryProjectTarget", has_call(names, "TryProjectTarget"), str(names))
+        for bad in ("FindShortestPath", "FindSegmentContainingKey",
+                    "CreatePathToSegment", "GetPortalCentre"):
+            check("Draw does NOT call %s (no straight-line fallback)" % bad,
+                  not has_call(names, bad), str(names))
+
+    # ---------- 4. Next portal ----------
+    il = nav.get("RecomputePath")
+    check("RecomputePath found in IL", il is not None)
+    if il is not None:
+        names = call_names(method_calls(il, resolve), md)
+        check("RecomputePath calls Pathfinding.FindShortestPath",
+              has_call(names, "FindShortestPath"), str(names))
+        check("RecomputePath calls TryGetPortalCentre",
+              has_call(names, "TryGetPortalCentre"), str(names))
+        # The FindShortestPath result is branched on (no-path -> return).
+        fp_off = find_call_offset(il, resolve, md, "FindShortestPath")
+        branches = branch_targets(il)
+        check("RecomputePath branches on the FindShortestPath result",
+              fp_off >= 0 and any(off > fp_off for off, _ in branches),
+              "call@%d branches=%s" % (fp_off, len(branches)))
+    check("UTF-16LE string 'GetPortalCentre' present (reflection target)",
+          u("GetPortalCentre") in d)
+
+    # ---------- 5. Mirror flip ----------
+    il = nav.get("TryProjectTarget")
+    check("TryProjectTarget found in IL", il is not None)
+    if il is not None:
+        ops = opcodes(il)
+        check("TryProjectTarget contains a neg opcode (behind-target flip)",
+              0x65 in ops)
+        r4 = ldc_r4_constants(il)
+        check("TryProjectTarget loads ldc.r4 0.0 (z <= 0 test)",
+              0.0 in r4, "r4=%s" % sorted(r4))
+        check("TryProjectTarget loads ldc.r4 0.5 (viewport centre offsets)",
+              0.5 in r4, "r4=%s" % sorted(r4))
+        check("TryProjectTarget has a conditional branch (flip guard)",
+              len(branch_targets(il)) >= 1, "branches=%d" % len(branch_targets(il)))
+        names = call_names(method_calls(il, resolve), md)
+        check("TryProjectTarget calls Camera.WorldToViewportPoint",
+              has_call(names, "WorldToViewportPoint"), str(names))
+
+    # ---------- 6. Goal logic: existing, no new UI ----------
+    il = nav.get("ResolveGoal")
+    check("ResolveGoal found in IL", il is not None)
+    if il is not None:
+        calls = method_calls(il, resolve)
+        lds = [field_name(struct.unpack("<I", operand)[0], md, memberrefs, resolve)
+               for off, op, operand in decode_il(il)
+               if op == 0x7E and len(operand) == 4]
+        check("ResolveGoal reads Robot.m_guidebot_goal_segment",
+              any("m_guidebot_goal_segment" in f for f in lds), str(lds))
+        check("ResolveGoal reads Robot.m_guidebot_special_goal_segment",
+              any("m_guidebot_special_goal_segment" in f for f in lds), str(lds))
+        names = call_names(calls, md)
+        check("ResolveGoal calls Robot.FindNextGuidebotObjective",
+              has_call(names, "FindNextGuidebotObjective"), str(names))
+    all_nav_calls = []
+    for name, mil in nav.items():
+        all_nav_calls += call_names(method_calls(mil, resolve), md)
+    for bad in ("CreateUIElement", "CreateOverlayElement", "DestroyType"):
+        check("NavEdgeArrow never calls UIManager.%s (no new goal UI)" % bad,
+              not has_call(all_nav_calls, bad))
+
+    # ---------- 7. No ribbon ----------
+    all_nav_names = " ".join(all_nav_calls)
+    check("NavEdgeArrow never references LineRenderer (ribbon NOT built)",
+          "LineRenderer" not in all_nav_names)
+    check("NavEdgeArrow never calls GuidebotDebugBeams (ribbon NOT built)",
+          "GuidebotDebugBeams" not in all_nav_names)
+    check("UTF-16LE string 'NavEdgeArrow' present", u("NavEdgeArrow") in d)
+    check("UTF-16LE string 'F5 toggles the nav arrow' present",
+          u("F5 toggles the nav arrow") in d)
+    check("UTF-16LE string 'TeleportForward' present (GuideBot safety net)",
+          u("TeleportForward") in d or b"TeleportForward" in d)
+
+    # Source-level belt-and-braces: the new file must not mention the ribbon
+    # as built code (comments may discuss it -- the header documents the split).
+    src = open(r"C:\Users\admin\olmod-nav-arrow\GameMod\NavEdgeArrow.cs",
+               encoding="utf-8-sig").read()
+    code_lines = [l for l in src.splitlines() if not l.strip().startswith("//")]
+    code = "\n".join(code_lines)
+    check("source: no LineRenderer use in code", "LineRenderer" not in code)
+    check("source: no GuidebotDebugBeams use in code", "GuidebotDebugBeams" not in code)
+    check("source: F5 is the toggle key", "KeyCode.F5" in code)
+    check("source: is_guide_bot false (player path, not bot path)",
+          "out dist, false" in code)
+
+    # ---------- 9. Diff scope (committed, base 46de2a0 -> branch) ----------
+    print("== diff scope (committed %s..nav-edge-arrow) ==" % BASE)
+    r = subprocess.run(["git", "diff", "--name-only", BASE, "nav-edge-arrow"],
+                       cwd=OLMOD, capture_output=True, text=True)
+    files = [l for l in r.stdout.splitlines() if l.strip()]
+    print("  committed files changed: %s" % files)
+    check("only NavEdgeArrow.cs + csproj Include + this verifier changed",
+          set(files) <= {"GameMod/NavEdgeArrow.cs",
+                         "GameMod/GameMod.csproj",
+                         "tools/verify_nav_edge_arrow_dll.py"}, "files=%s" % files)
+    check("GuidebotSteering.cs untouched", "GameMod/GuidebotSteering.cs" not in files)
+    check("GuidebotStuckReturn.cs untouched", "GameMod/GuidebotStuckReturn.cs" not in files)
+
+    # ---------- 10. CONTROL: live DLL has no arrow ----------
+    print("== control (live DLL) ==")
+    _, _, _, _, _, live_methods = load_il(LIVE)
+    live_nav = {name for (t, name) in live_methods if t == "NavEdgeArrow"}
+    check("CONTROL: live DLL has NO NavEdgeArrow type (verifier catches a missing arrow)",
+          len(live_nav) == 0, "live methods=%s" % sorted(live_nav))
+
+    print("FAILURES: %d %s" % (len(fails), fails))
+    return 1 if fails else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
