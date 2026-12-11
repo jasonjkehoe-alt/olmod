@@ -44,12 +44,18 @@ namespace GameMod
     // (rotation only, scale-independent), so the in-plane yaw of each
     // pit's hatch is handled.
     //
-    // Scope gate: the carrier must sit at one of the three L1 pit
-    // mouths (positions from the L1 intermediate — the .sp panel
-    // positions, stable across reconverts). This matters because the
+    // Scope gate (Universalization Phase 2b-3, Dec 11, 2026): the
+    // carrier must sit at a pit mouth named by the level's D3
+    // sidecar pits[] records (role trapdoor_pit; positions are the
+    // emitted prop positions — the precise values the deleted 2-dp
+    // L1 literals were roundings of). This matters because the
     // mine_26 prefab is SHARED: L2's circular door rides the same
     // carrier, and it must NOT get trapdoor motion (CircularDoor.cs
-    // owns that carrier). A moving_sm2 carrier anywhere else is
+    // owns that carrier). Its record lives in circular_doors[],
+    // which the loader never parses into pits[], so the gate
+    // cannot fire on it — strictly safer than the old position
+    // list. No bound sidecar (absent/refused) = feature off, no
+    // literal fallback. A moving_sm2 carrier anywhere else is
     // skipped (logged, not attached).
     //
     // Collider: the poc _stump BoxCollider (5.66 x 0.30 x 5.06, the pit
@@ -77,17 +83,17 @@ namespace GameMod
 
     public static class TrapdoorMotionManager
     {
-        // L1 pit-mouth panel positions (the .sp carrier positions, from
-        // the L1 intermediate d3_sp_level01_sp.overload — the panel
-        // positions are data-driven from the doorway-room face 0 and
-        // stable across reconverts). Start / Key / Tower.
-        private static readonly Vector3 kStartPitPos = new Vector3(410.54f, 50.25f, 438.15f);
-        private static readonly Vector3 kKeyPitPos = new Vector3(735.85f, 32.52f, 419.33f);
-        private static readonly Vector3 kTowerPitPos = new Vector3(735.94f, 32.52f, 482.90f);
+        // Carrier-to-pit-record match tolerance (class (a) tuning,
+        // unchanged from the literal gate). Pit positions come
+        // from the sidecar pits[] records, never from literals.
         private const float kGateRadius = 2.0f;
 
         public static void Start()
         {
+            // Resolve the sidecar once per level init; null means
+            // absent/refused and the gate below matches nothing
+            // (feature off, refusal already logged by the loader).
+            D3Sidecar.SidecarData data = D3Sidecar.Get();
             Transform[] all = Object.FindObjectsOfType<Transform>();
             int attached = 0, skipped = 0;
             foreach (Transform t in all)
@@ -95,10 +101,10 @@ namespace GameMod
                 if (t == null || t.name != "moving_sm2" || t.parent == null)
                     continue;
                 Transform carrier = t.parent;
-                if (!IsTrapdoorPit(carrier.position))
+                if (!IsTrapdoorPit(data, carrier.position))
                 {
                     Debug.Log("[Trapdoor] moving_sm2 carrier at " + carrier.position +
-                        " is not an L1 secret pit (skipped — e.g. L2 circular door carrier).");
+                        " is not a sidecar trapdoor pit (skipped — e.g. circular door carrier).");
                     skipped++;
                     continue;
                 }
@@ -112,11 +118,15 @@ namespace GameMod
                 " trapdoor(s), skipped " + skipped + " non-pit moving_sm2 carrier(s).");
         }
 
-        private static bool IsTrapdoorPit(Vector3 pos)
+        // The shipped gate, factored data-only (no game state) so
+        // the offline verifier drives the exact code Start() uses.
+        // Null data (sidecar absent/refused) matches nothing.
+        internal static bool IsTrapdoorPit(
+            D3Sidecar.SidecarData data, Vector3 pos)
         {
-            return Vector3.Distance(pos, kStartPitPos) <= kGateRadius ||
-                   Vector3.Distance(pos, kKeyPitPos) <= kGateRadius ||
-                   Vector3.Distance(pos, kTowerPitPos) <= kGateRadius;
+            if (data == null)
+                return false;
+            return data.MatchesPit(pos, kGateRadius);
         }
     }
 
@@ -204,7 +214,7 @@ namespace GameMod
     }
 
     // The per-pit animator. Added to a pit carrier at StartLevel (gated
-    // to the three L1 pit mouths by TrapdoorMotionManager). Rotates
+    // to the sidecar pits[] mouths by TrapdoorMotionManager). Rotates
     // moving_sm2 / moving_sm3 about Z per the D3 RANI track and disables
     // the _stump BoxCollider while the cycle runs. Re-triggerable: a
     // touch or a shot while closing re-opens the door; while open it

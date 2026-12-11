@@ -17,7 +17,8 @@ namespace GameMod
     // from the same convert. This loader is the first DLL consumer
     // infrastructure; SwatterAim + SwatterHp are the first consumers
     // (swatters[]), DataClawMotion + LoginAlarm the second
-    // (consoles[] / claws[] / alarm, Phase 2b-2). Later consumers
+    // (consoles[] / claws[] / alarm, Phase 2b-2), TrapdoorMotion
+    // the third (pits[], Phase 2b-3). Later consumers
     // extend SidecarData section by section -- the parsed root is
     // retained for that.
     //
@@ -131,6 +132,23 @@ namespace GameMod
             public int MineIndex; // -1 when the record carries none
         }
 
+        // pits[] record (contract section 4): trapdoor pits,
+        // role trapdoor_pit. The role is what separates these
+        // mine_26 carriers from circular_doors[] (same mine
+        // index, different section -- circular-door records are
+        // never parsed into this list, so TrapdoorMotion cannot
+        // fire on one). Pos is the emitted prop position
+        // (converter-adjusted; ~1.1 m in Y from the raw D3 door
+        // position), which is where the carrier sits in the
+        // scene and where the deleted 2-dp literals pointed.
+        internal class PitRecord
+        {
+            public Vector3 Pos;
+            public int Segnum; // -1 when the record carries none
+            public int MineIndex; // -1 when the record carries none
+            public string D3Type; // may be null
+        }
+
         // alarm record (contract section 4): the D3 script
         // event-audio mapping. Console is the consoles[] record
         // console_pos/console_name resolved to during validation
@@ -157,6 +175,7 @@ namespace GameMod
             public List<SwatterRecord> Swatters = new List<SwatterRecord>();
             public List<ConsoleRecord> Consoles = new List<ConsoleRecord>();
             public List<ClawRecord> Claws = new List<ClawRecord>();
+            public List<PitRecord> Pits = new List<PitRecord>();
             public AlarmRecord Alarm; // null = level has no alarm
 
             // Typed-then-nearest Swatter match (contract section 3):
@@ -213,6 +232,29 @@ namespace GameMod
                     }
                 }
                 return found;
+            }
+
+            // Trapdoor pit match for a moving_sm2 carrier
+            // (contract section 3, typed-then-nearest): the caller
+            // has identified the carrier by name; here it must sit
+            // within tolerance of a pits[] record (role
+            // trapdoor_pit, validated at parse). Unlike the
+            // console variant match there is no per-record choice
+            // to make -- every pit record means the same thing
+            // (attach trapdoor motion) -- so two records within
+            // tolerance is not ambiguity and still matches, exactly
+            // as the deleted literal OR-gate behaved. A
+            // circular-door carrier matches nothing: its record
+            // lives in circular_doors[], which is never parsed
+            // into Pits.
+            public bool MatchesPit(Vector3 pos, float tolerance)
+            {
+                foreach (PitRecord rec in Pits)
+                {
+                    if (Vector3.Distance(pos, rec.Pos) <= tolerance)
+                        return true;
+                }
+                return false;
             }
         }
 
@@ -395,6 +437,7 @@ namespace GameMod
                 ", swatters " + data.Swatters.Count +
                 ", consoles " + data.Consoles.Count +
                 ", claws " + data.Claws.Count +
+                ", pits " + data.Pits.Count +
                 ", alarm " + (data.Alarm != null ? "yes" : "no") +
                 ", sp_sha256 " + (data.SpHashVerified
                     ? "verified against " + spHashSource
@@ -762,6 +805,69 @@ namespace GameMod
                         Pos = pos,
                         Segnum = segnum,
                         MineIndex = mineIndex,
+                    });
+                }
+
+                // pits[] deep validation (Phase 2b-3 consumer):
+                // role fixed to trapdoor_pit (a circular_door
+                // record smuggled into pits[] is malformed data
+                // and refuses, it does not become a trapdoor),
+                // 3 finite pos numbers, segnum in range when
+                // present, mine_index/d3_type typed-or-null.
+                // circular_doors[] itself is not deep-validated
+                // yet (no consumer); it is only required present.
+                JArray pits = (JArray)root["pits"];
+                for (int i = 0; i < pits.Count; i++)
+                {
+                    JObject rec = pits[i] as JObject;
+                    if (rec == null)
+                    {
+                        refusalReason = "pits[" + i + "] is not an object";
+                        return null;
+                    }
+                    string role = GetString(rec, "role");
+                    if (role != "trapdoor_pit")
+                    {
+                        refusalReason = "pits[" + i + "] role is " +
+                            (role ?? "<missing>") +
+                            ", expected trapdoor_pit";
+                        return null;
+                    }
+                    Vector3 pos;
+                    if (!GetPos(rec, out pos))
+                    {
+                        refusalReason = "pits[" + i +
+                            "] pos is not 3 finite numbers";
+                        return null;
+                    }
+                    int segnum;
+                    if (!GetSegnum(rec, segmentCount, out segnum))
+                    {
+                        refusalReason = "pits[" + i +
+                            "] segnum outside the level's segment " +
+                            "count " + segmentCount;
+                        return null;
+                    }
+                    int mineIndex;
+                    if (!GetNullableInt(rec, "mine_index", out mineIndex))
+                    {
+                        refusalReason = "pits[" + i +
+                            "] mine_index is not an integer or null";
+                        return null;
+                    }
+                    string d3Type;
+                    if (!GetNullableString(rec, "d3_type", out d3Type))
+                    {
+                        refusalReason = "pits[" + i +
+                            "] d3_type is not a string or null";
+                        return null;
+                    }
+                    data.Pits.Add(new PitRecord
+                    {
+                        Pos = pos,
+                        Segnum = segnum,
+                        MineIndex = mineIndex,
+                        D3Type = d3Type,
                     });
                 }
 
