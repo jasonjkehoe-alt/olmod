@@ -20,12 +20,28 @@ namespace GameMod
     //
     // Identification: the carrier's MeshFilter wears the mesh
     // "mesh_prop_fixedrotatinglight02" (the generic prop builder names
-    // the mesh mesh_prop_<modelKey>). No converter change, no .sp change,
-    // no hardcoded positions -- any level with these fixtures gets
-    // rotating lights (universal, like the Swatter rule). The patch runs
-    // at level start (same GameplayManager.StartLevel postfix pattern as
-    // TextureMotionManager) and attaches a RotatingLight MonoBehaviour to
-    // each carrier.
+    // the mesh mesh_prop_<modelKey>). No hardcoded positions. The patch
+    // runs at level start (same GameplayManager.StartLevel postfix
+    // pattern as TextureMotionManager) and attaches a RotatingLight
+    // MonoBehaviour to each carrier.
+    //
+    // Outdoor classification (Universalization Phase 2b-7, Dec 11,
+    // 2026): the deleted level literal was an x threshold separating
+    // the one outdoor fixture from the indoor ones on L1. It is
+    // replaced by terrain-segment containment gated on the sidecar's
+    // terrain_bounds (contract sections 2/5/10): a fixture is outdoor
+    // iff its position lies inside terrain_bounds AND every level
+    // segment whose AABB contains it is a terrain cube (the
+    // 16x8x16 m size test, SkyLightGate.IsTerrainCubeSize). Bounds
+    // alone are NOT sufficient -- on L1 the terrain AABB overlaps the
+    // building and two indoor fixtures sit inside it; the segment
+    // clause is what keeps them indoor (proven on disk against all
+    // 15 L1 fixtures: exactly the same one outdoor, 14 indoor, as
+    // the deleted threshold). No bound sidecar (absent/refused) =
+    // feature off, loud log, no literal fallback, never crash. A
+    // sidecar with terrain_bounds null (level has no terrain) means
+    // no fixture is outdoor; indoor fixtures still rotate/pulse --
+    // the outdoor sub-classification is off, the lights stay.
     //
     // The light (Dec 3, from D3's table.gam generic pages, decoded and
     // verified -- see the login-alarm report):
@@ -43,9 +59,8 @@ namespace GameMod
     //     and it reads wrong next to the white lens. Deliberate
     //     override of the D3 generic, not a data error.
     //     The converter maps both generics to fixedrotatinglight02, so
-    //     the .sp cannot tell them apart; the DLL does, by position --
-    //     the outdoor unit sits at x=580.5 while the 14 indoor rotators
-    //     are all x>=707.7 (D3 positions, stable across reconverts).
+    //     the .sp cannot tell them apart; the DLL does, by terrain
+    //     containment (see the classification note above).
     //   The light is a runtime SpotLight, child of the carrier at the
     //   lens position, aimed along the lens normal -- it rotates WITH
     //   the fixture, so the beam sweeps the room. The Spot is kept (the
@@ -100,6 +115,9 @@ namespace GameMod
     // level never depends on this patch to load). A carrier that already
     // has a RotatingLight (StartLevel called twice in one scene) is
     // skipped, so a restart never doubles the speed or the lights.
+    // The one deliberate non-fail-open case is sidecar refusal: no
+    // bound sidecar = no classification data = feature off (the
+    // loader already logged the refusal loudly).
     [HarmonyPatch(typeof(GameplayManager), "StartLevel")]
     public class GameplayManager_StartLevel_RotatingLights
     {
@@ -116,6 +134,12 @@ namespace GameMod
 
         static void PostfixInner()
         {
+            D3Sidecar.SidecarData data = D3Sidecar.Get();
+            if (data == null)
+            {
+                Debug.Log("[RotatingLights] no bound D3 sidecar; rotating lights OFF for this level (no literal fallback).");
+                return;
+            }
             MeshFilter[] filters = Object.FindObjectsOfType<MeshFilter>();
             int attached = 0;
             int skipped = 0;
@@ -138,14 +162,17 @@ namespace GameMod
                 if (rl != null)
                 {
                     attached++;
-                    // NB: IsOutdoor is set in Start() (next frame), so
-                    // classify from the carrier position here, not from
-                    // the component.
-                    if (RotatingLight.IsOutdoorAt(carrier.transform.position))
+                    // Classify now, before Start() runs next frame:
+                    // terrain_bounds + containing-segment sizes.
+                    Vector3 pos = carrier.transform.position;
+                    rl.IsOutdoor = RotatingLight.ClassifyOutdoor(
+                        data, pos,
+                        RotatingLight.ContainingSegmentSizes(pos));
+                    if (rl.IsOutdoor)
                         outdoor++;
                 }
             }
-            Debug.Log("[RotatingLights] attached to " + attached + " fixture(s), skipped " + skipped + " already-rotating, outdoor " + outdoor + ".");
+            Debug.Log("[RotatingLights] attached to " + attached + " fixture(s), skipped " + skipped + " already-rotating, outdoor " + outdoor + " (terrain_bounds " + (data.TerrainBounds == null ? "none" : data.TerrainBounds.TerrainCubeCount + " cubes") + ").");
         }
     }
 
@@ -175,11 +202,11 @@ namespace GameMod
         // as the Spot (kLightColor). Untriggered the lens keeps its
         // stock near-white emission (0.8 gray, recorded per fixture).
         private static readonly Color kLensRed = new Color(1.0f, 0.0f, 0.0f);
-        // The outdoor fixture is the only one west of this x (it sits at
-        // x=580.5; the 14 indoor rotators are all x>=707.7).
-        internal const float kOutdoorMaxX = 650.0f;
 
-        internal bool IsOutdoor { get; private set; }
+        // Set by the StartLevel postfix from ClassifyOutdoor before
+        // Start() runs; default indoor if a component is ever added
+        // any other way.
+        internal bool IsOutdoor { get; set; }
         private Light m_light;
         private bool m_sirenStarted;
         private float m_time;
@@ -191,16 +218,77 @@ namespace GameMod
         private bool m_lensRed;
         private bool m_lensFound;
 
-        internal static bool IsOutdoorAt(Vector3 pos)
+        // Pure outdoor classification (unit-testable; the verifier
+        // harness drives this exact method against live + synthetic
+        // sidecars). Outdoor iff ALL of:
+        //   - a bound sidecar with terrain_bounds present,
+        //   - pos inside terrain_bounds (inclusive),
+        //   - at least one level segment contains pos, and every
+        //     containing segment is a terrain cube by AABB size.
+        // The segment clause is load-bearing: terrain_bounds is an
+        // AABB over all terrain cubes and overlaps indoor space on
+        // L1, so bounds alone would call indoor fixtures outdoor.
+        // Null data / null bounds / no containing segment / any
+        // indoor containing segment = indoor. Never throws.
+        internal static bool ClassifyOutdoor(
+            D3Sidecar.SidecarData data, Vector3 pos,
+            Vector3[] containingSegmentSizes)
         {
-            return pos.x < kOutdoorMaxX;
+            if (data == null || !data.IsInsideTerrainBounds(pos))
+                return false;
+            if (containingSegmentSizes == null ||
+                containingSegmentSizes.Length == 0)
+                return false;
+            foreach (Vector3 size in containingSegmentSizes)
+            {
+                if (!SkyLightGate.IsTerrainCubeSize(size))
+                    return false;
+            }
+            return true;
+        }
+
+        // AABB sizes of every level segment containing pos, scanned
+        // directly from LevelData (once per fixture at level start;
+        // the segment count is in the low thousands). A direct scan,
+        // not FindSegmentContainingWorldPosition: that lookup is
+        // documented unreliable inside the big terrain cubes and
+        // returns a single segment, while the classification needs
+        // the full containing set (a fixture overlapped by both a
+        // terrain cube and an indoor segment is indoor). Any
+        // failure returns an empty array = indoor, never a crash.
+        internal static Vector3[] ContainingSegmentSizes(Vector3 pos)
+        {
+            try
+            {
+                LevelData ld = GameManager.m_level_data;
+                if (ld == null || ld.Segments == null)
+                    return new Vector3[0];
+                System.Collections.Generic.List<Vector3> sizes =
+                    new System.Collections.Generic.List<Vector3>();
+                foreach (SegmentData seg in ld.Segments)
+                {
+                    if (seg == null)
+                        continue;
+                    Vector3 mn = seg.MinCornerPos;
+                    Vector3 mx = seg.MaxCornerPos;
+                    if (pos.x >= mn.x && pos.x <= mx.x &&
+                        pos.y >= mn.y && pos.y <= mx.y &&
+                        pos.z >= mn.z && pos.z <= mx.z)
+                        sizes.Add(mx - mn);
+                }
+                return sizes.ToArray();
+            }
+            catch (System.Exception ex)
+            {
+                Debug.Log("[RotatingLights] containing-segment scan failed: " + ex.ToString());
+                return new Vector3[0];
+            }
         }
 
         void Start()
         {
             try
             {
-                IsOutdoor = IsOutdoorAt(transform.position);
                 GameObject lightGO = new GameObject("rotating_light");
                 lightGO.transform.SetParent(transform, false);
                 lightGO.transform.localPosition = kLensLocalPos;

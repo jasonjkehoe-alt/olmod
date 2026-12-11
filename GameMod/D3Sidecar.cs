@@ -22,7 +22,8 @@ namespace GameMod
     // (doors[], Phase 2b-4), LaserLookSound + LaserPickupUpgrade
     // the fifth (sidecar presence as the D3-level gate, plus
     // pickups[] role super_laser, Phase 2b-5), RelentlessGoblin
-    // the sixth (relentless_spawns[], Phase 2b-6). Later consumers
+    // the sixth (relentless_spawns[], Phase 2b-6), RotatingLights
+    // the seventh (terrain_bounds, Phase 2b-7). Later consumers
     // extend SidecarData section by section -- the parsed root is
     // retained for that.
     //
@@ -282,6 +283,20 @@ namespace GameMod
             public string VoiceFile;
         }
 
+        // terrain_bounds header record (contract section 2):
+        // {min, max, terrain_cube_count} over the level's
+        // terrain-cube segments, or null when the level has no
+        // terrain. RotatingLights gates its outdoor classification
+        // on containment in these bounds plus terrain-segment
+        // containment; the bounds AABB alone overlaps indoor space
+        // and must never classify by itself.
+        internal class TerrainBoundsRecord
+        {
+            public Vector3 Min;
+            public Vector3 Max;
+            public int TerrainCubeCount;
+        }
+
         internal class SidecarData
         {
             public string LevelTag;
@@ -298,6 +313,20 @@ namespace GameMod
             public List<RelentlessSpawnRecord> RelentlessSpawns =
                 new List<RelentlessSpawnRecord>();
             public AlarmRecord Alarm; // null = level has no alarm
+            public TerrainBoundsRecord TerrainBounds; // null = no terrain
+
+            // Inclusive containment in terrain_bounds; false when
+            // the level carries no terrain_bounds at all.
+            public bool IsInsideTerrainBounds(Vector3 pos)
+            {
+                if (TerrainBounds == null)
+                    return false;
+                Vector3 mn = TerrainBounds.Min;
+                Vector3 mx = TerrainBounds.Max;
+                return pos.x >= mn.x && pos.x <= mx.x &&
+                       pos.y >= mn.y && pos.y <= mx.y &&
+                       pos.z >= mn.z && pos.z <= mx.z;
+            }
 
             // Typed-then-nearest Swatter match (contract section 3):
             // the caller has already identified the candidate robot;
@@ -703,6 +732,9 @@ namespace GameMod
                 ", pickups " + data.Pickups.Count +
                 " (" + data.SuperLaserCount + " super_laser)" +
                 ", relentless_spawns " + data.RelentlessSpawns.Count +
+                ", terrain_bounds " + (data.TerrainBounds == null
+                    ? "none"
+                    : data.TerrainBounds.TerrainCubeCount + " cubes") +
                 ", alarm " + (data.Alarm != null ? "yes" : "no") +
                 ", sp_sha256 " + (data.SpHashVerified
                     ? "verified against " + spHashSource
@@ -893,6 +925,66 @@ namespace GameMod
                 data.SegmentCount = segmentCount;
                 data.SpSha256 = spSha256.ToLowerInvariant();
                 data.Root = root;
+
+                // terrain_bounds deep validation (Phase 2b-7
+                // consumer): present in every schema_version 1
+                // sidecar (contract section 2 header), either null
+                // (level has no terrain) or {min, max,
+                // terrain_cube_count} with min <= max per axis and
+                // a positive cube count no larger than the segment
+                // count (terrain cubes are a subset of segments).
+                // The emitter only writes the object form when at
+                // least one terrain cube exists, so count 0 with
+                // bounds is malformed data, not an empty level.
+                JToken terrainBoundsToken = root["terrain_bounds"];
+                if (terrainBoundsToken == null)
+                {
+                    refusalReason = "required header 'terrain_bounds' missing";
+                    return null;
+                }
+                if (terrainBoundsToken.Type != JTokenType.Null)
+                {
+                    JObject terrainBounds =
+                        terrainBoundsToken as JObject;
+                    if (terrainBounds == null)
+                    {
+                        refusalReason = "terrain_bounds is not an object or null";
+                        return null;
+                    }
+                    Vector3 boundsMin, boundsMax;
+                    if (!GetPosArray(terrainBounds["min"], out boundsMin))
+                    {
+                        refusalReason = "terrain_bounds min is not 3 finite numbers";
+                        return null;
+                    }
+                    if (!GetPosArray(terrainBounds["max"], out boundsMax))
+                    {
+                        refusalReason = "terrain_bounds max is not 3 finite numbers";
+                        return null;
+                    }
+                    if (boundsMin.x > boundsMax.x ||
+                        boundsMin.y > boundsMax.y ||
+                        boundsMin.z > boundsMax.z)
+                    {
+                        refusalReason = "terrain_bounds min exceeds max";
+                        return null;
+                    }
+                    int terrainCubeCount;
+                    if (!GetInt(terrainBounds, "terrain_cube_count",
+                            out terrainCubeCount) ||
+                        terrainCubeCount <= 0 ||
+                        terrainCubeCount > segmentCount)
+                    {
+                        refusalReason = "terrain_bounds terrain_cube_count is not a positive integer within the segment count";
+                        return null;
+                    }
+                    data.TerrainBounds = new TerrainBoundsRecord
+                    {
+                        Min = boundsMin,
+                        Max = boundsMax,
+                        TerrainCubeCount = terrainCubeCount,
+                    };
+                }
 
                 JArray swatters = (JArray)root["swatters"];
                 for (int i = 0; i < swatters.Count; i++)
