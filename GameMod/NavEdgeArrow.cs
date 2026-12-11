@@ -23,6 +23,20 @@ namespace GameMod
     // arrow stayed dark for the whole opening stretch (flight Dec 10
     // ~22:26, "F5 did nothing", while the toggle itself worked).
     //
+    // v3 (this build): the KEY GOAL, per the v2 flight diagnosis
+    // ~/workspace/flight-video/nav-edge-arrow-v2-flight-diagnosis-2026-12-10.md
+    // (SHA-256 08454a6e). v2 fixed the path but the v2 flight failed
+    // on the GOAL: Jason pressed F5 but never released the GuideBot,
+    // and the arrow only pointed at the GuideBot's goal fields -- with
+    // no bot, ResolveGoal() returned -1 and Draw() returned silently
+    // before RecomputePath, with no log line (zero of the five v2
+    // diagnostic lines fired). v3 resolves the goal from the level
+    // itself when there is no bot: the Security Key (KEY_SECURITY
+    // Item, m_current_segment) while it is in the level, the exit
+    // (DoorExit portal scan, stock FindSegmentContainingExit) once
+    // it is picked up. Plus a sixth log line on the goalSeg < 0
+    // return, so the next no-goal flight is diagnosable.
+    //
     // What it does: while toggled on, it projects the NEXT PORTAL on the
     // player's path to the goal onto the screen; when the portal is
     // off-screen (or behind the ship) it draws a chevron (sprite 81)
@@ -92,7 +106,12 @@ namespace GameMod
     //   m_guidebot_special_goal_segment, GuidebotSteering.cs:1332-1335;
     //   parked-bot fallback via Robot.FindNextGuidebotObjective,
     //   decompile:92811). Player picks goals via the stock HOLOGUIDE
-    //   wheel -- no new goal UI.
+    //   wheel -- no new goal UI. v3: when there is NO bot at all
+    //   (goal fields -1, Robot.m_guidebot null), the goal comes from
+    //   the level itself -- the KEY_SECURITY Item's m_current_segment
+    //   (CombinedProbeManager.FindKeyItem, same scan), and after the
+    //   key is picked up, the exit via the DoorExit portal scan
+    //   (stock FindSegmentContainingExit, decompile:93083).
     // - UI coordinates are centre-relative, y down, in the game's own
     //   units (SCREEN_CENTER = Vector2.zero, decompile:129872; edges
     //   UIManager.UI_LEFT/UI_RIGHT/UI_TOP/UI_BOTTOM). Viewport->UI:
@@ -129,11 +148,18 @@ namespace GameMod
         private static float s_lastRecomputeTime = -9999f;
         private static bool s_parkedResolved = false;
         private static int s_parkedGoalSeg = -1;
+        private static Item s_parkedKeyItem;
+        private static bool s_parkedGoalIsKey = false;
+        // Reason the goal could not be resolved, for the LogNoGoal
+        // line (v3): "bot-null key-not-found", "bot-null key-inactive",
+        // "bot-null key-segment-unresolved", "bot-null no-exit",
+        // "bot-objective-unhandled:<obj>", "resolve-exception".
+        private static string s_noGoalReason = null;
         private static Camera s_camera;
         private static MethodInfo s_portalCentreMethod;
         private static bool s_portalCentreResolved;
 
-        // Log throttling (diagnosis section 9): five [NavEdgeArrow]
+        // Log throttling (diagnosis section 9): six [NavEdgeArrow]
         // lines, each fired only on a state transition, and at most
         // once per 5 s while the state persists -- a 0.5 s recompute
         // cadence must not spam the log.
@@ -148,6 +174,8 @@ namespace GameMod
         private static string s_lastNoPortalKey = null;
         private static float s_lastNoPortalLogTime = -9999f;
         private static bool s_hideLogged = false;
+        private static string s_lastNoGoalKey = null;
+        private static float s_lastNoGoalLogTime = -9999f;
 
         public static void Toggle()
         {
@@ -177,6 +205,9 @@ namespace GameMod
             s_lastRecomputeTime = -9999f;
             s_parkedResolved = false;
             s_parkedGoalSeg = -1;
+            s_parkedKeyItem = null;
+            s_parkedGoalIsKey = false;
+            s_noGoalReason = null;
             s_camera = null;
             s_ffBlockedCount = 0;
             s_terrainBlockedCount = 0;
@@ -188,6 +219,8 @@ namespace GameMod
             s_lastNoPortalKey = null;
             s_lastNoPortalLogTime = -9999f;
             s_hideLogged = false;
+            s_lastNoGoalKey = null;
+            s_lastNoGoalLogTime = -9999f;
         }
 
         [HarmonyPatch(typeof(GameplayManager), "StartLevel")]
@@ -265,9 +298,15 @@ namespace GameMod
                 int goalSeg = ResolveGoal();
                 if (goalSeg < 0)
                 {
+                    // v3: this return had NO log line, which is why
+                    // the v2 flight (no bot, no goal) showed zero
+                    // diagnostic lines while the toggle worked.
+                    LogNoGoal();
                     ClearTarget();
                     return;
                 }
+                s_lastNoGoalKey = null; // goal resolved: re-arm the once-per-transition log.
+                s_noGoalReason = null;
                 int playerSeg = PlayerSegment(ship);
                 if (playerSeg < 0)
                 {
@@ -347,7 +386,9 @@ namespace GameMod
         // Live fields first (bot active, or the player picked a wheel goal);
         // parked-bot fallback resolves the next objective ONCE per level so
         // FindNextGuidebotObjective (which fires GuidebotCommandAnalytics)
-        // is never called every 0.5 s.
+        // is never called every 0.5 s. v3: when there is NO bot at all,
+        // the goal comes from the level itself (ResolveNoBotGoal) --
+        // the key while it is out there, the exit once it is picked up.
         private static int ResolveGoal()
         {
             try
@@ -356,26 +397,52 @@ namespace GameMod
                 if (g >= 0)
                 {
                     s_parkedResolved = false;
+                    s_parkedKeyItem = null;
+                    s_parkedGoalIsKey = false;
                     return g;
                 }
                 g = Robot.m_guidebot_special_goal_segment;
                 if (g >= 0)
                 {
                     s_parkedResolved = false;
+                    s_parkedKeyItem = null;
+                    s_parkedGoalIsKey = false;
                     return g;
                 }
             }
             catch (Exception) { }
 
             if (s_parkedResolved)
-                return s_parkedGoalSeg;
+            {
+                // A cached KEY goal must be re-validated: the key may
+                // have been picked up since we cached it. An exit (or
+                // bot-fallback) goal never moves, so it needs no check.
+                if (s_parkedGoalIsKey &&
+                    (s_parkedKeyItem == null || !s_parkedKeyItem.m_active))
+                {
+                    s_parkedResolved = false;
+                    s_parkedGoalSeg = -1;
+                    s_parkedKeyItem = null;
+                    s_parkedGoalIsKey = false;
+                }
+                else
+                    return s_parkedGoalSeg;
+            }
             s_parkedResolved = true;
             s_parkedGoalSeg = -1;
+            s_parkedKeyItem = null;
+            s_parkedGoalIsKey = false;
             try
             {
                 Robot bot = Robot.m_guidebot;
                 if (bot == null)
-                    return -1;
+                {
+                    // No bot: resolve the goal from the level itself
+                    // (v3). Never calls FindNextGuidebotObjective:
+                    // it dereferences m_guidebot on entry and would
+                    // NullReferenceException without a bot.
+                    return ResolveNoBotGoal();
+                }
                 int obj = Robot.FindNextGuidebotObjective(force_find: true);
                 if (obj == 3)
                 {
@@ -396,12 +463,151 @@ namespace GameMod
                         s_parkedGoalSeg = (seg1 >= 0) ? seg1 : seg2;
                 }
                 // 16/17 (surface / alien ship) and -1: no goal for v1.
+                if (s_parkedGoalSeg < 0)
+                    s_noGoalReason = "bot-objective-unhandled:" + obj;
             }
             catch (Exception ex)
             {
+                s_noGoalReason = "resolve-exception";
                 Debug.Log("[NavEdgeArrow] goal resolve failed: " + ex.ToString());
             }
             return s_parkedGoalSeg;
+        }
+
+        // Bot-independent goal (v3, flight diagnosis section 7): the
+        // arrow must work with F5 alone -- the GuideBot is never
+        // released in the v2 flight, so the goal fields are -1 and
+        // Robot.m_guidebot is null. Resolve the goal from the level
+        // itself, in the stock objective order: the Security Key while
+        // it is in the level, the exit once it is picked up. Caches
+        // once per level (same s_parkedResolved pattern as the bot
+        // fallback); a cached key goal is re-validated by ResolveGoal().
+        // NOTE: the boss/reactor objective (stock obj 7) is NOT in this
+        // chain -- D3 L1 has no boss or reactor, and the prompt names
+        // the exit as the post-key goal. When a bot IS released, the
+        // bot path above still handles obj 7 via the live fields.
+        private static int ResolveNoBotGoal()
+        {
+            Item key = FindKeyItem();
+            if (key != null && key.m_active)
+            {
+                int keySeg = KeySegment(key);
+                if (keySeg >= 0)
+                {
+                    s_parkedKeyItem = key;
+                    s_parkedGoalIsKey = true;
+                    s_parkedGoalSeg = keySeg;
+                    return keySeg;
+                }
+                s_noGoalReason = "bot-null key-segment-unresolved";
+                return -1;
+            }
+            if (key != null)
+                s_noGoalReason = "bot-null key-inactive";
+            else
+                s_noGoalReason = "bot-null key-not-found";
+            int exitSeg = FindExitSegment();
+            if (exitSeg >= 0)
+            {
+                s_parkedGoalSeg = exitSeg;
+                return exitSeg;
+            }
+            s_noGoalReason += " no-exit";
+            return -1;
+        }
+
+        // The KEY_SECURITY item in the loaded level (there is exactly
+        // one in D3 L1). Matches on m_type only -- no name or prefab
+        // assumption, so a renamed/rebuilt key is still found.
+        // (CombinedProbeManager.FindKeyItem, same scan.)
+        private static Item FindKeyItem()
+        {
+            try
+            {
+                Item[] items = UnityEngine.Object.FindObjectsOfType<Item>();
+                if (items == null)
+                    return null;
+                foreach (Item item in items)
+                {
+                    if (item == null)
+                        continue;
+                    if (item.m_type == ItemType.KEY_SECURITY)
+                        return item;
+                }
+            }
+            catch (Exception) { }
+            return null;
+        }
+
+        // The key's segment: the game's own per-Item stored segment,
+        // fresh-computed from the key's position when stale.
+        // (CombinedProbeManager.FindSegment, same call.)
+        private static int KeySegment(Item key)
+        {
+            try
+            {
+                int seg = key.m_current_segment;
+                if (seg >= 0)
+                    return seg;
+                LevelData ld = GameManager.m_level_data;
+                if (ld == null)
+                    return -1;
+                return ld.FindSegmentContainingWorldPosition(KeyPosition(key), -1);
+            }
+            catch (Exception)
+            {
+                return -1;
+            }
+        }
+
+        private static Vector3 KeyPosition(Item item)
+        {
+            if (item == null)
+                return Vector3.zero;
+            if (item.c_transform != null)
+                return item.c_transform.position;
+            if (item.transform != null)
+                return item.transform.position;
+            return Vector3.zero;
+        }
+
+        // The exit segment, without a bot (v3): the exact stock
+        // FindSegmentContainingExit scan (Robot, decompile:93083) --
+        // the portal whose DoorData is a DoorExit -- reimplemented
+        // here because that method is an instance method on Robot.
+        // Master first (the approach side), slave as fallback. If no
+        // DoorExit portal is wired, fall back to the level's own
+        // ExitSegment markers (Start side). L1 data, verified against
+        // the live .sp: portal 1345 (master 775 = Start, slave 1003
+        // = End) -- both mechanisms agree on 775.
+        private static int FindExitSegment()
+        {
+            try
+            {
+                LevelData ld = GameManager.m_level_data;
+                if (ld == null || ld.Portals == null)
+                    return -1;
+                foreach (PortalData portal in ld.Portals)
+                {
+                    if (portal == null)
+                        continue;
+                    if (portal.DoorData is DoorExit)
+                    {
+                        if (portal.MasterSegmentIndex >= 0)
+                            return portal.MasterSegmentIndex;
+                        return portal.SlaveSegmentIndex;
+                    }
+                }
+                if (ld.Segments == null)
+                    return -1;
+                for (int i = 0; i < ld.Segments.Length; i++)
+                {
+                    if (ld.Segments[i].ExitSegment == ExitSegmentType.Start)
+                        return i;
+                }
+            }
+            catch (Exception) { }
+            return -1;
         }
 
         // The player's path, tiered (v2, diagnosis section 8).
@@ -631,6 +837,28 @@ namespace GameMod
                 return;
             s_hideLogged = true;
             Debug.Log("[NavEdgeArrow] target on-screen, hiding");
+        }
+
+        // Sixth [NavEdgeArrow] log line (v3): the goalSeg < 0 return
+        // in Draw() had NO log line, which is why the v2 flight
+        // (bot never released, no goal) showed zero diagnostic lines
+        // while the toggle worked. Transition-throttled on the
+        // reason, same 5 s cap as the other keyed lines, so a
+        // persistent no-goal state logs at most once per 5 s. This
+        // line is also the direct discriminator for the diagnosis's
+        // (A)-vs-(B) question: if it fires, Draw() runs.
+        private static void LogNoGoal()
+        {
+            string reason = s_noGoalReason;
+            if (reason == null)
+                reason = "unknown";
+            string key = reason;
+            float now = GameplayManager.m_total_time;
+            if (key == s_lastNoGoalKey && now - s_lastNoGoalLogTime < kLogThrottleSeconds)
+                return;
+            s_lastNoGoalKey = key;
+            s_lastNoGoalLogTime = now;
+            Debug.Log("[NavEdgeArrow] no goal (" + reason + ")");
         }
 
         // GetPortalCentre is a PRIVATE static method of

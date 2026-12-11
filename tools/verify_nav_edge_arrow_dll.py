@@ -1,19 +1,18 @@
 #!/usr/bin/env python3
-"""Verifier for the edge-of-screen NAV ARROW DLL, v2 outdoor leg (Dec 10, 2026).
+"""Verifier for the edge-of-screen NAV ARROW DLL, v3 key goal (Dec 10, 2026).
 
 Runs on DarkCort (dnfile is installed there). Checks the STAGED DLL built
-from the nav-arrow-outdoor-leg branch in the isolated worktree
-(C:\\Users\\admin\\olmod-nav-arrow-outdoor\\GameMod\\bin\\Release\\GameMod.dll)
+from the nav-arrow-key-goal branch in the isolated worktree
+(C:\\Users\\admin\\olmod-nav-arrow-key-goal\\GameMod\\bin\\Release\\GameMod.dll)
 at the IL level -- measures differently from the fix (not a string-only
-check, not a re-read of the source, not the log). The tier OUTCOMES
-(217->752 resolves via tier b, 263->752 control, unreachable-goal
-no-path) are proven separately by the data verifier
-(verify_nav_arrow_outdoor_leg_data.py, runs on the VM against the live
-.sp with the diagnosis's validated FindShortestPath transcription);
-this verifier proves the DLL implements the tier structure that
-produces those outcomes.
+check, not a re-read of the source, not the log). The goal OUTCOMES
+(goal 752 with NO bot, post-key goal 775, tiers unchanged) are proven
+separately by the data verifier (verify_nav_arrow_key_goal_data.py,
+runs on the VM against the live .sp with the diagnosis's validated
+FindShortestPath transcription plus the key/exit data); this verifier
+proves the DLL implements the goal structure that produces them.
 
-THE checks this exists for (v2, diagnosis section 8):
+THE checks this exists for (v3, diagnosis section 7):
   1. The arrow is TOGGLE on/off on F5, OFF by default (unchanged from v1).
   2. The no-path rule: no path in EITHER tier -> nothing drawn.
      Never a straight-line arrow through rock.
@@ -24,11 +23,17 @@ THE checks this exists for (v2, diagnosis section 8):
      predicate); tier (b) is the stock BFS with no blocking. The v1
      IsTerrainCube predicate (which also blocked 11 indoor cubes like
      1041) is gone from the arrow's path and dark checks.
-  5. The five transition-throttled [NavEdgeArrow] log lines
+  5. The six transition-throttled [NavEdgeArrow] log lines
      (diagnosis section 9): no-path, path (with tier), dark, no shared
-     portal, on-screen hide.
+     portal, on-screen hide, no goal (v3).
   6. The HUD wiring, existing GuideBot goal logic (no new goal UI),
      and the ribbon NOT built (unchanged from v1).
+  6b. The key goal (v3, flight diagnosis section 7): with NO bot,
+     ResolveGoal resolves the key directly (KEY_SECURITY Item,
+     m_current_segment) and the exit after pickup (DoorExit portal
+     scan, stock FindSegmentContainingExit); FindNextGuidebotObjective
+     is never called without a bot; a sixth log line fires on the
+     goalSeg < 0 return.
 
 Checks (staged DLL):
    1. NavEdgeArrow type + methods present (incl. TryTier, FindSharedPortal,
@@ -52,25 +57,33 @@ Checks (staged DLL):
    5. Mirror flip: TryProjectTarget contains a neg opcode, an ldc.r4 0.0
       constant, and a conditional branch; calls Camera.WorldToViewportPoint;
       loads 0.5f constants.
-  5b. Five log lines: UTF-16LE format pieces present ("no path ",
+  5b. Six log lines: UTF-16LE format pieces present ("no path ",
       "(blocked FF=", "terrain=", "tier=", "portal=", "next=",
       "dark: player in terrain cube ", "no shared portal ",
-      "target on-screen, hiding"); LogNoPath / LogPath / LogNoPortal
-      load ldc.r4 5.0 (the 5 s throttle cap).
+      "target on-screen, hiding", "no goal ("); LogNoPath / LogPath /
+      LogNoPortal / LogNoGoal load ldc.r4 5.0 (the 5 s throttle cap).
    6. Goal logic: ResolveGoal loads Robot.m_guidebot_goal_segment and
       Robot.m_guidebot_special_goal_segment and calls
       Robot.FindNextGuidebotObjective; no CreateUIElement /
       CreateOverlayElement calls anywhere in the NavEdgeArrow class.
+  6b. Key goal: ResolveGoal calls ResolveNoBotGoal on the bot-null
+      branch; ResolveNoBotGoal calls FindKeyItem / KeySegment /
+      FindExitSegment and never calls FindNextGuidebotObjective;
+      FindKeyItem calls FindObjectsOfType and loads KEY_SECURITY (25);
+      KeySegment calls FindSegmentContainingWorldPosition; FindExitSegment
+      has an isinst (DoorExit) test; LogNoGoal loads 5.0f.
    7. No ribbon: no LineRenderer reference and no GuidebotDebugBeams
       call anywhere in the NavEdgeArrow class.
    8. UTF-16LE strings: "NavEdgeArrow", "GetPortalCentre",
       "F5 toggles the nav arrow", "TeleportForward" (GuideBot safety net).
-   9. Diff scope (COMMITTED diff 5729c02..nav-arrow-outdoor-leg): only
+   9. Diff scope (COMMITTED diff 801704a..nav-arrow-key-goal): only
       GameMod/NavEdgeArrow.cs and this verifier file; GameMod.csproj,
       GuidebotSteering.cs / GuidebotStuckReturn.cs untouched.
-  10. CONTROL: the live DLL (v1 arrow, deployed Dec 10 ~22:23) has
-      NavEdgeArrow but NO TryTier method and no IsOutdoorTerrainCube
-      call in NavEdgeArrow (the verifier catches a missing outdoor leg).
+  10. CONTROL (re-pointed for v3): the live DLL is now v2
+      (deployed Dec 10 ~23:05, 1bd40e95), so it HAS TryTier and
+      IsOutdoorTerrainCube -- but has NO ResolveNoBotGoal /
+      FindKeyItem / FindExitSegment / LogNoGoal (the verifier catches
+      a missing key-goal fix).
 
 Usage: python verify_nav_edge_arrow_dll.py
 Requires dnfile.
@@ -82,10 +95,10 @@ import sys
 
 import dnfile
 
-STAGED = r"C:\Users\admin\olmod-nav-arrow-outdoor\GameMod\bin\Release\GameMod.dll"
+STAGED = r"C:\Users\admin\olmod-nav-arrow-key-goal\GameMod\bin\Release\GameMod.dll"
 LIVE = r"C:\Program Files (x86)\Steam\steamapps\common\Overload\olmod-0.5.14\GameMod.dll"
-OLMOD = r"C:\Users\admin\olmod-nav-arrow-outdoor"
-BASE = "5729c02"  # live (arrow deploy) -- the base this branch is built on
+OLMOD = r"C:\Users\admin\olmod-nav-arrow-key-goal"
+BASE = "801704a"  # live (v2 outdoor-leg deploy) -- the base this branch is built on
 
 F5_KEYCODE = 286  # UnityEngine.KeyCode.F5
 CHEVRON_SPRITE = 81
@@ -149,7 +162,7 @@ def row_name(rowobj):
     return repr(rowobj)
 
 
-def make_resolver(typedefs, typerefs, memberrefs):
+def make_resolver(md, typedefs, typerefs, memberrefs):
     def resolve_token(tok):
         if hasattr(tok, "row"):
             return row_name(tok.row)
@@ -170,6 +183,21 @@ def make_resolver(typedefs, typerefs, memberrefs):
             return "Field row %d" % row
         if table == 0x06:
             return "MethodDef row %d" % row
+        if table == 0x2B:
+            # MethodSpec: generic instantiation (e.g. FindObjectsOfType<Item>).
+            # Its Method is a MethodDefOrRef coded index; resolve to the member.
+            try:
+                spec = md.MethodSpec.rows[row - 1]
+                m = spec.Method
+                tbl = type(m.table).__name__
+                if tbl == "MemberRef":
+                    cls, name = memberrefs.get(m.row_index, (0, "?"))
+                    return "MemberRef %s::%s" % (resolve_token(cls), name)
+                if tbl == "MethodDef":
+                    return "MethodDef row %d" % m.row_index
+            except Exception:
+                pass
+            return "MethodSpec row %d" % row
         return "token 0x%08x" % tok
     return resolve_token
 
@@ -454,7 +482,7 @@ def main():
 
     print("== IL (dnfile, real decoder) ==")
     dn, md, typedefs, typerefs, memberrefs, methods = load_il(STAGED)
-    resolve = make_resolver(typedefs, typerefs, memberrefs)
+    resolve = make_resolver(md, typedefs, typerefs, memberrefs)
 
     nav = type_methods(methods, "NavEdgeArrow")
     check("NavEdgeArrow type present in IL", len(nav) >= 15, "methods=%d" % len(nav))
@@ -462,7 +490,9 @@ def main():
                   "TryTier", "FindSharedPortal", "LogNoPath", "LogPath",
                   "LogDark", "LogNoPortal", "LogOnScreenHide",
                   "TryGetPortalCentre", "TryProjectTarget", "PlayerSegment",
-                  "ClearTarget", "EnsureTicker"):
+                  "ClearTarget", "EnsureTicker",
+                  "ResolveNoBotGoal", "FindKeyItem", "KeySegment",
+                  "KeyPosition", "FindExitSegment", "LogNoGoal"):
         check("NavEdgeArrow.%s found in IL" % mname, mname in nav)
 
     patch = type_methods(methods, "NavEdgeArrow_UIElement_DrawHUD")
@@ -501,6 +531,11 @@ def main():
           fields is not None and "s_path" in fields)
     check("NavEdgeArrow has field s_portalCentreMethod (reflection)",
           fields is not None and "s_portalCentreMethod" in fields)
+    check("NavEdgeArrow has field s_parkedKeyItem (cached key Item)",
+          fields is not None and "s_parkedKeyItem" in fields,
+          str(fields))
+    check("NavEdgeArrow has field s_parkedGoalIsKey (cached-goal kind)",
+          fields is not None and "s_parkedGoalIsKey" in fields)
     # A static field initializer (s_path = new int[1000]) generates a
     # .cctor; the off-by-default property is that the .cctor never sets
     # Enabled to true. If there is no .cctor at all, that holds trivially.
@@ -557,6 +592,8 @@ def main():
         check("Draw calls LogDark (dark-check log line)", has_call(names, "LogDark"), str(names))
         check("Draw calls LogOnScreenHide (on-screen hide log line)",
               has_call(names, "LogOnScreenHide"), str(names))
+        check("Draw calls LogNoGoal (sixth log line, v3)",
+              has_call(names, "LogNoGoal"), str(names))
         for bad in ("FindShortestPath", "FindSegmentContainingKey",
                     "CreatePathToSegment", "GetPortalCentre"):
             check("Draw does NOT call %s (no straight-line fallback)" % bad,
@@ -634,11 +671,13 @@ def main():
     check("log line 4: UTF-16LE 'no shared portal ' present", u("no shared portal ") in d)
     check("log line 5: UTF-16LE 'target on-screen, hiding' present",
           u("target on-screen, hiding") in d)
+    check("log line 6: UTF-16LE 'no goal (' present (v3)",
+          u("no goal (") in d)
     # Throttle: the keyed loggers compare against a 5 s cap
     # (kLogThrottleSeconds = 5f), so the 0.5 s recompute cadence does
     # not spam the log. (LogDark / LogOnScreenHide are once-per-transition
     # booleans and carry no float cap.)
-    for mname in ("LogNoPath", "LogPath", "LogNoPortal"):
+    for mname in ("LogNoPath", "LogPath", "LogNoPortal", "LogNoGoal"):
         mil = nav.get(mname)
         check("throttle: %s loads ldc.r4 5.0 (5 s cap)" % mname,
               mil is not None and 5.0 in ldc_r4_constants(mil),
@@ -666,6 +705,70 @@ def main():
         check("NavEdgeArrow never calls UIManager.%s (no new goal UI)" % bad,
               not has_call(all_nav_calls, bad))
 
+    # ---------- 6b. Key goal (v3, flight diagnosis section 7) ----------
+    il = nav.get("ResolveGoal")
+    if il is not None:
+        names = call_names(method_calls(il, resolve), md)
+        check("ResolveGoal calls ResolveNoBotGoal (bot-null branch, v3)",
+              has_call(names, "ResolveNoBotGoal"), str(names))
+    il = nav.get("ResolveNoBotGoal")
+    check("ResolveNoBotGoal found in IL", il is not None)
+    if il is not None:
+        names = call_names(method_calls(il, resolve), md)
+        check("ResolveNoBotGoal calls FindKeyItem (key scan)",
+              has_call(names, "FindKeyItem"), str(names))
+        check("ResolveNoBotGoal calls KeySegment (stored segment)",
+              has_call(names, "KeySegment"), str(names))
+        check("ResolveNoBotGoal calls FindExitSegment (post-key goal)",
+              has_call(names, "FindExitSegment"), str(names))
+        check("ResolveNoBotGoal does NOT call FindNextGuidebotObjective (would NRE without a bot)",
+              not has_call(names, "FindNextGuidebotObjective"), str(names))
+    il = nav.get("FindKeyItem")
+    check("FindKeyItem found in IL", il is not None)
+    if il is not None:
+        names = call_names(method_calls(il, resolve), md)
+        check("FindKeyItem calls FindObjectsOfType (generic Item scan)",
+              has_call(names, "FindObjectsOfType"), str(names))
+        consts = ldc_i4_constants(il)
+        check("FindKeyItem loads ldc.i4 25 (ItemType.KEY_SECURITY)",
+              25 in consts, "loaded=%s" % sorted(consts))
+    il = nav.get("KeySegment")
+    check("KeySegment found in IL", il is not None)
+    if il is not None:
+        names = call_names(method_calls(il, resolve), md)
+        check("KeySegment calls FindSegmentContainingWorldPosition (fresh-compute fallback)",
+              has_call(names, "FindSegmentContainingWorldPosition"), str(names))
+    il = nav.get("FindExitSegment")
+    check("FindExitSegment found in IL", il is not None)
+    if il is not None:
+        ops = opcodes(il)
+        check("FindExitSegment contains an isinst opcode (DoorData is DoorExit)",
+              0x75 in ops)
+        names = call_names(method_calls(il, resolve), md)
+        check("FindExitSegment does NOT call FindSegmentContainingExit (instance method, needs a bot)",
+              not has_call(names, "FindSegmentContainingExit"), str(names))
+    # TypeRefs the v3 code must touch: DoorExit (the `is` test),
+    # ExitSegmentType (the Start-marker fallback), Item (the key scan).
+    typeref_names = set(n for _, n in typerefs.values())
+    check("TypeRef DoorExit present (FindExitSegment `is` test)",
+          "DoorExit" in typeref_names)
+    check("TypeRef ExitSegmentType present (Start-marker fallback)",
+          "ExitSegmentType" in typeref_names)
+    check("TypeRef Item present (FindKeyItem scan)",
+          "Item" in typeref_names)
+    # Source-level: the v3 mechanism names must appear in code.
+    src = open(r"C:\Users\admin\olmod-nav-arrow-key-goal\GameMod\NavEdgeArrow.cs",
+               encoding="utf-8-sig").read()
+    code_lines = [l for l in src.splitlines() if not l.strip().startswith("//")]
+    code = "\n".join(code_lines)
+    check("source: FindObjectsOfType<Item> scan in code",
+          "FindObjectsOfType<Item>" in code)
+    check("source: KEY_SECURITY match in code", "KEY_SECURITY" in code)
+    check("source: DoorExit scan in code", "DoorData is DoorExit" in code)
+    check("source: ExitSegmentType.Start fallback in code",
+          "ExitSegmentType.Start" in code)
+    check("source: LogNoGoal call in Draw", "LogNoGoal()" in code)
+
     # ---------- 7. No ribbon ----------
     all_nav_names = " ".join(all_nav_calls)
     check("NavEdgeArrow never references LineRenderer (ribbon NOT built)",
@@ -680,7 +783,7 @@ def main():
 
     # Source-level belt-and-braces: the new file must not mention the ribbon
     # as built code (comments may discuss it -- the header documents the split).
-    src = open(r"C:\Users\admin\olmod-nav-arrow-outdoor\GameMod\NavEdgeArrow.cs",
+    src = open(r"C:\Users\admin\olmod-nav-arrow-key-goal\GameMod\NavEdgeArrow.cs",
                encoding="utf-8-sig").read()
     code_lines = [l for l in src.splitlines() if not l.strip().startswith("//")]
     code = "\n".join(code_lines)
@@ -697,9 +800,9 @@ def main():
           code.count("TryTier(playerSeg, goalSeg") == 2,
           "count=%d" % code.count("TryTier(playerSeg, goalSeg"))
 
-    # ---------- 9. Diff scope (committed, base 5729c02 -> branch) ----------
-    print("== diff scope (committed %s..nav-arrow-outdoor-leg) ==" % BASE)
-    r = subprocess.run(["git", "diff", "--name-only", BASE, "nav-arrow-outdoor-leg"],
+    # ---------- 9. Diff scope (committed, base 801704a -> branch) ----------
+    print("== diff scope (committed %s..nav-arrow-key-goal) ==" % BASE)
+    r = subprocess.run(["git", "diff", "--name-only", BASE, "nav-arrow-key-goal"],
                        cwd=OLMOD, capture_output=True, text=True)
     files = [l for l in r.stdout.splitlines() if l.strip()]
     print("  committed files changed: %s" % files)
@@ -710,21 +813,30 @@ def main():
     check("GuidebotSteering.cs untouched", "GameMod/GuidebotSteering.cs" not in files)
     check("GuidebotStuckReturn.cs untouched", "GameMod/GuidebotStuckReturn.cs" not in files)
 
-    # ---------- 10. CONTROL: live DLL has no arrow ----------
+    # ---------- 10. CONTROL (re-pointed for v3): live DLL is v2 ----------
     print("== control (live DLL) ==")
-    # The live DLL now HAS the v1 arrow (deployed Dec 10 ~22:23), so the
-    # control is that it does NOT have the v2 outdoor leg: no TryTier
-    # method and no IsOutdoorTerrainCube call in NavEdgeArrow.
+    # Live is now v2 (deployed Dec 10 ~23:05, 1bd40e95): it HAS the
+    # outdoor leg (TryTier, IsOutdoorTerrainCube) but has NO key-goal
+    # fix. The control proves the verifier would catch a v2 DLL
+    # passed off as the v3 build.
     ldn, lmd, ltypedefs, ltyperefs, lmemberrefs, live_methods = load_il(LIVE)
-    lresolve = make_resolver(ltypedefs, ltyperefs, lmemberrefs)
+    lresolve = make_resolver(lmd, ltypedefs, ltyperefs, lmemberrefs)
     live_nav = type_methods(live_methods, "NavEdgeArrow")
-    check("CONTROL: live DLL's NavEdgeArrow has NO TryTier (verifier catches a missing outdoor leg)",
-          "TryTier" not in live_nav, "live methods=%s" % sorted(live_nav))
+    check("CONTROL: live DLL's NavEdgeArrow HAS TryTier (live is v2, baseline as expected)",
+          "TryTier" in live_nav, "live methods=%s" % sorted(live_nav))
     live_nav_calls = []
     for mil in live_nav.values():
         live_nav_calls += call_names(method_calls(mil, lresolve), lmd)
-    check("CONTROL: live DLL's NavEdgeArrow never calls IsOutdoorTerrainCube",
-          not has_call(live_nav_calls, "IsOutdoorTerrainCube"))
+    check("CONTROL: live DLL's NavEdgeArrow calls IsOutdoorTerrainCube (live is v2)",
+          has_call(live_nav_calls, "IsOutdoorTerrainCube"))
+    for mname in ("ResolveNoBotGoal", "FindKeyItem", "FindExitSegment", "LogNoGoal"):
+        check("CONTROL: live DLL's NavEdgeArrow has NO %s (verifier catches a missing key-goal fix)" % mname,
+              mname not in live_nav, "live methods=%s" % sorted(live_nav))
+    live_rg = live_nav.get("ResolveGoal")
+    if live_rg is not None:
+        live_rg_names = call_names(method_calls(live_rg, lresolve), lmd)
+        check("CONTROL: live DLL's ResolveGoal never calls ResolveNoBotGoal",
+              not has_call(live_rg_names, "ResolveNoBotGoal"), str(live_rg_names))
 
     print("FAILURES: %d %s" % (len(fails), fails))
     return 1 if fails else 0
