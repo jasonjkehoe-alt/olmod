@@ -34,12 +34,16 @@ namespace GameMod
     //      Robot_UpdateTargetInfo_SwatterAim below), because the frozen
     //      root would otherwise freeze the stock fire gate.
     //
-    // Identification: robot_type == GRUNTA (0) AND the Robot's position
-    // within 1.0 m of one of the two known Swatter positions (same
-    // matcher as SwatterHp.cs — the constants are duplicated here
-    // deliberately with a comment instead of extracted, so this draft
-    // does not touch SwatterHp.cs; see the note on kSwatterPositions).
-    // The GameObject/prefab name is logged for confirmation but is NOT
+    // Identification (Phase 2b-1, Dec 11, 2026): the level's D3
+    // sidecar (D3Sidecar.cs) carries the one swatters[] list, shared
+    // with SwatterHp.cs — the hardcoded positions that used to be
+    // duplicated here (precise) and in SwatterHp.cs (rounded to
+    // 1 decimal) are deleted; the sidecar carries the precise entity
+    // positions. A Robot matches when its robot_type name equals a
+    // record's enemy_type AND its position is within 1.0 m of that
+    // record. No bound sidecar = no driver (the loader logs the
+    // refusal loudly); there is no literal fallback. The
+    // GameObject/prefab name is logged for confirmation but is NOT
     // the matcher.
     //
     // Fail-open: if moving_yaw / moving_pitch are missing (old prefab,
@@ -68,20 +72,11 @@ namespace GameMod
         // the yaw needs no clamp. See DESIGN.md for the full chain.
         private const float kPitchLimitDeg = 30f;
 
-        // The two Swatter positions (L1, D3 data — investigation §1).
-        // DUPLICATED from SwatterHp.cs on purpose: this draft must not
-        // modify SwatterHp.cs. The values here are the precise ones
-        // (SwatterHp.cs rounds them to 1 decimal); they agree to well
-        // under the 1.0 m tolerance, so both matchers identify the same
-        // two robots. If the HP 500 change touches SwatterHp.cs anyway,
-        // the applying worker MAY extract a shared helper — but keep
-        // the values and the tolerance identical, and keep the GRUNTA
-        // type check in both places.
-        private static readonly Vector3[] kSwatterPositions = new Vector3[]
-        {
-            new Vector3(631.3058f, 38.5865f, 473.6351f),
-            new Vector3(580.4323f, 38.5865f, 444.0383f),
-        };
+        // Position match tolerance (m) against the sidecar's
+        // swatters[] positions (see the identification note above).
+        // 1.0 m is generous: the sidecar positions are the emitted
+        // entity positions, identical to the precise literals this
+        // file used to carry.
         private const float kMatchTolerance = 1.0f;
 
         // Child names in the Tier 2 prefab (investigation §7.2).
@@ -110,20 +105,29 @@ namespace GameMod
         // The UpdateTargetInfo postfix reads this through PitchHead.
         public Transform PitchHead { get { return m_pitch; } }
 
-        // Position matcher shared by the attach points. robot_type is
-        // checked first (cheap, and it rules out any future non-GRUNTA
-        // robot placed at the same spot); the name is never the matcher.
+        // Position matcher shared by the attach points: typed first
+        // (the record's enemy_type must equal the robot's type name,
+        // ruling out a different robot placed at the same spot), then
+        // nearest within tolerance. The name is never the matcher.
+        // No bound sidecar = false (feature off; D3Sidecar.Get() has
+        // already logged the refusal reason loudly).
         public static bool IsSwatter(Robot robot)
         {
-            if (robot == null || robot.robot_type != EnemyType.GRUNTA)
+            if (robot == null)
+                return false;
+            D3Sidecar.SidecarData sidecar = D3Sidecar.Get();
+            if (sidecar == null)
                 return false;
             Vector3 pos = robot.transform.position;
-            foreach (Vector3 sw in kSwatterPositions)
-            {
-                if (Vector3.Distance(pos, sw) <= kMatchTolerance)
-                    return true;
-            }
-            return false;
+            bool ambiguous;
+            bool isSwatter = sidecar.MatchesSwatter(pos,
+                robot.robot_type.ToString(), kMatchTolerance,
+                out ambiguous);
+            if (ambiguous)
+                Debug.Log("[SwatterAim] Robot at " + pos.ToString() +
+                    " is within tolerance of multiple sidecar Swatter " +
+                    "records; refusing the match rather than guessing.");
+            return isSwatter;
         }
 
         // Attach the driver to a Swatter if it does not already have
