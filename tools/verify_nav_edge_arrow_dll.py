@@ -380,7 +380,7 @@ def type_methods(methods, type_name):
     return {name: il for (t, name), il in methods.items() if t == type_name}
 
 
-def has_harmony_patch_attr(md, memberrefs, type_name):
+def has_harmony_patch_attr(md, memberrefs, typedefs, typerefs, type_name):
     """True if a CustomAttribute row on the named TypeDef resolves to a
     HarmonyPatch attribute. Returns None if the table cannot be read."""
     try:
@@ -401,9 +401,25 @@ def has_harmony_patch_attr(md, memberrefs, type_name):
                 ctor = ca.Type
                 if type(ctor.table).__name__ == "MemberRef":
                     row = ctor.row_index
-                    if 1 <= row <= len(memberrefs):
-                        cls, name = memberrefs[row - 1]
-                        if "HarmonyPatch" in cls and name == ".ctor":
+                    entry = memberrefs.get(row)
+                    if entry is not None:
+                        cls_obj, name = entry
+                        # memberrefs is a dict keyed by 1-based row; Class is
+                        # a MemberRefParent coded-index object, not a string.
+                        cls_full = ""
+                        try:
+                            tbl = type(cls_obj.table).__name__
+                            if tbl == "TypeRef":
+                                ns, nm = typerefs.get(cls_obj.row_index, ("?", "?"))
+                                cls_full = (ns + "." + nm) if ns else nm
+                            elif tbl == "TypeDef":
+                                ns, nm = typedefs.get(cls_obj.row_index, ("?", "?"))
+                                cls_full = (ns + "." + nm) if ns else nm
+                            else:
+                                cls_full = str(cls_obj)
+                        except Exception:
+                            cls_full = str(cls_obj)
+                        if "HarmonyPatch" in cls_full and name == ".ctor":
                             return True
         return False
     except Exception:
@@ -437,7 +453,7 @@ def main():
     if il is not None:
         names = call_names(method_calls(il, resolve), md)
         check("patch Postfix calls NavEdgeArrow.Draw", has_call(names, "Draw"), str(names))
-    attr = has_harmony_patch_attr(md, memberrefs, "NavEdgeArrow_UIElement_DrawHUD")
+    attr = has_harmony_patch_attr(md, memberrefs, typedefs, typerefs, "NavEdgeArrow_UIElement_DrawHUD")
     if attr is None:
         print("  HarmonyPatch attribute check SKIPPED (table unreadable) -- name+call proof stands")
     else:
