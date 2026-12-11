@@ -322,6 +322,10 @@ def branch_targets(il):
                     0x40, 0x41, 0x42, 0x43, 0x44, 0xDD):
             delta = struct.unpack("<i", operand)[0]
             out.append((off, off + 1 + 4 + delta))
+        elif op == 0xDE:  # leave.s, 1-byte operand
+            v = operand[0]
+            delta = v - 256 if v >= 128 else v
+            out.append((off, off + 1 + 1 + delta))
     return out
 
 
@@ -343,7 +347,7 @@ def guarded_by(il, md, memberrefs, resolve, field_substr, call_offset):
                     if bop == 0x2A:  # ret: early return, skips the call
                         return True
                     if bop in (0x2C, 0x2D, 0x39, 0x3A, 0x3B, 0x3C, 0x3D,
-                               0x3E, 0x3F, 0x40, 0x41, 0x42, 0x43, 0x44, 0xDD):
+                               0x3E, 0x3F, 0x40, 0x41, 0x42, 0x43, 0x44, 0xDD, 0xDE):
                         if targets.get(boff, -1) > call_offset:
                             return True
     return False
@@ -376,7 +380,7 @@ def type_methods(methods, type_name):
     return {name: il for (t, name), il in methods.items() if t == type_name}
 
 
-def has_harmony_patch_attr(dn, md, typedefs, type_name):
+def has_harmony_patch_attr(md, memberrefs, type_name):
     """True if a CustomAttribute row on the named TypeDef resolves to a
     HarmonyPatch attribute. Returns None if the table cannot be read."""
     try:
@@ -433,7 +437,7 @@ def main():
     if il is not None:
         names = call_names(method_calls(il, resolve), md)
         check("patch Postfix calls NavEdgeArrow.Draw", has_call(names, "Draw"), str(names))
-    attr = has_harmony_patch_attr(dn, md, typedefs, "NavEdgeArrow_UIElement_DrawHUD")
+    attr = has_harmony_patch_attr(md, memberrefs, "NavEdgeArrow_UIElement_DrawHUD")
     if attr is None:
         print("  HarmonyPatch attribute check SKIPPED (table unreadable) -- name+call proof stands")
     else:
@@ -466,13 +470,21 @@ def main():
     # Enabled to true. If there is no .cctor at all, that holds trivially.
     if ".cctor" in nav:
         cc = nav[".cctor"]
-        stsflds = [field_name(struct.unpack("<I", operand)[0], md, memberrefs, resolve)
-                   for _, op, operand in decode_il(cc)
-                   if op == 0x80 and len(operand) == 4]
-        check(".cctor never sets Enabled (off by default)",
-              "Enabled" not in stsflds, "stsfld targets=%s" % stsflds)
+        insns = list(decode_il(cc))
+        ok, detail = True, "Enabled never set true"
+        for idx, (off, op, operand) in enumerate(insns):
+            if op == 0x80 and len(operand) == 4:  # stsfld
+                tok = struct.unpack("<I", operand)[0]
+                if "Enabled" in field_name(tok, md, memberrefs, resolve):
+                    prev = insns[idx - 1][1] if idx > 0 else None
+                    # ldc.i4.0 (0x16) = false; ldc.i4.1 (0x17) = true
+                    if prev == 0x17:
+                        ok, detail = False, "stsfld Enabled preceded by ldc.i4.1 (true)"
+                    elif prev != 0x16:
+                        ok, detail = False, "stsfld Enabled preceded by op 0x%02x" % (prev or 0)
+        check(".cctor never sets Enabled true (off by default)", ok, detail)
     else:
-        check(".cctor never sets Enabled (off by default)", True, "no .cctor")
+        check(".cctor never sets Enabled true (off by default)", True, "no .cctor")
     il = nav.get("Toggle")
     check("Toggle found in IL", il is not None)
     if il is not None:
