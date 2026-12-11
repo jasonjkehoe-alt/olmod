@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Verifier for the edge-of-screen NAV ARROW DLL, v3 key goal (Dec 10, 2026).
+"""Verifier for the edge-of-screen NAV ARROW DLL, v4 door flag (Dec 11, 2026).
 
 Runs on DarkCort (dnfile is installed there). Checks the STAGED DLL built
-from the nav-arrow-key-goal branch in the isolated worktree
-(C:\\Users\\admin\\olmod-nav-arrow-key-goal\\GameMod\\bin\\Release\\GameMod.dll)
+from the nav-arrow-door-flag branch in the isolated worktree
+(C:\\Users\\admin\\olmod-nav-arrow-door-flag\\GameMod\\bin\\Release\\GameMod.dll),
+or any DLL passed with --dll (the combined deploy runs it on the final
+merged DLL with --diff-mode combined).
 at the IL level -- measures differently from the fix (not a string-only
 check, not a re-read of the source, not the log). The goal OUTCOMES
 (goal 752 with NO bot, post-key goal 775, tiers unchanged) are proven
@@ -34,6 +36,18 @@ THE checks this exists for (v3, diagnosis section 7):
      scan, stock FindSegmentContainingExit); FindNextGuidebotObjective
      is never called without a bot; a sixth log line fires on the
      goalSeg < 0 return.
+
+  6c. The door flag (v4, v3 flight diagnosis section 7): BOTH tiers
+     call FindShortestPath with is_guide_bot TRUE (the instruction
+     immediately before the call is ldc.i4.1) -- FALSE makes every
+     unopened door a wall (RobotCanUse == HasBeenOpened);
+     s_ffPass2Guard is saved/set-true/restored around the call for
+     BOTH tiers (ldsfld + two stsfld, restore is not ldc.i4.0);
+     live static goal fields are level-gated (s_liveGoalLevel);
+     goal source is logged on change (NoteGoal, "goal source=");
+     a cached exit goal is revalidated (s_parkedGoalIsExit).
+     CONTROL: the pre-fix live DLL (8c246ea5, v3) must FAIL these:
+     flag arg ldc.i4.0, no guard load, no NoteGoal/s_liveGoalLevel.
 
 Checks (staged DLL):
    1. NavEdgeArrow type + methods present (incl. TryTier, FindSharedPortal,
@@ -88,6 +102,7 @@ Checks (staged DLL):
 Usage: python verify_nav_edge_arrow_dll.py
 Requires dnfile.
 """
+import argparse
 import hashlib
 import struct
 import subprocess
@@ -95,10 +110,13 @@ import sys
 
 import dnfile
 
-STAGED = r"C:\Users\admin\olmod-nav-arrow-key-goal\GameMod\bin\Release\GameMod.dll"
+STAGED = r"C:\Users\admin\olmod-nav-arrow-door-flag\GameMod\bin\Release\GameMod.dll"
 LIVE = r"C:\Program Files (x86)\Steam\steamapps\common\Overload\olmod-0.5.14\GameMod.dll"
-OLMOD = r"C:\Users\admin\olmod-nav-arrow-key-goal"
-BASE = "801704a"  # live (v2 outdoor-leg deploy) -- the base this branch is built on
+OLMOD = r"C:\Users\admin\olmod-nav-arrow-door-flag"
+SOURCE = r"C:\Users\admin\olmod-nav-arrow-door-flag\GameMod\NavEdgeArrow.cs"
+BASE = "5156916"  # live (v3 key-goal deploy) -- the base this branch is built on
+BRANCH = "nav-arrow-door-flag"
+DIFF_MODE = "arrow"  # or "combined" (final merged DLL: 3 changes)
 
 F5_KEYCODE = 286  # UnityEngine.KeyCode.F5
 CHEVRON_SPRITE = 81
@@ -472,7 +490,55 @@ def has_harmony_patch_attr(md, memberrefs, typedefs, typerefs, type_name):
         return None
 
 
+def prev_op_before_call(il, resolve, md, needle):
+    """Opcode of the instruction immediately before the first call to
+    needle -- for FindShortestPath that is the is_guide_bot argument
+    load (ldc.i4.1 = true, ldc.i4.0 = false)."""
+    insns = list(decode_il(il))
+    for idx, (off, op, operand) in enumerate(insns):
+        if op in (0x28, 0x6F) and len(operand) == 4:
+            tok = struct.unpack("<I", operand)[0]
+            tgt = resolve(tok)
+            if isinstance(tgt, str) and tgt.startswith("MethodDef row "):
+                row = int(tgt.split()[-1])
+                name = str(md.MethodDef.rows[row - 1].Name)
+            else:
+                name = tgt if isinstance(tgt, str) else ""
+            if needle in name:
+                return insns[idx - 1][1] if idx > 0 else None
+    return None
+
+
+def guard_field_ops(il, md, memberrefs, resolve):
+    """(loads, stores) for s_ffPass2Guard: loads = ldsfld count,
+    stores = [(offset, prev_opcode)] for each stsfld of the guard."""
+    insns = list(decode_il(il))
+    loads = 0
+    stores = []
+    for idx, (off, op, operand) in enumerate(insns):
+        if op in (0x7E, 0x80) and len(operand) == 4:
+            tok = struct.unpack("<I", operand)[0]
+            if "s_ffPass2Guard" in field_name(tok, md, memberrefs, resolve):
+                if op == 0x7E:
+                    loads += 1
+                else:
+                    stores.append((off, insns[idx - 1][1] if idx > 0 else None))
+    return loads, stores
+
+
 def main():
+    global STAGED, LIVE, OLMOD, SOURCE, BASE, BRANCH, DIFF_MODE
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--dll", default=STAGED)
+    ap.add_argument("--live", default=LIVE)
+    ap.add_argument("--olmod", default=OLMOD)
+    ap.add_argument("--source", default=SOURCE)
+    ap.add_argument("--base", default=BASE)
+    ap.add_argument("--branch", default=BRANCH)
+    ap.add_argument("--diff-mode", default=DIFF_MODE, choices=["arrow", "combined"])
+    a = ap.parse_args()
+    STAGED, LIVE, OLMOD, SOURCE = a.dll, a.live, a.olmod, a.source
+    BASE, BRANCH, DIFF_MODE = a.base, a.branch, a.diff_mode
     u = lambda s: s.encode("utf-16-le")
     d = open(STAGED, "rb").read()
     print("staged DLL: %d B  sha256: %s" % (len(d), hashlib.sha256(d).hexdigest()))
@@ -492,7 +558,8 @@ def main():
                   "TryGetPortalCentre", "TryProjectTarget", "PlayerSegment",
                   "ClearTarget", "EnsureTicker",
                   "ResolveNoBotGoal", "FindKeyItem", "KeySegment",
-                  "KeyPosition", "FindExitSegment", "LogNoGoal"):
+                  "KeyPosition", "FindExitSegment", "LogNoGoal",
+                  "NoteGoal", "ClearParkedCache"):
         check("NavEdgeArrow.%s found in IL" % mname, mname in nav)
 
     patch = type_methods(methods, "NavEdgeArrow_UIElement_DrawHUD")
@@ -536,6 +603,10 @@ def main():
           str(fields))
     check("NavEdgeArrow has field s_parkedGoalIsKey (cached-goal kind)",
           fields is not None and "s_parkedGoalIsKey" in fields)
+    check("NavEdgeArrow has field s_parkedGoalIsExit (exit-cache revalidation, v4)",
+          fields is not None and "s_parkedGoalIsExit" in fields)
+    check("NavEdgeArrow has field s_liveGoalLevel (live-field level gate, v4)",
+          fields is not None and "s_liveGoalLevel" in fields)
     # A static field initializer (s_path = new int[1000]) generates a
     # .cctor; the off-by-default property is that the .cctor never sets
     # Enabled to true. If there is no .cctor at all, that holds trivially.
@@ -637,6 +708,24 @@ def main():
         check("TryTier branches on the FindShortestPath result",
               fp_off >= 0 and any(off > fp_off for off, _ in branches),
               "call@%d branches=%s" % (fp_off, len(branches)))
+        # v4 door flag: the is_guide_bot argument (last arg, loaded
+        # immediately before the call) must be ldc.i4.1 (true).
+        # ldc.i4.0 (false) is the v3 bug: unopened doors are walls.
+        flag_op = prev_op_before_call(il, resolve, md, "FindShortestPath")
+        check("TryTier passes is_guide_bot TRUE (ldc.i4.1 before FindShortestPath, v4)",
+              flag_op == 0x17, "prev_op=0x%02x" % (flag_op or 0))
+        # v4 guard both tiers: previous guard value is LOADED (saved),
+        # guard is stored true (prev ldc.i4.1), and the restore store
+        # is NOT ldc.i4.0 (it restores the saved value). The v3 code
+        # only stored (strict tier) and restored ldc.i4.0.
+        gloads, gstores = guard_field_ops(il, md, memberrefs, resolve)
+        check("TryTier saves previous s_ffPass2Guard (ldsfld, v4 both tiers)",
+              gloads >= 1, "loads=%d stores=%s" % (gloads, gstores))
+        check("TryTier sets s_ffPass2Guard true (stsfld after ldc.i4.1, v4)",
+              any(prev == 0x17 for _, prev in gstores), "stores=%s" % gstores)
+        check("TryTier restores saved guard (no stsfld after ldc.i4.0, v4)",
+              len(gstores) >= 2 and not any(prev == 0x16 for _, prev in gstores),
+              "stores=%s" % gstores)
     check("UTF-16LE string 'GetPortalCentre' present (reflection target)",
           u("GetPortalCentre") in d)
 
@@ -673,6 +762,8 @@ def main():
           u("target on-screen, hiding") in d)
     check("log line 6: UTF-16LE 'no goal (' present (v3)",
           u("no goal (") in d)
+    check("log line 7: UTF-16LE 'goal source=' present (v4)",
+          u("goal source=") in d)
     # Throttle: the keyed loggers compare against a 5 s cap
     # (kLogThrottleSeconds = 5f), so the 0.5 s recompute cadence does
     # not spam the log. (LogDark / LogOnScreenHide are once-per-transition
@@ -698,6 +789,10 @@ def main():
         names = call_names(calls, md)
         check("ResolveGoal calls Robot.FindNextGuidebotObjective",
               has_call(names, "FindNextGuidebotObjective"), str(names))
+        check("ResolveGoal calls NoteGoal (goal-source logging, v4)",
+              has_call(names, "NoteGoal"), str(names))
+        check("ResolveGoal calls ClearParkedCache (v4)",
+              has_call(names, "ClearParkedCache"), str(names))
     all_nav_calls = []
     for name, mil in nav.items():
         all_nav_calls += call_names(method_calls(mil, resolve), md)
@@ -757,7 +852,7 @@ def main():
     check("TypeRef Item present (FindKeyItem scan)",
           "Item" in typeref_names)
     # Source-level: the v3 mechanism names must appear in code.
-    src = open(r"C:\Users\admin\olmod-nav-arrow-key-goal\GameMod\NavEdgeArrow.cs",
+    src = open(SOURCE,
                encoding="utf-8-sig").read()
     code_lines = [l for l in src.splitlines() if not l.strip().startswith("//")]
     code = "\n".join(code_lines)
@@ -783,15 +878,26 @@ def main():
 
     # Source-level belt-and-braces: the new file must not mention the ribbon
     # as built code (comments may discuss it -- the header documents the split).
-    src = open(r"C:\Users\admin\olmod-nav-arrow-key-goal\GameMod\NavEdgeArrow.cs",
+    src = open(SOURCE,
                encoding="utf-8-sig").read()
     code_lines = [l for l in src.splitlines() if not l.strip().startswith("//")]
     code = "\n".join(code_lines)
     check("source: no LineRenderer use in code", "LineRenderer" not in code)
     check("source: no GuidebotDebugBeams use in code", "GuidebotDebugBeams" not in code)
     check("source: F5 is the toggle key", "KeyCode.F5" in code)
-    check("source: is_guide_bot false (player path, not bot path)",
-          "out dist, false" in code)
+    check("source: is_guide_bot TRUE (unopened doors traversable, v4)",
+          "out dist, true" in code)
+    check("source: no is_guide_bot false call remains (v3 bug gone)",
+          "out dist, false" not in code)
+    check("source: guard saved+set+restored in TryTier (both tiers, v4)",
+          "bool prevGuard = Pathfinding_FindShortestPath_ForcefieldAware.s_ffPass2Guard" in code
+          and "s_ffPass2Guard = prevGuard" in code)
+    check("source: live-field level gate in code (v4)",
+          "s_liveGoalLevel" in code and "liveTrusted" in code)
+    check("source: goal-source logging in code (v4)",
+          "goal source=" in code and "NoteGoal(" in code)
+    check("source: cached exit revalidated against key presence (v4)",
+          "s_parkedGoalIsExit" in code and "s_lastExitRevalidateTime" in code)
     check("source: IsOutdoorTerrainCube used twice in code (dark check + tier scan)",
           code.count("IsOutdoorTerrainCube") == 2, "count=%d" % code.count("IsOutdoorTerrainCube"))
     check("source: no IsTerrainCube( call in code (v1 predicate gone)",
@@ -800,43 +906,65 @@ def main():
           code.count("TryTier(playerSeg, goalSeg") == 2,
           "count=%d" % code.count("TryTier(playerSeg, goalSeg"))
 
-    # ---------- 9. Diff scope (committed, base 801704a -> branch) ----------
-    print("== diff scope (committed %s..nav-arrow-key-goal) ==" % BASE)
-    r = subprocess.run(["git", "diff", "--name-only", BASE, "nav-arrow-key-goal"],
+    # ---------- 9. Diff scope (committed, base -> branch) ----------
+    print("== diff scope (committed %s..%s, mode=%s) ==" % (BASE, BRANCH, DIFF_MODE))
+    r = subprocess.run(["git", "diff", "--name-only", BASE, BRANCH],
                        cwd=OLMOD, capture_output=True, text=True)
     files = [l for l in r.stdout.splitlines() if l.strip()]
     print("  committed files changed: %s" % files)
-    check("only NavEdgeArrow.cs + this verifier changed (no new file, no csproj)",
-          set(files) <= {"GameMod/NavEdgeArrow.cs",
-                         "tools/verify_nav_edge_arrow_dll.py"}, "files=%s" % files)
+    if DIFF_MODE == "combined":
+        allowed = {"GameMod/NavEdgeArrow.cs", "GameMod/LaserLookSound.cs",
+                   "GameMod/BlackSteamDouble.cs",
+                   "tools/verify_nav_edge_arrow_dll.py",
+                   "tools/verify_nav_arrow_door_flag_data.py",
+                   "tools/verify_bot_red_laser_dll.py",
+                   "tools/verify_white_steam_halving.py"}
+    else:
+        allowed = {"GameMod/NavEdgeArrow.cs",
+                   "tools/verify_nav_edge_arrow_dll.py",
+                   "tools/verify_nav_arrow_door_flag_data.py"}
+    check("diff scope within allowed files (mode=%s)" % DIFF_MODE,
+          set(files) <= allowed, "files=%s" % files)
     check("GameMod.csproj untouched (no new file added)", "GameMod/GameMod.csproj" not in files)
     check("GuidebotSteering.cs untouched", "GameMod/GuidebotSteering.cs" not in files)
     check("GuidebotStuckReturn.cs untouched", "GameMod/GuidebotStuckReturn.cs" not in files)
 
-    # ---------- 10. CONTROL (re-pointed for v3): live DLL is v2 ----------
+    # ---------- 10. CONTROL (re-pointed for v4): live DLL is v3 ----------
     print("== control (live DLL) ==")
-    # Live is now v2 (deployed Dec 10 ~23:05, 1bd40e95): it HAS the
-    # outdoor leg (TryTier, IsOutdoorTerrainCube) but has NO key-goal
-    # fix. The control proves the verifier would catch a v2 DLL
-    # passed off as the v3 build.
+    # Live is v3 (deployed Dec 10 ~23:58, 8c246ea5): it HAS the
+    # key goal (ResolveNoBotGoal etc.) but passes is_guide_bot
+    # FALSE, sets the guard only in the strict tier, and has no
+    # goal hygiene. The control proves the v4 checks FAIL on the
+    # pre-fix DLL -- they would have caught the v3 flight failure.
     ldn, lmd, ltypedefs, ltyperefs, lmemberrefs, live_methods = load_il(LIVE)
     lresolve = make_resolver(lmd, ltypedefs, ltyperefs, lmemberrefs)
     live_nav = type_methods(live_methods, "NavEdgeArrow")
-    check("CONTROL: live DLL's NavEdgeArrow HAS TryTier (live is v2, baseline as expected)",
+    check("CONTROL: live DLL's NavEdgeArrow HAS TryTier (live is v3, baseline as expected)",
           "TryTier" in live_nav, "live methods=%s" % sorted(live_nav))
-    live_nav_calls = []
-    for mil in live_nav.values():
-        live_nav_calls += call_names(method_calls(mil, lresolve), lmd)
-    check("CONTROL: live DLL's NavEdgeArrow calls IsOutdoorTerrainCube (live is v2)",
-          has_call(live_nav_calls, "IsOutdoorTerrainCube"))
     for mname in ("ResolveNoBotGoal", "FindKeyItem", "FindExitSegment", "LogNoGoal"):
-        check("CONTROL: live DLL's NavEdgeArrow has NO %s (verifier catches a missing key-goal fix)" % mname,
+        check("CONTROL: live DLL's NavEdgeArrow HAS %s (live is v3)" % mname,
+              mname in live_nav, "live methods=%s" % sorted(live_nav))
+    live_tt = live_nav.get("TryTier")
+    check("CONTROL: live TryTier found in IL", live_tt is not None)
+    if live_tt is not None:
+        lflag = prev_op_before_call(live_tt, lresolve, lmd, "FindShortestPath")
+        check("CONTROL: live TryTier passes is_guide_bot FALSE (ldc.i4.0 -- v4 check fails on live)",
+              lflag == 0x16, "prev_op=0x%02x" % (lflag or 0))
+        lgloads, lgstores = guard_field_ops(live_tt, lmd, lmemberrefs, lresolve)
+        check("CONTROL: live TryTier never loads s_ffPass2Guard (no save, strict-only guard)",
+              lgloads == 0, "loads=%d stores=%s" % (lgloads, lgstores))
+        check("CONTROL: live TryTier restores guard with ldc.i4.0 (v4 restore check fails on live)",
+              any(prev == 0x16 for _, prev in lgstores), "stores=%s" % lgstores)
+    for mname in ("NoteGoal", "ClearParkedCache"):
+        check("CONTROL: live DLL's NavEdgeArrow has NO %s (verifier catches missing goal hygiene)" % mname,
               mname not in live_nav, "live methods=%s" % sorted(live_nav))
-    live_rg = live_nav.get("ResolveGoal")
-    if live_rg is not None:
-        live_rg_names = call_names(method_calls(live_rg, lresolve), lmd)
-        check("CONTROL: live DLL's ResolveGoal never calls ResolveNoBotGoal",
-              not has_call(live_rg_names, "ResolveNoBotGoal"), str(live_rg_names))
+    live_fields = type_fields(lmd, "NavEdgeArrow") or []
+    check("CONTROL: live DLL has NO s_liveGoalLevel field (no level gate)",
+          "s_liveGoalLevel" not in live_fields, "fields=%s" % live_fields)
+    check("CONTROL: live DLL has NO s_parkedGoalIsExit field (no exit revalidation)",
+          "s_parkedGoalIsExit" not in live_fields)
+    check("CONTROL: live DLL has NO 'goal source=' string",
+          u("goal source=") not in live)
 
     print("FAILURES: %d %s" % (len(fails), fails))
     return 1 if fails else 0

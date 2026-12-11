@@ -37,6 +37,24 @@ namespace GameMod
     // it is picked up. Plus a sixth log line on the goalSeg < 0
     // return, so the next no-goal flight is diagnosable.
     //
+    // v4 (this build): the DOOR FLAG, per the v3 flight diagnosis
+    // ~/workspace/flight-video/nav-edge-arrow-v3-flight-diagnosis-2026-12-11.md
+    // (SHA-256 a250cb2d). v3's goal worked but the arrow still never
+    // drew: BOTH tiers called FindShortestPath with
+    // is_guide_bot: false, and with that flag stock BFS refuses every
+    // door portal whose door has not yet been opened
+    // (DoorBase.RobotCanUse getter == HasBeenOpened -- NOT
+    // "the player can use this door"). Spawn->key crosses door
+    // portals 91, 1345, 1336, all unopened at spawn, so both tiers
+    // failed on a fresh load. v4 passes is_guide_bot: true for both
+    // tiers (traverses ordinary unopened doors; GuidebotCantPass
+    // still blocks doors locked above the player's unlock level and
+    // unopened secret doors), sets the forcefield-aware prefix guard
+    // around BOTH tiers, level-gates trust in the live static goal
+    // fields (they survive level changes and carried L1's key seg
+    // 752 into L2), logs the goal source on change, and revalidates
+    // a cached exit goal against key presence.
+    //
     // What it does: while toggled on, it projects the NEXT PORTAL on the
     // player's path to the goal onto the screen; when the portal is
     // off-screen (or behind the ship) it draws a chevron (sprite 81)
@@ -81,10 +99,15 @@ namespace GameMod
     //   WorldToViewportPoint call, correct camera.
     // - Path: Pathfinding.FindShortestPath with the IndoorBfsDistance
     //   blocking pattern (GuidebotSteering.cs:842-885) but a REAL int[1000]
-    //   path buffer instead of null, and is_guide_bot: FALSE -- this is
-    //   the PLAYER's path, so doors the player cannot use must not be
-    //   traversed (FindShortestPath skips RobotCanUse=false doors when
-    //   is_guide_bot is false, decompile FindShortestPath body).
+    //   path buffer instead of null, and is_guide_bot: TRUE (v4).
+    //   CORRECTION (v3 flight diagnosis): is_guide_bot: false does NOT
+    //   mean "player path" -- it makes stock BFS skip every door portal
+    //   whose RobotCanUse is false, and RobotCanUse's getter returns
+    //   HasBeenOpened, so every UNOPENED door is a wall on a fresh
+    //   load. is_guide_bot: true traverses ordinary unopened doors
+    //   while GuidebotCantPass still blocks doors locked above the
+    //   player's unlock level and unopened secret doors -- the
+    //   closest stock semantics to a player-usable route.
     //   v2, tiered (diagnosis section 8): tier (a) blocks the active
     //   forcefield segments plus TRUE outdoor terrain cubes
     //   (IsOutdoorTerrainCube -- the Flight 20 predicate, NOT the
@@ -150,6 +173,19 @@ namespace GameMod
         private static int s_parkedGoalSeg = -1;
         private static Item s_parkedKeyItem;
         private static bool s_parkedGoalIsKey = false;
+        private static bool s_parkedGoalIsExit = false;
+        // v4 goal hygiene: the LevelData for which the live static
+        // goal fields (Robot.m_guidebot_goal_segment / _special_) were
+        // first accepted -- i.e. first seen with a bot present in
+        // THIS level. The statics survive level changes (nothing
+        // clears them: not ResetCache, not DestroyGuideBot, not
+        // InitGuidebotForLevel), so before this level is recorded
+        // they are ignored, not trusted. The Robot statics
+        // themselves are never cleared from here (gating is safer
+        // than mutating stock state other systems may read).
+        private static LevelData s_liveGoalLevel;
+        private static string s_lastGoalSourceKey = null;
+        private static float s_lastExitRevalidateTime = -9999f;
         // Reason the goal could not be resolved, for the LogNoGoal
         // line (v3): "bot-null key-not-found", "bot-null key-inactive",
         // "bot-null key-segment-unresolved", "bot-null no-exit",
@@ -207,6 +243,10 @@ namespace GameMod
             s_parkedGoalSeg = -1;
             s_parkedKeyItem = null;
             s_parkedGoalIsKey = false;
+            s_parkedGoalIsExit = false;
+            s_liveGoalLevel = null;
+            s_lastGoalSourceKey = null;
+            s_lastExitRevalidateTime = -9999f;
             s_noGoalReason = null;
             s_camera = null;
             s_ffBlockedCount = 0;
@@ -383,55 +423,87 @@ namespace GameMod
         }
 
         // Read the goal the GuideBot system already has; do not pick one.
-        // Live fields first (bot active, or the player picked a wheel goal);
-        // parked-bot fallback resolves the next objective ONCE per level so
+        // Live fields first (bot active, or the player picked a wheel goal)
+        // -- but ONLY once they have been accepted for THIS level (v4):
+        // the live statics survive level changes and save restores, so
+        // an un-gated read carried L1's key seg 752 into L2 and showed
+        // the exit (775) before bot release on a fresh L1 load. Trust
+        // is established the first time a bot is present in this
+        // level; before that, live fields are ignored and the goal
+        // comes from the level itself. Parked-bot fallback resolves
+        // the next objective ONCE per level so
         // FindNextGuidebotObjective (which fires GuidebotCommandAnalytics)
         // is never called every 0.5 s. v3: when there is NO bot at all,
         // the goal comes from the level itself (ResolveNoBotGoal) --
         // the key while it is out there, the exit once it is picked up.
+        // Every return goes through NoteGoal so the goal SOURCE is
+        // logged on change (v4; its absence is why the 775-first
+        // source could not be pinned from the v3 flight log alone).
         private static int ResolveGoal()
         {
-            try
-            {
-                int g = Robot.m_guidebot_goal_segment;
-                if (g >= 0)
-                {
-                    s_parkedResolved = false;
-                    s_parkedKeyItem = null;
-                    s_parkedGoalIsKey = false;
-                    return g;
-                }
-                g = Robot.m_guidebot_special_goal_segment;
-                if (g >= 0)
-                {
-                    s_parkedResolved = false;
-                    s_parkedKeyItem = null;
-                    s_parkedGoalIsKey = false;
-                    return g;
-                }
-            }
+            bool botPresent = false;
+            try { botPresent = Robot.m_guidebot != null; }
             catch (Exception) { }
+            if (botPresent && s_level != null &&
+                !object.ReferenceEquals(s_liveGoalLevel, s_level))
+                s_liveGoalLevel = s_level;
+            bool liveTrusted = s_level != null &&
+                object.ReferenceEquals(s_liveGoalLevel, s_level);
+            if (liveTrusted)
+            {
+                try
+                {
+                    int g = Robot.m_guidebot_goal_segment;
+                    if (g >= 0)
+                    {
+                        ClearParkedCache();
+                        return NoteGoal("live-goal", g);
+                    }
+                    g = Robot.m_guidebot_special_goal_segment;
+                    if (g >= 0)
+                    {
+                        ClearParkedCache();
+                        return NoteGoal("live-special", g);
+                    }
+                }
+                catch (Exception) { }
+            }
 
             if (s_parkedResolved)
             {
                 // A cached KEY goal must be re-validated: the key may
-                // have been picked up since we cached it. An exit (or
-                // bot-fallback) goal never moves, so it needs no check.
+                // have been picked up since we cached it.
                 if (s_parkedGoalIsKey &&
                     (s_parkedKeyItem == null || !s_parkedKeyItem.m_active))
                 {
-                    s_parkedResolved = false;
-                    s_parkedGoalSeg = -1;
-                    s_parkedKeyItem = null;
-                    s_parkedGoalIsKey = false;
+                    ClearParkedCache();
+                }
+                // A cached EXIT goal must be re-validated against key
+                // presence (v4): an exit cached while the key was
+                // still out there (the 775-first route) was never
+                // re-checked, so the arrow would point at the exit
+                // for the whole level. Throttled to the recompute
+                // cadence -- FindKeyItem is a scene scan.
+                else if (s_parkedGoalIsExit &&
+                    GameplayManager.m_total_time - s_lastExitRevalidateTime >= kRecomputeInterval)
+                {
+                    s_lastExitRevalidateTime = GameplayManager.m_total_time;
+                    Item key = FindKeyItem();
+                    if (key != null && key.m_active && KeySegment(key) >= 0)
+                        ClearParkedCache();
+                    else
+                        return NoteGoal("parked-cache-exit", s_parkedGoalSeg);
                 }
                 else
-                    return s_parkedGoalSeg;
+                    return NoteGoal(s_parkedGoalIsKey ? "parked-cache-key" :
+                        (s_parkedGoalIsExit ? "parked-cache-exit" : "parked-cache"),
+                        s_parkedGoalSeg);
             }
             s_parkedResolved = true;
             s_parkedGoalSeg = -1;
             s_parkedKeyItem = null;
             s_parkedGoalIsKey = false;
+            s_parkedGoalIsExit = false;
             try
             {
                 Robot bot = Robot.m_guidebot;
@@ -441,7 +513,10 @@ namespace GameMod
                     // (v3). Never calls FindNextGuidebotObjective:
                     // it dereferences m_guidebot on entry and would
                     // NullReferenceException without a bot.
-                    return ResolveNoBotGoal();
+                    int noBotGoal = ResolveNoBotGoal();
+                    return NoteGoal(s_parkedGoalIsKey ? "no-bot-key" :
+                        (s_parkedGoalIsExit ? "no-bot-exit" : "no-bot-none"),
+                        noBotGoal);
                 }
                 int obj = Robot.FindNextGuidebotObjective(force_find: true);
                 if (obj == 3)
@@ -460,18 +535,46 @@ namespace GameMod
                     int seg1 = -1;
                     int seg2 = -1;
                     if (bot.FindSegmentContainingExit(ref seg1, ref seg2))
+                    {
                         s_parkedGoalSeg = (seg1 >= 0) ? seg1 : seg2;
+                        s_parkedGoalIsExit = s_parkedGoalSeg >= 0;
+                    }
                 }
                 // 16/17 (surface / alien ship) and -1: no goal for v1.
                 if (s_parkedGoalSeg < 0)
                     s_noGoalReason = "bot-objective-unhandled:" + obj;
+                return NoteGoal("bot-objective:" + obj, s_parkedGoalSeg);
             }
             catch (Exception ex)
             {
                 s_noGoalReason = "resolve-exception";
                 Debug.Log("[NavEdgeArrow] goal resolve failed: " + ex.ToString());
             }
-            return s_parkedGoalSeg;
+            return NoteGoal("resolve-exception", s_parkedGoalSeg);
+        }
+
+        private static void ClearParkedCache()
+        {
+            s_parkedResolved = false;
+            s_parkedGoalSeg = -1;
+            s_parkedKeyItem = null;
+            s_parkedGoalIsKey = false;
+            s_parkedGoalIsExit = false;
+        }
+
+        // Goal-source log (v4): one line whenever the (source, seg)
+        // pair changes, so the next flight log says WHERE the goal
+        // came from -- live fields, parked cache, no-bot key/exit,
+        // or bot objective -- instead of leaving it to inference.
+        private static int NoteGoal(string source, int seg)
+        {
+            string key = source + "|" + seg;
+            if (key != s_lastGoalSourceKey)
+            {
+                s_lastGoalSourceKey = key;
+                Debug.Log("[NavEdgeArrow] goal source=" + source + " seg=" + seg);
+            }
+            return seg;
         }
 
         // Bot-independent goal (v3, flight diagnosis section 7): the
@@ -509,7 +612,13 @@ namespace GameMod
             int exitSeg = FindExitSegment();
             if (exitSeg >= 0)
             {
+                // Exit fallback. In a NO-KEY level this is also the
+                // goal from the start (current behaviour, kept --
+                // whether a no-key level should point at the exit,
+                // go dark, or walk the security passes is Jason's
+                // call, still open; diagnosis section 6).
                 s_parkedGoalSeg = exitSeg;
+                s_parkedGoalIsExit = true;
                 return exitSeg;
             }
             s_noGoalReason += " no-exit";
@@ -616,8 +725,11 @@ namespace GameMod
         // active forcefield segments plus TRUE outdoor terrain cubes
         // (IsOutdoorTerrainCube). Tier (b) -- stock fallback: plain
         // FindShortestPath with NO blocking at all. Both tiers use a REAL
-        // int[1000] path buffer and is_guide_bot FALSE (player path --
-        // doors the player cannot use must not be traversed).
+        // int[1000] path buffer and is_guide_bot TRUE (v4 -- see the
+        // header correction: FALSE makes every unopened door a wall
+        // because RobotCanUse == HasBeenOpened; TRUE traverses
+        // ordinary unopened doors while GuidebotCantPass still blocks
+        // locked/secret doors).
         // Why two tiers: at spawn, while Forcefield #1 is up, the ONLY
         // graph path to the key goes through forcefield seg 1706, so
         // tier (a) finds nothing -- tier (b) points at the stock route's
@@ -686,14 +798,22 @@ namespace GameMod
                     s_terrainBlockedCount = terrainCount;
                     Pathfinding_FindShortestPath_ForcefieldAware.BlockForcefieldSegments(
                         blocked, playerSeg, goalSeg, out flipped, out orig);
-                    Pathfinding_FindShortestPath_ForcefieldAware.s_ffPass2Guard = true;
                 }
+                // v4: the guard is set for BOTH tiers, not just the
+                // strict one. The forcefield-aware Harmony prefix
+                // intercepts is_guide_bot: true calls; without the
+                // guard, tier (b) would trigger the GuideBot two-pass
+                // logic -- wrong mechanism, double BFS, steering log
+                // spam, blurred tier semantics. Previous value is
+                // restored, never assumed false.
+                bool prevGuard = Pathfinding_FindShortestPath_ForcefieldAware.s_ffPass2Guard;
+                Pathfinding_FindShortestPath_ForcefieldAware.s_ffPass2Guard = true;
                 try
                 {
                     int len;
                     float dist;
                     bool ok = Pathfinding.FindShortestPath(playerSeg, goalSeg, -1,
-                        kMaxPathDistance, s_path, out len, out dist, false);
+                        kMaxPathDistance, s_path, out len, out dist, true);
                     if (!ok || len < 2)
                         return false; // NO PATH in this tier.
                     s_tierPathFound = true;
@@ -719,8 +839,7 @@ namespace GameMod
                 }
                 finally
                 {
-                    if (strict)
-                        Pathfinding_FindShortestPath_ForcefieldAware.s_ffPass2Guard = false;
+                    Pathfinding_FindShortestPath_ForcefieldAware.s_ffPass2Guard = prevGuard;
                 }
             }
             catch (Exception ex)
