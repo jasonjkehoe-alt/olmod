@@ -18,7 +18,8 @@ namespace GameMod
     // infrastructure; SwatterAim + SwatterHp are the first consumers
     // (swatters[]), DataClawMotion + LoginAlarm the second
     // (consoles[] / claws[] / alarm, Phase 2b-2), TrapdoorMotion
-    // the third (pits[], Phase 2b-3). Later consumers
+    // the third (pits[], Phase 2b-3), DoorPropMirror the fourth
+    // (doors[], Phase 2b-4). Later consumers
     // extend SidecarData section by section -- the parsed root is
     // retained for that.
     //
@@ -149,6 +150,83 @@ namespace GameMod
             public string D3Type; // may be null
         }
 
+        // doors[] record (contract section 4): one per emitted
+        // door -- native DOOR entities (role door) plus static
+        // prop doors with no DOOR entity (role static_prop_door).
+        // Kinematics is the door model table carried per door
+        // (motion_kind, travel, open/close/stay, leaf/latch names);
+        // null kinematics means "stock motion, no prop mirroring"
+        // (contract section 4), never zero travel. A circular_door
+        // record belongs in circular_doors[], never here: smuggled
+        // into doors[] it is malformed data and refuses whole,
+        // exactly like a circular role inside pits[].
+        internal class DoorRecord
+        {
+            public string Role; // door | static_prop_door
+            public Vector3 Pos;
+            public int Segnum; // -1 when the record carries none
+            public string Prefab; // stock prefab, may be null
+            public string D3Type; // may be null
+            public int MineIndex; // -1 when the record carries none
+            public int Portal; // -1 when the record carries none
+            public string Lock; // may be null
+            public bool HasKinematics;
+            public string MotionKind; // slide|split|iris|swing|static|circular
+            public string MotionAxis; // may be null
+            public bool TravelIsSplit;
+            public float TravelM; // scalar travel (slide/iris/...)
+            public float TravelUp; // split travels
+            public float TravelDown;
+            public float TravelLeft;
+            public float TravelRight;
+            public float OpenS;
+            public float CloseS;
+            public float StayS;
+            public float LatchTravelM; // 0 when none
+            public string D3Model; // may be null
+            public string Route; // stock | static_prop, may be null
+            public string LeafName; // slide leaf, may be null
+            public string TopLeafName; // split leaves, may be null
+            public string LeftLeafName;
+            public string RightLeafName;
+            public string BottomLeafName;
+            public string CenterLeafName; // nested center, may be null
+            public string LatchName; // may be null
+
+            // True iff DoorPropMirror can mirror this door: a
+            // native door whose kinematics route is the stock door
+            // (the invisible stock door keeps blocking/locking and
+            // the prop mirrors it) with a motion kind the mirror
+            // implements (slide = one leaf + optional latch;
+            // split = four leaves) and the leaf names to find the
+            // prop's leaves by. Everything else -- static prop
+            // doors, static/iris/swing/circular kinds, null
+            // kinematics, missing leaf names -- is stock motion
+            // with no prop mirroring, by data, not by position or
+            // room number.
+            public bool IsMirrorable
+            {
+                get
+                {
+                    if (Role != "door" || !HasKinematics ||
+                        Route != "stock" || OpenS <= 0f || CloseS <= 0f)
+                        return false;
+                    if (MotionKind == "slide")
+                        return !TravelIsSplit && TravelM > 0f &&
+                            !string.IsNullOrEmpty(LeafName);
+                    if (MotionKind == "split")
+                        return TravelIsSplit &&
+                            TravelUp > 0f && TravelDown > 0f &&
+                            TravelLeft > 0f && TravelRight > 0f &&
+                            !string.IsNullOrEmpty(TopLeafName) &&
+                            !string.IsNullOrEmpty(LeftLeafName) &&
+                            !string.IsNullOrEmpty(RightLeafName) &&
+                            !string.IsNullOrEmpty(BottomLeafName);
+                    return false;
+                }
+            }
+        }
+
         // alarm record (contract section 4): the D3 script
         // event-audio mapping. Console is the consoles[] record
         // console_pos/console_name resolved to during validation
@@ -176,6 +254,7 @@ namespace GameMod
             public List<ConsoleRecord> Consoles = new List<ConsoleRecord>();
             public List<ClawRecord> Claws = new List<ClawRecord>();
             public List<PitRecord> Pits = new List<PitRecord>();
+            public List<DoorRecord> Doors = new List<DoorRecord>();
             public AlarmRecord Alarm; // null = level has no alarm
 
             // Typed-then-nearest Swatter match (contract section 3):
@@ -255,6 +334,73 @@ namespace GameMod
                         return true;
                 }
                 return false;
+            }
+
+            // Mirrorable-door match for a stock door root
+            // (contract section 3, typed-then-nearest): the record
+            // must be mirrorable (role/motion/route/leaf names --
+            // IsMirrorable) AND sit within tolerance of the door.
+            // Two mirrorable records within tolerance is ambiguous
+            // -- return null with ambiguous set (the caller logs)
+            // rather than guess which door this is. A circular
+            // door matches nothing: its record lives in
+            // circular_doors[], never parsed into Doors, and a
+            // circular motion_kind inside doors[] is not
+            // mirrorable. On L1 the nine mirrorable records are
+            // >= 7.3 m apart, so ambiguity never triggers there.
+            public DoorRecord MatchDoor(Vector3 pos,
+                float tolerance, out bool ambiguous)
+            {
+                ambiguous = false;
+                DoorRecord found = null;
+                foreach (DoorRecord rec in Doors)
+                {
+                    if (!rec.IsMirrorable)
+                        continue;
+                    if (Vector3.Distance(pos, rec.Pos) <= tolerance)
+                    {
+                        if (found != null)
+                        {
+                            ambiguous = true;
+                            return null;
+                        }
+                        found = rec;
+                    }
+                }
+                return found;
+            }
+
+            // True iff the sidecar carries a mirrorable door of
+            // this D3 type. The door-skin hook's type-keyed
+            // handoff gate (DoorPropMirror.IsCovert1PropDoor)
+            // consults this instead of a hardcoded type name: the
+            // type must exist as mirrorable data in THIS level's
+            // sidecar, and TrySetupForDoor still matches the
+            // individual door by position before mirroring.
+            public bool HasMirrorableDoorType(string d3Type)
+            {
+                if (string.IsNullOrEmpty(d3Type))
+                    return false;
+                foreach (DoorRecord rec in Doors)
+                {
+                    if (rec.IsMirrorable && rec.D3Type == d3Type)
+                        return true;
+                }
+                return false;
+            }
+
+            public int MirrorableDoorCount
+            {
+                get
+                {
+                    int n = 0;
+                    foreach (DoorRecord rec in Doors)
+                    {
+                        if (rec.IsMirrorable)
+                            n++;
+                    }
+                    return n;
+                }
             }
         }
 
@@ -438,6 +584,8 @@ namespace GameMod
                 ", consoles " + data.Consoles.Count +
                 ", claws " + data.Claws.Count +
                 ", pits " + data.Pits.Count +
+                ", doors " + data.Doors.Count +
+                " (" + data.MirrorableDoorCount + " mirrorable)" +
                 ", alarm " + (data.Alarm != null ? "yes" : "no") +
                 ", sp_sha256 " + (data.SpHashVerified
                     ? "verified against " + spHashSource
@@ -871,6 +1019,235 @@ namespace GameMod
                     });
                 }
 
+                // doors[] deep validation (Phase 2b-4 consumer):
+                // role door | static_prop_door (a circular_door
+                // record smuggled into doors[] refuses whole -- it
+                // does not become a mirrorable door), 3 finite pos
+                // numbers, segnum in range when present, typed-or-
+                // null prefab/d3_type/mine_index/portal/lock, and
+                // kinematics null (stock motion, no mirroring) or
+                // a well-formed object: motion_kind in the contract
+                // set, travel_m a non-negative number or an
+                // {up,down,left,right} object of them, open/close/
+                // stay non-negative numbers, leaf/latch names
+                // typed-or-null.
+                JArray doors = (JArray)root["doors"];
+                for (int i = 0; i < doors.Count; i++)
+                {
+                    JObject rec = doors[i] as JObject;
+                    if (rec == null)
+                    {
+                        refusalReason = "doors[" + i + "] is not an object";
+                        return null;
+                    }
+                    string role = GetString(rec, "role");
+                    if (role != "door" && role != "static_prop_door")
+                    {
+                        refusalReason = "doors[" + i + "] role is " +
+                            (role ?? "<missing>") +
+                            ", expected door|static_prop_door";
+                        return null;
+                    }
+                    Vector3 pos;
+                    if (!GetPos(rec, out pos))
+                    {
+                        refusalReason = "doors[" + i +
+                            "] pos is not 3 finite numbers";
+                        return null;
+                    }
+                    int segnum;
+                    if (!GetSegnum(rec, segmentCount, out segnum))
+                    {
+                        refusalReason = "doors[" + i +
+                            "] segnum outside the level's segment " +
+                            "count " + segmentCount;
+                        return null;
+                    }
+                    string prefab;
+                    string d3Type;
+                    string lockName;
+                    int mineIndex;
+                    int portal;
+                    if (!GetNullableString(rec, "prefab", out prefab) ||
+                        !GetNullableString(rec, "d3_type", out d3Type) ||
+                        !GetNullableString(rec, "lock", out lockName) ||
+                        !GetNullableInt(rec, "mine_index", out mineIndex) ||
+                        !GetNullableInt(rec, "portal", out portal))
+                    {
+                        refusalReason = "doors[" + i +
+                            "] prefab/d3_type/lock/mine_index/portal " +
+                            "is not typed-or-null";
+                        return null;
+                    }
+                    var door = new DoorRecord
+                    {
+                        Role = role,
+                        Pos = pos,
+                        Segnum = segnum,
+                        Prefab = prefab,
+                        D3Type = d3Type,
+                        MineIndex = mineIndex,
+                        Portal = portal,
+                        Lock = lockName,
+                    };
+                    JToken kinToken = rec["kinematics"];
+                    if (kinToken != null &&
+                        kinToken.Type != JTokenType.Null)
+                    {
+                        JObject kin = kinToken as JObject;
+                        if (kin == null)
+                        {
+                            refusalReason = "doors[" + i +
+                                "] kinematics is not an object or null";
+                            return null;
+                        }
+                        string kind = GetString(kin, "motion_kind");
+                        if (kind != "slide" && kind != "split" &&
+                            kind != "iris" && kind != "swing" &&
+                            kind != "static" && kind != "circular")
+                        {
+                            refusalReason = "doors[" + i +
+                                "] kinematics.motion_kind is " +
+                                (kind ?? "<missing>") +
+                                ", expected slide|split|iris|swing|" +
+                                "static|circular";
+                            return null;
+                        }
+                        door.HasKinematics = true;
+                        door.MotionKind = kind;
+                        string axis;
+                        string model;
+                        string route;
+                        string latchName;
+                        if (!GetNullableString(kin, "motion_axis",
+                                out axis) ||
+                            !GetNullableString(kin, "d3_model",
+                                out model) ||
+                            !GetNullableString(kin, "route", out route) ||
+                            !GetNullableString(kin, "latch_name",
+                                out latchName))
+                        {
+                            refusalReason = "doors[" + i +
+                                "] kinematics motion_axis/d3_model/" +
+                                "route/latch_name is not typed-or-null";
+                            return null;
+                        }
+                        door.MotionAxis = axis;
+                        door.D3Model = model;
+                        door.Route = route;
+                        door.LatchName = latchName;
+                        JToken travel = kin["travel_m"];
+                        JObject travelObj = travel as JObject;
+                        if (travelObj != null)
+                        {
+                            float up, down, left, right;
+                            if (!GetNonNegativeFloat(travelObj, "up",
+                                    out up) ||
+                                !GetNonNegativeFloat(travelObj, "down",
+                                    out down) ||
+                                !GetNonNegativeFloat(travelObj, "left",
+                                    out left) ||
+                                !GetNonNegativeFloat(travelObj, "right",
+                                    out right))
+                            {
+                                refusalReason = "doors[" + i +
+                                    "] kinematics.travel_m split values " +
+                                    "are not non-negative numbers";
+                                return null;
+                            }
+                            door.TravelIsSplit = true;
+                            door.TravelUp = up;
+                            door.TravelDown = down;
+                            door.TravelLeft = left;
+                            door.TravelRight = right;
+                        }
+                        else
+                        {
+                            float travelM;
+                            if (!GetNonNegativeFloat(kin, "travel_m",
+                                    out travelM))
+                            {
+                                refusalReason = "doors[" + i +
+                                    "] kinematics.travel_m is not a " +
+                                    "non-negative number or split object";
+                                return null;
+                            }
+                            door.TravelM = travelM;
+                        }
+                        float openS, closeS, stayS;
+                        if (!GetNonNegativeFloat(kin, "open_s",
+                                out openS) ||
+                            !GetNonNegativeFloat(kin, "close_s",
+                                out closeS) ||
+                            !GetNonNegativeFloat(kin, "stay_s",
+                                out stayS))
+                        {
+                            refusalReason = "doors[" + i +
+                                "] kinematics open_s/close_s/stay_s " +
+                                "are not non-negative numbers";
+                            return null;
+                        }
+                        door.OpenS = openS;
+                        door.CloseS = closeS;
+                        door.StayS = stayS;
+                        if (kin["latch_travel_m"] != null &&
+                            kin["latch_travel_m"].Type !=
+                                JTokenType.Null)
+                        {
+                            float latchTravel;
+                            if (!GetNonNegativeFloat(kin,
+                                    "latch_travel_m", out latchTravel))
+                            {
+                                refusalReason = "doors[" + i +
+                                    "] kinematics.latch_travel_m is " +
+                                    "not a non-negative number";
+                                return null;
+                            }
+                            door.LatchTravelM = latchTravel;
+                        }
+                        JToken leafToken = kin["leaf_names"];
+                        if (leafToken != null &&
+                            leafToken.Type != JTokenType.Null)
+                        {
+                            JObject leafNames = leafToken as JObject;
+                            if (leafNames == null)
+                            {
+                                refusalReason = "doors[" + i +
+                                    "] kinematics.leaf_names is not " +
+                                    "an object or null";
+                                return null;
+                            }
+                            string leaf, top, left, right, bottom,
+                                center;
+                            if (!GetNullableString(leafNames, "leaf",
+                                    out leaf) ||
+                                !GetNullableString(leafNames, "top",
+                                    out top) ||
+                                !GetNullableString(leafNames, "left",
+                                    out left) ||
+                                !GetNullableString(leafNames, "right",
+                                    out right) ||
+                                !GetNullableString(leafNames, "bottom",
+                                    out bottom) ||
+                                !GetNullableString(leafNames, "center",
+                                    out center))
+                            {
+                                refusalReason = "doors[" + i +
+                                    "] kinematics.leaf_names values " +
+                                    "are not typed-or-null";
+                                return null;
+                            }
+                            door.LeafName = leaf;
+                            door.TopLeafName = top;
+                            door.LeftLeafName = left;
+                            door.RightLeafName = right;
+                            door.BottomLeafName = bottom;
+                            door.CenterLeafName = center;
+                        }
+                    }
+                    data.Doors.Add(door);
+                }
+
                 // alarm deep validation (Phase 2b-2 consumer): null
                 // is a level without the alarm (schema working, not
                 // missing data). Non-null must carry both audio file
@@ -1003,6 +1380,25 @@ namespace GameMod
                 xyz[i] = (float)v;
             }
             pos = new Vector3(xyz[0], xyz[1], xyz[2]);
+            return true;
+        }
+
+        // Non-negative finite number field (door kinematics
+        // travels/durations): absent, non-numeric, NaN/infinite,
+        // or negative is malformed data and fails validation.
+        private static bool GetNonNegativeFloat(JObject obj,
+            string field, out float value)
+        {
+            value = 0f;
+            JToken token = obj[field];
+            if (token == null ||
+                (token.Type != JTokenType.Integer &&
+                 token.Type != JTokenType.Float))
+                return false;
+            double v = (double)token;
+            if (double.IsNaN(v) || double.IsInfinity(v) || v < 0.0)
+                return false;
+            value = (float)v;
             return true;
         }
 
