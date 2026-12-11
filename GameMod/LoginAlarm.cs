@@ -72,7 +72,7 @@ namespace GameMod
         private static bool s_loginLevel;
         private static bool s_resolved;
         private static int s_resolveAttempts;
-        private static float s_nextResolveRetry;
+        private static int s_nextResolveRetryMs;
 
         // Is this the login level (a bound sidecar with an alarm
         // record whose console carrier is present)? RotatingLights
@@ -96,10 +96,12 @@ namespace GameMod
             set { s_loginLevel = value; }
         }
 
-        private static float Now()
+        // Monotonic millisecond clock for the retry throttle.
+        // Environment.TickCount, not Time.time: the LoginLevel
+        // getter must not depend on Unity main-thread state.
+        private static int NowMs()
         {
-            try { return Time.time; }
-            catch (Exception) { return 0f; }
+            return Environment.TickCount;
         }
 
         // Resolve the sidecar + alarm for this level: load the
@@ -109,7 +111,7 @@ namespace GameMod
         {
             if (s_resolved)
                 return;
-            if (!force && Now() < s_nextResolveRetry)
+            if (!force && (int)(NowMs() - s_nextResolveRetryMs) < 0)
                 return;
             s_resolveAttempts++;
             D3Sidecar.SidecarData data = D3Sidecar.Get();
@@ -125,7 +127,7 @@ namespace GameMod
                 }
                 else
                 {
-                    s_nextResolveRetry = Now() + 1.0f;
+                    s_nextResolveRetryMs = NowMs() + 1000;
                 }
                 return;
             }
@@ -187,7 +189,7 @@ namespace GameMod
             s_loginLevel = false;
             s_resolved = false;
             s_resolveAttempts = 0;
-            s_nextResolveRetry = 0f;
+            s_nextResolveRetryMs = 0;
             Data = null;
         }
 
