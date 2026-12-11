@@ -13,6 +13,11 @@
 // SkyFarClip.cs), plus a ticker MonoBehaviour polling F9/F8. No
 // existing patch is modified, no gameplay behaviour is changed -- the
 // probe only reads state and logs. Fail-open throughout.
+//
+// Dec 11, 2026: F8 teleport handler REMOVED at Jason's direction --
+// debug keys beside F5 kept firing during arrow hunts (F8 teleported
+// him mid-flight Dec 11; F7 fog toggle in SkyFarClip.cs removed the
+// same day). F9 audit dump KEPT: read-only log dump, moves nothing.
 
 using HarmonyLib;
 using Overload;
@@ -28,10 +33,6 @@ namespace GameMod
         private const float kEmissiveScanRadius = 40.0f;
         private const int kMaxLights = 25;
         private const int kMaxEmissive = 30;
-
-        // Exit tube centre (from the static exit-bloom investigation:
-        // the six-light chain runs x 660.7-702.3 on z ~451.2).
-        private static readonly Vector3 kExitTubeCentre = new Vector3(690.0f, 62.0f, 451.0f);
 
         private static GameObject s_tickerGo = null;
 
@@ -63,7 +64,7 @@ namespace GameMod
 
         private static void OnLevelLoaded()
         {
-            Debug.Log(kTag + " probe loaded -- F9 dumps the live light audit, F8 teleports to the exit tube centre " + FmtVec(kExitTubeCentre));
+            Debug.Log(kTag + " probe loaded -- F9 dumps the live light audit (F8 teleport removed Dec 11, 2026)");
             EnsureTicker();
         }
 
@@ -460,40 +461,9 @@ namespace GameMod
             }
         }
 
-        // Diagnostic-only teleport to the exit tube centre. Sets the
-        // ship position and zeroes any Rigidbody velocity so the ship
-        // stays where it is put. Fail-open: a failed teleport leaves
-        // the player where they were.
-        internal static void TeleportToExitTube()
-        {
-            try
-            {
-                PlayerShip ship = GameManager.m_player_ship;
-                if (ship == null)
-                {
-                    Debug.Log(kTag + " F8 teleport: no player ship (not in a level?)");
-                    return;
-                }
-                Vector3 before = ship.transform.position;
-                try
-                {
-                    Rigidbody rb = ship.GetComponent<Rigidbody>();
-                    if (rb != null)
-                        rb.velocity = Vector3.zero;
-                }
-                catch (Exception) { }
-                ship.transform.position = kExitTubeCentre;
-                int seg = PlayerSegment(kExitTubeCentre);
-                Debug.Log(kTag + " F8 teleported " + FmtVec(before) + " -> " + FmtVec(kExitTubeCentre) + " seg=" + seg + " terrainCube=" + IsTerrainCube(seg));
-            }
-            catch (Exception ex)
-            {
-                Debug.Log(kTag + " F8 teleport failed: " + ex.ToString());
-            }
-        }
     }
 
-    // Polls F9 (dump audit) and F8 (teleport to exit tube) every
+    // Polls F9 (dump audit) every
     // frame while a level is loaded. Created on level load by the
     // StartLevel postfix; DontDestroyOnLoad so it survives reloads.
     // Diagnostic only -- no gameplay behaviour is changed.
@@ -507,8 +477,6 @@ namespace GameMod
                     return;
                 if (Input.GetKeyDown(KeyCode.F9))
                     LiveLightProbePatch.DumpAudit();
-                if (Input.GetKeyDown(KeyCode.F8))
-                    LiveLightProbePatch.TeleportToExitTube();
             }
             catch (Exception ex)
             {
