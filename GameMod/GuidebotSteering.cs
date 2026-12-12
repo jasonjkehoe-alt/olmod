@@ -526,6 +526,16 @@ namespace GameMod
         private const float kAimEdgeMargin = 0.50f;
         private const float kPortalAimInset = kBotRadius + kAimEdgeMargin;
 
+        // Indoor beeline lookahead (Dec 11, napalm-room loop):
+        // scan this many route segments ahead for the furthest
+        // centre with a clear sphere-cast, within this range.
+        // The cast radius is the bot radius -- a glass pane or
+        // frame the body cannot pass blocks the beeline, so the
+        // aim never shortcuts through a window.
+        private const int kBeelineLookaheadSegs = 18;
+        private const float kBeelineMaxDist = 18.0f;
+        private const float kBeelineDestGate = 7.0f;
+
         // Ridge proximity guard (Nov 22, d4491740 flight): the ridge
         // rule used to fire on the z-band alone, anywhere in the level
         // at that z -- including the spawn room, ~214 m west of the
@@ -3514,6 +3524,98 @@ namespace GameMod
                         SetDestination(bot, pc + dir * 1.5f,
                             "portal-crossing " + fromSeg + "->" + toSeg);
                         return;
+                    }
+                }
+                // Case F -- indoor beeline lookahead (Dec 11,
+                // napalm-room loop). A room subdivided into a grid
+                // of thin segments (centres 0.8-3 m apart, some
+                // centres inside glass/frame collision) makes the
+                // stock centre-to-centre follower squiggle: at
+                // 11-12 m/s the bot overshoots each 2 m waypoint,
+                // re-enters an early route segment, and
+                // ResyncPathIndex pulls the index back to the
+                // route origin -- the loop restarts (flight Dec 11
+                // ~20:02: 424->422->420->418->394->374->918->
+                // 374->376->378->400->424, dist to key stuck
+                // ~130-145, no wedge). The glass detour splice
+                // makes it worse: the route itself backtracks
+                // through the grid. Jason: one way in, one way
+                // out, beeline. So: when the destination is a
+                // nearby route segment centre (small-segment
+                // grid, not a portal aim, not a doorway leg, no
+                // chute active, indoors), aim at the FURTHEST
+                // route centre ahead with a clear sphere-cast at
+                // bot radius -- the same lookahead pattern the
+                // outdoor Autopilot uses. A pane the body cannot
+                // pass blocks the cast, so the beeline only
+                // shortcuts through real openings; when nothing
+                // further is clear, stock centre-following stands.
+                // Runs before Case C so a clear far centre is a
+                // beeline, not a clamp; an unclear far centre
+                // still clamps in Case C as before.
+                if (dw == null && !GetTargetIsPortal(bot) &&
+                    !IsTerrainCube(cur) &&
+                    Vector3.Distance(botPos, dest) < kBeelineDestGate)
+                {
+                    bool destIsRouteCentre = false;
+                    for (int i = pos + 1; i < len && i <= pos + kBeelineLookaheadSegs; i++)
+                    {
+                        Vector3 c;
+                        if (TryGetSegmentCentre(bot.Global_path[i], out c) &&
+                            Vector3.Distance(dest, c) < 0.5f)
+                        { destIsRouteCentre = true; break; }
+                    }
+                    // Small-segment grid gate: the traversing leg
+                    // or the next leg is short (centres
+                    // < 4 m apart). Normal corridors (centres
+                    // 6-18 m apart, e.g. 42->807->808->43) never
+                    // beeline -- stock centre-following already
+                    // flies them clean and a far aim only adds
+                    // overshoot at the turns (sim control).
+                    bool smallGrid = false;
+                    if (destIsRouteCentre && pos + 2 < len)
+                    {
+                        Vector3 c0, c1, c2;
+                        if (TryGetSegmentCentre(fromSeg, out c0) &&
+                            TryGetSegmentCentre(toSeg, out c1) &&
+                            TryGetSegmentCentre(bot.Global_path[pos + 2], out c2))
+                        {
+                            smallGrid =
+                                Vector3.Distance(c0, c1) < 4.0f ||
+                                Vector3.Distance(c1, c2) < 4.0f;
+                        }
+                    }
+                    if (smallGrid)
+                    {
+                        Vector3 chuteIgnoredF;
+                        bool chuteActiveF =
+                            TryChuteDestination(fromSeg, toSeg, botPos, out chuteIgnoredF) ||
+                            TrySeg87ChuteDestination(fromSeg, toSeg, botPos, out chuteIgnoredF) ||
+                            TryDescentDestination(fromSeg, toSeg, botPos, out chuteIgnoredF) ||
+                            TryTowerMazeDestination(fromSeg, toSeg, botPos, out chuteIgnoredF);
+                        if (!chuteActiveF)
+                        {
+                            float destDist = Vector3.Distance(botPos, dest);
+                            int scanEnd = pos + kBeelineLookaheadSegs;
+                            if (scanEnd > len - 1)
+                                scanEnd = len - 1;
+                            for (int j = scanEnd; j >= pos + 2; j--)
+                            {
+                                Vector3 cand;
+                                if (!TryGetSegmentCentre(bot.Global_path[j], out cand))
+                                    continue;
+                                float candDist = Vector3.Distance(botPos, cand);
+                                if (candDist > kBeelineMaxDist ||
+                                    candDist < destDist + 0.5f)
+                                    continue;
+                                if (!IsSphereCastClear(botPos, cand, kBotRadius))
+                                    continue;
+                                SetDestination(bot, cand,
+                                    "indoor-beeline " + fromSeg + "->" +
+                                    bot.Global_path[j] + " (route pos " + j + ")");
+                                return;
+                            }
+                        }
                     }
                 }
                 // Case C -- far-centre cycle-break (any leg, any
