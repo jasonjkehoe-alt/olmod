@@ -66,6 +66,17 @@ namespace GameMod
     // sprite at 0.12. v5 uses 0.40 (full extent ~23x42 UI units)
     // and logs the first drawn frame per transition.
     //
+    // v6 (ribbon job, Jason Dec 11 ~18:21): the arrow flew visible
+    // and Jason's verdict was NOT USEFUL (hides too often, no "way"
+    // guidance -- 6DOF design flaw, not a bug). NavRibbon.cs now
+    // draws the world-space route line on this file's proven
+    // pathfinding; F5 toggles both. Arrow touches in v6, all of
+    // them: Toggle hides the ribbon + log names both; the ticker
+    // calls NavRibbon.Tick() every frame; the outdoor dark branch
+    // no longer ClearTargets (ribbon needs the terrain route; Draw
+    // still returns before drawing); TryUpdateRoute/TryPortalCentre
+    // expose the shared route. Arrow draw logic otherwise untouched.
+    //
     // What it does: while toggled on, it projects the NEXT PORTAL on the
     // player's path to the goal onto the screen; when the portal is
     // off-screen (or behind the ship) it draws a chevron (sprite 81)
@@ -207,6 +218,10 @@ namespace GameMod
         // "bot-objective-unhandled:<obj>", "resolve-exception".
         private static string s_noGoalReason = null;
         private static Camera s_camera;
+        // Bumped on every level change (ResetCache) so the ribbon
+        // never reuses portal centres from a previous level whose
+        // route key happens to collide.
+        private static int s_routeGeneration = 0;
         private static MethodInfo s_portalCentreMethod;
         private static bool s_portalCentreResolved;
 
@@ -233,8 +248,11 @@ namespace GameMod
         {
             Enabled = !Enabled;
             if (!Enabled)
+            {
                 ClearTarget();
-            Debug.Log("[NavEdgeArrow] nav arrow " + (Enabled ? "ON (F5 to turn off)" : "OFF"));
+                NavRibbon.Hide();
+            }
+            Debug.Log("[NavEdgeArrow] nav arrow + ribbon " + (Enabled ? "ON (F5 to turn off)" : "OFF"));
         }
 
         private static void ClearTarget()
@@ -247,6 +265,7 @@ namespace GameMod
 
         private static void ResetCache(LevelData ld)
         {
+            s_routeGeneration++;
             s_level = ld;
             s_goalSeg = -1;
             s_playerSeg = -1;
@@ -320,6 +339,11 @@ namespace GameMod
                 {
                     if (Input.GetKeyDown(KeyCode.F5))
                         Toggle();
+                    // Ribbon render path: wired here, every frame,
+                    // on the ticker that already polls F5 (the
+                    // GuidebotDebugBeams no-caller pattern is what
+                    // this avoids). Cheap no-op while toggled off.
+                    NavRibbon.Tick();
                 }
                 catch (Exception ex)
                 {
@@ -377,8 +401,12 @@ namespace GameMod
                 // (diagnosis section 8.1), darkening the arrow indoors.
                 if (Robot_DoPathfindMovement_GuidebotSteering.IsOutdoorTerrainCube(playerSeg))
                 {
+                    // Arrow dark outdoors -- but do NOT ClearTarget:
+                    // the ribbon follows the tier-b route through
+                    // terrain (Room 46 doorway) and needs the route
+                    // TryUpdateRoute computed. Draw() still returns
+                    // before drawing, so no stale arrow can show.
                     LogDark(playerSeg);
-                    ClearTarget();
                     return;
                 }
                 s_darkLogged = false; // left the dark state: re-arm the once-per-entry log.
@@ -422,6 +450,78 @@ namespace GameMod
             {
                 Debug.Log("[NavEdgeArrow] draw failed: " + ex.ToString());
             }
+        }
+
+        // Shared route update for the ribbon (NavRibbon.Tick, every
+        // frame): same guards, goal resolution, and recompute
+        // cadence as Draw(), minus the camera requirement and minus
+        // the outdoor dark gate -- the ribbon follows the route
+        // through terrain where the arrow goes dark. Returns true
+        // when a valid route exists. `path` is the live s_path
+        // buffer: read it immediately, do not retain it.
+        internal static bool TryUpdateRoute(out int[] path, out int len,
+            out int goalSeg, out int tier, out int generation)
+        {
+            path = s_path;
+            len = 0;
+            goalSeg = -1;
+            tier = 0;
+            generation = s_routeGeneration;
+            try
+            {
+                if (GameplayManager.IsMultiplayerActive)
+                    return false;
+                if (GameManager.m_local_player != null && GameManager.m_local_player.m_spectator)
+                    return false;
+                LevelData ld = GameManager.m_level_data;
+                PlayerShip ship = GameManager.m_player_ship;
+                if (ld == null || ship == null)
+                    return false;
+                if (!object.ReferenceEquals(ld, s_level))
+                    ResetCache(ld);
+                generation = s_routeGeneration;
+                goalSeg = ResolveGoal();
+                if (goalSeg < 0)
+                {
+                    LogNoGoal();
+                    ClearTarget();
+                    return false;
+                }
+                s_lastNoGoalKey = null;
+                s_noGoalReason = null;
+                int playerSeg = PlayerSegment(ship);
+                if (playerSeg < 0)
+                {
+                    ClearTarget();
+                    return false;
+                }
+                if (playerSeg == goalSeg)
+                {
+                    s_parkedResolved = false;
+                    ClearTarget();
+                    return false;
+                }
+                if (playerSeg != s_playerSeg || goalSeg != s_goalSeg ||
+                    GameplayManager.m_total_time - s_lastRecomputeTime >= kRecomputeInterval)
+                {
+                    RecomputePath(playerSeg, goalSeg);
+                }
+                len = s_pathLen;
+                tier = s_pathTier;
+                return s_pathValid;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[NavEdgeArrow] route update failed: " + ex.ToString());
+                return false;
+            }
+        }
+
+        // Portal centre for one route leg, for the ribbon's points.
+        internal static bool TryPortalCentre(int fromSeg, int toSeg,
+            out Vector3 centre)
+        {
+            return TryGetPortalCentre(fromSeg, toSeg, out centre);
         }
 
         private static int PlayerSegment(PlayerShip ship)
