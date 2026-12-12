@@ -68,12 +68,15 @@ namespace GameMod
     // apart, so a 5 m gate is unambiguous and cannot cross-fire. No
     // bound sidecar = no claw animation (the loader logs the refusal
     // loudly; there is no literal fallback). A generic "console" record
-    // does not animate a claw: the Primary/Left/Right variant split is
-    // D3 script semantics, and only the named roles carry it. The claw
-    // carrier is then the nearest moving_sm0 to THAT console (24.71 m;
-    // the other claws are ~100 m from any console) -- found by runtime
-    // search, as before; this file never had claw position literals, so
-    // claws[] positions are not consumed here. No hardcoded SEGMENT
+    // (a claw level whose D3 names are not Primary/Left/Right) plays
+    // the Left/Right 16 s secondary track, but only when a claws[]
+    // record sits within the claw search radius of that console: an
+    // ordinary console with no claw near it stays inert, and the
+    // Primary 22 s replay stays gated to the named primary_console
+    // role (audit A6, Dec 11). The claw carrier is then the nearest
+    // moving_sm0 to THAT console (24.71 m on L1; the other claws are
+    // ~100 m from any console) -- found by runtime search, as before;
+    // this file never had claw position literals. No hardcoded SEGMENT
     // indices (they shift between builds).
     //
     // NOTE (shared prefab): entity_mine_21 is ONE prefab placed THREE
@@ -132,10 +135,11 @@ namespace GameMod
             // SCOPE GATE: which console was touched, from the sidecar
             // consoles[] records (5 m; the consoles are ~73-78 m apart,
             // so exactly one record can match). The Primary plays the
-            // 22 s track with the 0-7 replay; Left/Right play the 16 s
-            // track (no replay) — D3's timings (level1.cpp). No bound
-            // sidecar (absent/refused -- the loader already logged it
-            // loudly) or no named console record here = feature off.
+            // 22 s track with the 0-7 replay; Left/Right and a generic
+            // console with a claw near it play the 16 s track (no
+            // replay). No bound sidecar (absent/refused -- the loader
+            // already logged it loudly), no consoles[] record here, or
+            // a generic console with no claw near it = feature off.
             bool ambiguous;
             int variant = VariantForConsole(D3Sidecar.Get(),
                 consoleCarrier.position, out ambiguous);
@@ -149,7 +153,9 @@ namespace GameMod
             }
             if (variant < 0)
                 return;
-            string clawName = variant == 0 ? "Primary" : (variant == 1 ? "Left" : "Right");
+            string clawName = variant == 0 ? "Primary"
+                : (variant == 1 ? "Left"
+                : (variant == 2 ? "Right" : "Generic"));
             Transform clawCarrier = FindClawCarrier(consoleCarrier.position);
             if (clawCarrier == null)
             {
@@ -169,11 +175,15 @@ namespace GameMod
 
         // Variant selection from sidecar data alone (no game state),
         // so the offline verifier can drive the exact shipped gate:
-        // 0 = Primary, 1 = Left, 2 = Right, -1 = do not animate
-        // (no bound sidecar, no consoles[] record within the gate,
-        // or a generic "console" record, which carries no D3
-        // Primary/Left/Right script variant). Ambiguous (two records
-        // within the gate) also returns -1 with ambiguous set.
+        // 0 = Primary, 1 = Left, 2 = Right, 3 = Generic (the 16 s
+        // secondary track; m_primary is false for every non-zero
+        // variant), -1 = do not animate (no bound sidecar, no
+        // consoles[] record within the gate, a generic "console"
+        // record with no claws[] record within the claw search
+        // radius, or an unrecognised role). Ambiguous (two console
+        // records within the gate) also returns -1 with ambiguous
+        // set. The named roles are not claw-gated: their D3 script
+        // pairing is the record itself, exactly as before A6.
         internal static int VariantForConsole(
             D3Sidecar.SidecarData data, Vector3 consolePos,
             out bool ambiguous)
@@ -191,6 +201,20 @@ namespace GameMod
                 return 1;
             if (rec.Role == "right_console")
                 return 2;
+            if (rec.Role == "console")
+            {
+                // Generic console: animate only a claw the sidecar
+                // places near this console (same radius the runtime
+                // carrier search below uses, so the gate never
+                // promises a claw the search cannot reach). No near
+                // claw = an ordinary console; stay inert, no log.
+                foreach (D3Sidecar.ClawRecord claw in data.Claws)
+                {
+                    if (Vector3.Distance(rec.Pos, claw.Pos) <
+                        kClawSearchRadius)
+                        return 3;
+                }
+            }
             return -1;
         }
 
@@ -248,7 +272,8 @@ namespace GameMod
     // (total rotation == 0 mod 360, dY = 0 — the rest pose), and disables
     // itself. One-shot: the MonoBehaviour is added once per carrier
     // (guarded by s_activated above) and never re-runs. Primary: 1440 deg
-    // over 22 s (with the 0-7 replay). Left/Right: 1080 deg over 16 s
+    // over 22 s (with the 0-7 replay). Left/Right/Generic: 1080 deg
+    // over 16 s
     // (no replay). The track is selected by m_primary (set by the trigger
     // prefix before Start runs).
     public class DataClawMotion : MonoBehaviour
@@ -256,7 +281,7 @@ namespace GameMod
         private const float kDuration = 22.0f;
         private const float kSecDuration = 16.0f;
         // Set by the trigger prefix: true = Primary (22 s track),
-        // false = Left/Right (16 s track). Defaults to Primary.
+        // false = Left/Right/Generic (16 s track). Defaults to Primary.
         public bool m_primary = true;
         private static readonly Vector3 kSpinAxis = Vector3.up; // sm0 RANI: +Y
 
@@ -292,7 +317,7 @@ namespace GameMod
             0f, -4.313f, 0.2228f, 0.2228f, -4.2238f, -0.4192f, 0f,
             0f, -4.1138f, -4.1138f, 0f };
 
-        // Secondary (Left/Right) keyframes: same D3 tracks, no replay.
+        // Secondary (Left/Right/Generic) keyframes: same D3 tracks, no replay.
         // Layout: seg1 0-7 @ 3 s (T=0-3), seg2 7-15 @ 3 s (T=6-9),
         // seg3 15-22 @ 4 s (T=12-16). Total 1080 deg over 16 s; the
         // seg-3 dip (835 -> 770 at T=13.71-14.29) is D3 data (frame 19).
