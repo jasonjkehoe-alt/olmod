@@ -78,6 +78,7 @@ namespace GameMod
                             Path.Combine(Path.GetDirectoryName(GameplayManager.Level.FilePath), $"{GameplayManager.Level.Mission.FileName}-projdata"),
                             Path.Combine(Path.GetDirectoryName(GameplayManager.Level.FilePath), "projdata")
                         };
+                    // Full-path tries (loose case: FindAddonFile; zip case: miss).
                     foreach (var filepath in filePaths)
                     {
                         string text3 = null;
@@ -89,7 +90,36 @@ namespace GameMod
                         {
                             return System.Text.Encoding.UTF8.GetString(array);
                         }
-                    }                    
+                    }
+                    // Bare-filename tries (zip case: exact match on the bare
+                    // entry). Mission.LoadAddonData does an exact-name zip
+                    // lookup, so a full Windows path NEVER matches a bare
+                    // zip entry (proven Nov 20 with the game's own
+                    // DotNetZip). Appended AFTER the full-path tries, so a
+                    // loose file still wins and loose installs behave
+                    // identically; only zip-only installs change (stock ->
+                    // the addon's projdata). Same pattern as
+                    // GetTextureMotionData. Note: the D3 converter emits no
+                    // projdata; this restores upstream OLMod's intended
+                    // behaviour for other addons' zip projdata.
+                    var bareNames = new string[]
+                        {
+                            $"{GameplayManager.Level.FileName}-projdata",
+                            $"{GameplayManager.Level.Mission.FileName}-projdata",
+                            "projdata"
+                        };
+                    foreach (var bareName in bareNames)
+                    {
+                        string text3 = null;
+                        byte[] array = Mission.LoadAddonData(GameplayManager.Level.ZipPath, bareName, ref text3, new string[]
+                        {
+                        ".txt"
+                        });
+                        if (array != null)
+                        {
+                            return System.Text.Encoding.UTF8.GetString(array);
+                        }
+                    }
                 }
                 projData = GetData(ta, "projdata.txt");
             }
@@ -112,6 +142,7 @@ namespace GameMod
                         Path.Combine(Path.GetDirectoryName(GameplayManager.Level.FilePath), $"{GameplayManager.Level.Mission.FileName}-robotdata"),
                         Path.Combine(Path.GetDirectoryName(GameplayManager.Level.FilePath), "robotdata")
                     };
+                // Full-path tries (loose case: FindAddonFile; zip case: miss).
                 foreach (var filepath in filePaths)
                 {
                     string text3 = null;
@@ -123,7 +154,33 @@ namespace GameMod
                     {
                         return System.Text.Encoding.UTF8.GetString(array);
                     }
-                }                
+                }
+                // Bare-filename tries (zip case: exact match on the bare
+                // entry). Mission.LoadAddonData does an exact-name zip
+                // lookup, so a full Windows path NEVER matches a bare zip
+                // entry (proven Nov 20 with the game's own DotNetZip).
+                // Appended AFTER the full-path tries, so a loose file still
+                // wins and loose installs behave identically; only zip-only
+                // installs change (stock robotdata -> the addon's
+                // overrides). Same pattern as GetTextureMotionData.
+                var bareNames = new string[]
+                    {
+                        $"{GameplayManager.Level.FileName}-robotdata",
+                        $"{GameplayManager.Level.Mission.FileName}-robotdata",
+                        "robotdata"
+                    };
+                foreach (var bareName in bareNames)
+                {
+                    string text3 = null;
+                    byte[] array = Mission.LoadAddonData(GameplayManager.Level.ZipPath, bareName, ref text3, new string[]
+                    {
+                        ".txt"
+                    });
+                    if (array != null)
+                    {
+                        return System.Text.Encoding.UTF8.GetString(array);
+                    }
+                }
             }
             return GetData(ta, "robotdata.txt");
         }
@@ -140,10 +197,9 @@ namespace GameMod
             // full-path tries cover the loose case (ZipPath == null ->
             // FindAddonFile reads the loose file next to the .sp); the
             // bare tries cover the zip case. GetRobotData/GetProjData
-            // have the same zip-case bug; fixing them is a separate
-            // decision (it would change the robotdata loading the Goblin
-            // diagnosis is still investigating) -- this method fixes the
-            // loader ONLY for texturemotion.txt.
+            // had the same zip-case bug; fixed Dec 11, 2026 (universal
+            // B2) by appending the same bare tries after their full-path
+            // tries, so loose installs are unchanged by construction.
             if (!GameplayManager.IsMultiplayer && GameplayManager.Level.IsAddOn)
             {
                 var filePaths = new string[]
