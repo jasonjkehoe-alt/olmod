@@ -1,3 +1,7 @@
+// DEBUG BUILD ONLY (Phase 3, Jason Dec 10 decision): diagnostic
+// probe -- compiled only in the Debug configuration, absent
+// from the shipped Release DLL. See LevelLifecycle.cs.
+#if DEBUG
 // LiveLightProbe.cs -- live light audit probe for the exit bloom (Dec 5).
 //
 // Jason's ask: the purple has had multiple sources and static analysis
@@ -37,6 +41,7 @@ namespace GameMod
         private static GameObject s_tickerGo = null;
 
         [HarmonyPatch(typeof(GameplayManager), "StartLevel")]
+        [HarmonyPriority(LevelLifecycle.PrioStartLevelProbeLiveLight)]
         public static class StartLevelPatch
         {
             static void Postfix()
@@ -485,3 +490,4 @@ namespace GameMod
         }
     }
 }
+#endif // DEBUG

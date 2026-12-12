@@ -413,6 +413,7 @@ namespace GameMod
         // (spawns happen over the whole level) and re-populated fresh on
         // each level load (clear + re-snapshot).
         [HarmonyPatch(typeof(UserLevelLoader), "PostLoadCleanup")]
+        [HarmonyPriority(LevelLifecycle.PrioPostLoadPrefixMatcenSkin)]
         public static class SnapshotClonesPatch
         {
             private static void Prefix(
@@ -444,6 +445,7 @@ namespace GameMod
         // on the asset dict, so it loads here (same point as the door
         // hook's skinning Postfix).
         [HarmonyPatch(typeof(UserLevelLoader), "PostLoadCleanup")]
+        [HarmonyPriority(LevelLifecycle.PrioPostLoadPostfixMatcenSkin)]
         public static class LoadSidecarPatch
         {
             private static void Postfix(UserLevelLoader __instance)

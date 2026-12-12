@@ -289,6 +289,7 @@ namespace GameMod
         }
 
         [HarmonyPatch(typeof(UserLevelLoader), "PostLoadCleanup")]
+        [HarmonyPriority(LevelLifecycle.PrioPostLoadPrefixCustomMaterial)]
         public static class PostLoadCleanupPatch
         {
             private static void Prefix(UserLevelLoader __instance)

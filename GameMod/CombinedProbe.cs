@@ -1,3 +1,7 @@
+// DEBUG BUILD ONLY (Phase 3, Jason Dec 10 decision): diagnostic
+// probe -- compiled only in the Debug configuration, absent
+// from the shipped Release DLL. See LevelLifecycle.cs.
+#if DEBUG
 // CombinedProbe.cs -- combined diagnostic probe: key probe + position logger
 // (Nov 29, 2026).
 //
@@ -178,6 +182,7 @@ namespace GameMod
     // ScreenProbe / TextureMotionManager / Room79PokeFix / TrapdoorMotion
     // run, by which time the level is fully loaded and the items exist.
     [HarmonyPatch(typeof(GameplayManager), "StartLevel")]
+    [HarmonyPriority(LevelLifecycle.PrioStartLevelProbeCombined)]
     public static class GameplayManager_StartLevel_CombinedProbe
     {
         static void Postfix()
@@ -492,3 +497,4 @@ namespace GameMod
         }
     }
 }
+#endif // DEBUG

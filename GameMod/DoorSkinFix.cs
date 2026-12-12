@@ -727,6 +727,7 @@ namespace GameMod
         // L152766-152769). Runs before the original method body; the
         // Postfix below does the skinning from this snapshot.
         [HarmonyPatch(typeof(UserLevelLoader), "PostLoadCleanup")]
+        [HarmonyPriority(LevelLifecycle.PrioPostLoadPrefixDoorSkin)]
         public static class SnapshotClonesPatch
         {
             private static void Prefix(
@@ -755,6 +756,7 @@ namespace GameMod
         // before the PostLoadCleanup call at L153111); skin them from the
         // snapshot taken by the Prefix above.
         [HarmonyPatch(typeof(UserLevelLoader), "PostLoadCleanup")]
+        [HarmonyPriority(LevelLifecycle.PrioPostLoadPostfixDoorSkin)]
         public static class ApplyDoorSkinsPatch
         {
             private static void Postfix(UserLevelLoader __instance)
@@ -853,6 +855,7 @@ namespace GameMod
                     // trans-panel assignment code ran (skinned=69) but
                     // the pink persists -- this probe shows whether
                     // the clone is still held at render time.
+                    #if DEBUG
                     try
                     {
                         DoorProbe.LogDoorMaterials("load");
@@ -862,6 +865,7 @@ namespace GameMod
                     {
                         Debug.Log(kTag + " door probe failed (fail open): " + ex.Message);
                     }
+                    #endif // DEBUG
                     // DOOR PROBE 2 (Nov 30): shared-vs-instance
                     // materials + nearby non-door renderers.
                     // The probe flight proved the clone sticks in
@@ -872,6 +876,7 @@ namespace GameMod
                     // is on a non-door renderer. Read-only;
                     // fail-open inside (reading .materials may
                     // instantiate copies, never modified).
+                    #if DEBUG
                     try
                     {
                         DoorProbe2.LogAll("load");
@@ -881,6 +886,7 @@ namespace GameMod
                     {
                         Debug.Log(kTag + " door probe 2 failed (fail open): " + ex.Message);
                     }
+                    #endif // DEBUG
                     // DOOR PROBE 3 (Dec 1): read-only runtime probe
                     // for the stuck-open four-way (ALIEN2) doors.
                     // Logs every door's state/timers once per second
@@ -888,6 +894,7 @@ namespace GameMod
                     // collision call with its caller, so one flight
                     // names which timer-hold is keeping the doors
                     // open. Read-only; fail-open inside.
+                    #if DEBUG
                     try
                     {
                         DoorProbe3.LogAllDoors("load");
@@ -897,6 +904,7 @@ namespace GameMod
                     {
                         Debug.Log(kTag + " door probe 3 failed (fail open): " + ex.Message);
                     }
+                    #endif // DEBUG
                 }
                 catch (Exception ex)
                 {

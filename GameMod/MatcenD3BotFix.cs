@@ -181,6 +181,7 @@ namespace GameMod
         // Runs before the original method body; independent of the v1
         // material snapshot (different dictionary, no ordering dependency).
         [HarmonyPatch(typeof(UserLevelLoader), "PostLoadCleanup")]
+        [HarmonyPriority(LevelLifecycle.PrioPostLoadPrefixMatcenD3Bot)]
         public static class SnapshotPrefabsPatch
         {
             private static void Prefix(
@@ -212,6 +213,7 @@ namespace GameMod
         // v1 reads, via v1's own loader/parser -- one extra parse, no
         // drift, MatcenSkinFix.cs untouched).
         [HarmonyPatch(typeof(UserLevelLoader), "PostLoadCleanup")]
+        [HarmonyPriority(LevelLifecycle.PrioPostLoadPostfixMatcenD3Bot)]
         public static class LoadSidecarPatch2
         {
             private static void Postfix(UserLevelLoader __instance)

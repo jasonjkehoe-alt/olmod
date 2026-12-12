@@ -177,6 +177,7 @@ namespace GameMod
         }
 
         [HarmonyPatch(typeof(GameplayManager), "StartLevel")]
+        [HarmonyPriority(LevelLifecycle.PrioStartLevelFireDamage)]
         public static class StartLevelPatch
         {
             static void Postfix()

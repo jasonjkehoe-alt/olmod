@@ -119,6 +119,7 @@ namespace GameMod
     // bound sidecar = no classification data = feature off (the
     // loader already logged the refusal loudly).
     [HarmonyPatch(typeof(GameplayManager), "StartLevel")]
+    [HarmonyPriority(LevelLifecycle.PrioStartLevelRotatingLights)]
     public class GameplayManager_StartLevel_RotatingLights
     {
         private const string kRotatingLightMesh = "mesh_prop_fixedrotatinglight02";

@@ -1614,6 +1614,7 @@ namespace GameMod
 
     // resets the projectile list between rounds
     [HarmonyPatch(typeof(GameplayManager), "StartLevel")]
+    [HarmonyPriority(LevelLifecycle.PrioStartLevelMpTeams)]
     class MPTeams_GameplayManager_StartLevel
     {
         static void Postfix()

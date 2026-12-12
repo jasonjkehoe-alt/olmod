@@ -76,6 +76,7 @@ namespace GameMod
         internal const float kOpenClearance = 0.2f;   // disc bottom edge clears the opening top by this much (m)
 
         [HarmonyPatch(typeof(GameplayManager), "StartLevel")]
+        [HarmonyPriority(LevelLifecycle.PrioStartLevelCircularDoor)]
         public static class StartLevelPatch
         {
             static void Postfix()

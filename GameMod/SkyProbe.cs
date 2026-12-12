@@ -1,3 +1,7 @@
+// DEBUG BUILD ONLY (Phase 3, Jason Dec 10 decision): diagnostic
+// probe -- compiled only in the Debug configuration, absent
+// from the shipped Release DLL. See LevelLifecycle.cs.
+#if DEBUG
 // SkyProbe.cs -- runtime diagnostic for the flat-gray sky (L1/L2),
 // extended Nov 23 for the bounded-ball sky (dome renders as a ~60 deg
 // ball against flat gray instead of an enclosing sky).
@@ -80,6 +84,7 @@ namespace GameMod
         private static GameObject s_tickerGo = null;
 
         [HarmonyPatch(typeof(GameplayManager), "StartLevel")]
+        [HarmonyPriority(LevelLifecycle.PrioStartLevelProbeSky)]
         public static class StartLevelPatch
         {
             static void Postfix()
@@ -728,3 +733,4 @@ namespace GameMod
         }
     }
 }
+#endif // DEBUG

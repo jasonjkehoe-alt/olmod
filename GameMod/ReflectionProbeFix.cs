@@ -167,6 +167,7 @@ namespace GameMod
         // the probes here sticks. Void, so the original always
         // runs; fail-open.
         [HarmonyPatch(typeof(UserLevelLoader), "PostLoadCleanup")]
+        [HarmonyPriority(LevelLifecycle.PrioPostLoadPostfixReflectionProbeFix)]
         public static class DisableProbesPatch
         {
             static void Postfix()
@@ -186,6 +187,7 @@ namespace GameMod
         // load so the flight log proves the fix is active (same
         // pattern as the probes).
         [HarmonyPatch(typeof(GameplayManager), "StartLevel")]
+        [HarmonyPriority(LevelLifecycle.PrioStartLevelReflectionProbeFix)]
         public static class StartLevelPatch
         {
             static void Postfix()

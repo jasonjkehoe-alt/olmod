@@ -182,6 +182,7 @@ namespace GameMod {
     }
 
     [HarmonyPatch(typeof(GameplayManager), "StartLevel")]
+    [HarmonyPriority(LevelLifecycle.PrioStartLevelMpTweaks)]
     class MPTweaksStartLevel
     {
         private static void Postfix()

@@ -147,6 +147,7 @@ namespace GameMod
     // the same way. No data -> no manager -> no change; the level never
     // depends on this patch to load.
     [HarmonyPatch(typeof(GameplayManager), "StartLevel")]
+    [HarmonyPriority(LevelLifecycle.PrioStartLevelTextureMotion)]
     public class GameplayManager_StartLevel_TextureMotion
     {
         static void Postfix()

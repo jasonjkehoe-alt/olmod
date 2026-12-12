@@ -1179,6 +1179,7 @@ namespace GameMod
     }
 
     [HarmonyPatch(typeof(GameplayManager), "StartLevel")]
+    [HarmonyPriority(LevelLifecycle.PrioStartLevelMatchModeRace)]
     class MatchModeRace_GameplayManager_StartLevel
     {
         static void Prefix()

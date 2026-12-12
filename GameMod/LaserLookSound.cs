@@ -191,6 +191,23 @@ namespace GameMod
             new Dictionary<int, List<KeyValuePair<MeshRenderer, Material[]>>>();
         private static List<KeyValuePair<int, AudioClip>> s_cueCapture;
         private static bool s_botRedLogged;
+        // Level-load lifecycle state (Phase 3): what the last
+        // level-load decision installed. s_lifecycleKnown=false
+        // until the first PostLoadCleanup/StartLevel decision.
+        // The StartLevel re-check acts only on a mismatch, so a
+        // D3->D3 reload or respawn never re-resets the sound tier,
+        // while a stock load after a D3 level (which never runs
+        // PostLoadCleanup) restores stock, and a D3 load whose
+        // PostLoadCleanup decision was transient (sidecar geometry
+        // not ready) applies at StartLevel instead of staying stock.
+        private static bool s_lifecycleKnown;
+        private static bool s_lifecycleD3Applied;
+        // Stock trail start-colours per pooled ParticleElement
+        // (identity hash -> captured gradients; ParticleElement is a
+        // plain class, not a Unity Object), captured before the
+        // first tint so off-level trail restore is exact.
+        private static readonly Dictionary<int, ParticleSystem.MinMaxGradient[]> s_trailOrig =
+            new Dictionary<int, ParticleSystem.MinMaxGradient[]>();
 
         // The D3-level gate (Phase 2b-5): a bound sidecar present
         // for the loaded level. Stock (non-addon) and multiplayer
@@ -225,6 +242,29 @@ namespace GameMod
         private static bool IsOurLevel()
         {
             return IsD3Level();
+        }
+
+        // Pure level-load lifecycle decision (Phase 3), driven
+        // directly by the offline verifier truth table:
+        //   1 = apply the D3 laser, -1 = restore stock, 0 = no-op.
+        // authoritative (PostLoadCleanup, add-on loads only) always
+        // installs the full state for the level. The StartLevel
+        // re-check (every load, stock included) acts only when the
+        // installed state does not match the level being started:
+        // D3 applied + non-D3 level = restore (the audit section 4
+        // bug: stock loads never run PostLoadCleanup); stock
+        // installed + D3 level = apply (loader-timing hardening: a
+        // transient sidecar miss at PostLoadCleanup no longer
+        // leaves the level stock). Matching state = no-op, so
+        // respawn / D3->D3 paths never reset the sound tier here.
+        internal static int LifecycleDecision(bool known,
+            bool d3Applied, bool isD3, bool authoritative)
+        {
+            if (authoritative)
+                return isD3 ? 1 : -1;
+            if (isD3)
+                return (known && d3Applied) ? 0 : 1;
+            return (known && !d3Applied) ? 0 : -1;
         }
 
         // Pure gate helpers (no Unity engine calls beyond the
@@ -818,24 +858,83 @@ namespace GameMod
         // blue). m_trail_effect_pe is a private ParticleElement; its
         // public SetParticleStartColor(Color) re-colours the trail.
         // Fail-open: if the field is missing, the trail stays blue.
+        private static ParticleElement TrailElement(Projectile proj)
+        {
+            if (!s_trailFieldResolved)
+            {
+                s_trailField = typeof(Projectile).GetField("m_trail_effect_pe",
+                    BindingFlags.NonPublic | BindingFlags.Instance);
+                s_trailFieldResolved = true;
+            }
+            if (s_trailField == null || proj == null) return null;
+            return s_trailField.GetValue(proj) as ParticleElement;
+        }
+
+        private static ParticleSystem[] TrailSystems(ParticleElement pe)
+        {
+            FieldInfo f = typeof(ParticleElement).GetField("c_ps",
+                BindingFlags.NonPublic | BindingFlags.Instance);
+            if (f == null) return null;
+            return f.GetValue(pe) as ParticleSystem[];
+        }
+
         private static void TintTrail(Projectile proj, Color color)
         {
             try
             {
-                if (!s_trailFieldResolved)
-                {
-                    s_trailField = typeof(Projectile).GetField("m_trail_effect_pe",
-                        BindingFlags.NonPublic | BindingFlags.Instance);
-                    s_trailFieldResolved = true;
-                }
-                if (s_trailField == null) return;
-                ParticleElement pe = s_trailField.GetValue(proj) as ParticleElement;
+                ParticleElement pe = TrailElement(proj);
                 if (pe == null) return;
+                // Capture the stock start-colours before the first
+                // tint of this pooled element, so the off-level
+                // restore below is exact (Phase 3: trail tint was
+                // the one visual never restored).
+                int id = System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(pe);
+                if (!s_trailOrig.ContainsKey(id))
+                {
+                    ParticleSystem[] ps = TrailSystems(pe);
+                    if (ps != null)
+                    {
+                        ParticleSystem.MinMaxGradient[] orig =
+                            new ParticleSystem.MinMaxGradient[ps.Length];
+                        for (int i = 0; i < ps.Length; i++)
+                            orig[i] = ps[i].main.startColor;
+                        s_trailOrig[id] = orig;
+                    }
+                }
                 pe.SetParticleStartColor(color);
             }
             catch (Exception ex)
             {
                 Debug.Log(kTag + " TintTrail failed (fail open): " + ex.Message);
+            }
+        }
+
+        // Restore a projectile trail's captured stock start-colours.
+        // No-op when this element was never tinted by us.
+        private static void RestoreTrail(Projectile proj)
+        {
+            try
+            {
+                ParticleElement pe = TrailElement(proj);
+                if (pe == null) return;
+                int id = System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(pe);
+                ParticleSystem.MinMaxGradient[] orig;
+                if (!s_trailOrig.TryGetValue(id, out orig)) return;
+                ParticleSystem[] ps = TrailSystems(pe);
+                if (ps != null)
+                {
+                    int n = Math.Min(ps.Length, orig.Length);
+                    for (int i = 0; i < n; i++)
+                    {
+                        ParticleSystem.MainModule main = ps[i].main;
+                        main.startColor = orig[i];
+                    }
+                }
+                s_trailOrig.Remove(id);
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " RestoreTrail failed (fail open): " + ex.Message);
             }
         }
 
@@ -916,6 +1015,7 @@ namespace GameMod
                         else
                         {
                             RestoreStockBoltVisual(pe.c_proj.gameObject, false);
+                            RestoreTrail(pe.c_proj);
                             pooled++;
                         }
                     }
@@ -933,60 +1033,118 @@ namespace GameMod
             }
         }
 
-        // Level load: load the poc laser assets (while the bundle is still
-        // loaded), swap the pickup mesh + the fire sound + the bolt
-        // prefab/pooled instances on our level, restore stock everywhere
-        // else.
+        // Install the full D3 laser for a D3 level load (assets
+        // while the bundle is loaded, pickup mesh, fire sound,
+        // bolt prefab/pooled). Idempotent: safe to re-run.
+        private static void ApplyD3OnLoad()
+        {
+            if (LoadAssets())
+            {
+                SwapPickupMesh();
+                SwapFireSound(true);
+                // Starting level is LEVEL_0 (blue).
+                SwapPrefabAndPooled(s_blueMesh, s_blueMaterials);
+            }
+            s_lifecycleKnown = true;
+            s_lifecycleD3Applied = true;
+        }
+
+        // Restore stock everywhere for a non-D3 level load: stock
+        // fire sound, stock bolt prefab/pooled meshes + trails,
+        // and drop the cached D3 assets (pooled projectiles also
+        // restore themselves on their next fire).
+        private static void RestoreStockOnLoad()
+        {
+            SwapFireSound(false);
+            SwapPrefabAndPooled(null, null);
+            s_blueMesh = null;
+            s_blueMaterials = null;
+            s_yellowMesh = null;
+            s_yellowMaterials = null;
+            s_itemMesh = null;
+            s_itemMaterials = null;
+            s_d3FireClip = null;
+            s_d3SuperClip = null;
+            s_d3HitClip = null;
+            s_soundTier = -1;
+            s_loaded = false;
+            s_prefabDiagLogged = false;
+            s_boltLoggedLevel = -1;
+            s_botRedLogged = false;
+            s_cueCapture = null;
+            s_trailOrig.Clear();
+            s_lifecycleKnown = true;
+            s_lifecycleD3Applied = false;
+        }
+
+        // The single level-load lifecycle entry (Phase 3).
+        // authoritative=true from PostLoadCleanup (add-on loads:
+        // full install for whichever level this is, while the poc
+        // bundle is still loaded). authoritative=false from
+        // StartLevel (EVERY load incl. stock, which never runs
+        // PostLoadCleanup): acts only on a state mismatch -- see
+        // LifecycleDecision. This is the audit section 4 fix
+        // (stock level after a D3 level gets the stock laser sound
+        // back) plus the loader-timing hardening (a transient
+        // sidecar miss at PostLoadCleanup applies at StartLevel).
+        private static void OnLevelLoad(bool authoritative, string source)
+        {
+            bool isD3 = IsD3Level();
+            int decision = LifecycleDecision(s_lifecycleKnown,
+                s_lifecycleD3Applied, isD3, authoritative);
+            if (decision == 0)
+                return;
+            if (!authoritative)
+                Debug.Log(kTag + " " + source + " lifecycle: " +
+                    (decision > 0
+                        ? "D3 level with stock laser installed -- applying D3 laser (PostLoadCleanup apply missed or transient)"
+                        : "non-D3 level with D3 laser installed -- restoring stock laser sound/bolt/trail"));
+            if (decision > 0)
+                ApplyD3OnLoad();
+            else
+                RestoreStockOnLoad();
+        }
+
+        // Level load (add-on): load the poc laser assets (while
+        // the bundle is still loaded), swap the pickup mesh + the
+        // fire sound + the bolt prefab/pooled instances on a D3
+        // level, restore stock on any other add-on level.
         [HarmonyPatch(typeof(UserLevelLoader), "PostLoadCleanup")]
+        [HarmonyPriority(LevelLifecycle.PrioPostLoadPrefixLaser)]
         public static class PostLoadCleanupPatch
         {
             public static void Prefix()
             {
                 try
                 {
-                    if (IsD3Level())
-                    {
-                        // Bound sidecar present: the full D3 laser
-                        // (player blue start, pickup item model if
-                        // the level carries a super_laser record,
-                        // bot red laser assets) applies on this
-                        // level, whichever D3 level it is.
-                        if (LoadAssets())
-                        {
-                            SwapPickupMesh();
-                            SwapFireSound(true);
-                            // Starting level is LEVEL_0 (blue).
-                            SwapPrefabAndPooled(s_blueMesh, s_blueMaterials);
-                        }
-                    }
-                    else
-                    {
-                        // Another level: restore the stock fire sound, the
-                        // stock bolt prefab/pooled meshes, and drop the
-                        // cached D3 assets (pooled projectiles restore
-                        // themselves on their next fire).
-                        SwapFireSound(false);
-                        SwapPrefabAndPooled(null, null);
-                        s_blueMesh = null;
-                        s_blueMaterials = null;
-                        s_yellowMesh = null;
-                        s_yellowMaterials = null;
-                        s_itemMesh = null;
-                        s_itemMaterials = null;
-                        s_d3FireClip = null;
-                        s_d3SuperClip = null;
-                        s_d3HitClip = null;
-                        s_soundTier = -1;
-                        s_loaded = false;
-                        s_prefabDiagLogged = false;
-                        s_boltLoggedLevel = -1;
-                        s_botRedLogged = false;
-                        s_cueCapture = null;
-                    }
+                    OnLevelLoad(true, "PostLoadCleanup");
                 }
                 catch (Exception ex)
                 {
                     Debug.Log(kTag + " PostLoadCleanup prefix failed (fail open): " + ex.Message);
+                }
+            }
+        }
+
+        // Level load (every level, stock included): the lifecycle
+        // re-check that PostLoadCleanup cannot provide on stock
+        // loads. First StartLevel postfix in the pipeline
+        // (LevelLifecycle), so the stock restore lands before any
+        // other consumer runs. No-op when the installed state
+        // already matches the level (normal D3 load, respawn).
+        [HarmonyPatch(typeof(GameplayManager), "StartLevel")]
+        [HarmonyPriority(LevelLifecycle.PrioStartLevelLaser)]
+        public static class StartLevelPatch
+        {
+            public static void Postfix()
+            {
+                try
+                {
+                    OnLevelLoad(false, "StartLevel");
+                }
+                catch (Exception ex)
+                {
+                    Debug.Log(kTag + " StartLevel postfix failed (fail open): " + ex.Message);
                 }
             }
         }
@@ -1041,18 +1199,18 @@ namespace GameMod
                          __instance.m_type == ProjPrefab.proj_enemy_vulcan))
                     {
                         RestoreOrigMats(__instance);
+                        RestoreTrail(__instance);
                         return;
                     }
                     if (__instance == null || __instance.m_type != ProjPrefab.proj_impulse)
                         return;
                     if (!IsOurLevel())
                     {
-                        if (s_blueMesh != null || s_yellowMesh != null)
-                        {
-                            // Pooled projectile still wearing a D3 mesh on
-                            // another level: restore stock.
-                            RestoreStockBoltVisual(__instance.gameObject, false);
-                        }
+                        // Pooled projectile still wearing a D3 mesh /
+                        // trail tint on another level: restore stock
+                        // (bolt, light colour, trail start-colours).
+                        RestoreStockBoltVisual(__instance.gameObject, false);
+                        RestoreTrail(__instance);
                         return;
                     }
                     bool yellow = IsYellow(upgrade_lvl);

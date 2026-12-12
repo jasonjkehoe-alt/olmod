@@ -14,6 +14,7 @@ namespace GameMod
     /// Remove check for IsMultiplayer before initializing GameplayManager.m_automap
     /// </summary>
     [HarmonyPatch(typeof(GameplayManager), "StartLevel")]
+    [HarmonyPriority(LevelLifecycle.PrioStartLevelMpAutomap)]
     class MPAutomap_GameplayManager_StartLevel
     {
         static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> codes)

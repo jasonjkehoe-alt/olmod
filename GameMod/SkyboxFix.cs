@@ -192,6 +192,7 @@ namespace GameMod
         private static GameObject s_sphere = null;
 
         [HarmonyPatch(typeof(GameplayManager), "StartLevel")]
+        [HarmonyPriority(LevelLifecycle.PrioStartLevelSkyboxFix)]
         public static class StartLevelPatch
         {
             static void Postfix()
@@ -380,12 +381,12 @@ namespace GameMod
                 }
                 int cams = Camera.allCamerasCount;
                 string pp = GetPostProcessingProfileName(Camera.main);
-                Debug.Log("[SKY PROBE] vis=" + vis + " bounds=" + bounds
+                Debug.Log("[SkyboxFix] vis=" + vis + " bounds=" + bounds
                     + " cams=" + cams + " pp=" + pp);
             }
             catch (Exception ex)
             {
-                Debug.Log("[SKY PROBE] probe failed: " + ex.Message);
+                Debug.Log("[SkyboxFix] probe failed: " + ex.Message);
             }
         }
 

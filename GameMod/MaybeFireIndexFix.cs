@@ -216,6 +216,7 @@ namespace GameMod
         // load so the flight log proves the fix is active (same
         // pattern as the probes).
         [HarmonyPatch(typeof(GameplayManager), "StartLevel")]
+        [HarmonyPriority(LevelLifecycle.PrioStartLevelMaybeFireIndexFix)]
         public static class StartLevelPatch
         {
             static void Postfix()

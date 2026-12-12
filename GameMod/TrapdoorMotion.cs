@@ -69,6 +69,7 @@ namespace GameMod
     // route only if the panel is gone, so a failed patch degrades to
     // a closed hatch, never a crash or a trap).
     [HarmonyPatch(typeof(GameplayManager), "StartLevel")]
+    [HarmonyPriority(LevelLifecycle.PrioStartLevelTrapdoor)]
     public class GameplayManager_StartLevel_TrapdoorMotion
     {
         static void Postfix()

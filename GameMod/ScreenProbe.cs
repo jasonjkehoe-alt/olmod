@@ -1,3 +1,7 @@
+// DEBUG BUILD ONLY (Phase 3, Jason Dec 10 decision): diagnostic
+// probe -- compiled only in the Debug configuration, absent
+// from the shipped Release DLL. See LevelLifecycle.cs.
+#if DEBUG
 // ScreenProbe.cs -- runtime diagnostic for the dead-twin screens
 // (Nov 28, 2026).
 //
@@ -244,6 +248,7 @@ namespace GameMod
             };
 
         [HarmonyPatch(typeof(GameplayManager), "StartLevel")]
+        [HarmonyPriority(LevelLifecycle.PrioStartLevelProbeScreen)]
         public static class StartLevelPatch
         {
             static void Postfix()
@@ -1401,3 +1406,4 @@ namespace GameMod
         }
     }
 }
+#endif // DEBUG

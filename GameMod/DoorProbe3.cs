@@ -1,3 +1,7 @@
+// DEBUG BUILD ONLY (Phase 3, Jason Dec 10 decision): diagnostic
+// probe -- compiled only in the Debug configuration, absent
+// from the shipped Release DLL. See LevelLifecycle.cs.
+#if DEBUG
 // DoorProbe3.cs -- read-only runtime diagnostic for the stuck-open
 // four-way (ALIEN2) doors (Dec 1, 2026).
 //
@@ -659,3 +663,4 @@ namespace GameMod
         }
     }
 }
+#endif // DEBUG

@@ -1,3 +1,7 @@
+// DEBUG BUILD ONLY (Phase 3, Jason Dec 10 decision): diagnostic
+// probe -- compiled only in the Debug configuration, absent
+// from the shipped Release DLL. See LevelLifecycle.cs.
+#if DEBUG
 // DoorProbe2.cs -- second-stage runtime diagnostic for the trans-panel
 // pink (Nov 30, 2026).
 //
@@ -348,3 +352,4 @@ namespace GameMod
         }
     }
 }
+#endif // DEBUG

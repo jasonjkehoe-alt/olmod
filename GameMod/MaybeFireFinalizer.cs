@@ -1,3 +1,7 @@
+// DEBUG BUILD ONLY (Phase 3, Jason Dec 10 decision): diagnostic
+// probe -- compiled only in the Debug configuration, absent
+// from the shipped Release DLL. See LevelLifecycle.cs.
+#if DEBUG
 // MaybeFireFinalizer.cs -- logging-only Finalizer probe that catches
 // the MaybeFire storm's throw itself (Dec 5).
 //
@@ -80,6 +84,7 @@ namespace GameMod
         // load so the flight log proves the probe is active (same
         // pattern as LiveLightProbe.cs and MaybeFireProbe.cs).
         [HarmonyPatch(typeof(GameplayManager), "StartLevel")]
+        [HarmonyPriority(LevelLifecycle.PrioStartLevelProbeMaybeFireFinalizer)]
         public static class StartLevelPatch
         {
             static void Postfix()
@@ -222,3 +227,4 @@ namespace GameMod
         }
     }
 }
+#endif // DEBUG

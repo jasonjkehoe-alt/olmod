@@ -103,6 +103,7 @@ namespace GameMod
     //   poke faces' collision was already there before this patch,
     //   exactly as in D3.
     [HarmonyPatch(typeof(GameplayManager), "StartLevel")]
+    [HarmonyPriority(LevelLifecycle.PrioStartLevelRoom79)]
     public class GameplayManager_StartLevel_Room79PokeFix
     {
         static void Postfix()

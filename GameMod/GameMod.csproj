@@ -199,6 +199,7 @@
     <Compile Include="LaserPickupUpgrade.cs" />
     <Compile Include="LaserLookSound.cs" />
     <Compile Include="LevelError.cs" />
+    <Compile Include="LevelLifecycle.cs" />
     <Compile Include="MatchModeRace.cs" />
     <Compile Include="MessageTypes.cs" />
     <Compile Include="MoreAudio.cs" />

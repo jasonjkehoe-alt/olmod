@@ -121,6 +121,7 @@ namespace GameMod
         }
 
         [HarmonyPatch(typeof(GameplayManager), "StartLevel")]
+        [HarmonyPriority(LevelLifecycle.PrioStartLevelSkyFarClip)]
         public static class StartLevelPatch
         {
             static void Postfix()

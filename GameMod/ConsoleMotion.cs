@@ -136,6 +136,7 @@ namespace GameMod
     // and continue; the console flip (ConsoleMotion) is untouched and
     // still works.
     [HarmonyPatch(typeof(GameplayManager), "StartLevel")]
+    [HarmonyPriority(LevelLifecycle.PrioStartLevelConsoleMotion)]
     public class GameplayManager_StartLevel_ConsoleGlow
     {
         static void Postfix()

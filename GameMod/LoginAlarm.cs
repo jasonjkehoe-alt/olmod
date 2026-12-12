@@ -505,6 +505,7 @@ namespace GameMod
     // resolve yet (geometry transient), LoginLevel's getter and the
     // trigger prefix retry -- see LoginAlarmState.TryResolve.
     [HarmonyPatch(typeof(GameplayManager), "StartLevel")]
+    [HarmonyPriority(LevelLifecycle.PrioStartLevelLoginAlarm)]
     public class GameplayManager_StartLevel_LoginAlarm
     {
         static void Postfix()

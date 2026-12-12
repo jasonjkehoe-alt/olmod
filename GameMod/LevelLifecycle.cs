@@ -1,0 +1,99 @@
+// LevelLifecycle.cs -- Phase 3 lifecycle/Harmony contract (Dec 11, 2026).
+//
+// THE ORDERED LEVEL-LOAD PIPELINE. Before this file, the 27 compiled
+// GameplayManager.StartLevel hooks and 9 UserLevelLoader.PostLoadCleanup
+// hooks carried no ordering attributes at all (audit Dec 10, section 5
+// Phase 3): execution order was reflection-enumeration luck. Every hook
+// class now declares [HarmonyPriority(<const below>)] -- higher runs
+// earlier -- so the order is encoded here, in one place, instead of
+// being left to chance. The one exception is
+// GuidebotSteering.StartLevelPatch, deliberately untouched in Phase 3
+// (the spawn-to-key perfect flight on live b33f5d51 is the regression
+// control): it keeps Harmony's default priority 400, and every other
+// StartLevel hook is ordered around it (D3 consumers above 400, stock
+// multiplayer hooks below 400).
+//
+// Phase order on an add-on (custom/D3) level load:
+//   1. UserLevelLoader.Awake -> PostLoadCleanup PREFIXES (960..920):
+//      snapshot clone materials / prefabs BEFORE the original body
+//      clears m_assetDatabaseAssets and unloads bundles; the laser
+//      applies/restores here while the poc bundle is still loaded.
+//   2. PostLoadCleanup body (stock): activation, bundle unload.
+//   3. PostLoadCleanup POSTFIXES (560..530): door skins + prop-door
+//      mirror, matcen skin/bot data, reflection-probe disable -- all
+//      act on the now-active scene objects.
+//   4. GameplayManager.StartLevel PREFIXES, original, then POSTFIXES
+//      (900..250): laser lifecycle re-check FIRST (900 -- authoritative
+//      stock restore / D3 apply, see LaserLookSound), then D3 scene
+//      consumers, sky, nav/beams tickers, GuideBot (400, untouched),
+//      stock multiplayer hooks, and -- DEBUG builds only -- probes.
+// On a STOCK level load only step 4 runs (UserLevelLoader exists only
+// in the add-on scene), which is exactly why the laser restore lives
+// at StartLevel as well as PostLoadCleanup: stock loads never see
+// PostLoadCleanup (the audit section 4 laser-sound lifecycle bug).
+//
+// No StartLevel consumer reads another StartLevel consumer's output
+// (each scans the scene / sidecar independently; tickers read state
+// on later frames), so the bands encode determinism, not a fragile
+// dependency chain. The hard dependencies are phase-shaped and
+// guaranteed by Harmony itself: prefixes before the original body,
+// postfixes after it, PostLoadCleanup before StartLevel.
+//
+// PROBES (Jason, Dec 10 decision): the nine diagnostic probe files
+// (CombinedProbe, ScreenProbe, SkyProbe, LiveLightProbe,
+// MaybeFireProbe, MaybeFireFinalizer, DoorProbe, DoorProbe2,
+// DoorProbe3) are wrapped in #if DEBUG and exist only in the Debug
+// build configuration (csproj: Debug defines DEBUG;TRACE, Release
+// defines TRACE only). The shipped Release DLL contains none of
+// their types or strings. Their live callers (DoorSkinFix) are
+// guarded the same way. GuidebotDebugBeams (F6) and NavEdgeArrow /
+// NavRibbon (F5) are editing aids Jason uses in flight and stay in
+// Release, default off.
+namespace GameMod
+{
+    internal static class LevelLifecycle
+    {
+        // PostLoadCleanup prefixes (snapshot/apply before cleanup body).
+        internal const int PrioPostLoadPrefixCustomMaterial = 960;
+        internal const int PrioPostLoadPrefixDoorSkin = 950;
+        internal const int PrioPostLoadPrefixMatcenSkin = 940;
+        internal const int PrioPostLoadPrefixMatcenD3Bot = 930;
+        internal const int PrioPostLoadPrefixLaser = 920;
+        // PostLoadCleanup postfixes (act on activated scene).
+        internal const int PrioPostLoadPostfixReflectionProbeFix = 560;
+        internal const int PrioPostLoadPostfixDoorSkin = 550;
+        internal const int PrioPostLoadPostfixMatcenSkin = 540;
+        internal const int PrioPostLoadPostfixMatcenD3Bot = 530;
+        // StartLevel postfixes: laser lifecycle first, then D3
+        // consumers, sky, nav/beams; GuideBot default 400 untouched;
+        // stock multiplayer below it; probes (DEBUG only) last.
+        internal const int PrioStartLevelLaser = 900;
+        internal const int PrioStartLevelReflectionProbeFix = 890;
+        internal const int PrioStartLevelMaybeFireIndexFix = 880;
+        internal const int PrioStartLevelTrapdoor = 870;
+        internal const int PrioStartLevelRotatingLights = 860;
+        internal const int PrioStartLevelLoginAlarm = 850;
+        internal const int PrioStartLevelConsoleMotion = 840;
+        internal const int PrioStartLevelCircularDoor = 830;
+        internal const int PrioStartLevelFireDamage = 820;
+        internal const int PrioStartLevelBlackSteam = 810;
+        internal const int PrioStartLevelTextureMotion = 800;
+        internal const int PrioStartLevelSkyboxFix = 790;
+        internal const int PrioStartLevelSkyFarClip = 780;
+        internal const int PrioStartLevelSkyLightGate = 770;
+        internal const int PrioStartLevelRoom79 = 760;
+        internal const int PrioStartLevelNavEdgeArrow = 750;
+        internal const int PrioStartLevelGuidebotBeams = 740;
+        // GuidebotSteering.StartLevelPatch: default 400, untouched.
+        internal const int PrioStartLevelMpAutomap = 390;
+        internal const int PrioStartLevelMpTweaks = 380;
+        internal const int PrioStartLevelMpTeams = 370;
+        internal const int PrioStartLevelMatchModeRace = 360;
+        internal const int PrioStartLevelProbeCombined = 300;
+        internal const int PrioStartLevelProbeScreen = 290;
+        internal const int PrioStartLevelProbeSky = 280;
+        internal const int PrioStartLevelProbeLiveLight = 270;
+        internal const int PrioStartLevelProbeMaybeFire = 260;
+        internal const int PrioStartLevelProbeMaybeFireFinalizer = 250;
+    }
+}

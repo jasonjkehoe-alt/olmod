@@ -118,6 +118,7 @@ namespace GameMod
     // nothing new, and logs one re-scan line (with cumulative totals)
     // when it catches late systems.
     [HarmonyPatch(typeof(GameplayManager), "StartLevel")]
+    [HarmonyPriority(LevelLifecycle.PrioStartLevelBlackSteam)]
     public class GameplayManager_StartLevel_BlackSteamDouble
     {
         static void Postfix()

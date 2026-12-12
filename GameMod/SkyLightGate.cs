@@ -279,6 +279,7 @@ namespace GameMod
     }
 
     [HarmonyPatch(typeof(GameplayManager), "StartLevel")]
+    [HarmonyPriority(LevelLifecycle.PrioStartLevelSkyLightGate)]
     public class GameplayManager_StartLevel_SkyLightGate
     {
         // BAKE-LIGHTS Dec 4, 2026: gate DISABLED (see header). The rig is

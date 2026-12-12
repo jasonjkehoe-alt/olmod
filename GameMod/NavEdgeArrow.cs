@@ -300,6 +300,7 @@ namespace GameMod
         }
 
         [HarmonyPatch(typeof(GameplayManager), "StartLevel")]
+        [HarmonyPriority(LevelLifecycle.PrioStartLevelNavEdgeArrow)]
         public static class StartLevelPatch
         {
             static void Postfix()
