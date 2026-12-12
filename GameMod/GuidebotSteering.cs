@@ -479,6 +479,36 @@ namespace GameMod
         // and well below the misaligned cases (~16 m).
         private const float kExitAlignThreshold = 2.0f;
 
+        // Override arbitration (Dec 11, doorway 42->807 flight):
+        // destination-override systems must not fight frame to
+        // frame. The movement prefix stages doorway/ridge/chute/
+        // recovery aims; the DoPathFollow postfix (HoldPortalLine
+        // Cases A-E, terrain lift, no-progress recovery) rewrites
+        // the destination after it. Autopilot / B-node chain /
+        // tower-maze chute already win frame-final via postfix
+        // re-assert + early return, and Case E defers to an
+        // active chute -- but Case E did NOT defer to the
+        // crossings-table doorway rule, and the doorway rule did
+        // not defer to Case E: on a misaligned doorway leg both
+        // fired every tick, alternating the destination between
+        // the baked crossing and the exit-aligned aim (761 vs
+        // 763 override lines, bot wedged, recoveries 2-4).
+        // Arbitration: when Case E fires (misaligned exit), its
+        // aim is LATCHED for that leg and wins until the leg
+        // changes (crossing complete): the prefix re-asserts the
+        // latched aim instead of staging doorway/ridge/recovery
+        // aims for the same leg, and HoldPortalLine re-asserts
+        // it before Cases A-D. Chutes keep higher priority
+        // (Case E never fires while a chute applies, and a
+        // chute leg never matches the latch leg). On an aligned
+        // leg Case E never fires, no latch is set, and the
+        // doorway rule owns the crossing as before. General:
+        // keyed only on the traversing leg, no segment literals.
+        private static bool s_exitAlignLatchValid = false;
+        private static int s_exitAlignLatchFrom = -1;
+        private static int s_exitAlignLatchTo = -1;
+        private static Vector3 s_exitAlignLatchDest = Vector3.zero;
+
         // Case E (Dec 6): the exit-aligned aim is inset this
         // far from the portal quad's edges, so the bot's
         // 0.60 m radius clears the jamb when it crosses.
@@ -1668,6 +1698,10 @@ namespace GameMod
             s_towerLegFrom = -1;
             s_towerLegTo = -1;
             s_towerLastDestValid = false;
+            // Override arbitration latch is run state too.
+            s_exitAlignLatchValid = false;
+            s_exitAlignLatchFrom = -1;
+            s_exitAlignLatchTo = -1;
         }
 
         // B-node terrain scaffolding (Dec 5): outside-waypoint chain
@@ -2036,6 +2070,26 @@ namespace GameMod
             // sees a fresh stuck signal even on legs where a chute
             // fired last frame. See StuckRecoveryUpdate. ----
             StuckRecoveryUpdate(__instance, fromSeg, toSeg, botPos);
+
+            // ---- override arbitration latch (Dec 11): a latched
+            // exit-aligned aim owns this leg until the leg changes.
+            // The doorway/ridge/chute/recovery rules below must not
+            // stage a competing destination for the same crossing.
+            if (s_exitAlignLatchValid)
+            {
+                if (fromSeg == s_exitAlignLatchFrom &&
+                    toSeg == s_exitAlignLatchTo)
+                {
+                    SetDestination(__instance, s_exitAlignLatchDest,
+                        "portal-crossing exit-aligned aim " + fromSeg + "->" + toSeg);
+                    return;
+                }
+                // Leg changed: crossing complete (or route moved
+                // on) -- release the latch and fall through.
+                s_exitAlignLatchValid = false;
+                s_exitAlignLatchFrom = -1;
+                s_exitAlignLatchTo = -1;
+            }
 
             // ---- doorway: leg match, either direction ----
             // Spawn-exit fix (Nov 22): a waypoint SEQUENCE, not a
@@ -3326,6 +3380,23 @@ namespace GameMod
                     return;
                 int fromSeg = bot.Global_path[pos];
                 int toSeg = bot.Global_path[pos + 1];
+                // Override arbitration latch (Dec 11): re-assert the
+                // latched exit-aligned aim frame-final, before
+                // Cases A-D can stage a competing aim for the same
+                // crossing. A different leg releases the latch.
+                if (s_exitAlignLatchValid)
+                {
+                    if (fromSeg == s_exitAlignLatchFrom &&
+                        toSeg == s_exitAlignLatchTo)
+                    {
+                        SetDestination(bot, s_exitAlignLatchDest,
+                            "portal-crossing exit-aligned aim " + fromSeg + "->" + toSeg);
+                        return;
+                    }
+                    s_exitAlignLatchValid = false;
+                    s_exitAlignLatchFrom = -1;
+                    s_exitAlignLatchTo = -1;
+                }
                 Vector3 botPos = bot.transform.position;
                 Vector3 dest = bot.m_next_destination_position;
                 Vector3 pc;
@@ -3577,7 +3648,15 @@ namespace GameMod
                                 Vector3 faceAim;
                                 if (TryClampPointToPortalQuad(bot, fromSeg, toSeg, proj, kPortalAimInset, out faceAim))
                                 {
-                                    SetDestination(bot, faceAim + portalNormal * kPushThroughDistance,
+                                    // Latch this aim for the leg
+                                    // (override arbitration, Dec 11):
+                                    // the doorway rule must not
+                                    // alternate against it next tick.
+                                    s_exitAlignLatchDest = faceAim + portalNormal * kPushThroughDistance;
+                                    s_exitAlignLatchFrom = fromSeg;
+                                    s_exitAlignLatchTo = toSeg;
+                                    s_exitAlignLatchValid = true;
+                                    SetDestination(bot, s_exitAlignLatchDest,
                                         "portal-crossing exit-aligned aim " + fromSeg + "->" + toSeg);
                                     return;
                                 }
