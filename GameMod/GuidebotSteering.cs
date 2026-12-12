@@ -1661,6 +1661,13 @@ namespace GameMod
             s_wedgeGiveUpLegTo = -1;
             s_wedgeGiveUpUntil = 0f;
             s_bnodeChainStallRequest = false;
+            // Tower-maze chute (Dec 11): the waypoint index and the
+            // re-assert destination are run state too -- a level
+            // restart must not resume mid-thread.
+            s_towerNextIndex = -1;
+            s_towerLegFrom = -1;
+            s_towerLegTo = -1;
+            s_towerLastDestValid = false;
         }
 
         // B-node terrain scaffolding (Dec 5): outside-waypoint chain
@@ -2158,8 +2165,23 @@ namespace GameMod
             if (TryTowerMazeDestination(fromSeg, toSeg, botPos, out towerDest))
             {
                 SetDestination(__instance, towerDest, "tower-maze-chute " + fromSeg + "->" + toSeg);
+                // Dec 11 corkscrew fix: remember the chute aim so the
+                // DoPathFollow postfix can re-assert it as the
+                // frame-final destination (ReassertTowerMazeDestination).
+                // Without this the stock follower overwrites the aim
+                // with the 269->270 portal centre (585.8, 35.6, 395.1)
+                // every other tick -- the Dec 11 flight's dest
+                // flip-flop (index 1/portal=False vs index 2/True,
+                // stale-portal-flag cleared ~170x per attempt) -- and
+                // the alternating destination resets the no-progress
+                // recovery anchor every tick, so recovery never fires.
+                s_towerLastDest = towerDest;
+                s_towerLastDestValid = true;
                 return;
             }
+            // Chute handed back (waypoints exhausted or off-leg):
+            // the postfix must not re-assert a stale aim.
+            s_towerLastDestValid = false;
             // ---- stuck recovery (Dec 2, overnight job): when the bot
             // has made no progress for 3 s at < 0.5 m/s with a
             // destination > 1 m away, try ALTERNATIVE aims instead of
@@ -4819,13 +4841,42 @@ namespace GameMod
         // detour goes WEST, against the route direction, so the
         // forward guard would skip the west-side waypoints. The
         // leg gate (fwdLeg) is what prevents backtracking.
+        // East thread (Dec 11, corkscrew flight): the Dec 2 set
+        // aimed W2 (583, 35.5, 392) -> W3 (583, 35.5, 395) down the
+        // south lane, but that lane is SEALED from the north at the
+        // bot's 0.60 m radius -- fine A* no-path (Dec 2 report) and
+        // the Dec 11 flight wedged at (584.0, 35.6, 390.2) against
+        // the north wall (z~390.2), exactly the Dec 2 sim stall
+        // (583.9, 35.8, 390.26). The W1->W2 chord itself penetrates
+        // the fin (live-.sp sweep clearance -0.53 at
+        // (581.7, 35.1, 390.4)). The opening that exists is EAST:
+        // along the north edge to x~588-590, south past the
+        // structure at (587, 393), then into seg 271's centre --
+        // skipping 270's centre, which is sealed from the north.
+        // A* (0.5 m, clearance >= 0) W1 -> 271 centre exists
+        // (min clearance +0.01); every waypoint below has positive
+        // live-.sp clearance (0.06..1.62) and the sliding-sphere
+        // sim on the live collision mesh passes from the logged
+        // entry state, from the chute start, and from the wedge
+        // point itself, where the Dec 2 set fails at the flight
+        // wedge. The thread exits through legs 269->270 AND
+        // 270->271 (the bot crosses the z=395.07 plane in the east
+        // strip, then x=590.53 into 271). NOTE: the sidecar's
+        // guidebot_legs tower_maze waypoints still carry the Dec 2
+        // set -- the DLL does not read them for this chute; the
+        // pending GuidebotSteering migration must sync them.
         private static readonly Vector3[] kTowerMazeWaypoints = new Vector3[]
         {
             new Vector3(574.0f, 34.5f, 390.0f),
             new Vector3(580.0f, 34.5f, 388.5f),
-            new Vector3(583.0f, 35.5f, 392.0f),
-            new Vector3(583.0f, 35.5f, 395.0f),
-            new Vector3(585.76f, 35.57f, 397.5f),
+            new Vector3(583.5f, 34.5f, 389.5f),
+            new Vector3(585.0f, 35.0f, 390.0f),
+            new Vector3(586.5f, 36.5f, 391.5f),
+            new Vector3(588.0f, 36.5f, 392.0f),
+            new Vector3(589.5f, 36.5f, 394.0f),
+            new Vector3(590.5f, 36.5f, 395.5f),
+            new Vector3(591.5f, 37.0f, 396.5f),
+            new Vector3(593.11f, 35.57f, 397.5f),
         };
 
         // Tower-maze waypoint index (Dec 2): the thread is
@@ -4845,6 +4896,10 @@ namespace GameMod
         static int s_towerNextIndex = -1;
         static int s_towerLegFrom = -1;
         static int s_towerLegTo = -1;
+        // Last tower-chute aim set by the movement prefix, re-asserted
+        // by the DoPathFollow postfix (Dec 11; see the call site).
+        static Vector3 s_towerLastDest = Vector3.zero;
+        static bool s_towerLastDestValid = false;
 
         static bool TryTowerMazeDestination(int fromSeg, int toSeg,
             Vector3 botPos, out Vector3 dest)
@@ -4857,22 +4912,30 @@ namespace GameMod
             bool fwdLeg = (fromSeg == 893 && toSeg == 894) ||
                 (fromSeg == 894 && toSeg == 268) ||
                 (fromSeg == 268 && toSeg == 269) ||
-                (fromSeg == 269 && toSeg == 270);
+                (fromSeg == 269 && toSeg == 270) ||
+                (fromSeg == 270 && toSeg == 271);
             if (!fwdLeg)
             {
                 s_towerNextIndex = -1;
                 s_towerLegFrom = -1;
                 s_towerLegTo = -1;
+                s_towerLastDestValid = false;
                 return false;
             }
 
-            if (s_towerNextIndex < 0 || fromSeg != s_towerLegFrom ||
-                toSeg != s_towerLegTo)
+            // Dec 11: a forward leg CHANGE (269->270 becoming
+            // 270->271 as the bot crosses into the east strip)
+            // preserves the waypoint index -- re-initialising here
+            // would re-serve waypoints metres behind the bot (the
+            // reach-skip below only skips waypoints within
+            // kWaypointReach). Only a fresh engagement (index -1,
+            // after a return leg or a level load) initialises.
+            if (s_towerNextIndex < 0)
             {
                 s_towerLegFrom = fromSeg;
                 s_towerLegTo = toSeg;
                 int idx;
-                if (toSeg == 270)
+                if (toSeg == 270 || toSeg == 271)
                 {
                     // 269 group: start at index 2, skip only
                     // waypoints already within reach.
@@ -4907,6 +4970,39 @@ namespace GameMod
                 return false;
             dest = kTowerMazeWaypoints[s_towerNextIndex];
             return true;
+        }
+
+        // Tower-chute re-assert (Dec 11 corkscrew fix): while the
+        // chute owns the leg, the frame-final destination is the
+        // chute waypoint -- the stock follower's portal-centre
+        // re-aim must not survive the frame. Same last-writer
+        // pattern as ReassertAutopilotDestination. Clearing
+        // m_target_is_portal is load-bearing: the waypoint is not a
+        // portal point, and leaving the flag true makes
+        // ClearStalePortalFlag fire (and the resync pin flip
+        // pos/pos+1) every other tick -- the Dec 11 flip-flop.
+        // With the flag false the pin holds at pos, the logged
+        // destination is stable, and the no-progress recovery
+        // anchor stops resetting. Movement thrust is unchanged
+        // (the prefix already set this aim before DoPathfindMovement
+        // read it); this fixes the frame-final state the stock
+        // follower, the resync, and recovery read. Internal: the
+        // DoPathFollow postfix calls it. Fail-open.
+        internal static bool ReassertTowerMazeDestination(Robot bot)
+        {
+            try
+            {
+                if (!s_towerLastDestValid || bot == null)
+                    return false;
+                SetDestination(bot, s_towerLastDest, "tower-maze-chute");
+                SetTargetIsPortal(bot, false);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[GuidebotSteering] ReassertTowerMazeDestination failed: " + ex.ToString());
+                return false;
+            }
         }
 
         // Stuck-recovery state update (Dec 2, overnight job): called
@@ -6853,6 +6949,19 @@ namespace GameMod
                 // records the chain's aim, not the stock flip.
                 if (Robot_DoPathfindMovement_GuidebotSteering.ReassertBNodeDestination(__instance))
                 {
+                    Robot_DoPathfindMovement_GuidebotSteering.LogDestination(__instance);
+                    return;
+                }
+                // Tower-maze chute (Dec 11): re-assert the chute aim
+                // as the frame-final destination and skip the stock
+                // portal-line / terrain-lift rewrites on chute
+                // frames (HoldPortalLine Case E already defers to
+                // the chute; the lift must not move a baked indoor
+                // waypoint). No-progress recovery still runs -- with
+                // a stable destination its anchor can finally arm.
+                if (Robot_DoPathfindMovement_GuidebotSteering.ReassertTowerMazeDestination(__instance))
+                {
+                    Robot_DoPathfindMovement_GuidebotSteering.NoProgressRecovery(__instance);
                     Robot_DoPathfindMovement_GuidebotSteering.LogDestination(__instance);
                     return;
                 }
