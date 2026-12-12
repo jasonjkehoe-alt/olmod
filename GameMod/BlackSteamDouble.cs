@@ -117,6 +117,22 @@ namespace GameMod
     // cannot tell them apart. The re-scan is silent when it finds
     // nothing new, and logs one re-scan line (with cumulative totals)
     // when it catches late systems.
+    // LEVEL GATE (Dec 11 2026, universal B9): the tuning above is
+    // Jason's L1 measurement (black pipes above the room 25/36
+    // doors, white beside the room 27 pink fog). It was applied
+    // by colour on EVERY level, so L2's 3 white spewers would be
+    // quartered on first flight, unproven and unasked. Now the
+    // tuning applies ONLY on the measured level
+    // (d3_sp_level01, GameplayManager.Level.FileName -- the same
+    // level identity D3Sidecar/GuidebotBnodes use); every other
+    // level keeps poc defaults (1.0x) with a loud log line, and
+    // flame/mismatch counting is unchanged everywhere. A sidecar
+    // density table is the eventual home for per-level factors;
+    // until then the measured-level list in code is the honest
+    // interim -- adding a level means measuring it in flight
+    // first, then adding its name here. If the level name cannot
+    // be read yet, systems are left unclaimed and the re-scan
+    // retries (never tune a level we cannot name).
     [HarmonyPatch(typeof(GameplayManager), "StartLevel")]
     [HarmonyPriority(LevelLifecycle.PrioStartLevelBlackSteam)]
     public class GameplayManager_StartLevel_BlackSteamDouble
@@ -152,6 +168,29 @@ namespace GameMod
         private static int s_totalHalvedWhite;
         private static int s_totalSkippedFlame;
         private static int s_totalMismatched;
+        private static int s_totalUnmeasured;
+        // B9 level gate state, reset every StartLevel.
+        private static string s_levelName;
+        private static bool s_unknownNameLogged;
+
+        // The one level where the density tuning was measured
+        // in flight (Jason, Nov 29 / Dec 1 / Dec 10). See header.
+        private const string kMeasuredSteamLevel = "d3_sp_level01";
+
+        // Pure gate (harness-tested mirror): tuning applies
+        // only on a measured level; unknown/empty/other names
+        // are unmeasured and keep poc defaults (1.0x).
+        internal static bool TuningAppliesToLevel(string levelName)
+        {
+            return levelName != null
+                && levelName.ToLowerInvariant() == kMeasuredSteamLevel;
+        }
+
+        private static string ResolveLevelName()
+        {
+            try { return GameplayManager.Level.FileName; }
+            catch (System.Exception) { return null; }
+        }
 
         // Poc-measured old values (live poc bb4d6f23, entity_mine_7;
         // re-verified Dec 1 on the live poc 71dcc478: entity_mine_4
@@ -196,6 +235,9 @@ namespace GameMod
             s_totalHalvedWhite = 0;
             s_totalSkippedFlame = 0;
             s_totalMismatched = 0;
+            s_totalUnmeasured = 0;
+            s_levelName = ResolveLevelName();
+            s_unknownNameLogged = false;
 
             // If any mine system is in the scene, the scan applies the
             // fix (doubles black, halves white, counts flames) and logs
@@ -289,7 +331,15 @@ namespace GameMod
             int halvedWhite = 0;
             int skippedFlame = 0;
             int mismatched = 0;
+            int unmeasured = 0;
             bool foundAnyMine = false;
+            // B9: re-resolve the level name until it reads; a
+            // level we cannot name is never tuned (systems stay
+            // unclaimed below so a later re-scan can apply).
+            if (string.IsNullOrEmpty(s_levelName))
+                s_levelName = ResolveLevelName();
+            bool nameKnown = !string.IsNullOrEmpty(s_levelName);
+            bool tuningApplies = TuningAppliesToLevel(s_levelName);
 
             ParticleSystem[] all = Object.FindObjectsOfType<ParticleSystem>();
             foreach (ParticleSystem ps in all)
@@ -305,6 +355,18 @@ namespace GameMod
                 if (!n.Contains("mine"))
                     continue; // Not a steam-pipe / flame mine system.
                 foundAnyMine = true;
+
+                if (!nameKnown)
+                {
+                    // Do not claim: once the name reads, the
+                    // re-scan processes this system for real.
+                    if (!s_unknownNameLogged)
+                    {
+                        s_unknownNameLogged = true;
+                        Debug.Log("[BlackSteam] level name not readable yet; steam tuning deferred to re-scan (never tune an unnamed level).");
+                    }
+                    continue;
+                }
 
                 // First idempotency layer: this exact instance was
                 // already seen (first scan or an earlier re-scan) --
@@ -337,7 +399,15 @@ namespace GameMod
                     continue;
                 }
 
-                if (isDark)
+                if (!tuningApplies && (isDark || isBright))
+                {
+                    // B9: unmeasured level -- poc defaults stay
+                    // (1.0x). Counted and logged loud below;
+                    // never silently quartered/doubled.
+                    unmeasured++;
+                    s_totalUnmeasured++;
+                }
+                else if (isDark)
                 {
                     // DOUBLE ONLY HERE: rate 10 -> 20 AND cap 31 -> 62.
                     // The cap must change with the rate (the cap trap:
@@ -392,7 +462,7 @@ namespace GameMod
             // Nothing new this scan (a re-scan that only re-saw
             // already-processed systems): stay silent, do not re-log
             // the totals.
-            if (doubled == 0 && halvedWhite == 0 && skippedFlame == 0 && mismatched == 0)
+            if (doubled == 0 && halvedWhite == 0 && skippedFlame == 0 && mismatched == 0 && unmeasured == 0)
                 return true;
 
             if (isRescan)
@@ -404,7 +474,8 @@ namespace GameMod
                     halvedWhite + " white halved, " + skippedFlame +
                     " flame skipped (late chunk load); totals doubled: " + s_totalDoubled +
                     ", halved (white): " + s_totalHalvedWhite + ", skipped (flame): " +
-                    s_totalSkippedFlame + ", mismatched: " + s_totalMismatched + ".");
+                    s_totalSkippedFlame + ", mismatched: " + s_totalMismatched +
+                    ", unmeasured (1.0x): " + s_totalUnmeasured + ".");
                 return true;
             }
 
@@ -416,6 +487,9 @@ namespace GameMod
                 " flame/other mine particle system(s).");
             if (s_totalMismatched > 0)
                 Debug.Log("[BlackSteam] mismatched (not doubled): " + s_totalMismatched + " system(s).");
+            if (s_totalUnmeasured > 0)
+                Debug.Log("[BlackSteam] level '" + s_levelName + "' has no measured steam tuning; " +
+                    s_totalUnmeasured + " black/white mine system(s) left at poc defaults (1.0x, rate 10, cap 31).");
             return true;
         }
     }
