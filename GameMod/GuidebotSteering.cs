@@ -536,6 +536,44 @@ namespace GameMod
         private const float kBeelineMaxDist = 18.0f;
         private const float kBeelineDestGate = 7.0f;
 
+        // Beeline latch (Dec 12, napalm glass stick): a Case F
+        // beeline aim was not latched, so a Case B portal-crossing
+        // override replaced it mid-grid at speed; the bot overshot
+        // off-route into a segment whose onward portal aim was
+        // glass-blocked and pinned. Once Case F selects a clear
+        // far aim in a small-segment grid, latch it and re-assert
+        // it each frame ahead of Cases A-E, re-casting at bot
+        // radius every frame. Release on arrival, cast blocked,
+        // terrain / doorway / chute leg, goal change, target no
+        // longer ahead on the route, or exit from the small grid
+        // (both adjoining leg spacings >= 4 m). General: keyed
+        // only on the selected aim and route, no segment literal.
+        private static bool s_beelineLatchValid = false;
+        private static Vector3 s_beelineLatchDest = Vector3.zero;
+        private static int s_beelineLatchTargetSeg = -1;
+        private static int s_beelineLatchGoalSeg = -1;
+        private const float kBeelineLatchReach = 1.0f;
+        private const float kSmallGridSpacing = 4.0f;
+
+        // Clearance-checked wedge back-off (Dec 12): the back-off
+        // target was the bot's own segment centre, chosen with no
+        // clearance check -- it can sit behind/inside the same
+        // glass, and in the glass stick it was 0.96 m away, inside
+        // the 1.0 m back-off reach, so the back-off completed
+        // before the bot moved. A back-off candidate must now be
+        // sphere-cast clear at bot radius, have bot-radius
+        // endpoint clearance, and be a real retreat
+        // (>= kBackoffMinRetreat). Candidates: own centre, then
+        // nearest clear route centre behind, then last clear
+        // positions (recent traversed positions, sampled every
+        // 1 m of travel; a pinned bot adds no samples, so the
+        // pre-pin positions survive the wedge).
+        private const float kBackoffMinRetreat = 1.5f;
+        private const float kBackoffMaxRetreat = 12.0f;
+        private static readonly Vector3[] s_recentPos = new Vector3[16];
+        private static int s_recentNext = 0;
+        private static int s_recentFilled = 0;
+
         // Ridge proximity guard (Nov 22, d4491740 flight): the ridge
         // rule used to fire on the z-band alone, anywhere in the level
         // at that z -- including the spawn room, ~214 m west of the
@@ -1712,6 +1750,13 @@ namespace GameMod
             s_exitAlignLatchValid = false;
             s_exitAlignLatchFrom = -1;
             s_exitAlignLatchTo = -1;
+            // Beeline latch + recent positions are run state too.
+            s_beelineLatchValid = false;
+            s_beelineLatchDest = Vector3.zero;
+            s_beelineLatchTargetSeg = -1;
+            s_beelineLatchGoalSeg = -1;
+            s_recentNext = 0;
+            s_recentFilled = 0;
         }
 
         // B-node terrain scaffolding (Dec 5): outside-waypoint chain
@@ -3263,6 +3308,208 @@ namespace GameMod
             }
         }
 
+        // Beeline latch release (Dec 12): clear + log the reason
+        // once. Release conditions are evaluated in
+        // TryReassertBeelineLatch; ClearRunState clears silently.
+        static void ReleaseBeelineLatch(string reason)
+        {
+            if (!s_beelineLatchValid)
+                return;
+            Debug.Log("[GuidebotSteering] indoor-beeline latch released: " +
+                reason + " (target seg " + s_beelineLatchTargetSeg + ")");
+            s_beelineLatchValid = false;
+            s_beelineLatchDest = Vector3.zero;
+            s_beelineLatchTargetSeg = -1;
+            s_beelineLatchGoalSeg = -1;
+        }
+
+        // Beeline latch re-assert (Dec 12, napalm glass stick).
+        // Returns true when the latched aim was re-asserted as the
+        // frame-final destination. Per-frame sphere-cast re-check
+        // at bot radius: a pane the body cannot pass blocks the
+        // cast and releases the latch, so the latch can never
+        // press the bot into glass. dw is the current leg's
+        // doorway entry (null off-route / non-doorway leg).
+        static bool TryReassertBeelineLatch(Robot bot, Vector3 botPos,
+            int cur, int pos, DoorwayEntry dw)
+        {
+            if (!s_beelineLatchValid)
+                return false;
+            int len = bot.Global_path_length;
+            float dist = Vector3.Distance(botPos, s_beelineLatchDest);
+            if (dist <= kBeelineLatchReach || cur == s_beelineLatchTargetSeg)
+            {
+                ReleaseBeelineLatch("arrival");
+                return false;
+            }
+            if (IsTerrainCube(cur))
+            {
+                ReleaseBeelineLatch("bot exits grid (terrain)");
+                return false;
+            }
+            if (dist > kBeelineMaxDist)
+            {
+                ReleaseBeelineLatch("bot exits grid (beyond beeline range)");
+                return false;
+            }
+            if (len <= 0 || bot.Global_path[len - 1] != s_beelineLatchGoalSeg)
+            {
+                ReleaseBeelineLatch("goal changed");
+                return false;
+            }
+            if (dw != null)
+            {
+                ReleaseBeelineLatch("doorway leg owns the crossing");
+                return false;
+            }
+            if (pos >= 0 && pos + 1 < len)
+            {
+                int fromSeg = bot.Global_path[pos];
+                int toSeg = bot.Global_path[pos + 1];
+                Vector3 chuteIgnored;
+                bool chuteActive =
+                    TryChuteDestination(fromSeg, toSeg, botPos, out chuteIgnored) ||
+                    TrySeg87ChuteDestination(fromSeg, toSeg, botPos, out chuteIgnored) ||
+                    TryDescentDestination(fromSeg, toSeg, botPos, out chuteIgnored) ||
+                    TryTowerMazeDestination(fromSeg, toSeg, botPos, out chuteIgnored);
+                if (chuteActive)
+                {
+                    ReleaseBeelineLatch("chute owns the leg");
+                    return false;
+                }
+                // Target must still be ahead on the route (a path
+                // re-create or an index jump past it releases).
+                bool targetAhead = false;
+                for (int i = pos; i < len; i++)
+                {
+                    if (bot.Global_path[i] == s_beelineLatchTargetSeg)
+                    { targetAhead = true; break; }
+                }
+                if (!targetAhead)
+                {
+                    ReleaseBeelineLatch("target no longer ahead on route");
+                    return false;
+                }
+                // Exit from the small-segment grid: both adjoining
+                // leg spacings are corridor-sized, so stock /
+                // portal-crossing following owns the bot again.
+                if (pos + 2 < len)
+                {
+                    Vector3 c0, c1, c2;
+                    if (TryGetSegmentCentre(fromSeg, out c0) &&
+                        TryGetSegmentCentre(toSeg, out c1) &&
+                        TryGetSegmentCentre(bot.Global_path[pos + 2], out c2) &&
+                        Vector3.Distance(c0, c1) >= kSmallGridSpacing &&
+                        Vector3.Distance(c1, c2) >= kSmallGridSpacing)
+                    {
+                        ReleaseBeelineLatch("bot exits small-segment grid");
+                        return false;
+                    }
+                }
+            }
+            if (!IsSphereCastClear(botPos, s_beelineLatchDest, kBotRadius))
+            {
+                ReleaseBeelineLatch("cast blocked");
+                return false;
+            }
+            SetDestination(bot, s_beelineLatchDest,
+                "indoor-beeline latch hold ->" + s_beelineLatchTargetSeg);
+            return true;
+        }
+
+        // Recent traversed positions (Dec 12): sampled every 1 m
+        // of travel from NoProgressRecovery (every postfix frame
+        // on indoor frames). A pinned bot adds no samples, so the
+        // pre-pin positions survive for the back-off retreat.
+        static void RecordRecentPosition(Vector3 botPos)
+        {
+            if (s_recentFilled > 0)
+            {
+                Vector3 last = s_recentPos[
+                    (s_recentNext + s_recentPos.Length - 1) % s_recentPos.Length];
+                if (Vector3.Distance(botPos, last) < 1.0f)
+                    return;
+            }
+            s_recentPos[s_recentNext] = botPos;
+            s_recentNext = (s_recentNext + 1) % s_recentPos.Length;
+            if (s_recentFilled < s_recentPos.Length)
+                s_recentFilled++;
+        }
+
+        // One back-off candidate test (Dec 12): a real retreat
+        // (>= kBackoffMinRetreat, so the back-off cannot complete
+        // inside its own reach radius before the bot moves),
+        // sphere-cast clear at bot radius from the bot, and with
+        // bot-radius endpoint clearance (CheckSphere: the cast
+        // alone ignores colliders the sphere starts overlapped
+        // with, which is exactly a bot pressed on glass).
+        static bool IsClearBackoffCandidate(Vector3 botPos, Vector3 cand)
+        {
+            float dist = Vector3.Distance(botPos, cand);
+            if (dist < kBackoffMinRetreat || dist > kBackoffMaxRetreat)
+                return false;
+            if (!IsSphereCastClear(botPos, cand, kBotRadius))
+                return false;
+            try
+            {
+                if (Physics.CheckSphere(cand, kBotRadius, kApDefaultMask))
+                    return false;
+            }
+            catch (Exception) { return false; }
+            return true;
+        }
+
+        // Clearance-checked wedge back-off target (Dec 12).
+        // Order: own segment centre (the old target, now checked),
+        // nearest clear route centre behind, last clear position
+        // (recent traversed positions, newest first). Returns
+        // false when nothing clear exists -- the caller logs and
+        // leaves the bot to the stall -> return/teleport backstop
+        // instead of aiming it at a blocked centre.
+        static bool TryClearanceCheckedBackoff(Robot bot, Vector3 botPos,
+            int cur, int pos, out Vector3 target, out string kind)
+        {
+            target = Vector3.zero;
+            kind = null;
+            Vector3 cand;
+            if (TryGetSegmentCentre(cur, out cand) &&
+                IsClearBackoffCandidate(botPos, cand))
+            {
+                target = cand;
+                kind = "seg " + cur + " centre";
+                return true;
+            }
+            if (pos > 0 && bot.Global_path != null)
+            {
+                int stop = pos - 8;
+                if (stop < 0)
+                    stop = 0;
+                for (int i = pos - 1; i >= stop; i--)
+                {
+                    int seg = bot.Global_path[i];
+                    if (TryGetSegmentCentre(seg, out cand) &&
+                        IsClearBackoffCandidate(botPos, cand))
+                    {
+                        target = cand;
+                        kind = "route centre behind (seg " + seg + ")";
+                        return true;
+                    }
+                }
+            }
+            for (int k = 1; k <= s_recentFilled; k++)
+            {
+                cand = s_recentPos[
+                    (s_recentNext - k + s_recentPos.Length) % s_recentPos.Length];
+                if (IsClearBackoffCandidate(botPos, cand))
+                {
+                    target = cand;
+                    kind = "last clear position";
+                    return true;
+                }
+            }
+            return false;
+        }
+
         // PORTAL-CROSSING FIX (Nov 22): break the portal-centre <->
         // next-segment-centre limit cycle (E2D820BC flight diagnosis).
         //
@@ -3387,7 +3634,18 @@ namespace GameMod
                 // pass through a segment reads the right leg.
                 int pos = FindRoutePosition(bot, cur, idx);
                 if (pos < 0 || pos + 1 >= len)
+                {
+                    // Off-route (or at the route end): a latched
+                    // beeline aim still re-asserts if its cast is
+                    // clear -- it pulls the bot back through the
+                    // opening it overshot instead of leaving the
+                    // stock aim to pin it on glass. Release
+                    // conditions inside clear the latch otherwise.
+                    if (s_beelineLatchValid)
+                        TryReassertBeelineLatch(bot, bot.transform.position,
+                            cur, pos, null);
                     return;
+                }
                 int fromSeg = bot.Global_path[pos];
                 int toSeg = bot.Global_path[pos + 1];
                 // Override arbitration latch (Dec 11): re-assert the
@@ -3409,9 +3667,6 @@ namespace GameMod
                 }
                 Vector3 botPos = bot.transform.position;
                 Vector3 dest = bot.m_next_destination_position;
-                Vector3 pc;
-                if (!GetPortalCentre(bot, fromSeg, toSeg, out pc))
-                    return;
                 CrossingsTable table = GetTable();
                 DoorwayEntry dw = null;
                 if (table != null)
@@ -3423,6 +3678,17 @@ namespace GameMod
                         { dw = e; break; }
                     }
                 }
+                // Beeline latch (Dec 12): re-assert a latched
+                // Case F aim frame-final, ahead of Cases A-E.
+                // The exit-aligned latch above keeps priority
+                // (the two never legitimately coexist: Case E
+                // only fires when no beeline was selected).
+                if (s_beelineLatchValid &&
+                    TryReassertBeelineLatch(bot, botPos, cur, pos, dw))
+                    return;
+                Vector3 pc;
+                if (!GetPortalCentre(bot, fromSeg, toSeg, out pc))
+                    return;
                 Vector3 toCentre;
                 bool haveToCentre = TryGetSegmentCentre(toSeg, out toCentre);
                 // Portal normal (Fix B): the direction through the
@@ -3431,6 +3697,113 @@ namespace GameMod
                 // below fall back to their old behaviour without it.
                 Vector3 portalNormal;
                 bool haveNormal = GetPortalNormal(fromSeg, toSeg, out portalNormal);
+                // Case F -- indoor beeline lookahead (Dec 11,
+                // napalm-room loop). A room subdivided into a grid
+                // of thin segments (centres 0.8-3 m apart, some
+                // centres inside glass/frame collision) makes the
+                // stock centre-to-centre follower squiggle: at
+                // 11-12 m/s the bot overshoots each 2 m waypoint,
+                // re-enters an early route segment, and
+                // ResyncPathIndex pulls the index back to the
+                // route origin -- the loop restarts (flight Dec 11
+                // ~20:02: 424->422->420->418->394->374->918->
+                // 374->376->378->400->424, dist to key stuck
+                // ~130-145, no wedge). The glass detour splice
+                // makes it worse: the route itself backtracks
+                // through the grid. Jason: one way in, one way
+                // out, beeline. So: when the destination is a
+                // nearby route segment centre (small-segment
+                // grid, not a portal aim, not a doorway leg, no
+                // chute active, indoors), aim at the FURTHEST
+                // route centre ahead with a clear sphere-cast at
+                // bot radius -- the same lookahead pattern the
+                // outdoor Autopilot uses. A pane the body cannot
+                // pass blocks the cast, so the beeline only
+                // shortcuts through real openings; when nothing
+                // further is clear, stock centre-following stands.
+                // Runs before Cases A/B/C (Dec 12: ahead of the
+                // Case B portal-crossing override that stole the
+                // beeline aim mid-grid; the doorway gate above
+                // keeps Case A legs untouched) so a clear far
+                // centre is a beeline, not a clamp or a portal
+                // push; an unclear far centre still falls
+                // through to Cases B/C as before. The selected
+                // aim is latched (see s_beelineLatchValid).
+                if (dw == null && !GetTargetIsPortal(bot) &&
+                    !IsTerrainCube(cur) &&
+                    Vector3.Distance(botPos, dest) < kBeelineDestGate)
+                {
+                    bool destIsRouteCentre = false;
+                    for (int i = pos + 1; i < len && i <= pos + kBeelineLookaheadSegs; i++)
+                    {
+                        Vector3 c;
+                        if (TryGetSegmentCentre(bot.Global_path[i], out c) &&
+                            Vector3.Distance(dest, c) < 0.5f)
+                        { destIsRouteCentre = true; break; }
+                    }
+                    // Small-segment grid gate: the traversing leg
+                    // or the next leg is short (centres
+                    // < 4 m apart). Normal corridors (centres
+                    // 6-18 m apart, e.g. 42->807->808->43) never
+                    // beeline -- stock centre-following already
+                    // flies them clean and a far aim only adds
+                    // overshoot at the turns (sim control).
+                    bool smallGrid = false;
+                    if (destIsRouteCentre && pos + 2 < len)
+                    {
+                        Vector3 c0, c1, c2;
+                        if (TryGetSegmentCentre(fromSeg, out c0) &&
+                            TryGetSegmentCentre(toSeg, out c1) &&
+                            TryGetSegmentCentre(bot.Global_path[pos + 2], out c2))
+                        {
+                            smallGrid =
+                                Vector3.Distance(c0, c1) < kSmallGridSpacing ||
+                                Vector3.Distance(c1, c2) < kSmallGridSpacing;
+                        }
+                    }
+                    if (smallGrid)
+                    {
+                        Vector3 chuteIgnoredF;
+                        bool chuteActiveF =
+                            TryChuteDestination(fromSeg, toSeg, botPos, out chuteIgnoredF) ||
+                            TrySeg87ChuteDestination(fromSeg, toSeg, botPos, out chuteIgnoredF) ||
+                            TryDescentDestination(fromSeg, toSeg, botPos, out chuteIgnoredF) ||
+                            TryTowerMazeDestination(fromSeg, toSeg, botPos, out chuteIgnoredF);
+                        if (!chuteActiveF)
+                        {
+                            float destDist = Vector3.Distance(botPos, dest);
+                            int scanEnd = pos + kBeelineLookaheadSegs;
+                            if (scanEnd > len - 1)
+                                scanEnd = len - 1;
+                            for (int j = scanEnd; j >= pos + 2; j--)
+                            {
+                                Vector3 cand;
+                                if (!TryGetSegmentCentre(bot.Global_path[j], out cand))
+                                    continue;
+                                float candDist = Vector3.Distance(botPos, cand);
+                                if (candDist > kBeelineMaxDist ||
+                                    candDist < destDist + 0.5f)
+                                    continue;
+                                if (!IsSphereCastClear(botPos, cand, kBotRadius))
+                                    continue;
+                                // Latch the beeline aim (Dec 12):
+                                // re-asserted each frame ahead of
+                                // Cases A-E until a release
+                                // condition fires, so a portal-
+                                // crossing override cannot steal
+                                // it mid-grid at speed.
+                                s_beelineLatchDest = cand;
+                                s_beelineLatchTargetSeg = bot.Global_path[j];
+                                s_beelineLatchGoalSeg = bot.Global_path[len - 1];
+                                s_beelineLatchValid = true;
+                                SetDestination(bot, cand,
+                                    "indoor-beeline latch " + fromSeg + "->" +
+                                    bot.Global_path[j] + " (route pos " + j + ")");
+                                return;
+                            }
+                        }
+                    }
+                }
                 // Case A -- doorway hold.
                 if (dw != null)
                 {
@@ -3524,98 +3897,6 @@ namespace GameMod
                         SetDestination(bot, pc + dir * 1.5f,
                             "portal-crossing " + fromSeg + "->" + toSeg);
                         return;
-                    }
-                }
-                // Case F -- indoor beeline lookahead (Dec 11,
-                // napalm-room loop). A room subdivided into a grid
-                // of thin segments (centres 0.8-3 m apart, some
-                // centres inside glass/frame collision) makes the
-                // stock centre-to-centre follower squiggle: at
-                // 11-12 m/s the bot overshoots each 2 m waypoint,
-                // re-enters an early route segment, and
-                // ResyncPathIndex pulls the index back to the
-                // route origin -- the loop restarts (flight Dec 11
-                // ~20:02: 424->422->420->418->394->374->918->
-                // 374->376->378->400->424, dist to key stuck
-                // ~130-145, no wedge). The glass detour splice
-                // makes it worse: the route itself backtracks
-                // through the grid. Jason: one way in, one way
-                // out, beeline. So: when the destination is a
-                // nearby route segment centre (small-segment
-                // grid, not a portal aim, not a doorway leg, no
-                // chute active, indoors), aim at the FURTHEST
-                // route centre ahead with a clear sphere-cast at
-                // bot radius -- the same lookahead pattern the
-                // outdoor Autopilot uses. A pane the body cannot
-                // pass blocks the cast, so the beeline only
-                // shortcuts through real openings; when nothing
-                // further is clear, stock centre-following stands.
-                // Runs before Case C so a clear far centre is a
-                // beeline, not a clamp; an unclear far centre
-                // still clamps in Case C as before.
-                if (dw == null && !GetTargetIsPortal(bot) &&
-                    !IsTerrainCube(cur) &&
-                    Vector3.Distance(botPos, dest) < kBeelineDestGate)
-                {
-                    bool destIsRouteCentre = false;
-                    for (int i = pos + 1; i < len && i <= pos + kBeelineLookaheadSegs; i++)
-                    {
-                        Vector3 c;
-                        if (TryGetSegmentCentre(bot.Global_path[i], out c) &&
-                            Vector3.Distance(dest, c) < 0.5f)
-                        { destIsRouteCentre = true; break; }
-                    }
-                    // Small-segment grid gate: the traversing leg
-                    // or the next leg is short (centres
-                    // < 4 m apart). Normal corridors (centres
-                    // 6-18 m apart, e.g. 42->807->808->43) never
-                    // beeline -- stock centre-following already
-                    // flies them clean and a far aim only adds
-                    // overshoot at the turns (sim control).
-                    bool smallGrid = false;
-                    if (destIsRouteCentre && pos + 2 < len)
-                    {
-                        Vector3 c0, c1, c2;
-                        if (TryGetSegmentCentre(fromSeg, out c0) &&
-                            TryGetSegmentCentre(toSeg, out c1) &&
-                            TryGetSegmentCentre(bot.Global_path[pos + 2], out c2))
-                        {
-                            smallGrid =
-                                Vector3.Distance(c0, c1) < 4.0f ||
-                                Vector3.Distance(c1, c2) < 4.0f;
-                        }
-                    }
-                    if (smallGrid)
-                    {
-                        Vector3 chuteIgnoredF;
-                        bool chuteActiveF =
-                            TryChuteDestination(fromSeg, toSeg, botPos, out chuteIgnoredF) ||
-                            TrySeg87ChuteDestination(fromSeg, toSeg, botPos, out chuteIgnoredF) ||
-                            TryDescentDestination(fromSeg, toSeg, botPos, out chuteIgnoredF) ||
-                            TryTowerMazeDestination(fromSeg, toSeg, botPos, out chuteIgnoredF);
-                        if (!chuteActiveF)
-                        {
-                            float destDist = Vector3.Distance(botPos, dest);
-                            int scanEnd = pos + kBeelineLookaheadSegs;
-                            if (scanEnd > len - 1)
-                                scanEnd = len - 1;
-                            for (int j = scanEnd; j >= pos + 2; j--)
-                            {
-                                Vector3 cand;
-                                if (!TryGetSegmentCentre(bot.Global_path[j], out cand))
-                                    continue;
-                                float candDist = Vector3.Distance(botPos, cand);
-                                if (candDist > kBeelineMaxDist ||
-                                    candDist < destDist + 0.5f)
-                                    continue;
-                                if (!IsSphereCastClear(botPos, cand, kBotRadius))
-                                    continue;
-                                SetDestination(bot, cand,
-                                    "indoor-beeline " + fromSeg + "->" +
-                                    bot.Global_path[j] + " (route pos " + j + ")");
-                                return;
-                            }
-                        }
                     }
                 }
                 // Case C -- far-centre cycle-break (any leg, any
@@ -3841,6 +4122,9 @@ namespace GameMod
                 Vector3 botPos = bot.transform.position;
                 Vector3 dest = bot.m_next_destination_position;
                 float now = Time.time;
+                // Recent traversed positions for the clearance-
+                // checked back-off retreat (Dec 12).
+                RecordRecentPosition(botPos);
                 // Recovery back-off (Dec 7, teleport-count job): the
                 // escalation's retreat to the current segment's
                 // centre, re-asserted every frame until the bot moves
@@ -3901,16 +4185,18 @@ namespace GameMod
                         if (now - s_recoveryHoldStartTime >= kRecoveryHoldEscalateSeconds &&
                             s_recoveryHoldStartDist - holdDistNow < kNoProgressMoveDistance)
                         {
-                            LevelData holdLd = null;
-                            try { holdLd = GameManager.m_level_data; } catch (Exception) { }
-                            Vector3 backoff = Vector3.zero;
-                            bool haveBackoff = false;
-                            if (holdLd != null && holdLd.Segments != null &&
-                                holdCur >= 0 && holdCur < holdLd.Segments.Length)
-                            {
-                                backoff = holdLd.Segments[holdCur].Center;
-                                haveBackoff = true;
-                            }
+                            // Clearance-checked back-off (Dec 12):
+                            // own centre only if cast-clear with
+                            // endpoint clearance and a real retreat
+                            // distance; else route centre behind /
+                            // last clear position.
+                            Vector3 backoff;
+                            string backoffKind;
+                            int holdPos = FindRoutePosition(bot, holdCur,
+                                bot.Global_path_index);
+                            bool haveBackoff = TryClearanceCheckedBackoff(
+                                bot, botPos, holdCur, holdPos,
+                                out backoff, out backoffKind);
                             if (haveBackoff)
                             {
                                 s_recoveryBackoffTarget = backoff;
@@ -3923,13 +4209,26 @@ namespace GameMod
                                 Debug.Log("[GuidebotSteering] no-progress recovery escalation: hold target " +
                                     s_recoveryHoldTarget.ToString() + " not approached in " +
                                     kRecoveryHoldEscalateSeconds.ToString("F1", CultureInfo.InvariantCulture) +
-                                    " s (bot wedged in seg " + holdCur + ") -- backing off to seg " +
-                                    holdCur + " centre " + backoff.ToString());
+                                    " s (bot wedged in seg " + holdCur + ") -- backing off to " +
+                                    backoffKind + " " + backoff.ToString() +
+                                    " (clearance-checked)");
                                 return;
                             }
-                            // No back-off point (no level data / bad
-                            // segment): leave the hold in place; the
-                            // teleport remains the backstop.
+                            // No clearance-clear back-off exists:
+                            // log it, drop the failing hold and
+                            // re-arm, so the stall -> return/
+                            // teleport backstop owns the bot
+                            // instead of a blocked centre aim.
+                            Debug.Log("[GuidebotSteering] no-progress recovery escalation: no clearance-clear back-off from seg " +
+                                holdCur + " at " + botPos.ToString() +
+                                " -- dropping hold, stall backstop owns recovery");
+                            s_recoveryHoldValid = false;
+                            s_noProgressAnchorPos = botPos;
+                            s_noProgressAnchorTime = now;
+                            s_noProgressAnchorDest = dest;
+                            s_noProgressAnchorDestDist =
+                                Vector3.Distance(botPos, dest);
+                            return;
                         }
                         SetDestination(bot, s_recoveryHoldTarget, "no-progress recovery hold");
                         return;
@@ -4229,7 +4528,29 @@ namespace GameMod
                                 // height: the nudge cannot help.
                                 // Fall through to the normal back-off.
                             }
-                            Vector3 wBackoff = wLd.Segments[cur].Center;
+                            // Clearance-checked back-off (Dec 12):
+                            // the own centre is rejected when it is
+                            // cast-blocked, lacks endpoint
+                            // clearance, or is inside the back-off
+                            // reach (a no-op retreat); fall back to
+                            // the nearest clear route centre behind
+                            // / last clear position.
+                            Vector3 wBackoff;
+                            string wBackoffKind;
+                            if (!TryClearanceCheckedBackoff(bot, botPos,
+                                    cur, pos, out wBackoff, out wBackoffKind))
+                            {
+                                Debug.Log("[GuidebotSteering] no-progress recovery: bot wedged in seg " + cur +
+                                    " (stay=" + GetCollidedStayCount(bot) +
+                                    ") -- no clearance-clear back-off; leaving aim for the stall -> return/teleport backstop (" +
+                                    legName + ")");
+                                s_noProgressAnchorPos = botPos;
+                                s_noProgressAnchorTime = now;
+                                s_noProgressAnchorDest = dest;
+                                s_noProgressAnchorDestDist =
+                                    Vector3.Distance(botPos, dest);
+                                return;
+                            }
                             s_recoveryBackoffTarget = wBackoff;
                             s_recoveryBackoffSeg = cur;
                             s_recoveryBackoffGoalSeg = (len > 0) ? bot.Global_path[len - 1] : -1;
@@ -4237,8 +4558,9 @@ namespace GameMod
                             s_recoveryBackoffValid = true;
                             SetDestination(bot, wBackoff, "no-progress recovery back-off (wedged)");
                             Debug.Log("[GuidebotSteering] no-progress recovery: bot wedged in seg " + cur +
-                                " (stay=" + GetCollidedStayCount(bot) + ") -- backing off to seg " +
-                                cur + " centre " + wBackoff.ToString() + " (" + legName + ")");
+                                " (stay=" + GetCollidedStayCount(bot) + ") -- backing off to " +
+                                wBackoffKind + " " + wBackoff.ToString() +
+                                " (clearance-checked, " + legName + ")");
                             // Re-arm so a still-stuck bot fires again after another window.
                             s_noProgressAnchorPos = botPos;
                             s_noProgressAnchorTime = now;

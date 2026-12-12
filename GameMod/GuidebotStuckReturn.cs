@@ -208,10 +208,18 @@ namespace GameMod
             s_resetFirings = 0;
 
             // Only interrupt a goal submode. Never while already returning,
-            // wandering, deactivated, or idle.
+            // wandering, deactivated, or idle. Declines are logged
+            // with the reason (Dec 12): a silent decline left a
+            // glass-pinned bot with no evidence in the log. The
+            // trigger is already consumed above, so this is paced
+            // by the trigger, not per-frame.
             AIGuidebotSubmodeType submode = Robot.AI_guidebot_submode;
             if (!IsGoalSubmode(submode))
+            {
+                Debug.Log("[GuidebotStuckReturn] recovery declined: submode " +
+                    submode + " is not a goal submode");
                 return;
+            }
 
             // Late-fire guard (Nov 23, c0472d38 flight): the stock
             // counter can stay over 50 while the bot is sliding along
@@ -250,16 +258,51 @@ namespace GameMod
             // at which point the block runs with the correct goal state.)
             PlayerShip ship = GameManager.m_player_ship;
             if (ship == null)
+            {
+                Debug.Log("[GuidebotStuckReturn] recovery declined: no player ship");
                 return;
+            }
             int playerSeg = ship.SegmentIndex;
             int playerPos = -1;
             for (int i = 0; i < __instance.Global_path_length; i++)
             {
                 if (__instance.Global_path[i] == playerSeg) { playerPos = i; break; }
             }
-            // Off-route, or the player is in the bot's own segment: stay put.
-            if (playerPos < 0 || playerPos == idx)
+            // Player in the bot's own route segment: returning is
+            // pointless (the player is here); log and stay put.
+            // If the player moves off-route, the next trigger
+            // takes the return fallback below.
+            if (playerPos == idx)
+            {
+                Debug.Log("[GuidebotStuckReturn] recovery declined: player in bot's own route segment (seg " +
+                    playerSeg + ", idx " + idx + ")");
                 return;
+            }
+            // Player OFF-ROUTE (Dec 12, napalm glass stick): this
+            // used to decline silently, which is exactly the state
+            // a glass pin creates -- the path re-created from the
+            // off-route segment, the player behind the glass not
+            // on the new route, and the backstop did nothing while
+            // the bot stayed pinned. Fall back to return-to-player:
+            // GuidebotGoToPlayer paths to the player segment
+            // directly, around the block. The teleport-forward
+            // path below is untouched and still only fires with
+            // the player ahead ON the route.
+            if (playerPos < 0)
+            {
+                if (playerSeg < 0)
+                {
+                    Debug.Log("[GuidebotStuckReturn] recovery declined: player off-route with invalid segment " +
+                        playerSeg);
+                    return;
+                }
+                Debug.Log("[GuidebotStuckReturn] player off-route (player seg " +
+                    playerSeg + ", bot seg " + __instance.Global_path[idx] +
+                    ", goal " + submode + ") -- return-to-player fallback");
+                ReturnToPlayer(__instance, submode, gameTime,
+                    "player off-route");
+                return;
+            }
             // Player AHEAD of the bot on the route (past the block): teleport
             // forward. The return branch below is not reached in this case.
             if (playerPos > idx)
@@ -268,11 +311,20 @@ namespace GameMod
                 return;
             }
 
-            // Player BEHIND the bot on the route: the return branch. LIMITLESS:
-            // the per-goal counter below is log-only (reset on a goal change so
-            // the log count reads per goal). There is no cap, no give-up and no
-            // time window — a wedged bot always comes back while the player is
-            // behind it on the route.
+            // Player BEHIND the bot on the route: the return branch.
+            ReturnToPlayer(__instance, submode, gameTime, null);
+        }
+
+        // Return-to-player flip, shared by the player-behind branch
+        // and the player-off-route fallback (Dec 12). LIMITLESS:
+        // the per-goal counter is log-only (reset on a goal change
+        // so the log count reads per goal). There is no cap, no
+        // give-up and no time window -- a wedged bot always comes
+        // back while the player is behind it on the route, and now
+        // also when the player is off-route entirely.
+        static void ReturnToPlayer(Robot bot, AIGuidebotSubmodeType submode,
+            float gameTime, string reason)
+        {
             if (submode != s_recoveryGoal)
             {
                 s_recoveryGoal = submode;
@@ -293,7 +345,7 @@ namespace GameMod
             s_deactivateTimerField.SetValue(null, gameTime + 30f);
             try
             {
-                s_guidebotGoToPlayerMethod.Invoke(__instance, null);
+                s_guidebotGoToPlayerMethod.Invoke(bot, null);
             }
             catch (Exception ex)
             {
@@ -303,7 +355,11 @@ namespace GameMod
                 Debug.Log("[GuidebotStuckReturn] GuidebotGoToPlayer failed: " + ex.ToString());
                 return;
             }
-            Debug.Log("[GuidebotStuckReturn] bot wedged (goal " + submode + ", seg " + __instance.Global_path[idx] + ", recovery " + s_recoveries + "); returning to player.");
+            int idx = bot.Global_path_index;
+            int botSeg = (bot.Global_path != null && idx >= 0 &&
+                idx < bot.Global_path_length) ? bot.Global_path[idx] : -1;
+            Debug.Log("[GuidebotStuckReturn] bot wedged (goal " + submode + ", seg " + botSeg + ", recovery " + s_recoveries + ")" +
+                (reason != null ? " [" + reason + "]" : "") + "; returning to player.");
         }
 
         // The goal submodes the recovery interrupts (shared by the
