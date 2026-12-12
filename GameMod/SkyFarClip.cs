@@ -20,8 +20,8 @@
 // override, so a fog-immune sky shader is not expressible from the
 // level data -- the sky materials are instead made unlit by
 // full-strength emission (converter/editor side). As a runtime guard,
-// when a D3 sky is present in the level (sm_* renderers with a D3
-// sky texture or huge bounds) this patch also forces
+// when a D3 sky is present in the level (sm_* renderers with
+// huge bounds; B7 bounds-only detection) this patch also forces
 // RenderSettings.fog off at level load if it is on (it is off in
 // every measured tick, so this is a no-op in practice). D3 room fog
 // (orange/pink fire-room fog) is a separate effect, not
@@ -49,6 +49,29 @@
 // no new assembly reference). D3 room fog (orange/pink fog-carrier
 // entities in the level) is a separate mechanism and is unaffected.
 
+//
+// Dec 11 2026 (universal B7): the hand texture list is GONE.
+// Detection is bounds-only (sm_* renderer, bounds magnitude
+// > 400 m): the converter dome radius is enclosing+25 m at
+// minimum (d3_terrain.py), so a real D3 sky dome always trips
+// it, and a dome small enough to miss it (< ~230 m radius) sits
+// inside the 800 m far floor and the 346 m GlobalFog cliff
+// anyway. The far clip is no longer a fixed 800: it is
+// max(800, camera-to-bounds-centre + bounds extents + 25 m)
+// measured from the actual sky bounds every ticker scan, so a
+// larger level's dome (radius formula can exceed 800 m of
+// camera distance) un-clips itself instead of silently
+// clipping at the L1/L2-tuned constant. 800 stays as the floor
+// (flight-proven on L1: worst case ~685 m); the extents-diagonal
+// derivation overestimates the dome radius, so on L1 itself the
+// derived value lands above 800 -- the far plane only ever gets
+// wider, visible behaviour unchanged. Semantics deliberately NOT changed here:
+// EnsureFarClip and the ticker GlobalFog disable still run on
+// every level (universal, flight-proven Dec 11); only the
+// level-load fog-off guard is sky-gated, as before. SkyboxFix.cs
+// still carries the old texture list but is a parked magenta
+// diagnostic (sphere not built) -- named, not touched.
+
 using HarmonyLib;
 using Overload;
 using System;
@@ -59,18 +82,12 @@ namespace GameMod
     public static class SkyFarClipPatch
     {
         private const string kTag = "[SKY FIX]";
-        private const float kFarClip = 800.0f;
+        // Flight-proven floor (L1 worst case ~685 m). The actual
+        // far clip is derived from measured sky bounds and can
+        // only ever raise above this floor (B7, Dec 11 2026).
+        private const float kFarClipFloor = 800.0f;
         private const float kBigBoundsMagnitude = 400.0f;
-
-        // D3 sky textures as embedded in the .sp (L1: crazy sci-fi /
-        // marsplanet / sun; L2: phobossky / marsplanet / mercsun11 /
-        // sun). Matched case-insensitively, exact name. (Same list as
-        // SkyProbe.cs, duplicated here so this fix does not depend on
-        // the probe.)
-        private static readonly string[] kSkyTextures = new string[]
-        {
-            "crazy sci-fi", "marsplanet", "sun", "phobossky", "mercsun11"
-        };
+        private const float kFarMargin = 25.0f;
 
         private static GameObject s_tickerGo = null;
 
@@ -137,25 +154,28 @@ namespace GameMod
             }
         }
 
-        private static bool IsSkyTexture(string name)
+        // Pure far-clip derivation (harness-tested mirror):
+        // the far plane must reach the far side of the sky
+        // bounds from the camera, plus margin, and never drop
+        // below the flight-proven floor.
+        internal static float RequiredFarClip(float cameraToCentre,
+                                              float extentsMagnitude)
         {
-            if (name == null || name.Length == 0)
-                return false;
-            string lower = name.ToLowerInvariant();
-            for (int i = 0; i < kSkyTextures.Length; i++)
-            {
-                if (lower == kSkyTextures[i])
-                    return true;
-            }
-            return false;
+            float need = cameraToCentre + extentsMagnitude + kFarMargin;
+            return need > kFarClipFloor ? need : kFarClipFloor;
         }
 
-        // True when the level contains D3 sky objects (the dome /
-        // satellites / stars): a live-scene MeshRenderer named sm_*
-        // whose material mainTexture is a D3 sky texture or whose
-        // bounds are huge. Generic -- no level is hardcoded.
-        private static bool HasSkyObjects()
+        // Bounds-only sky scan (B7): a live-scene MeshRenderer
+        // named sm_* whose bounds are huge is a D3 sky object
+        // (dome/discs/stars share the dome sector). No texture
+        // names, no level names. Returns true when sky bounds
+        // were found; requiredFar is the derived far clip
+        // (floor when no sky / no camera yet -- the ticker
+        // re-scans every 5 s, so a null camera at load only
+        // delays the derivation, never loses it).
+        private static bool ScanSkyBounds(Camera cam, out float requiredFar)
         {
+            requiredFar = kFarClipFloor;
             MeshRenderer[] all = null;
             try { all = Resources.FindObjectsOfTypeAll<MeshRenderer>(); }
             catch (Exception ex)
@@ -165,6 +185,7 @@ namespace GameMod
             }
             if (all == null)
                 return false;
+            bool found = false;
             foreach (MeshRenderer mr in all)
             {
                 if (mr == null)
@@ -176,52 +197,59 @@ namespace GameMod
                         continue;
                     if (!go.name.StartsWith("sm_"))
                         continue;
-                    Material mat = mr.sharedMaterial;
-                    string texName = (mat != null && mat.mainTexture != null) ? mat.mainTexture.name : "";
-                    if (IsSkyTexture(texName))
-                        return true;
-                    if (mr.bounds.size.magnitude > kBigBoundsMagnitude)
-                        return true;
+                    Bounds b = mr.bounds;
+                    if (b.size.magnitude <= kBigBoundsMagnitude)
+                        continue;
+                    found = true;
+                    float dist = (cam != null)
+                        ? Vector3.Distance(cam.transform.position, b.center)
+                        : b.size.magnitude;
+                    float need = RequiredFarClip(dist, b.extents.magnitude);
+                    if (need > requiredFar)
+                        requiredFar = need;
                 }
                 catch (Exception) { }
             }
-            return false;
+            return found;
         }
 
-        // Set farClip to >= kFarClip. Returns true if it changed it
-        // (and logs the change); silent when already sufficient.
+        // Set farClip to the derived requirement (>= floor).
+        // Returns true when sky bounds are present (the
+        // level-load fog guard keys off this). Logs only when
+        // it actually changes the far plane.
         internal static bool EnsureFarClip()
         {
             Camera cam = null;
             try { cam = Camera.main; }
-            catch (Exception) { return false; }
+            catch (Exception) { }
+            float requiredFar;
+            bool skyPresent = ScanSkyBounds(cam, out requiredFar);
             if (cam == null)
-                return false;
-            if (cam.farClipPlane >= kFarClip)
-                return false;
+                return skyPresent;
+            if (cam.farClipPlane >= requiredFar)
+                return skyPresent;
             float old = cam.farClipPlane;
             try
             {
-                cam.farClipPlane = kFarClip;
-                Debug.Log(kTag + " farClipPlane " + old.ToString("F1") + " -> " + kFarClip.ToString("F1") + " (sky dome/satellites un-clipped)");
-                return true;
+                cam.farClipPlane = requiredFar;
+                Debug.Log(kTag + " farClipPlane " + old.ToString("F1") + " -> " + requiredFar.ToString("F1") + " (sky dome/satellites un-clipped)");
             }
             catch (Exception ex)
             {
                 Debug.Log(kTag + " farClip set failed: " + ex.ToString());
-                return false;
             }
+            return skyPresent;
         }
 
         private static void OnLevelLoaded()
         {
-            EnsureFarClip();
+            bool skyPresentAtLoad = EnsureFarClip();
             // Fog Mode Off (runtime guard): only when a D3 sky is
             // present, and only if fog is actually on. Measured off
             // in every L1 tick, so this is a no-op in practice.
             try
             {
-                bool skyPresent = HasSkyObjects();
+                bool skyPresent = skyPresentAtLoad;
                 if (skyPresent && RenderSettings.fog)
                 {
                     RenderSettings.fog = false;
