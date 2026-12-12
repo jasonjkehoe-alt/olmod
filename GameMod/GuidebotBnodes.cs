@@ -34,12 +34,18 @@ namespace GameMod
     //
     // Cached per level; a failed load is remembered so the prefix
     // does not retry -- and log-spam -- every frame (same pattern as
-    // the crossings table's s_tableFailed). Validated on load:
-    // format BNODES, version 1, total_nodes 390, total_edges 1214,
-    // and the four chains present with the investigation's hops/cost
-    // (exit->46 5/560, exit->13 6/1195, reverses identical). A
-    // validation failure is a load failure: the follower fails open
-    // to stock steering.
+    // the crossings table's s_tableFailed). Validated on load by
+    // CONSISTENCY, not by L1 constants (J-C2, Dec 11 2026): format
+    // BNODES, version 1, header counts equal to the recount from
+    // the slots, every edge target / handoff key / chain node
+    // resolving, chain hops == nodes-1, all costs > 0. Chains are
+    // optional (an editor add/delete save may drop or recompute
+    // them; TryGetChain already reports absence). The old strict
+    // gate (exactly 390 nodes / 1,214 edges + canonical chain
+    // hops/costs) silently disabled the autopilot on any editor
+    // add/delete save. A validation failure is a load failure,
+    // logged with its reason: the follower fails open to stock
+    // steering.
     internal static class GuidebotBnodes
     {
         // One loaded sidecar: node positions keyed "room:index", and
@@ -101,37 +107,6 @@ namespace GameMod
         private static BNodeGraph s_graph;
         private static string s_graphLevel;
         private static bool s_graphFailed;
-
-        // The four chains the follower needs (investigation
-        // guidebot-scaffolding-investigation-2026-12-04.md §1):
-        // exit->room46 5 hops / cost 560, exit->room13 6 hops /
-        // cost 1195, reverses identical. Unknown extra chains in a
-        // future sidecar are accepted (hops == nodes-1, cost > 0)
-        // but never selected by the follower.
-        private static readonly string[] kChainNames = new string[]
-        {
-            "exit_to_room46", "room46_to_exit",
-            "exit_to_room13", "room13_to_exit",
-        };
-
-        private static bool ExpectedChain(string name, out int hops, out int cost)
-        {
-            hops = 0;
-            cost = 0;
-            if (name == "exit_to_room46" || name == "room46_to_exit")
-            {
-                hops = 5;
-                cost = 560;
-                return true;
-            }
-            if (name == "exit_to_room13" || name == "room13_to_exit")
-            {
-                hops = 6;
-                cost = 1195;
-                return true;
-            }
-            return false;
-        }
 
         internal static BNodeGraph GetGraph()
         {
@@ -301,19 +276,31 @@ namespace GameMod
             return array == null ? 0 : array.Count;
         }
 
-        // Validate + build the graph. Null on any validation failure
-        // (the caller logs it and remembers the failure). Validation:
-        // format BNODES, version 1, total_nodes 390, total_edges
-        // 1214 (both re-counted from the slots), tag matching the
-        // level when both are known, every chain node resolving to a
-        // slot position, every edge target resolving to a slot node,
-        // and the four canonical chains present with the expected
-        // hops/cost.
+        // Validate + build the graph. Null on any validation failure,
+        // each logged with its reason (the caller remembers the
+        // failure). Consistency validation only (J-C2): format
+        // BNODES, version 1, header counts re-counted from the slots
+        // and required to match, tag matching the level when both
+        // are known, every edge target / handoff key / chain node
+        // resolving, chain hops == nodes-1, edge and chain costs
+        // > 0. No node/edge/chain counts are hardcoded, so an
+        // editor add/delete save loads; chains may be absent.
         internal static BNodeGraph ParseBnodes(string text, string level)
         {
             JObject root = JObject.Parse(text);
             if (root == null)
+            {
+                Debug.Log("[GuidebotBnodes] bnodes sidecar is not a JSON object");
                 return null;
+            }
+            if (root["format"] == null || root["version"] == null ||
+                root["total_nodes"] == null || root["total_edges"] == null ||
+                root["scale"] == null)
+            {
+                Debug.Log("[GuidebotBnodes] bnodes sidecar is missing a header field " +
+                    "(format/version/total_nodes/total_edges/scale)");
+                return null;
+            }
             string format = (string)root["format"];
             if (format != "BNODES")
             {
@@ -328,10 +315,10 @@ namespace GameMod
             }
             int totalNodes = (int)root["total_nodes"];
             int totalEdges = (int)root["total_edges"];
-            if (totalNodes != 390 || totalEdges != 1214)
+            if (totalNodes <= 0 || totalEdges < 0)
             {
-                Debug.Log("[GuidebotBnodes] bad bnodes counts (expected 390 nodes / 1214 edges, got " +
-                    totalNodes + " / " + totalEdges + ")");
+                Debug.Log("[GuidebotBnodes] bad bnodes counts (total_nodes must be > 0 " +
+                    "and total_edges >= 0, got " + totalNodes + " / " + totalEdges + ")");
                 return null;
             }
             float scale = (float)root["scale"];
@@ -416,12 +403,24 @@ namespace GameMod
                         foreach (JToken edgeToken in edgeArray)
                         {
                             JObject edge = edgeToken as JObject;
-                            if (edge == null)
-                                continue;
+                            if (edge == null || edge["to_room"] == null ||
+                                edge["to_index"] == null || edge["cost"] == null)
+                            {
+                                Debug.Log("[GuidebotBnodes] bnodes slot " + slot.Key +
+                                    " node " + i + " has a malformed edge");
+                                return null;
+                            }
+                            int edgeCost = (int)edge["cost"];
+                            if (edgeCost <= 0)
+                            {
+                                Debug.Log("[GuidebotBnodes] bnodes edge " + slot.Key +
+                                    ":" + i + " has non-positive cost (" + edgeCost + ")");
+                                return null;
+                            }
                             edgeList.Add(new BNodeEdge
                             {
                                 To = ((int)edge["to_room"]).ToString() + ":" + (int)edge["to_index"],
-                                Cost = (int)edge["cost"],
+                                Cost = edgeCost,
                             });
                         }
                     }
@@ -467,14 +466,23 @@ namespace GameMod
                     }
                 }
             }
-            // Chains: every listed node must resolve, hops must equal
-            // nodes-1, and the four canonical chains must carry the
-            // investigation's hops/cost.
+            // Chains are optional (J-C2): an editor add/delete save
+            // may drop them or recompute them at new hops/cost, and
+            // the graph (autopilot Dijkstra + handoffs) must still
+            // load. When present, every listed node must resolve,
+            // hops must equal nodes-1, and cost must be > 0. A
+            // present-but-not-an-object chains value is malformed.
             JObject chains = root["chains"] as JObject;
             if (chains == null)
             {
-                Debug.Log("[GuidebotBnodes] bnodes sidecar has no chains object");
-                return null;
+                if (root["chains"] != null)
+                {
+                    Debug.Log("[GuidebotBnodes] bnodes chains is not an object");
+                    return null;
+                }
+                // No log here: GetGraph's loaded line reports the
+                // chain count (0), which is the visible signal.
+                chains = new JObject();
             }
             foreach (KeyValuePair<string, JToken> chain in chains)
             {
@@ -498,19 +506,7 @@ namespace GameMod
                         hops + ", nodes " + chainNodes.Count + ")");
                     return null;
                 }
-                int expectedHops = 0;
-                int expectedCost = 0;
-                if (ExpectedChain(chain.Key, out expectedHops, out expectedCost))
-                {
-                    if (hops != expectedHops || cost != expectedCost)
-                    {
-                        Debug.Log("[GuidebotBnodes] bnodes chain " + chain.Key + " mismatch (expected " +
-                            expectedHops + " hops / cost " + expectedCost + ", got " +
-                            hops + " / " + cost + ")");
-                        return null;
-                    }
-                }
-                else if (cost <= 0)
+                if (cost <= 0)
                 {
                     Debug.Log("[GuidebotBnodes] bnodes chain " + chain.Key + " has non-positive cost");
                     return null;
@@ -540,14 +536,6 @@ namespace GameMod
                 graph.Chains[chain.Key] = pts;
                 graph.ChainNodeKeys[chain.Key] = keys;
                 graph.ChainCosts[chain.Key] = cost;
-            }
-            foreach (string name in kChainNames)
-            {
-                if (!graph.Chains.ContainsKey(name))
-                {
-                    Debug.Log("[GuidebotBnodes] bnodes sidecar is missing chain " + name);
-                    return null;
-                }
             }
             // Handoffs: the portal handoffs name the outdoor room
             // for each doorway (room 103 on this level -- the
