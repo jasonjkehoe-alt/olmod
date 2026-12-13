@@ -47,10 +47,19 @@
 // textured quad child to the pooled projectile for visual
 // shots, hides the stock bolt mesh (trail/light kept, the D3
 // trail/spark analogue), and removes/restores both on pool
-// reuse by any non-visual shot. Gyro/RAS1 (Laser Level 1 -
-// Red) deliberately unmapped in
-// the converter table: LaserLookSound keeps owning it with stock
-// cadence until a separate flight-gated migration.
+// reuse by any non-visual shot.
+//
+// All-bots migration (Dec 13, 2026, Jason go): Gyro/RAS1
+// (Laser Level 1 - Red, burst 4x0.2s + 2.4s pause) and
+// Squidnew (Robot Plasma, two identical batteries, green
+// tint, plasmaNEW clip) are now battery-driven too. The red
+// recipe carries no tint/clip: LaserLookSound keeps owning
+// the flight-proven red look + laser1 sound for those shots,
+// while DrivenShotOwnsLook shields tinted/clipped driven
+// shots (purple/microwave/plasma) from LaserLookSound's
+// pool-restore branch, which would otherwise overwrite the
+// battery tint with captured stock materials. Swatter
+// (Cyclone Pack) stays unmapped/excluded by design.
 //
 // Restore: stock (non-D3) level load clears all latched state,
 // clips and material caches (Phase 3 lifecycle pattern); pooled
@@ -504,36 +513,103 @@ namespace GameMod
 
         // ---- Clips (poc bundle, Gyro LoadAssets pattern) ----
 
+        // Clip names come from the sidecar recipes themselves
+        // (laser1, WpnRbtMicrowave, plasmaNEW, ...), never a
+        // hardcoded list: a new mapped weapon needs only its
+        // poc clip + converter recipe.
+        private static bool LoadClip(string name)
+        {
+            if (string.IsNullOrEmpty(name))
+                return false;
+            if (s_clips.ContainsKey(name))
+                return true;
+            try
+            {
+                foreach (AssetBundle bundle in
+                         AssetBundle.GetAllLoadedAssetBundles())
+                {
+                    AudioClip clip =
+                        bundle.LoadAsset<AudioClip>(name);
+                    if (clip != null)
+                    {
+                        s_clips[name] = clip;
+                        return true;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " LoadClip " + name +
+                    " failed (fail open): " + ex.Message);
+            }
+            return false;
+        }
+
         private static void LoadClips()
         {
             if (s_clipsLoaded)
                 return;
             try
             {
-                foreach (AssetBundle bundle in
-                         AssetBundle.GetAllLoadedAssetBundles())
+                var wanted = new List<string>();
+                D3Sidecar.SidecarData data = D3Sidecar.Get();
+                if (data != null)
                 {
-                    foreach (string name in new[]
-                             { "laser1", "WpnRbtMicrowave" })
+                    foreach (D3Sidecar.BotWeaponsRecord record in
+                             data.BotWeapons)
                     {
-                        if (!s_clips.ContainsKey(name))
+                        if (!record.ConsumerActive)
+                            continue;
+                        foreach (D3Sidecar.BotWeaponBatteryRecord bat
+                                 in record.Batteries)
                         {
-                            AudioClip clip =
-                                bundle.LoadAsset<AudioClip>(name);
-                            if (clip != null)
-                                s_clips[name] = clip;
+                            if (!string.IsNullOrEmpty(bat.Clip) &&
+                                !wanted.Contains(bat.Clip))
+                                wanted.Add(bat.Clip);
                         }
                     }
                 }
+                var report = new List<string>();
+                foreach (string name in wanted)
+                    report.Add(name + "=" + LoadClip(name));
                 s_clipsLoaded = true;
-                Debug.Log(kTag + " clips: laser1=" +
-                    s_clips.ContainsKey("laser1") + " WpnRbtMicrowave=" +
-                    s_clips.ContainsKey("WpnRbtMicrowave"));
+                Debug.Log(kTag + " clips: " +
+                    string.Join(" ", report.ToArray()));
             }
             catch (Exception ex)
             {
                 Debug.Log(kTag + " LoadClips failed (fail open): " +
                     ex.Message);
+            }
+        }
+
+        // True when the shot inside the current MaybeFire is a
+        // battery shot whose recipe owns the bolt look/sound
+        // (tint and/or clip: purple, microwave, plasma).
+        // LaserLookSound must not touch those (its pool-restore
+        // branch would overwrite the battery tint, its cue
+        // capture would double-swap). Driven shots with neither
+        // (Gyro/RAS1 red) return false: LaserLookSound owns
+        // their red look + laser1 sound exactly as before the
+        // battery migration.
+        internal static bool DrivenShotOwnsLook(GameObject owner)
+        {
+            try
+            {
+                if (s_pendingBattery == null || owner == null)
+                    return false;
+                if (!s_pendingBattery.Record.HasTint &&
+                    string.IsNullOrEmpty(s_pendingBattery.Record.Clip))
+                    return false;
+                Robot robot = owner.GetComponent<Robot>();
+                if (robot == null)
+                    robot = owner.GetComponentInParent<Robot>();
+                return robot != null &&
+                    robot.GetInstanceID() == s_pendingRobotId;
+            }
+            catch
+            {
+                return false;
             }
         }
 
@@ -622,8 +698,9 @@ namespace GameMod
                 if (!s_clips.TryGetValue(clipName, out clip) ||
                     clip == null)
                 {
-                    LoadClips();
-                    if (!s_clips.TryGetValue(clipName, out clip) ||
+                    // Bundle may have loaded after LoadClips ran.
+                    if (!LoadClip(clipName) ||
+                        !s_clips.TryGetValue(clipName, out clip) ||
                         clip == null)
                         return;
                 }
@@ -1198,6 +1275,14 @@ namespace GameMod
 
                     if (bat.Record.HasTint)
                         ApplyTint(__instance, bat.Record.Tint);
+                    else
+                        // Untinted driven shot (Gyro/RAS1 red):
+                        // hand the pool slot back stock-clean
+                        // before LaserLookSound captures its
+                        // originals at lower priority, so a slot
+                        // previously tinted purple/plasma never
+                        // becomes the Gyro "original".
+                        RestoreOrigMats(__instance);
                     if (bat.Record.HasVisual)
                         ApplyVisual(__instance, bat.Record);
                     else
