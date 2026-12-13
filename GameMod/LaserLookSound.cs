@@ -1168,6 +1168,14 @@ namespace GameMod
             {
                 try
                 {
+                    // Battery shots that own their look/sound
+                    // (Orbot purple/microwave, Squid plasma) are
+                    // BotWeapons' alone: no cue double-swap.
+                    // Gyro/RAS1 red battery shots carry no
+                    // tint/clip and still land here for the
+                    // flight-proven red + laser1.
+                    if (BotWeapons.DrivenShotOwnsLook(owner))
+                        return;
                     if (IsBotRedLaserShot(__instance, owner, team))
                         SwapBotCueToLaser1(__instance, upgrade_lvl);
                 }
@@ -1182,6 +1190,13 @@ namespace GameMod
             {
                 try
                 {
+                    // See Prefix: tinted/clipped battery shots
+                    // are BotWeapons' alone -- in particular the
+                    // pool-restore branch below must not
+                    // overwrite a purple/plasma tint with
+                    // captured stock materials.
+                    if (BotWeapons.DrivenShotOwnsLook(owner))
+                        return;
                     // Bot red laser: restore the cue slots, tint the bolt
                     // red, and skip the player-laser logic entirely.
                     if (IsBotRedLaserShot(__instance, owner, team))
