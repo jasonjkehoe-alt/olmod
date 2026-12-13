@@ -373,6 +373,43 @@ namespace GameMod
             public string Prod2; // D3 gname, may be null
         }
 
+        // scripted_lighting[] records (contract section 4, added
+        // Dec 13, 2026 -- additive section, schema stays 1; absent
+        // in older sidecars, which parse as an empty list). One
+        // record per D3 scripted-lighting schedule/census entry:
+        // face_texture_swap (deep-parsed; consumer_active only
+        // when the root script's object is a consoles[] record),
+        // room_lighting_pulse / object_lighting_dist / room_fog /
+        // placed_object_light (census kinds, always inactive --
+        // parsed for kind/active only, so the gap stays loud).
+        internal class FaceSwapStage
+        {
+            public float AtS; // -1 when the timer is unreachable
+            public string Texture; // may be null on inactive records
+            public float SlideU;
+            public float SlideV;
+            public float Speed;
+        }
+
+        internal class ScriptedLightingRecord
+        {
+            public string Kind;
+            public bool ConsumerActive;
+            public string TriggerKind; // may be null (census kinds)
+            public string TriggerName; // may be null
+            public Vector3 TriggerPos;
+            public bool HasTriggerPos;
+            public int RoomNum; // -1 when none
+            public int Face; // -1 when none
+            public Vector3 FaceCentre;
+            public Vector3 FaceNormal;
+            public Vector3[] FaceVerts;
+            public Vector2[] FaceUvs;
+            public string InitialTexture; // may be null
+            public List<FaceSwapStage> Stages =
+                new List<FaceSwapStage>();
+        }
+
         internal class SidecarData
         {
             public string LevelTag;
@@ -392,6 +429,8 @@ namespace GameMod
                 new List<MatcenRecord>();
             public List<BotWeaponsRecord> BotWeapons =
                 new List<BotWeaponsRecord>();
+            public List<ScriptedLightingRecord> ScriptedLighting =
+                new List<ScriptedLightingRecord>();
             public AlarmRecord Alarm; // null = level has no alarm
             public TerrainBoundsRecord TerrainBounds; // null = no terrain
 
@@ -2118,6 +2157,202 @@ namespace GameMod
                         data.BotWeapons.Add(bwRecord);
                     }
                 }
+
+                // scripted_lighting[] deep validation (Dec 13,
+                // 2026 ScriptedFaceSwaps consumer): additive
+                // section; absent = empty list (older sidecars).
+                // Census kinds validate kind/consumer_active only
+                // and must claim inactive (a census kind claiming
+                // active is a lie -- no consumer drives it).
+                // Active face_texture_swap records deep-validate:
+                // console trigger with position, face geometry,
+                // stages sorted by at_s with named textures.
+                JToken scriptedToken = root["scripted_lighting"];
+                if (scriptedToken != null)
+                {
+                    JArray scripted = scriptedToken as JArray;
+                    if (scripted == null)
+                    {
+                        refusalReason = "scripted_lighting is not an array";
+                        return null;
+                    }
+                    for (int i = 0; i < scripted.Count; i++)
+                    {
+                        JObject rec = scripted[i] as JObject;
+                        string kind = rec != null
+                            ? GetString(rec, "kind") : null;
+                        bool active;
+                        if (rec == null || string.IsNullOrEmpty(kind) ||
+                            !GetBool(rec, "consumer_active", out active))
+                        {
+                            refusalReason = "scripted_lighting[" + i +
+                                "] missing kind/consumer_active";
+                            return null;
+                        }
+                        var slRecord = new ScriptedLightingRecord
+                        {
+                            Kind = kind,
+                            ConsumerActive = active,
+                            RoomNum = -1,
+                            Face = -1,
+                        };
+                        if (kind != "face_texture_swap")
+                        {
+                            if (active)
+                            {
+                                refusalReason = "scripted_lighting[" + i +
+                                    "] kind " + kind +
+                                    " claims consumer_active but has no consumer";
+                                return null;
+                            }
+                            data.ScriptedLighting.Add(slRecord);
+                            continue;
+                        }
+                        JObject trig = rec["trigger"] as JObject;
+                        if (trig != null)
+                        {
+                            slRecord.TriggerKind =
+                                GetString(trig, "kind");
+                            string trigName;
+                            if (!GetNullableString(trig, "name",
+                                    out trigName))
+                            {
+                                refusalReason = "scripted_lighting[" + i +
+                                    "] trigger.name is not a string";
+                                return null;
+                            }
+                            slRecord.TriggerName = trigName;
+                            Vector3 trigPos;
+                            if (GetPosArray(trig["pos"], out trigPos))
+                            {
+                                slRecord.TriggerPos = trigPos;
+                                slRecord.HasTriggerPos = true;
+                            }
+                        }
+                        JObject room = rec["room"] as JObject;
+                        if (room != null)
+                        {
+                            int roomNum;
+                            if (GetNullableInt(room, "num", out roomNum))
+                                slRecord.RoomNum = roomNum;
+                        }
+                        int face;
+                        if (GetNullableInt(rec, "face", out face))
+                            slRecord.Face = face;
+                        Vector3 centre, normal;
+                        if (GetPosArray(rec["face_centre"], out centre))
+                            slRecord.FaceCentre = centre;
+                        if (GetPosArray(rec["face_normal"], out normal))
+                            slRecord.FaceNormal = normal;
+                        slRecord.InitialTexture =
+                            GetString(rec, "initial_texture");
+                        JArray verts = rec["face_verts"] as JArray;
+                        if (verts != null)
+                        {
+                            slRecord.FaceVerts =
+                                new Vector3[verts.Count];
+                            for (int v = 0; v < verts.Count; v++)
+                            {
+                                Vector3 vert;
+                                if (!GetPosArray(verts[v], out vert))
+                                {
+                                    refusalReason = "scripted_lighting[" +
+                                        i + "] face_verts[" + v +
+                                        "] is not a position";
+                                    return null;
+                                }
+                                slRecord.FaceVerts[v] = vert;
+                            }
+                        }
+                        JArray uvs = rec["face_uvs"] as JArray;
+                        if (uvs != null)
+                        {
+                            slRecord.FaceUvs = new Vector2[uvs.Count];
+                            for (int v = 0; v < uvs.Count; v++)
+                            {
+                                JArray uv = uvs[v] as JArray;
+                                if (uv == null || uv.Count != 2)
+                                {
+                                    refusalReason = "scripted_lighting[" +
+                                        i + "] face_uvs[" + v +
+                                        "] is not a uv pair";
+                                    return null;
+                                }
+                                slRecord.FaceUvs[v] = new Vector2(
+                                    (float)(double)uv[0],
+                                    (float)(double)uv[1]);
+                            }
+                        }
+                        JArray stages = rec["stages"] as JArray;
+                        if (stages == null)
+                        {
+                            refusalReason = "scripted_lighting[" + i +
+                                "] face_texture_swap has no stages array";
+                            return null;
+                        }
+                        float prevAt = -1f;
+                        for (int sIdx = 0; sIdx < stages.Count; sIdx++)
+                        {
+                            JObject st = stages[sIdx] as JObject;
+                            if (st == null)
+                            {
+                                refusalReason = "scripted_lighting[" + i +
+                                    "] stages[" + sIdx + "] is not an object";
+                                return null;
+                            }
+                            var stage = new FaceSwapStage
+                            {
+                                AtS = -1f,
+                                Texture = GetString(st, "texture"),
+                                Speed = 1f,
+                            };
+                            float atS;
+                            if (GetNonNegativeFloat(st, "at_s", out atS))
+                                stage.AtS = atS;
+                            float slide;
+                            if (GetFloat(st, "slide_u", out slide))
+                                stage.SlideU = slide;
+                            if (GetFloat(st, "slide_v", out slide))
+                                stage.SlideV = slide;
+                            float speed;
+                            if (GetFloat(st, "speed", out speed))
+                                stage.Speed = speed;
+                            if (active)
+                            {
+                                if (stage.AtS < 0f ||
+                                    string.IsNullOrEmpty(stage.Texture) ||
+                                    stage.AtS < prevAt)
+                                {
+                                    refusalReason = "scripted_lighting[" +
+                                        i + "] active stages must be " +
+                                        "sorted by at_s >= 0 with named " +
+                                        "textures (stages[" + sIdx + "])";
+                                    return null;
+                                }
+                                prevAt = stage.AtS;
+                            }
+                            slRecord.Stages.Add(stage);
+                        }
+                        if (active &&
+                            (slRecord.TriggerKind != "object" ||
+                             string.IsNullOrEmpty(slRecord.TriggerName) ||
+                             !slRecord.HasTriggerPos ||
+                             slRecord.FaceVerts == null ||
+                             slRecord.FaceVerts.Length < 3 ||
+                             slRecord.FaceUvs == null ||
+                             slRecord.FaceUvs.Length !=
+                                 slRecord.FaceVerts.Length ||
+                             slRecord.FaceNormal.sqrMagnitude <= 0f ||
+                             slRecord.Stages.Count == 0))
+                        {
+                            refusalReason = "scripted_lighting[" + i +
+                                "] consumer_active face swap lacks " +
+                                "console trigger/face geometry/stages";
+                            return null;
+                        }
+                        data.ScriptedLighting.Add(slRecord);
+                    }
+                }
                 return data;
             }
             catch (Exception ex)
@@ -2200,6 +2435,25 @@ namespace GameMod
                 return false;
             double v = (double)token;
             if (double.IsNaN(v) || double.IsInfinity(v) || v < 0.0)
+                return false;
+            value = (float)v;
+            return true;
+        }
+
+        // Finite number field (slide/speed may be negative):
+        // absent or non-numeric fails, caller decides if that is
+        // malformed or a default.
+        private static bool GetFloat(JObject obj, string field,
+            out float value)
+        {
+            value = 0f;
+            JToken token = obj[field];
+            if (token == null ||
+                (token.Type != JTokenType.Integer &&
+                 token.Type != JTokenType.Float))
+                return false;
+            double v = (double)token;
+            if (double.IsNaN(v) || double.IsInfinity(v))
                 return false;
             value = (float)v;
             return true;

@@ -156,6 +156,7 @@
     <Compile Include="ConsoleMotion.cs" />
     <Compile Include="DataClawMotion.cs" />
     <Compile Include="LoginAlarm.cs" />
+    <Compile Include="ScriptedFaceSwaps.cs" />
     <Compile Include="RotatingLights.cs" />
     <Compile Include="Room79PokeFix.cs" />
     <Compile Include="BlackSteamDouble.cs" />
@@ -317,6 +318,17 @@
     <None Include="Directory.Build.targets" />
     <None Include="olmodsettings.json" />
     <EmbeddedResource Include="Resources\meshes" />
+    <EmbeddedResource Include="Resources\face_datascroll.png" />
+    <EmbeddedResource Include="Resources\face_dataced.png" />
+    <EmbeddedResource Include="Resources\face_databoss.png" />
+    <EmbeddedResource Include="Resources\face_dataplogo.png" />
+    <EmbeddedResource Include="Resources\face_datadrav.png" />
+    <EmbeddedResource Include="Resources\face_datalab.png" />
+    <EmbeddedResource Include="Resources\face_datacrash.png" />
+    <EmbeddedResource Include="Resources\face_dataswit.png" />
+    <EmbeddedResource Include="Resources\face_datamatdef.png" />
+    <EmbeddedResource Include="Resources\face_datasecalrt.png" />
+    <EmbeddedResource Include="Resources\face_dataclaslog.png" />
     <EmbeddedResource Include="Resources\datapani_frame1.png" />
     <EmbeddedResource Include="Resources\datapani_frame2.png" />
     <EmbeddedResource Include="Resources\datapani_frame3.png" />
