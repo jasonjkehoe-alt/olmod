@@ -297,6 +297,69 @@ namespace GameMod
             public int TerrainCubeCount;
         }
 
+        // bot_weapons[] records (contract section 4, added Dec 13
+        // 2026 -- additive section, schema stays 1; absent in older
+        // sidecars, which parse as an empty list). One record per D3
+        // robot gname present with armed weapon batteries. Identity
+        // is per-instance (Instances) plus matcen-prod naming, never
+        // EnemyType alone (DRONEA is shared by 19 D3 bots).
+        // ConsumerActive is true only when every armed battery has
+        // an Overload recipe; the BotWeapons consumer drives those
+        // bots wholly on D3 battery clocks and leaves the rest stock.
+        internal class BotWeaponBatteryRecord
+        {
+            public int Index;
+            public string Weapon;
+            public float[] Waits;
+            public bool RandomOrder;
+            public string FireSoundName; // may be null
+            public string FireSoundFile; // may be null
+            // Overload recipe; HasOverload false = no mapping yet.
+            public bool HasOverload;
+            public string Proj;
+            public bool HasTint;
+            public Color Tint;
+            public string Clip; // poc AudioClip name, may be null
+            public bool HasHoming;
+            public float Homing;
+            public float Damage;
+            public float ImpactDamage;
+            public float SpeedMps;
+            public float LifeS;
+        }
+
+        internal class BotWeaponInstanceRecord
+        {
+            public Vector3 Pos;
+            public int Segnum; // -1 when the record carries none
+            public string Source; // placed | container:<gname>
+        }
+
+        internal class BotWeaponsRecord
+        {
+            public string Gname;
+            public string EnemyType; // may be null (matcen prod only)
+            public string SkinPrefab; // may be null
+            public bool MatcenProd;
+            public bool ConsumerActive;
+            public List<BotWeaponInstanceRecord> Instances =
+                new List<BotWeaponInstanceRecord>();
+            public List<BotWeaponBatteryRecord> Batteries =
+                new List<BotWeaponBatteryRecord>();
+        }
+
+        // matcens[] record (contract section 4): pos plus the D3
+        // product gnames. Deep-validated for the BotWeapons spawn
+        // identity (Dec 13, 2026); MatcenSkinFix keeps its own
+        // matcenskin.txt channel.
+        internal class MatcenRecord
+        {
+            public Vector3 Pos;
+            public int Segnum; // -1 when the record carries none
+            public string Prod1; // D3 gname, may be null
+            public string Prod2; // D3 gname, may be null
+        }
+
         internal class SidecarData
         {
             public string LevelTag;
@@ -312,6 +375,10 @@ namespace GameMod
             public List<PickupRecord> Pickups = new List<PickupRecord>();
             public List<RelentlessSpawnRecord> RelentlessSpawns =
                 new List<RelentlessSpawnRecord>();
+            public List<MatcenRecord> Matcens =
+                new List<MatcenRecord>();
+            public List<BotWeaponsRecord> BotWeapons =
+                new List<BotWeaponsRecord>();
             public AlarmRecord Alarm; // null = level has no alarm
             public TerrainBoundsRecord TerrainBounds; // null = no terrain
 
@@ -1688,6 +1755,313 @@ namespace GameMod
                         VoiceFile = voiceFile,
                     };
                 }
+                // matcens[] deep validation (BotWeapons spawn
+                // identity, Dec 13, 2026): pos + prod gnames.
+                {
+                    JArray matcens = (JArray)root["matcens"];
+                    for (int i = 0; i < matcens.Count; i++)
+                    {
+                        JObject rec = matcens[i] as JObject;
+                        Vector3 mpos;
+                        int msegnum;
+                        string prod1, prod2;
+                        if (rec == null ||
+                            GetString(rec, "role") != "matcen" ||
+                            !GetPos(rec, out mpos) ||
+                            !GetSegnum(rec, segmentCount, out msegnum) ||
+                            !GetNullableString(rec, "prod_1", out prod1) ||
+                            !GetNullableString(rec, "prod_2", out prod2))
+                        {
+                            refusalReason = "matcens[" + i +
+                                "] malformed";
+                            return null;
+                        }
+                        data.Matcens.Add(new MatcenRecord
+                        {
+                            Pos = mpos,
+                            Segnum = msegnum,
+                            Prod1 = prod1,
+                            Prod2 = prod2,
+                        });
+                    }
+                }
+
+                // bot_weapons[] deep validation (Dec 13, 2026
+                // consumer): additive section, absent in older
+                // sidecars (empty list, feature off -- not a
+                // refusal). Present but malformed refuses whole,
+                // like every other section: a half-parsed battery
+                // table must never drive a bot. consumer_active is
+                // recomputed here from the recipes, never trusted
+                // from the file: a sidecar claiming active with an
+                // unmapped battery is malformed data.
+                JToken botWeaponsToken = root["bot_weapons"];
+                if (botWeaponsToken != null)
+                {
+                    JArray botWeapons = botWeaponsToken as JArray;
+                    if (botWeapons == null)
+                    {
+                        refusalReason = "bot_weapons is not an array";
+                        return null;
+                    }
+                    var botWeaponGnames = new HashSet<string>();
+                    for (int i = 0; i < botWeapons.Count; i++)
+                    {
+                        JObject rec = botWeapons[i] as JObject;
+                        if (rec == null)
+                        {
+                            refusalReason = "bot_weapons[" + i +
+                                "] is not an object";
+                            return null;
+                        }
+                        if (GetString(rec, "role") != "bot_weapons")
+                        {
+                            refusalReason = "bot_weapons[" + i +
+                                "] role is not bot_weapons";
+                            return null;
+                        }
+                        string gname = GetString(rec, "gname");
+                        if (string.IsNullOrEmpty(gname) ||
+                            !botWeaponGnames.Add(gname))
+                        {
+                            refusalReason = "bot_weapons[" + i +
+                                "] gname missing or duplicate";
+                            return null;
+                        }
+                        string bwEnemyType;
+                        string bwSkinPrefab;
+                        if (!GetNullableString(rec, "enemy_type",
+                                out bwEnemyType) ||
+                            !GetNullableString(rec, "skin_prefab",
+                                out bwSkinPrefab))
+                        {
+                            refusalReason = "bot_weapons[" + i +
+                                "] enemy_type/skin_prefab is not a " +
+                                "string or null";
+                            return null;
+                        }
+                        bool matcenProd;
+                        bool claimedActive;
+                        if (!GetBool(rec, "matcen_prod", out matcenProd) ||
+                            !GetBool(rec, "consumer_active",
+                                out claimedActive))
+                        {
+                            refusalReason = "bot_weapons[" + i +
+                                "] matcen_prod/consumer_active is " +
+                                "not a boolean";
+                            return null;
+                        }
+                        var bwRecord = new BotWeaponsRecord
+                        {
+                            Gname = gname,
+                            EnemyType = bwEnemyType,
+                            SkinPrefab = bwSkinPrefab,
+                            MatcenProd = matcenProd,
+                        };
+                        JArray instances = rec["instances"] as JArray;
+                        if (instances == null)
+                        {
+                            refusalReason = "bot_weapons[" + i +
+                                "] instances is not an array";
+                            return null;
+                        }
+                        for (int j = 0; j < instances.Count; j++)
+                        {
+                            JObject inst = instances[j] as JObject;
+                            Vector3 ipos;
+                            int isegnum;
+                            if (inst == null ||
+                                !GetPos(inst, out ipos) ||
+                                !GetSegnum(inst, segmentCount,
+                                    out isegnum))
+                            {
+                                refusalReason = "bot_weapons[" + i +
+                                    "] instances[" + j + "] malformed";
+                                return null;
+                            }
+                            bwRecord.Instances.Add(
+                                new BotWeaponInstanceRecord
+                                {
+                                    Pos = ipos,
+                                    Segnum = isegnum,
+                                    Source = GetString(inst, "source"),
+                                });
+                        }
+                        JArray batteries = rec["batteries"] as JArray;
+                        if (batteries == null || batteries.Count == 0)
+                        {
+                            refusalReason = "bot_weapons[" + i +
+                                "] batteries missing or empty";
+                            return null;
+                        }
+                        bool allMapped = true;
+                        for (int j = 0; j < batteries.Count; j++)
+                        {
+                            JObject bat = batteries[j] as JObject;
+                            if (bat == null)
+                            {
+                                refusalReason = "bot_weapons[" + i +
+                                    "] batteries[" + j +
+                                    "] is not an object";
+                                return null;
+                            }
+                            int batIndex;
+                            string weapon = GetString(bat, "weapon");
+                            bool randomOrder;
+                            JArray waits = bat["waits"] as JArray;
+                            if (!GetInt(bat, "index", out batIndex) ||
+                                batIndex < 0 || batIndex >= 21 ||
+                                string.IsNullOrEmpty(weapon) ||
+                                !GetBool(bat, "random_order",
+                                    out randomOrder) ||
+                                waits == null || waits.Count == 0 ||
+                                waits.Count > 8)
+                            {
+                                refusalReason = "bot_weapons[" + i +
+                                    "] batteries[" + j + "] malformed";
+                                return null;
+                            }
+                            float[] waitVals = new float[waits.Count];
+                            bool waitsOk = true;
+                            for (int k = 0; k < waits.Count; k++)
+                            {
+                                JToken w = waits[k];
+                                if (w.Type != JTokenType.Integer &&
+                                    w.Type != JTokenType.Float)
+                                {
+                                    waitsOk = false;
+                                    break;
+                                }
+                                double wv = (double)w;
+                                if (double.IsNaN(wv) ||
+                                    double.IsInfinity(wv) || wv <= 0.0)
+                                {
+                                    waitsOk = false;
+                                    break;
+                                }
+                                waitVals[k] = (float)wv;
+                            }
+                            if (!waitsOk)
+                            {
+                                refusalReason = "bot_weapons[" + i +
+                                    "] batteries[" + j +
+                                    "] waits are not positive " +
+                                    "finite numbers";
+                                return null;
+                            }
+                            string fsName, fsFile;
+                            if (!GetNullableString(bat,
+                                    "fire_sound_name", out fsName) ||
+                                !GetNullableString(bat,
+                                    "fire_sound_file", out fsFile))
+                            {
+                                refusalReason = "bot_weapons[" + i +
+                                    "] batteries[" + j +
+                                    "] fire sound is not a string " +
+                                    "or null";
+                                return null;
+                            }
+                            var batRecord = new BotWeaponBatteryRecord
+                            {
+                                Index = batIndex,
+                                Weapon = weapon,
+                                Waits = waitVals,
+                                RandomOrder = randomOrder,
+                                FireSoundName = fsName,
+                                FireSoundFile = fsFile,
+                            };
+                            JToken overloadToken = bat["overload"];
+                            if (overloadToken != null &&
+                                overloadToken.Type != JTokenType.Null)
+                            {
+                                JObject ov = overloadToken as JObject;
+                                string proj = ov == null
+                                    ? null : GetString(ov, "proj");
+                                float damage, impactDamage, speed, life;
+                                if (ov == null ||
+                                    string.IsNullOrEmpty(proj) ||
+                                    !GetNonNegativeFloat(ov, "damage",
+                                        out damage) ||
+                                    !GetNonNegativeFloat(ov,
+                                        "impact_damage",
+                                        out impactDamage) ||
+                                    !GetNonNegativeFloat(ov, "speed_mps",
+                                        out speed) ||
+                                    !GetNonNegativeFloat(ov, "life_s",
+                                        out life))
+                                {
+                                    refusalReason = "bot_weapons[" + i +
+                                        "] batteries[" + j +
+                                        "] overload recipe malformed";
+                                    return null;
+                                }
+                                batRecord.HasOverload = true;
+                                batRecord.Proj = proj;
+                                batRecord.Damage = damage;
+                                batRecord.ImpactDamage = impactDamage;
+                                batRecord.SpeedMps = speed;
+                                batRecord.LifeS = life;
+                                JToken tintToken = ov["tint"];
+                                if (tintToken != null &&
+                                    tintToken.Type != JTokenType.Null)
+                                {
+                                    Vector3 tint;
+                                    if (!GetPosArray(tintToken, out tint))
+                                    {
+                                        refusalReason = "bot_weapons[" +
+                                            i + "] batteries[" + j +
+                                            "] tint is not 3 numbers";
+                                        return null;
+                                    }
+                                    batRecord.HasTint = true;
+                                    batRecord.Tint = new Color(
+                                        tint.x, tint.y, tint.z, 1f);
+                                }
+                                string clip;
+                                if (!GetNullableString(ov, "clip",
+                                        out clip))
+                                {
+                                    refusalReason = "bot_weapons[" + i +
+                                        "] batteries[" + j +
+                                        "] clip is not a string or null";
+                                    return null;
+                                }
+                                batRecord.Clip = clip;
+                                JToken homingToken = ov["homing"];
+                                if (homingToken != null &&
+                                    homingToken.Type != JTokenType.Null)
+                                {
+                                    float homing;
+                                    if (!GetNonNegativeFloat(ov,
+                                            "homing", out homing))
+                                    {
+                                        refusalReason = "bot_weapons[" +
+                                            i + "] batteries[" + j +
+                                            "] homing malformed";
+                                        return null;
+                                    }
+                                    batRecord.HasHoming = true;
+                                    batRecord.Homing = homing;
+                                }
+                            }
+                            else
+                            {
+                                allMapped = false;
+                            }
+                            bwRecord.Batteries.Add(batRecord);
+                        }
+                        if (claimedActive != allMapped)
+                        {
+                            refusalReason = "bot_weapons[" + i +
+                                "] consumer_active " + claimedActive +
+                                " disagrees with its recipes (" +
+                                allMapped + ")";
+                            return null;
+                        }
+                        bwRecord.ConsumerActive = allMapped;
+                        data.BotWeapons.Add(bwRecord);
+                    }
+                }
                 return data;
             }
             catch (Exception ex)
@@ -1715,6 +2089,17 @@ namespace GameMod
             if (raw < int.MinValue || raw > int.MaxValue)
                 return false;
             value = (int)raw;
+            return true;
+        }
+
+        private static bool GetBool(JObject obj, string field,
+            out bool value)
+        {
+            value = false;
+            JToken token = obj[field];
+            if (token == null || token.Type != JTokenType.Boolean)
+                return false;
+            value = (bool)token;
             return true;
         }
 

@@ -198,6 +198,7 @@
     <Compile Include="JoystickRotationFix.cs" />
     <Compile Include="LaserPickupUpgrade.cs" />
     <Compile Include="LaserLookSound.cs" />
+    <Compile Include="BotWeapons.cs" />
     <Compile Include="LevelError.cs" />
     <Compile Include="LevelLifecycle.cs" />
     <Compile Include="MatchModeRace.cs" />
