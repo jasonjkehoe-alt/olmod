@@ -58,8 +58,23 @@
 // while DrivenShotOwnsLook shields tinted/clipped driven
 // shots (purple/microwave/plasma) from LaserLookSound's
 // pool-restore branch, which would otherwise overwrite the
-// battery tint with captured stock materials. Swatter
-// (Cyclone Pack) stays unmapped/excluded by design.
+// battery tint with captured stock materials.
+//
+// Swatter migration (Dec 13, 2026, Jason go: Swatters look/
+// sound D3, earlier green exclusion obsolete). Mask-aware
+// table.gam reading (converter) proves the Swatter battery is
+// NOT Cyclone Pack: gp0 names Cyclone but no firing mask
+// selects it; masks [0,2,4,128,64,32,8,16] fire gp1..gp7,
+// all Laser Level 4 - Green -- 7 green shots 0.1 s apart with
+// a 1.6 s gap (silent mask-0 wait merged), tint [0,1,0],
+// damage 8.25, speed 34 m/s. D3 fire sounds are per mask
+// step (fm_fire_sound_index[cur]): steps 1-4 LaserBlueD.wav,
+// steps 5-7 WpnRbtMicrowave.wav, carried as overload.clips
+// aligned with waits and swapped per step (ClipForStep).
+// LaserLookSound's no-move gate stays as the stock fallback:
+// driven Swatter shots are tinted/clipped, so
+// DrivenShotOwnsLook shields them from the red branch; with
+// no/inactive sidecar the Swatter keeps stock green proj_beam.
 //
 // Restore: stock (non-D3) level load clears all latched state,
 // clips and material caches (Phase 3 lifecycle pattern); pooled
@@ -137,6 +152,18 @@ namespace GameMod
         {
             return hasRecord && consumerActive && enemyTypeMatches &&
                    !isVariant && !isSuper && !isAlien && !isGuidebot;
+        }
+
+        // Per-step fire clip: overload.clips[maskIndex] when the
+        // recipe carries per-step clips (Swatter), else the
+        // single recipe clip. Pure, offline-verifier driven.
+        internal static string ClipForStep(string clip,
+            string[] clips, int maskIndex)
+        {
+            if (clips != null && maskIndex >= 0 &&
+                maskIndex < clips.Length)
+                return clips[maskIndex];
+            return clip;
         }
 
         // Level-load lifecycle: 1 = (re)latch for this D3 level,
@@ -566,6 +593,11 @@ namespace GameMod
                             if (!string.IsNullOrEmpty(bat.Clip) &&
                                 !wanted.Contains(bat.Clip))
                                 wanted.Add(bat.Clip);
+                            if (bat.Clips != null)
+                                foreach (string stepClip in bat.Clips)
+                                    if (!string.IsNullOrEmpty(stepClip) &&
+                                        !wanted.Contains(stepClip))
+                                        wanted.Add(stepClip);
                         }
                     }
                 }
@@ -599,7 +631,10 @@ namespace GameMod
                 if (s_pendingBattery == null || owner == null)
                     return false;
                 if (!s_pendingBattery.Record.HasTint &&
-                    string.IsNullOrEmpty(s_pendingBattery.Record.Clip))
+                    string.IsNullOrEmpty(ClipForStep(
+                        s_pendingBattery.Record.Clip,
+                        s_pendingBattery.Record.Clips,
+                        s_pendingBattery.MaskIndex)))
                     return false;
                 Robot robot = owner.GetComponent<Robot>();
                 if (robot == null)
@@ -1039,7 +1074,7 @@ namespace GameMod
 
         // Pool restore for the visual: remove the ring quad and
         // re-enable any stock renderers it hid. Called for every
-        // non-visual shot reusing the slot (stock/Gyro/Swatter/
+        // non-visual shot reusing the slot (stock/Gyro/player/
         // player, and our own purple/missile shots).
         private static void RemoveVisual(Projectile proj)
         {
@@ -1214,7 +1249,10 @@ namespace GameMod
                     if (robot == null ||
                         robot.GetInstanceID() != s_pendingRobotId)
                         return;
-                    SwapCue(__instance, s_pendingBattery.Record.Clip);
+                    SwapCue(__instance, ClipForStep(
+                        s_pendingBattery.Record.Clip,
+                        s_pendingBattery.Record.Clips,
+                        s_pendingBattery.MaskIndex));
                 }
                 catch (Exception ex)
                 {
@@ -1245,7 +1283,7 @@ namespace GameMod
                     }
                     if (!ours)
                     {
-                        // A stock/Gyro/Swatter/player shot reusing a
+                        // A stock/Gyro/player shot reusing a
                         // pool slot we tinted: restore originals
                         // and strip any ring visual it carried.
                         RestoreOrigMats(__instance);
@@ -1323,7 +1361,11 @@ namespace GameMod
                             bot.Record.Gname + " battery " +
                             bat.Record.Index + " " + bat.Record.Weapon +
                             " proj=" + __instance.m_type + " clip=" +
-                            (bat.Record.Clip ?? "stock") + " damage=" +
+                            (bat.Record.Clip ?? "stock") +
+                            (bat.Record.Clips != null
+                                ? " clips=" + string.Join(",",
+                                    bat.Record.Clips)
+                                : "") + " damage=" +
                             bat.Record.Damage + " speed=" +
                             bat.Record.SpeedMps + " visual=" +
                             (bat.Record.HasVisual
