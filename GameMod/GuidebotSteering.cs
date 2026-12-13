@@ -555,6 +555,27 @@ namespace GameMod
         private const float kBeelineLatchReach = 1.0f;
         private const float kSmallGridSpacing = 4.0f;
 
+        // Ridge ownership (Dec 13, doorway overshoot): a crossings-
+        // table RIDGE leg carries a validated climb waypoint
+        // sequence; the exit-aligned portal aim (Case E) must not
+        // steal it. In the Dec 13 flight Case E latched the first
+        // ridge leg at speed, the latch blocked the prefix ridge
+        // staging, and the bot crossed low into the terrain slope
+        // and pinned under a downward portal aim (two teleports,
+        // player ahead). The ridge aim staged by the movement
+        // prefix is remembered here and re-asserted frame-final by
+        // the DoPathFollow postfix (same last-writer pattern as the
+        // tower-maze chute), and Case E defers to a ridge leg the
+        // way it defers to an active chute. The doorway leg before
+        // the ridge keeps the Dec 11 arbitration (a latched
+        // exit-aligned aim still wins there -- the baked crossing
+        // alone wedged). General: keyed only on the table's ridge
+        // legs, no segment literal. Cleared at the top of every
+        // movement prefix and in ClearRunState, so a stale climb
+        // aim can never re-assert on a later leg.
+        private static Vector3 s_ridgeLastDest = Vector3.zero;
+        private static bool s_ridgeLastDestValid = false;
+
         // Clearance-checked wedge back-off (Dec 12): the back-off
         // target was the bot's own segment centre, chosen with no
         // clearance check -- it can sit behind/inside the same
@@ -1750,6 +1771,8 @@ namespace GameMod
             s_exitAlignLatchValid = false;
             s_exitAlignLatchFrom = -1;
             s_exitAlignLatchTo = -1;
+            // Ridge re-assert is run state too (Dec 13).
+            s_ridgeLastDestValid = false;
             // Beeline latch + recent positions are run state too.
             s_beelineLatchValid = false;
             s_beelineLatchDest = Vector3.zero;
@@ -1951,6 +1974,13 @@ namespace GameMod
             if (!__instance.m_is_guide_bot)
                 return;
 
+            // Ridge ownership (Dec 13): the frame-final ridge
+            // re-assert is valid only when THIS prefix staged a
+            // ridge aim. Clear it before any early return
+            // (autopilot, latch, doorway) so a climb aim from an
+            // earlier leg can never overwrite a later leg.
+            s_ridgeLastDestValid = false;
+
             // Release check (must run even indoors): if the Autopilot is
             // engaged and the bot is now in the commit segment, release.
             // This cannot live inside TryAutopilotDestination -- that is
@@ -2133,14 +2163,16 @@ namespace GameMod
             if (s_exitAlignLatchValid)
             {
                 if (fromSeg == s_exitAlignLatchFrom &&
-                    toSeg == s_exitAlignLatchTo)
+                    toSeg == s_exitAlignLatchTo &&
+                    !IsRidgeLeg(table, fromSeg, toSeg))
                 {
                     SetDestination(__instance, s_exitAlignLatchDest,
                         "portal-crossing exit-aligned aim " + fromSeg + "->" + toSeg);
                     return;
                 }
-                // Leg changed: crossing complete (or route moved
-                // on) -- release the latch and fall through.
+                // Leg changed (or the latched leg is a ridge leg,
+                // Dec 13 -- the climb sequence owns it): release
+                // the latch and fall through.
                 s_exitAlignLatchValid = false;
                 s_exitAlignLatchFrom = -1;
                 s_exitAlignLatchTo = -1;
@@ -2205,6 +2237,11 @@ namespace GameMod
                 if (TryRidgeDestination(rg, fromSeg, toSeg, botPos, out dest))
                 {
                     SetDestination(__instance, dest, "ridge");
+                    // Ridge ownership (Dec 13): remember the climb
+                    // aim so the DoPathFollow postfix can re-assert
+                    // it frame-final (ReassertRidgeDestination).
+                    s_ridgeLastDest = dest;
+                    s_ridgeLastDestValid = true;
                     return;
                 }
             }
@@ -3655,12 +3692,15 @@ namespace GameMod
                 if (s_exitAlignLatchValid)
                 {
                     if (fromSeg == s_exitAlignLatchFrom &&
-                        toSeg == s_exitAlignLatchTo)
+                        toSeg == s_exitAlignLatchTo &&
+                        !IsRidgeLeg(GetTable(), fromSeg, toSeg))
                     {
                         SetDestination(bot, s_exitAlignLatchDest,
                             "portal-crossing exit-aligned aim " + fromSeg + "->" + toSeg);
                         return;
                     }
+                    // Leg changed, or a ridge leg owns the crossing
+                    // (Dec 13): release and fall through.
                     s_exitAlignLatchValid = false;
                     s_exitAlignLatchFrom = -1;
                     s_exitAlignLatchTo = -1;
@@ -4020,7 +4060,17 @@ namespace GameMod
                             TrySeg87ChuteDestination(fromSeg, toSeg, botPos, out chuteIgnored) ||
                             TryDescentDestination(fromSeg, toSeg, botPos, out chuteIgnored) ||
                             TryTowerMazeDestination(fromSeg, toSeg, botPos, out chuteIgnored);
-                        if (!chuteActive)
+                        // Ridge ownership (Dec 13): a table ridge
+                        // leg's climb sequence owns the crossing;
+                        // the exit-aligned aim points low across
+                        // the slope the climb exists to clear, and
+                        // latching it blocks the prefix ridge
+                        // staging for the whole leg. Defer the way
+                        // Case E defers to an active chute. A
+                        // doorway leg is NOT deferred (Dec 11: the
+                        // baked crossing alone wedged there).
+                        bool ridgeLeg = IsRidgeLeg(table, fromSeg, toSeg);
+                        if (!chuteActive && !ridgeLeg)
                         {
                             Vector3 toExit = exitCentre - pc;
                             float along = Vector3.Dot(toExit, portalNormal);
@@ -4570,6 +4620,57 @@ namespace GameMod
                         }
                         // No back-off point (no level data / bad
                         // segment): fall through to the hold.
+                    }
+                    // Terrain pin back-off (Dec 13 doorway
+                    // overshoot): the bot is stalled in a terrain
+                    // cube and the push-through aim is cast-blocked
+                    // at bot radius -- in the flight the re-created
+                    // route aimed down through the terrain surface
+                    // to the cube below, the hold pressed the bot
+                    // into the slope, the chain request never
+                    // engaged, and only the teleport backstop
+                    // (player ahead) freed it, twice. A blocked aim
+                    // cannot free a pin; retreat instead to the
+                    // clearance-checked back-off (own centre, route
+                    // centre behind, or last clear position -- the
+                    // Dec 12 candidates), then re-approach. A
+                    // cast-CLEAR push-through keeps the hold +
+                    // chain request below unchanged. General:
+                    // terrain cube + blocked cast, no segment
+                    // literal. No clear back-off: fall through to
+                    // the hold / chain / teleport backstop as
+                    // before, logged.
+                    if (IsTerrainCube(cur) &&
+                        !IsSphereCastClear(botPos, target, kBotRadius))
+                    {
+                        Vector3 tBackoff;
+                        string tBackoffKind;
+                        if (TryClearanceCheckedBackoff(bot, botPos,
+                                cur, pos, out tBackoff, out tBackoffKind))
+                        {
+                            s_recoveryBackoffTarget = tBackoff;
+                            s_recoveryBackoffSeg = cur;
+                            s_recoveryBackoffGoalSeg = (len > 0) ? bot.Global_path[len - 1] : -1;
+                            s_recoveryBackoffStartTime = now;
+                            s_recoveryBackoffValid = true;
+                            s_recoveryHoldValid = false;
+                            SetDestination(bot, tBackoff,
+                                "no-progress recovery back-off (terrain pin)");
+                            Debug.Log("[GuidebotSteering] no-progress recovery: bot pinned in terrain seg " + cur +
+                                ", push-through " + target.ToString() +
+                                " cast-blocked -- backing off to " +
+                                tBackoffKind + " " + tBackoff.ToString() +
+                                " (clearance-checked, " + legName + ")");
+                            s_noProgressAnchorPos = botPos;
+                            s_noProgressAnchorTime = now;
+                            s_noProgressAnchorDest = dest;
+                            s_noProgressAnchorDestDist =
+                                Vector3.Distance(botPos, dest);
+                            return;
+                        }
+                        Debug.Log("[GuidebotSteering] no-progress recovery: bot pinned in terrain seg " + cur +
+                            ", push-through cast-blocked and no clearance-clear back-off; leaving aim for the chain / stall backstop (" +
+                            legName + ")");
                     }
                     // Recovery hold (Dec 7): remember the aim so it
                     // is re-asserted every frame until the bot
@@ -5162,6 +5263,62 @@ namespace GameMod
             }
             // Past all waypoints: resume stock pathing.
             return false;
+        }
+
+        // True when the traversing leg is a crossings-table ridge
+        // leg, either direction (Dec 13 ridge ownership). Reads
+        // only the table the converter baked; no segment literal.
+        // Fail-open: no table / no ridge entries -> false, and
+        // Case E behaves as before.
+        static bool IsRidgeLeg(CrossingsTable table, int fromSeg, int toSeg)
+        {
+            if (table == null || table.Ridges == null ||
+                fromSeg < 0 || toSeg < 0)
+                return false;
+            foreach (RidgeEntry rg in table.Ridges)
+            {
+                if (rg.Legs == null)
+                    continue;
+                foreach (RidgeLeg leg in rg.Legs)
+                {
+                    if ((leg.From == fromSeg && leg.To == toSeg) ||
+                        (leg.From == toSeg && leg.To == fromSeg))
+                        return true;
+                }
+            }
+            return false;
+        }
+
+        // Ridge re-assert (Dec 13 doorway overshoot): while the
+        // movement prefix staged a ridge climb aim this tick, it
+        // is the frame-final destination -- HoldPortalLine (Cases
+        // B/C/D/E low portal aims) and the terrain lift must not
+        // overwrite it after the prefix, and Case E must not latch
+        // a competing aim on the ridge leg. Same last-writer
+        // pattern as ReassertTowerMazeDestination, including
+        // clearing m_target_is_portal (the climb waypoint is not
+        // a portal point). Movement thrust is unchanged (the
+        // prefix already set this aim before DoPathfindMovement
+        // read it); this fixes the frame-final state the stock
+        // follower, the resync, and recovery read, and stops a
+        // segment flip back onto the first ridge leg from
+        // re-latching the low exit-aligned aim. Internal: the
+        // DoPathFollow postfix calls it. Fail-open.
+        internal static bool ReassertRidgeDestination(Robot bot)
+        {
+            try
+            {
+                if (!s_ridgeLastDestValid || bot == null)
+                    return false;
+                SetDestination(bot, s_ridgeLastDest, "ridge");
+                SetTargetIsPortal(bot, false);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[GuidebotSteering] ReassertRidgeDestination failed: " + ex.ToString());
+                return false;
+            }
         }
 
         // Seg-8 chute (Nov 28): an 8-point waypoint sequence that
@@ -7463,6 +7620,18 @@ namespace GameMod
                 // waypoint). No-progress recovery still runs -- with
                 // a stable destination its anchor can finally arm.
                 if (Robot_DoPathfindMovement_GuidebotSteering.ReassertTowerMazeDestination(__instance))
+                {
+                    Robot_DoPathfindMovement_GuidebotSteering.NoProgressRecovery(__instance);
+                    Robot_DoPathfindMovement_GuidebotSteering.LogDestination(__instance);
+                    return;
+                }
+                // Ridge ownership (Dec 13): while the prefix staged
+                // a ridge climb aim, it is frame-final -- skip the
+                // HoldPortalLine low portal aims and the terrain
+                // lift on ridge frames (the climb waypoint is
+                // already above the terrain). No-progress recovery
+                // still runs, with a stable destination anchor.
+                if (Robot_DoPathfindMovement_GuidebotSteering.ReassertRidgeDestination(__instance))
                 {
                     Robot_DoPathfindMovement_GuidebotSteering.NoProgressRecovery(__instance);
                     Robot_DoPathfindMovement_GuidebotSteering.LogDestination(__instance);
