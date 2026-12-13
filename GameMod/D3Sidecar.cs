@@ -386,7 +386,9 @@ namespace GameMod
         // record per D3 scripted-lighting schedule/census entry:
         // face_texture_swap (deep-parsed; consumer_active only
         // when the root script's object is a consoles[] record),
-        // room_lighting_pulse / object_lighting_dist / room_fog /
+        // room_fog (deep-parsed; consumer_active only when rooms,
+        // carriers and trigger(s) resolve -- RoomFog consumer),
+        // room_lighting_pulse / object_lighting_dist /
         // placed_object_light (census kinds, always inactive --
         // parsed for kind/active only, so the gap stays loud).
         internal class FaceSwapStage
@@ -396,6 +398,39 @@ namespace GameMod
             public float SlideU;
             public float SlideV;
             public float Speed;
+        }
+
+        // room_fog record payload (Dec 13, 2026 RoomFog consumer):
+        // parsed stages + resolved rooms/carriers + trigger set.
+        internal class FogStage
+        {
+            public float AtS; // -1 when unreachable
+            public string Fn;
+            public int RoomNum; // -1 when unresolved
+            public float R, G, B;
+            public float DepthD3;
+            public float DurationS;
+            public bool Parsed; // colour/depth present
+        }
+
+        internal class FogRoom
+        {
+            public int Num;
+            public string Name;
+            public Vector3 Centre;
+            public Vector3 Extents;
+            public int CarrierIndex; // -1 when none
+            public List<Vector3> CarrierPositions =
+                new List<Vector3>();
+        }
+
+        internal class FogTrigger
+        {
+            public string Kind; // object | trigger
+            public string Name;
+            public Vector3 Pos;
+            public bool HasPos;
+            public int Script;
         }
 
         internal class ScriptedLightingRecord
@@ -415,6 +450,12 @@ namespace GameMod
             public string InitialTexture; // may be null
             public List<FaceSwapStage> Stages =
                 new List<FaceSwapStage>();
+            // room_fog payload (empty for other kinds).
+            public string TriggerMode; // level_start|single|all_of
+            public List<FogTrigger> TriggerSet =
+                new List<FogTrigger>();
+            public List<FogRoom> FogRooms = new List<FogRoom>();
+            public List<FogStage> FogStages = new List<FogStage>();
         }
 
         internal class SidecarData
@@ -2244,6 +2285,19 @@ namespace GameMod
                             RoomNum = -1,
                             Face = -1,
                         };
+                        if (kind == "room_fog")
+                        {
+                            string fogRefusal;
+                            if (!ParseRoomFog(rec, slRecord,
+                                    out fogRefusal))
+                            {
+                                refusalReason = "scripted_lighting[" +
+                                    i + "] " + fogRefusal;
+                                return null;
+                            }
+                            data.ScriptedLighting.Add(slRecord);
+                            continue;
+                        }
                         if (kind != "face_texture_swap")
                         {
                             if (active)
@@ -2408,6 +2462,212 @@ namespace GameMod
                 refusalReason = "validation exception: " + ex.Message;
                 return null;
             }
+        }
+
+        // room_fog deep parse (Dec 13, 2026): stages, rooms with
+        // carrier positions, trigger mode/set. Inactive records
+        // parse leniently (census); an active record must carry
+        // everything the RoomFog consumer drives, or the sidecar
+        // refuses -- an active lie would silently do nothing.
+        private static bool ParseRoomFog(JObject rec,
+            ScriptedLightingRecord slRecord, out string refusal)
+        {
+            refusal = null;
+            bool active = slRecord.ConsumerActive;
+            JObject trig = rec["trigger"] as JObject;
+            if (trig != null)
+            {
+                slRecord.TriggerKind = GetString(trig, "kind");
+                string trigName;
+                if (!GetNullableString(trig, "name", out trigName))
+                {
+                    refusal = "room_fog trigger.name is not a string";
+                    return false;
+                }
+                slRecord.TriggerName = trigName;
+                Vector3 trigPos;
+                if (GetPosArray(trig["pos"], out trigPos))
+                {
+                    slRecord.TriggerPos = trigPos;
+                    slRecord.HasTriggerPos = true;
+                }
+            }
+            slRecord.TriggerMode = GetString(rec, "trigger_mode");
+            JArray triggerSet = rec["trigger_set"] as JArray;
+            if (triggerSet != null)
+            {
+                for (int i = 0; i < triggerSet.Count; i++)
+                {
+                    JObject entry = triggerSet[i] as JObject;
+                    if (entry == null)
+                        continue;
+                    var ft = new FogTrigger
+                    {
+                        Kind = GetString(entry, "kind"),
+                        Script = -1,
+                    };
+                    string ftName;
+                    if (GetNullableString(entry, "name", out ftName))
+                        ft.Name = ftName;
+                    Vector3 ftPos;
+                    if (GetPosArray(entry["pos"], out ftPos))
+                    {
+                        ft.Pos = ftPos;
+                        ft.HasPos = true;
+                    }
+                    int ftScript;
+                    if (GetInt(entry, "script", out ftScript))
+                        ft.Script = ftScript;
+                    slRecord.TriggerSet.Add(ft);
+                }
+            }
+            JArray fogRooms = rec["fog_rooms"] as JArray;
+            if (fogRooms != null)
+            {
+                for (int i = 0; i < fogRooms.Count; i++)
+                {
+                    JObject room = fogRooms[i] as JObject;
+                    if (room == null)
+                        continue;
+                    var fr = new FogRoom { Num = -1, CarrierIndex = -1 };
+                    int roomNum;
+                    if (GetNullableInt(room, "num", out roomNum))
+                        fr.Num = roomNum;
+                    string roomName;
+                    if (GetNullableString(room, "name", out roomName))
+                        fr.Name = roomName;
+                    Vector3 centre, extents;
+                    if (GetPosArray(room["centre"], out centre))
+                        fr.Centre = centre;
+                    if (GetPosArray(room["extents"], out extents))
+                        fr.Extents = extents;
+                    int carrierIndex;
+                    if (GetNullableInt(room, "carrier_index",
+                            out carrierIndex))
+                        fr.CarrierIndex = carrierIndex;
+                    JArray carriers =
+                        room["carrier_positions"] as JArray;
+                    if (carriers != null)
+                    {
+                        for (int c = 0; c < carriers.Count; c++)
+                        {
+                            Vector3 carrierPos;
+                            if (!GetPosArray(carriers[c],
+                                    out carrierPos))
+                            {
+                                refusal = "room_fog carrier_positions" +
+                                    "[" + c + "] is not a position";
+                                return false;
+                            }
+                            fr.CarrierPositions.Add(carrierPos);
+                        }
+                    }
+                    slRecord.FogRooms.Add(fr);
+                }
+            }
+            JArray stages = rec["stages"] as JArray;
+            if (stages == null)
+            {
+                if (active)
+                {
+                    refusal = "active room_fog has no stages array";
+                    return false;
+                }
+                return true;
+            }
+            for (int i = 0; i < stages.Count; i++)
+            {
+                JObject st = stages[i] as JObject;
+                if (st == null)
+                    continue;
+                var fs = new FogStage
+                {
+                    AtS = -1f,
+                    Fn = GetString(st, "fn"),
+                    RoomNum = -1,
+                };
+                float atS;
+                if (GetNonNegativeFloat(st, "at_s", out atS))
+                    fs.AtS = atS;
+                int stageRoom;
+                if (GetNullableInt(st, "room_num", out stageRoom))
+                    fs.RoomNum = stageRoom;
+                Vector3 colour;
+                float depth, duration;
+                if (GetPosArray(st["colour"], out colour) &&
+                    GetFloat(st, "depth_d3", out depth) &&
+                    GetNonNegativeFloat(st, "duration_s",
+                        out duration))
+                {
+                    fs.R = colour.x; fs.G = colour.y; fs.B = colour.z;
+                    fs.DepthD3 = depth;
+                    fs.DurationS = duration;
+                    fs.Parsed = true;
+                }
+                slRecord.FogStages.Add(fs);
+            }
+            if (!active)
+                return true;
+            // Active validation: everything the consumer drives.
+            if (slRecord.TriggerMode != "level_start" &&
+                slRecord.TriggerMode != "single" &&
+                slRecord.TriggerMode != "all_of")
+            {
+                refusal = "active room_fog trigger_mode '" +
+                    slRecord.TriggerMode + "' unknown";
+                return false;
+            }
+            if (slRecord.FogRooms.Count == 0 ||
+                slRecord.FogStages.Count == 0)
+            {
+                refusal = "active room_fog lacks rooms/stages";
+                return false;
+            }
+            foreach (FogRoom fr in slRecord.FogRooms)
+            {
+                if (fr.Num < 0 || fr.CarrierIndex < 0 ||
+                    fr.CarrierPositions.Count == 0)
+                {
+                    refusal = "active room_fog room " + fr.Num +
+                        " lacks carrier index/positions";
+                    return false;
+                }
+            }
+            foreach (FogStage fs in slRecord.FogStages)
+            {
+                if (!fs.Parsed || fs.AtS < 0f || fs.RoomNum < 0 ||
+                    fs.DepthD3 <= 0f ||
+                    fs.R < 0f || fs.R > 1f || fs.G < 0f ||
+                    fs.G > 1f || fs.B < 0f || fs.B > 1f ||
+                    (fs.Fn != "aRoomSetFog" &&
+                     fs.Fn != "aRoomChangeFog"))
+                {
+                    refusal = "active room_fog stage unparsed/" +
+                        "out of range (fn " + fs.Fn + ")";
+                    return false;
+                }
+            }
+            if (slRecord.TriggerMode == "single" ||
+                slRecord.TriggerMode == "all_of")
+            {
+                int need = slRecord.TriggerMode == "all_of" ? 2 : 1;
+                if (slRecord.TriggerSet.Count < need)
+                {
+                    refusal = "active room_fog trigger_set too small";
+                    return false;
+                }
+                foreach (FogTrigger ft in slRecord.TriggerSet)
+                {
+                    if (!ft.HasPos ||
+                        (ft.Kind != "object" && ft.Kind != "trigger"))
+                    {
+                        refusal = "active room_fog trigger '" +
+                            ft.Name + "' unresolved";
+                        return false;
+                    }
+                }
+            }
+            return true;
         }
 
         private static string GetString(JObject obj, string field)
