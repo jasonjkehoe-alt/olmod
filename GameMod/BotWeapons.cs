@@ -77,6 +77,19 @@
 // no/inactive sidecar the Swatter keeps stock green proj_beam.
 //
 // Restore: stock (non-D3) level load clears all latched state,
+// LONG TRAILS FIX (Dec 13, 2026, Jason flight): every driven
+// battery fires stock proj_beam -- the Lancer bolt, the only
+// bot-usable prefab with BOTH a particle trail (trail_beam,
+// glow life 0.7-1.1 s) and a ribbon (trail_renderer_lancer,
+// 0.35 s), tuned for 100-200 m/s. At D3 speeds (24-40 m/s)
+// that is a 14-44 m wake per shot, several refire spacings
+// long: continual beams. D3 laser/plasma/concussion pages
+// have NO smoke/streamer trail at all -- the visual is the
+// ~1.86 m bolt model alone. SuppressTrails destroys both
+// stock trail ParticleElements on every driven shot (the
+// microwave ring keeps its quad; its D3 smoke-ring trail is
+// a faint-trail earmark, not the beam). Stock/player shots
+// are untouched: Fire respawns fresh trail elements.
 // clips and material caches (Phase 3 lifecycle pattern); pooled
 // projectile materials restore on the next non-bot-weapons shot
 // reusing the slot, before LaserLookSound's postfix runs
@@ -808,6 +821,39 @@ namespace GameMod
             }
         }
 
+        // Destroy the stock trail particle + trail renderer
+        // elements Fire just spawned for this driven shot (see
+        // header). Fields nulled so projectile death does not
+        // DelayedDestroy an already-destroyed element, and so
+        // LaserLookSound's TintTrail (Gyro path, lower priority)
+        // sees no element to tint. Fail-open.
+        private static void SuppressTrails(Projectile proj)
+        {
+            try
+            {
+                foreach (string name in new string[] {
+                    "m_trail_effect_pe", "m_trail_renderer_pe" })
+                {
+                    FieldInfo f = PrivateField(typeof(Projectile),
+                        name);
+                    if (f == null)
+                        continue;
+                    ParticleElement pe =
+                        f.GetValue(proj) as ParticleElement;
+                    if (pe != null)
+                    {
+                        pe.Destroy();
+                        f.SetValue(proj, null);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " SuppressTrails failed " +
+                    "(fail open): " + ex.Message);
+            }
+        }
+
         // ---- Bolt tint (Gyro RedClone generalized) ----
 
         private static Material TintClone(Material src, Color tint)
@@ -1303,6 +1349,7 @@ namespace GameMod
                         Debug.Log(kTag + " extra stock shot inside " +
                             "battery MaybeFire (" + bot.Record.Gname +
                             " " + bat.Record.Weapon + ")");
+                        SuppressTrails(__instance);
                         if (bat.Record.HasVisual)
                             ApplyVisual(__instance, bat.Record);
                         else
@@ -1311,6 +1358,7 @@ namespace GameMod
                     }
                     s_pendingExtraShots++;
 
+                    SuppressTrails(__instance);
                     if (bat.Record.HasTint)
                         ApplyTint(__instance, bat.Record.Tint);
                     else
