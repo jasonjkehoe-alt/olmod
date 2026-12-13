@@ -35,9 +35,20 @@
 // dumbfire concussion. Damage override removes stock difficulty
 // scaling for these shots; speed is D3 velocity x converter SCALE.
 //
-// EARMARK (v1, named Dec 13 2026): microwave ring mesh
-// (MicrowaveRing.ogf) not built -- blue-tinted stock bolt + D3
-// sound. Gyro/RAS1 (Laser Level 1 - Red) deliberately unmapped in
+// Microwave ring (Dec 13 2026, closing the v1 earmark): D3
+// Robot Microwave is a WF_IMAGE_BITMAP+WF_PLANAR+WF_SATURATE
+// weapon -- MicrowaveRing.ogf drawn as a quad in the plane
+// normal to velocity, diameter 2*custom_size (2.0) = 4.0 D3
+// units = 0.80 m at SCALE 0.20, alpha 0.8, rotvel.z 0 (no
+// spin; WF_RING unset, so no expansion), MicrowaveTrail smoke
+// + bluespark particles behind it. The converter derives a
+// general overload.visual recipe from those weapon-page flags
+// (model-image weapons get none); this consumer attaches a
+// textured quad child to the pooled projectile for visual
+// shots, hides the stock bolt mesh (trail/light kept, the D3
+// trail/spark analogue), and removes/restores both on pool
+// reuse by any non-visual shot. Gyro/RAS1 (Laser Level 1 -
+// Red) deliberately unmapped in
 // the converter table: LaserLookSound keeps owning it with stock
 // cadence until a separate flight-gated migration.
 //
@@ -132,6 +143,71 @@ namespace GameMod
             return (known && !d3Applied) ? 0 : -1;
         }
 
+        // ---- Pure visual logic (offline-verifier driven) ----
+
+        // Ring texture profile, measured off MicrowaveRing.ogf
+        // (64x64, decoded with the converter decode_ogf): black
+        // centre inside r~0.55 of the half-extent, jagged
+        // blue-violet rim peaking r~0.88, fading to the quad
+        // edge r=1.0. rNorm is radius / quad half-extent,
+        // angleRad the direction around the ring. Returns alpha
+        // 0..1 (before the recipe alpha); colour is written to
+        // the out params as a deep-blue -> violet -> pale ramp.
+        internal static float RingProfile(float rNorm, float angleRad,
+            out float cr, out float cg, out float cb)
+        {
+            // Deterministic angular jaggedness (the D3 rim is
+            // torn, not a smooth torus): two incommensurate
+            // harmonics shift the rim radius and brightness.
+            float jag = 0.045f * (float)Math.Sin(angleRad * 7f + 1.7f)
+                      + 0.03f * (float)Math.Sin(angleRad * 13f + 0.4f)
+                      + 0.018f * (float)Math.Sin(angleRad * 23f + 4.1f);
+            float r = rNorm - jag;
+            float alpha;
+            if (r < 0.52f)
+                alpha = 0f;
+            else if (r < 0.88f)
+            {
+                float t = (r - 0.52f) / 0.36f;
+                alpha = t * t * (3f - 2f * t);
+            }
+            else if (r < 1.0f)
+            {
+                float t = (r - 0.88f) / 0.12f;
+                alpha = 1f - t * t;
+            }
+            else
+                alpha = 0f;
+            float bright = 0.75f
+                + 0.25f * (float)Math.Sin(angleRad * 11f + 2.3f);
+            // Deep blue at the inner rim, violet mid, pale at
+            // the peak -- the ogf rim ramp (mean opaque RGB
+            // ~(25,26,96), brightest (198,173,255)).
+            float mix = alpha;
+            cr = (0.05f + 0.65f * mix * mix) * bright;
+            cg = (0.10f + 0.50f * mix * mix) * bright;
+            cb = (0.85f + 0.15f * mix) * bright;
+            if (cr > 1f) cr = 1f;
+            if (cg > 1f) cg = 1f;
+            if (cb > 1f) cb = 1f;
+            return alpha;
+        }
+
+        // On-screen diameter in pixels for a ring of diameterM
+        // at distM, vertical fovDeg, screen height px. The
+        // arrow lesson: a visual under ~10 px is invisible;
+        // 0.80 m at 10 m / 1080p / 90 deg fov is ~43 px.
+        internal static float RingDiameterPx(float diameterM,
+            float distM, float screenH, float fovDeg)
+        {
+            if (distM <= 0f || diameterM <= 0f)
+                return 0f;
+            float halfFovRad = fovDeg * 0.5f * (float)Math.PI / 180f;
+            float pxPerRad = (screenH * 0.5f) /
+                (float)Math.Tan(halfFovRad);
+            return diameterM / distM * pxPerRad;
+        }
+
         // ---- Runtime state ----
 
         private class BatteryState
@@ -196,6 +272,22 @@ namespace GameMod
             new Dictionary<int,
                 List<KeyValuePair<MeshRenderer, Material[]>>>();
 
+        // Attached visual quads, by pooled projectile instance
+        // ID, plus stock renderer enabled-states captured while
+        // a visual shot hides the bolt mesh. Both restore on
+        // pool reuse by a non-visual shot (see RemoveVisual).
+        private const string kVisualName = "D3BotWeaponVisual";
+        private static readonly Dictionary<int, GameObject> s_visuals =
+            new Dictionary<int, GameObject>();
+        private static readonly Dictionary<int,
+            List<KeyValuePair<MeshRenderer, bool>>> s_hiddenRenderers =
+            new Dictionary<int,
+                List<KeyValuePair<MeshRenderer, bool>>>();
+        private static Mesh s_quadMesh;
+        private static readonly Dictionary<string, Material>
+            s_visualMats = new Dictionary<string, Material>();
+        private static bool s_visualLogged;
+
         private static bool s_lifecycleKnown;
         private static bool s_lifecycleD3Applied;
         private static string s_latchedLevelTag;
@@ -233,6 +325,16 @@ namespace GameMod
             s_clipsLoaded = false;
             s_tintCache.Clear();
             s_origMats.Clear();
+            // Pooled projectiles die with the level; any visual
+            // child still tracked is stale. Destroy what we can
+            // still reach so a stock level never shows a ring.
+            foreach (KeyValuePair<int, GameObject> kv in s_visuals)
+            {
+                if (kv.Value != null)
+                    UnityEngine.Object.Destroy(kv.Value);
+            }
+            s_visuals.Clear();
+            s_hiddenRenderers.Clear();
             s_latchedLevelTag = null;
         }
 
@@ -680,6 +782,225 @@ namespace GameMod
             }
         }
 
+        // ---- Per-weapon visual (planar ring quad) ----
+
+        private static Mesh QuadMesh()
+        {
+            if (s_quadMesh != null)
+                return s_quadMesh;
+            var mesh = new Mesh();
+            mesh.name = "D3BotWeaponVisualQuad";
+            mesh.vertices = new[]
+            {
+                new Vector3(-0.5f, -0.5f, 0f),
+                new Vector3(0.5f, -0.5f, 0f),
+                new Vector3(0.5f, 0.5f, 0f),
+                new Vector3(-0.5f, 0.5f, 0f),
+            };
+            mesh.uv = new[]
+            {
+                new Vector2(0f, 0f), new Vector2(1f, 0f),
+                new Vector2(1f, 1f), new Vector2(0f, 1f),
+            };
+            mesh.triangles = new[] { 0, 2, 1, 0, 3, 2 };
+            // Generous bounds: the parent projectile transform
+            // moves/scales under us; never frustum-cull the ring
+            // while its centre is on screen.
+            mesh.bounds = new Bounds(Vector3.zero,
+                new Vector3(4f, 4f, 4f));
+            s_quadMesh = mesh;
+            return mesh;
+        }
+
+        private static Material VisualMaterial(
+            D3Sidecar.BotWeaponBatteryRecord record, Projectile proj)
+        {
+            string key = record.VisualKind + ":" +
+                record.VisualColor.r.ToString("0.00") + "," +
+                record.VisualColor.g.ToString("0.00") + "," +
+                record.VisualColor.b.ToString("0.00") + ":" +
+                record.VisualAlpha.ToString("0.00");
+            Material mat;
+            if (s_visualMats.TryGetValue(key, out mat) && mat != null)
+                return mat;
+            // Procedural ring texture from the measured ogf
+            // profile (RingProfile). 128 px, no mips needed at
+            // 0.80 m; bilinear like D3 TT_LINEAR.
+            const int size = 128;
+            var tex = new Texture2D(size, size,
+                TextureFormat.RGBA32, false);
+            tex.name = "D3BotWeaponRingTex";
+            tex.wrapMode = TextureWrapMode.Clamp;
+            tex.filterMode = FilterMode.Bilinear;
+            var pixels = new Color[size * size];
+            for (int y = 0; y < size; y++)
+            {
+                for (int x = 0; x < size; x++)
+                {
+                    float dx = (x + 0.5f) / size * 2f - 1f;
+                    float dy = (y + 0.5f) / size * 2f - 1f;
+                    float r = (float)Math.Sqrt(dx * dx + dy * dy);
+                    float ang = (float)Math.Atan2(dy, dx);
+                    float cr, cg, cb;
+                    float a = RingProfile(r, ang,
+                        out cr, out cg, out cb);
+                    // Tint the ramp toward the recipe colour
+                    // (D3 light RGB) without losing the violet
+                    // peak: blue channel follows the recipe.
+                    pixels[y * size + x] = new Color(
+                        cr, cg,
+                        cb * (0.35f + 0.65f * record.VisualColor.b),
+                        a * record.VisualAlpha);
+                }
+            }
+            tex.SetPixels(pixels);
+            tex.Apply();
+            // Sprites/Default is the proven in-engine transparent
+            // shader here (NavRibbon/GuidebotDebugBeams flight):
+            // Cull Off (ring visible from behind), ZWrite Off,
+            // alpha blend. D3 saturate is additive; alpha blend
+            // with a transparent centre reads the same against
+            // dark rooms and cannot blow out against bright ones.
+            Shader shader = Shader.Find("Sprites/Default");
+            if (shader != null)
+            {
+                mat = new Material(shader);
+            }
+            else
+            {
+                // Fallback: clone a stock projectile material so
+                // we inherit a shader the game actually ships.
+                MeshRenderer mr = proj.GetComponentInChildren<
+                    MeshRenderer>(true);
+                if (mr == null || mr.sharedMaterial == null)
+                    return null;
+                mat = new Material(mr.sharedMaterial);
+                if (mat.HasProperty("_CoreColor"))
+                    mat.SetColor("_CoreColor", Color.white);
+            }
+            mat.name = "D3BotWeaponVisualMat";
+            mat.mainTexture = tex;
+            if (mat.HasProperty("_Color"))
+                mat.SetColor("_Color", Color.white);
+            mat.renderQueue = 3000;
+            s_visualMats[key] = mat;
+            if (!s_visualLogged)
+            {
+                s_visualLogged = true;
+                Debug.Log(kTag + " visual material shader=" +
+                    mat.shader.name + " kind=" + record.VisualKind);
+            }
+            return mat;
+        }
+
+        private static void ApplyVisual(Projectile proj,
+            D3Sidecar.BotWeaponBatteryRecord record)
+        {
+            try
+            {
+                Material mat = VisualMaterial(record, proj);
+                if (mat == null)
+                    return;
+                int instId = proj.GetInstanceID();
+                GameObject visual;
+                if (!s_visuals.TryGetValue(instId, out visual) ||
+                    visual == null)
+                {
+                    visual = new GameObject(kVisualName);
+                    visual.transform.SetParent(proj.transform, false);
+                    MeshFilter mf = visual.AddComponent<MeshFilter>();
+                    mf.sharedMesh = QuadMesh();
+                    MeshRenderer mr =
+                        visual.AddComponent<MeshRenderer>();
+                    mr.shadowCastingMode = UnityEngine.Rendering
+                        .ShadowCastingMode.Off;
+                    mr.receiveShadows = false;
+                    s_visuals[instId] = visual;
+                }
+                visual.GetComponent<MeshRenderer>().sharedMaterial = mat;
+                visual.SetActive(true);
+                // Orient the quad normal to travel (WF_PLANAR),
+                // centred on the projectile, diameter in metres
+                // regardless of parent scale.
+                Vector3 vel = proj.c_rigidbody != null
+                    ? proj.c_rigidbody.velocity : Vector3.zero;
+                visual.transform.position = proj.transform.position;
+                if (vel.sqrMagnitude > 0.0001f)
+                    visual.transform.rotation =
+                        Quaternion.LookRotation(vel.normalized);
+                Vector3 lossy = proj.transform.lossyScale;
+                float d = record.VisualDiameterM;
+                visual.transform.localScale = new Vector3(
+                    d / Mathf.Max(0.0001f, Mathf.Abs(lossy.x)),
+                    d / Mathf.Max(0.0001f, Mathf.Abs(lossy.y)),
+                    d / Mathf.Max(0.0001f, Mathf.Abs(lossy.z)));
+                if (record.VisualHideStockMesh &&
+                    !s_hiddenRenderers.ContainsKey(instId))
+                {
+                    var hidden = new List<
+                        KeyValuePair<MeshRenderer, bool>>();
+                    foreach (MeshRenderer mr in
+                             proj.GetComponentsInChildren<
+                                 MeshRenderer>(true))
+                    {
+                        if (mr == null ||
+                            mr.gameObject == visual)
+                            continue;
+                        hidden.Add(new KeyValuePair<
+                            MeshRenderer, bool>(mr, mr.enabled));
+                        mr.enabled = false;
+                    }
+                    s_hiddenRenderers[instId] = hidden;
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " ApplyVisual failed (fail open): " +
+                    ex.Message);
+            }
+        }
+
+        // Pool restore for the visual: remove the ring quad and
+        // re-enable any stock renderers it hid. Called for every
+        // non-visual shot reusing the slot (stock/Gyro/Swatter/
+        // player, and our own purple/missile shots).
+        private static void RemoveVisual(Projectile proj)
+        {
+            try
+            {
+                int instId = proj.GetInstanceID();
+                GameObject visual;
+                if (s_visuals.TryGetValue(instId, out visual) &&
+                    visual != null)
+                {
+                    // Deactivate, do not Destroy: Destroy is
+                    // deferred to end of frame, so a Gyro tint
+                    // capture later in this same Projectile.Fire
+                    // would still enumerate the ring renderer.
+                    // The inactive child is pool-safe and reused
+                    // by the next visual shot on this slot;
+                    // ClearAll destroys it at level change.
+                    visual.SetActive(false);
+                }
+                List<KeyValuePair<MeshRenderer, bool>> hidden;
+                if (s_hiddenRenderers.TryGetValue(instId, out hidden))
+                {
+                    foreach (KeyValuePair<MeshRenderer, bool> kv
+                             in hidden)
+                    {
+                        if (kv.Key != null)
+                            kv.Key.enabled = kv.Value;
+                    }
+                    s_hiddenRenderers.Remove(instId);
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " RemoveVisual failed (fail open): " +
+                    ex.Message);
+            }
+        }
+
         // ---- MaybeFire gate ----
 
         [HarmonyPatch(typeof(Robot), "MaybeFire")]
@@ -848,8 +1169,10 @@ namespace GameMod
                     if (!ours)
                     {
                         // A stock/Gyro/Swatter/player shot reusing a
-                        // pool slot we tinted: restore originals.
+                        // pool slot we tinted: restore originals
+                        // and strip any ring visual it carried.
                         RestoreOrigMats(__instance);
+                        RemoveVisual(__instance);
                         return;
                     }
                     RestoreCue();
@@ -859,16 +1182,26 @@ namespace GameMod
                     {
                         // Stock fired more than the one configured
                         // shot inside this MaybeFire; clock already
-                        // advanced on the first. Counted for the log.
+                        // advanced on the first. Counted for the
+                        // log. Visual still applies: it is the
+                        // same battery's shot.
                         Debug.Log(kTag + " extra stock shot inside " +
                             "battery MaybeFire (" + bot.Record.Gname +
                             " " + bat.Record.Weapon + ")");
+                        if (bat.Record.HasVisual)
+                            ApplyVisual(__instance, bat.Record);
+                        else
+                            RemoveVisual(__instance);
                         return;
                     }
                     s_pendingExtraShots++;
 
                     if (bat.Record.HasTint)
                         ApplyTint(__instance, bat.Record.Tint);
+                    if (bat.Record.HasVisual)
+                        ApplyVisual(__instance, bat.Record);
+                    else
+                        RemoveVisual(__instance);
                     // Per-shot recipe overrides. Projectile.Fire
                     // recomputes damage/speed/lifetime/homing from
                     // the prefab every shot (IL-verified), so these
@@ -907,7 +1240,11 @@ namespace GameMod
                             " proj=" + __instance.m_type + " clip=" +
                             (bat.Record.Clip ?? "stock") + " damage=" +
                             bat.Record.Damage + " speed=" +
-                            bat.Record.SpeedMps);
+                            bat.Record.SpeedMps + " visual=" +
+                            (bat.Record.HasVisual
+                                ? bat.Record.VisualKind + " d=" +
+                                  bat.Record.VisualDiameterM + "m"
+                                : "none"));
                     }
                     // Pending clears in MaybeFire postfix; extra
                     // shots in the same call are counted above.

@@ -326,6 +326,19 @@ namespace GameMod
             public float ImpactDamage;
             public float SpeedMps;
             public float LifeS;
+            // Per-weapon visual hook (overload.visual, added
+            // Dec 13 2026 microwave ring): a D3 planar-bitmap
+            // weapon drawn as a textured quad normal to its
+            // velocity. HasVisual false = tinted stock
+            // projectile only (purple laser, concussion).
+            public bool HasVisual;
+            public string VisualKind; // "planar_ring"
+            public float VisualDiameterM;
+            public float VisualAlpha;
+            public Color VisualColor;
+            public bool VisualSaturate;
+            public float VisualSpinDegS;
+            public bool VisualHideStockMesh;
         }
 
         internal class BotWeaponInstanceRecord
@@ -2027,6 +2040,49 @@ namespace GameMod
                                     return null;
                                 }
                                 batRecord.Clip = clip;
+                                JToken visualToken = ov["visual"];
+                                if (visualToken != null &&
+                                    visualToken.Type != JTokenType.Null)
+                                {
+                                    JObject vis = visualToken as JObject;
+                                    string kind = vis == null
+                                        ? null : GetString(vis, "kind");
+                                    float diameter, alpha, spin;
+                                    bool saturate, hideStock;
+                                    Vector3 vcolor;
+                                    if (vis == null ||
+                                        kind != "planar_ring" ||
+                                        !GetNonNegativeFloat(vis,
+                                            "diameter_m", out diameter) ||
+                                        diameter <= 0f || diameter > 5f ||
+                                        !GetNonNegativeFloat(vis,
+                                            "alpha", out alpha) ||
+                                        alpha > 1f ||
+                                        !GetPosArray(vis["color"],
+                                            out vcolor) ||
+                                        !GetBool(vis, "saturate",
+                                            out saturate) ||
+                                        !GetBool(vis, "hide_stock_mesh",
+                                            out hideStock) ||
+                                        !GetNonNegativeFloat(vis,
+                                            "spin_deg_s", out spin))
+                                    {
+                                        refusalReason = "bot_weapons[" +
+                                            i + "] batteries[" + j +
+                                            "] visual recipe malformed";
+                                        return null;
+                                    }
+                                    batRecord.HasVisual = true;
+                                    batRecord.VisualKind = kind;
+                                    batRecord.VisualDiameterM = diameter;
+                                    batRecord.VisualAlpha = alpha;
+                                    batRecord.VisualColor = new Color(
+                                        vcolor.x, vcolor.y, vcolor.z, 1f);
+                                    batRecord.VisualSaturate = saturate;
+                                    batRecord.VisualSpinDegS = spin;
+                                    batRecord.VisualHideStockMesh =
+                                        hideStock;
+                                }
                                 JToken homingToken = ov["homing"];
                                 if (homingToken != null &&
                                     homingToken.Type != JTokenType.Null)
