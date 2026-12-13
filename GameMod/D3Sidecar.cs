@@ -320,6 +320,13 @@ namespace GameMod
             public bool HasTint;
             public Color Tint;
             public string Clip; // poc AudioClip name, may be null
+            // Per-step poc AudioClip names aligned with Waits
+            // (overload.clips, Dec 13 2026 swatter weapons: D3
+            // fire sounds are per firing-mask step, e.g. Swatter
+            // LaserBlueD x4 then WpnRbtMicrowave x3). Null when
+            // the recipe carries only the single Clip (older
+            // sidecars parse unchanged).
+            public string[] Clips;
             public bool HasHoming;
             public float Homing;
             public float Damage;
@@ -2040,6 +2047,47 @@ namespace GameMod
                                     return null;
                                 }
                                 batRecord.Clip = clip;
+                                JToken clipsToken = ov["clips"];
+                                if (clipsToken != null &&
+                                    clipsToken.Type != JTokenType.Null)
+                                {
+                                    JArray clipsArr =
+                                        clipsToken as JArray;
+                                    bool clipsOk = clipsArr != null &&
+                                        clipsArr.Count == waitVals.Length;
+                                    string[] clipVals = clipsOk
+                                        ? new string[clipsArr.Count]
+                                        : null;
+                                    if (clipsOk)
+                                    {
+                                        for (int k = 0;
+                                             k < clipsArr.Count; k++)
+                                        {
+                                            JToken ct = clipsArr[k];
+                                            if (ct.Type ==
+                                                JTokenType.Null)
+                                                clipVals[k] = null;
+                                            else if (ct.Type ==
+                                                JTokenType.String)
+                                                clipVals[k] = (string)ct;
+                                            else
+                                            {
+                                                clipsOk = false;
+                                                break;
+                                            }
+                                        }
+                                    }
+                                    if (!clipsOk)
+                                    {
+                                        refusalReason = "bot_weapons[" +
+                                            i + "] batteries[" + j +
+                                            "] clips is not a string/" +
+                                            "null array aligned with " +
+                                            "waits";
+                                        return null;
+                                    }
+                                    batRecord.Clips = clipVals;
+                                }
                                 JToken visualToken = ov["visual"];
                                 if (visualToken != null &&
                                     visualToken.Type != JTokenType.Null)
