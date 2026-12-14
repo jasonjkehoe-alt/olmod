@@ -104,6 +104,26 @@
 // microwave ring keeps its quad; its D3 smoke-ring trail is
 // a faint-trail earmark, not the beam). Stock/player shots
 // are untouched: Fire respawns fresh trail elements.
+//
+// BOLT FORM (Dec 14, 2026, Jason flight): with the trail gone
+// every driven laser was see-through formless colour. Cause
+// measured in resources.assets: stock proj_beam has NO
+// cross-quads -- its only mesh is _mesh core001 scaled
+// (10, 0.5, 0.5), a 1.19 m x 0.06 m additive core
+// (emissive_hdr_lancer, _CoreColor alpha 0.5, _CoreStrength
+// 1, _EmissionGain 0.23). The Lancer's visible form was its
+// trail. Controls: old Gyro proj_enemy_vulcan = two 3 m
+// streak quads at _CoreStrength 89; player proj_impulse =
+// two quads at 8 plus a longer core (and on D3 levels
+// LaserLookSound swaps in the solid D3 bolt mesh). D3 laser
+// pages are alpha 1.0 solid OOF bolts (~1.87 m x 0.144 m),
+// no trail. Fix: the converter emits visual kind "bolt" for
+// *Laser.OOF weapons; ApplyBoltVisual attaches the poc D3
+// bolt mesh (mesh_laser_blue + mat_laser_blue_0/1/2, the
+// player laser's solid form) tinted per recipe along the
+// projectile axis and hides the stock core. Trails stay
+// suppressed; stock/player shots never enter this path
+// (driven battery shots only, pool restore in RemoveVisual).
 // clips and material caches (Phase 3 lifecycle pattern); pooled
 // projectile materials restore on the next non-bot-weapons shot
 // reusing the slot, before LaserLookSound's postfix runs
@@ -347,6 +367,12 @@ namespace GameMod
             new Dictionary<int,
                 List<KeyValuePair<MeshRenderer, bool>>>();
         private static Mesh s_quadMesh;
+        // D3 bolt mesh/materials from the poc bundle (bolt
+        // visual, Dec 14, 2026), loaded lazily like the clips.
+        private static Mesh s_boltMesh;
+        private static Material[] s_boltMats;
+        private static bool s_boltLogged;
+        private static bool s_boltMissingLogged;
         private static readonly Dictionary<string, Material>
             s_visualMats = new Dictionary<string, Material>();
         private static bool s_visualLogged;
@@ -909,7 +935,11 @@ namespace GameMod
                 foreach (MeshRenderer mr in
                          proj.GetComponentsInChildren<MeshRenderer>(true))
                 {
-                    if (mr != null)
+                    // Never capture/tint our own visual child:
+                    // its materials are recipe-owned and
+                    // restored by RemoveVisual, not here.
+                    if (mr != null &&
+                        mr.gameObject.name != kVisualName)
                         orig.Add(new KeyValuePair<MeshRenderer,
                             Material[]>(mr, mr.sharedMaterials));
                 }
@@ -918,7 +948,8 @@ namespace GameMod
             foreach (MeshRenderer mr in
                      proj.GetComponentsInChildren<MeshRenderer>(true))
             {
-                if (mr == null) continue;
+                if (mr == null ||
+                    mr.gameObject.name == kVisualName) continue;
                 Material[] cur = mr.sharedMaterials;
                 Material[] tinted = new Material[cur.Length];
                 for (int i = 0; i < cur.Length; i++)
@@ -1063,32 +1094,174 @@ namespace GameMod
             return mat;
         }
 
+        // Shared visual child (ring quad or bolt mesh) on a
+        // pooled projectile, created once per pool slot and
+        // re-meshed per shot so a slot can alternate kinds.
+        private static GameObject EnsureVisualChild(
+            Projectile proj)
+        {
+            int instId = proj.GetInstanceID();
+            GameObject visual;
+            if (!s_visuals.TryGetValue(instId, out visual) ||
+                visual == null)
+            {
+                visual = new GameObject(kVisualName);
+                visual.transform.SetParent(proj.transform, false);
+                visual.AddComponent<MeshFilter>();
+                MeshRenderer mr =
+                    visual.AddComponent<MeshRenderer>();
+                mr.shadowCastingMode = UnityEngine.Rendering
+                    .ShadowCastingMode.Off;
+                mr.receiveShadows = false;
+                s_visuals[instId] = visual;
+            }
+            visual.SetActive(true);
+            return visual;
+        }
+
+        // Hide the stock bolt mesh renderers for a visual
+        // shot, capturing enabled-states once per pool slot
+        // (RemoveVisual restores them).
+        private static void HideStockMesh(
+            Projectile proj, GameObject visual,
+            D3Sidecar.BotWeaponBatteryRecord record)
+        {
+            int instId = proj.GetInstanceID();
+            if (!record.VisualHideStockMesh ||
+                s_hiddenRenderers.ContainsKey(instId))
+                return;
+            var hidden = new List<
+                KeyValuePair<MeshRenderer, bool>>();
+            foreach (MeshRenderer mr in
+                     proj.GetComponentsInChildren<
+                         MeshRenderer>(true))
+            {
+                if (mr == null ||
+                    mr.gameObject == visual)
+                    continue;
+                hidden.Add(new KeyValuePair<
+                    MeshRenderer, bool>(mr, mr.enabled));
+                mr.enabled = false;
+            }
+            s_hiddenRenderers[instId] = hidden;
+        }
+
+        // Load the D3 bolt mesh/materials from the poc bundle
+        // (LaserLookSound.LoadAssets pattern: scan loaded
+        // bundles by asset name). Fail-open: no assets = the
+        // tinted stock core stands, loudly logged once.
+        private static bool LoadBoltAssets()
+        {
+            if (s_boltMesh != null && s_boltMats != null)
+                return true;
+            try
+            {
+                foreach (AssetBundle bundle in
+                         AssetBundle.GetAllLoadedAssetBundles())
+                {
+                    if (s_boltMesh == null)
+                        s_boltMesh = bundle.LoadAsset<Mesh>(
+                            "mesh_laser_blue");
+                    if (s_boltMats == null)
+                    {
+                        Material m0 = bundle.LoadAsset<Material>(
+                            "mat_laser_blue_0");
+                        Material m1 = bundle.LoadAsset<Material>(
+                            "mat_laser_blue_1");
+                        Material m2 = bundle.LoadAsset<Material>(
+                            "mat_laser_blue_2");
+                        if (m0 != null && m1 != null && m2 != null)
+                            s_boltMats = new Material[]
+                                { m0, m1, m2 };
+                    }
+                    if (s_boltMesh != null && s_boltMats != null)
+                        break;
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " LoadBoltAssets failed " +
+                    "(fail open): " + ex.Message);
+            }
+            if ((s_boltMesh == null || s_boltMats == null) &&
+                !s_boltMissingLogged)
+            {
+                s_boltMissingLogged = true;
+                Debug.Log(kTag + " bolt assets missing " +
+                    "(mesh=" + (s_boltMesh != null) + " mats=" +
+                    (s_boltMats != null) +
+                    "); driven lasers keep tinted stock core");
+            }
+            return s_boltMesh != null && s_boltMats != null;
+        }
+
+        // Solid D3 bolt form for a driven laser shot (see
+        // header): poc bolt mesh (1.871 m x 0.144 m, opaque
+        // Standard body + additive star/blob) tinted with the
+        // recipe colour via TintClone -- the same clone the
+        // flight-proven red Gyro impulse bolt used (blue
+        // textures dropped, _Color/_EmissionColor/_TintColor
+        // carry the colour, geometry carries the form).
+        // Identity local rotation: the mesh is Z-long and the
+        // projectile transform's forward is its travel axis
+        // (stock _mesh length also lies along Z). Scale is
+        // recipe length over the mesh's authored length,
+        // compensated for parent lossy scale like the ring.
+        private const float kBoltMeshLengthM = 1.871f;
+
+        private static void ApplyBoltVisual(Projectile proj,
+            D3Sidecar.BotWeaponBatteryRecord record)
+        {
+            if (!LoadBoltAssets())
+                return;
+            GameObject visual = EnsureVisualChild(proj);
+            visual.GetComponent<MeshFilter>().sharedMesh =
+                s_boltMesh;
+            Color tint = record.HasTint
+                ? record.Tint : record.VisualColor;
+            Material[] mats = new Material[s_boltMats.Length];
+            for (int i = 0; i < mats.Length; i++)
+                mats[i] = TintClone(s_boltMats[i], tint);
+            visual.GetComponent<MeshRenderer>().sharedMaterials =
+                mats;
+            visual.transform.localPosition = Vector3.zero;
+            visual.transform.localRotation = Quaternion.identity;
+            float f = record.VisualLengthM > 0f
+                ? record.VisualLengthM / kBoltMeshLengthM : 1f;
+            Vector3 lossy = proj.transform.lossyScale;
+            visual.transform.localScale = new Vector3(
+                f / Mathf.Max(0.0001f, Mathf.Abs(lossy.x)),
+                f / Mathf.Max(0.0001f, Mathf.Abs(lossy.y)),
+                f / Mathf.Max(0.0001f, Mathf.Abs(lossy.z)));
+            HideStockMesh(proj, visual, record);
+            if (!s_boltLogged)
+            {
+                s_boltLogged = true;
+                Debug.Log(kTag + " bolt visual: mesh=" +
+                    s_boltMesh.name + " mats=" + mats.Length +
+                    " length=" + record.VisualLengthM +
+                    "m tint=" + tint);
+            }
+        }
+
         private static void ApplyVisual(Projectile proj,
             D3Sidecar.BotWeaponBatteryRecord record)
         {
             try
             {
+                if (record.VisualKind == "bolt")
+                {
+                    ApplyBoltVisual(proj, record);
+                    return;
+                }
                 Material mat = VisualMaterial(record, proj);
                 if (mat == null)
                     return;
-                int instId = proj.GetInstanceID();
-                GameObject visual;
-                if (!s_visuals.TryGetValue(instId, out visual) ||
-                    visual == null)
-                {
-                    visual = new GameObject(kVisualName);
-                    visual.transform.SetParent(proj.transform, false);
-                    MeshFilter mf = visual.AddComponent<MeshFilter>();
-                    mf.sharedMesh = QuadMesh();
-                    MeshRenderer mr =
-                        visual.AddComponent<MeshRenderer>();
-                    mr.shadowCastingMode = UnityEngine.Rendering
-                        .ShadowCastingMode.Off;
-                    mr.receiveShadows = false;
-                    s_visuals[instId] = visual;
-                }
-                visual.GetComponent<MeshRenderer>().sharedMaterial = mat;
-                visual.SetActive(true);
+                GameObject visual = EnsureVisualChild(proj);
+                visual.GetComponent<MeshFilter>().sharedMesh =
+                    QuadMesh();
+                visual.GetComponent<MeshRenderer>().sharedMaterial =
+                    mat;
                 // Orient the quad normal to travel (WF_PLANAR),
                 // centred on the projectile, diameter in metres
                 // regardless of parent scale.
@@ -1104,24 +1277,7 @@ namespace GameMod
                     d / Mathf.Max(0.0001f, Mathf.Abs(lossy.x)),
                     d / Mathf.Max(0.0001f, Mathf.Abs(lossy.y)),
                     d / Mathf.Max(0.0001f, Mathf.Abs(lossy.z)));
-                if (record.VisualHideStockMesh &&
-                    !s_hiddenRenderers.ContainsKey(instId))
-                {
-                    var hidden = new List<
-                        KeyValuePair<MeshRenderer, bool>>();
-                    foreach (MeshRenderer mr in
-                             proj.GetComponentsInChildren<
-                                 MeshRenderer>(true))
-                    {
-                        if (mr == null ||
-                            mr.gameObject == visual)
-                            continue;
-                        hidden.Add(new KeyValuePair<
-                            MeshRenderer, bool>(mr, mr.enabled));
-                        mr.enabled = false;
-                    }
-                    s_hiddenRenderers[instId] = hidden;
-                }
+                HideStockMesh(proj, visual, record);
             }
             catch (Exception ex)
             {
@@ -1439,8 +1595,13 @@ namespace GameMod
                             " difficulty " + difficulty +
                             ") visual=" +
                             (bat.Record.HasVisual
-                                ? bat.Record.VisualKind + " d=" +
-                                  bat.Record.VisualDiameterM + "m"
+                                ? bat.Record.VisualKind +
+                                  (bat.Record.VisualKind == "bolt"
+                                      ? " len=" +
+                                        bat.Record.VisualLengthM
+                                      : " d=" +
+                                        bat.Record.VisualDiameterM) +
+                                  "m"
                                 : "none"));
                     }
                     // Pending clears in MaybeFire postfix; extra
