@@ -345,8 +345,9 @@ namespace GameMod
             // velocity. HasVisual false = tinted stock
             // projectile only (purple laser, concussion).
             public bool HasVisual;
-            public string VisualKind; // "planar_ring"
-            public float VisualDiameterM;
+            public string VisualKind; // "planar_ring" | "bolt"
+            public float VisualDiameterM; // planar_ring
+            public float VisualLengthM; // bolt (Dec 14, 2026)
             public float VisualAlpha;
             public Color VisualColor;
             public bool VisualSaturate;
@@ -2494,10 +2495,22 @@ namespace GameMod
                                     float diameter, alpha, spin;
                                     bool saturate, hideStock;
                                     Vector3 vcolor;
+                                    // planar_ring carries
+                                    // diameter_m; bolt carries
+                                    // length_m (Dec 14, 2026).
+                                    // Either lands in diameter
+                                    // here and is split into
+                                    // VisualDiameterM /
+                                    // VisualLengthM below.
+                                    string sizeField =
+                                        kind == "bolt"
+                                            ? "length_m"
+                                            : "diameter_m";
                                     if (vis == null ||
-                                        kind != "planar_ring" ||
+                                        (kind != "planar_ring" &&
+                                         kind != "bolt") ||
                                         !GetNonNegativeFloat(vis,
-                                            "diameter_m", out diameter) ||
+                                            sizeField, out diameter) ||
                                         diameter <= 0f || diameter > 5f ||
                                         !GetNonNegativeFloat(vis,
                                             "alpha", out alpha) ||
@@ -2518,7 +2531,12 @@ namespace GameMod
                                     }
                                     batRecord.HasVisual = true;
                                     batRecord.VisualKind = kind;
-                                    batRecord.VisualDiameterM = diameter;
+                                    if (kind == "bolt")
+                                        batRecord.VisualLengthM =
+                                            diameter;
+                                    else
+                                        batRecord.VisualDiameterM =
+                                            diameter;
                                     batRecord.VisualAlpha = alpha;
                                     batRecord.VisualColor = new Color(
                                         vcolor.x, vcolor.y, vcolor.z, 1f);
