@@ -1,0 +1,48 @@
+using System;
+using System.Reflection;
+class H {
+  static int pass=0, fail=0;
+  static void Check(string n, bool c){ if(c){pass++;Console.WriteLine("PASS "+n);} else {fail++;Console.WriteLine("FAIL "+n);} }
+  static object Call(Type t,string m,params object[] a){
+    var mi=t.GetMethod(m,BindingFlags.Static|BindingFlags.NonPublic|BindingFlags.Public);
+    return mi.Invoke(null,a);
+  }
+  static void Main(string[] args){
+    var asm=Assembly.LoadFrom(args[0]);
+    var t=asm.GetType("GameMod.PlayerWeapons");
+    Check("type exists", t!=null);
+    // GrantDecision(owned,pool,max,count,out accepted,out energy)
+    object[] a={false,0,10000,5000,false,0f};
+    int pool=(int)Call(t,"GrantDecision",a);
+    Check("vauss new grant 5000 accepted", pool==5000 && (bool)a[4]);
+    a=new object[]{true,9000,10000,5000,false,0f};
+    pool=(int)Call(t,"GrantDecision",a);
+    Check("vauss owned cap 10000", pool==10000 && (bool)a[4]);
+    a=new object[]{true,10000,10000,5000,false,0f};
+    pool=(int)Call(t,"GrantDecision",a);
+    Check("vauss full refused", pool==10000 && !(bool)a[4]);
+    a=new object[]{true,0,0,0,false,0f};
+    pool=(int)Call(t,"GrantDecision",a);
+    Check("owned energy gun +20", (float)a[5]==20f && (bool)a[4]);
+    a=new object[]{500,1000,100,false};
+    pool=(int)Call(t,"AmmoDecision",a);
+    Check("napalm tank +100", pool==600 && (bool)a[3]);
+    bool[] owned=new bool[10]; bool[] can=new bool[10];
+    owned[0]=owned[8]=owned[9]=true; can[0]=can[8]=can[9]=true;
+    Check("cycle EMD->Omega shared toggle", (int)Call(t,"CycleNext",owned,can,8,false)==9);
+    Check("cycle Omega->Laser wrap", (int)Call(t,"CycleNext",owned,can,9,false)==0);
+    Check("cycle prev Laser->Omega", (int)Call(t,"CycleNext",owned,can,0,true)==9);
+    can[9]=false;
+    Check("cycle skips cannot-fire", (int)Call(t,"CycleNext",owned,can,8,false)==0);
+    Check("autoselect outrank+dry", (bool)Call(t,"AutoSelect",1,0,false));
+    Check("autoselect no steal when current fires", !(bool)Call(t,"AutoSelect",1,0,true));
+    Check("hud napalm tenths", (string)Call(t,"HudAmmoText",500,8,7f)=="50.0");
+    Check("hud vauss rounds", (string)Call(t,"HudAmmoText",4983,0,17f)=="4983");
+    Check("hud energy null", Call(t,"HudAmmoText",0,0,0f)==null);
+    Check("derive collected", (bool)Call(t,"DeriveOwned",2,1,false));
+    Check("derive uncollected", !(bool)Call(t,"DeriveOwned",2,2,true));
+    Check("derive no-placement save unlock", (bool)Call(t,"DeriveOwned",0,0,true));
+    Console.WriteLine("RESULT PASS="+pass+" FAIL="+fail);
+    Environment.Exit(fail==0?0:1);
+  }
+}

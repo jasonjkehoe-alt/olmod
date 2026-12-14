@@ -261,6 +261,7 @@ namespace GameMod {
             uConsole.RegisterCommand("vr_scale", "Set VR scale (0.1 to 10)", new uConsole.DebugCommand(CmdVRScale));
             uConsole.RegisterCommand("xp", "Set XP", new uConsole.DebugCommand(CmdXP));
             uConsole.RegisterCommand("loadout_mask", "Manually set the loadout mask", CmdLoadoutMask);
+            uConsole.RegisterCommand("d3gun", "Dev grant D3 player gun (index|name|all|quad) in a D3 sidecar level", PlayerWeapons.DevGrantCommand);
         }
     }
 
