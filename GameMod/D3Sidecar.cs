@@ -693,6 +693,53 @@ namespace GameMod
             public DoorSoundsRecord Sounds; // may be null
         }
 
+        // script_state section (Wave 3, Dec 14, 2026 -- additive,
+        // schema stays 1; absent in older sidecars = empty list,
+        // consumer OFF). One record per Dallas action in the
+        // object-state / user-vars / timers / AI-goals /
+        // inventory / door families. consumer_active and
+        // physical_active are re-derived from the record's own
+        // fields in ParseScriptState; a lie refuses the whole
+        // sidecar (the goals/soundsources pattern).
+        internal class GuardConditionRecord
+        {
+            public string Kind; // flag|var|script_counter|event_is_player
+            public int Index;
+            public string Op;
+            public float Value;
+        }
+
+        internal class ScriptStateActionRecord
+        {
+            public string Family;
+            public string Op;
+            public string Fn;
+            public int Index; // var/flag/slot, -1 when none
+            public float Value;
+            public bool HasValue;
+            public float DelayS;
+            public int TimerId; // -1 when none
+            public string TargetKind; // object|event_object|saved_handle|none
+            public string TargetName; // may be null
+            public string TargetType; // may be null
+            public Vector3 TargetPos;
+            public bool HasTargetPos;
+            public int TargetSlot;
+            public int Script;
+            public int RootScript;
+            public string Route; // level_start|trigger|object_activation|object_damage|none
+            public Vector3 RootPos;
+            public bool HasRootPos;
+            public float AtS; // timer-chain delay, -1 unreachable
+            public bool GuardSupported;
+            public List<GuardConditionRecord> GuardConditions =
+                new List<GuardConditionRecord>();
+            public bool ConsumerActive;
+            public bool PhysicalActive;
+            public string PathName; // ai_goals extra, may be null
+            public string RoomName; // ai_goals extra, may be null
+        }
+
         internal class SidecarData
         {
             public string LevelTag;
@@ -724,6 +771,8 @@ namespace GameMod
                 new List<GoalRecord>();
             public List<FogCarrierRecord> FogCarriers =
                 new List<FogCarrierRecord>();
+            public List<ScriptStateActionRecord> ScriptStateActions =
+                new List<ScriptStateActionRecord>();
             public AlarmRecord Alarm; // null = level has no alarm
             public TerrainBoundsRecord TerrainBounds; // null = no terrain
 
@@ -3063,6 +3112,8 @@ namespace GameMod
                 string wave2aRefusal;
                 if (!ParseGoals(root, data, out wave2aRefusal) ||
                     !ParseFogCarriers(root, data,
+                        out wave2aRefusal) ||
+                    !ParseScriptState(root, data,
                         out wave2aRefusal))
                 {
                     refusalReason = wave2aRefusal;
@@ -3369,6 +3420,269 @@ namespace GameMod
                     }
                 }
                 data.Goals.Add(goal);
+            }
+            return true;
+        }
+
+        // script_state deep validation (Wave 3): additive
+        // section; absent = empty list (older sidecars).
+        // consumer_active / physical_active are re-derived from
+        // each record's own fields exactly as the converter
+        // derived them (converters/d3_script_state.py); a lie
+        // refuses the whole sidecar.
+        private static readonly HashSet<string> kScriptStateOps =
+            new HashSet<string>
+            {
+                "ghost", "hide", "destroy", "delete", "kill",
+                "invulnerable", "vulnerable", "set_shields",
+                "apply_damage", "cloak", "uncloak", "save_handle",
+                "set_movement_type",
+                "var_set", "var_inc", "var_dec", "flag_set",
+                "mission_flag_set", "mission_level_flag_set",
+                "mission_secret_flag_set",
+                "level_timer", "object_timer", "cancel_timer",
+                "timer_show",
+                "ai_power", "ai_team", "ai_max_speed", "ai_fov",
+                "ai_flags", "ai_follow_path",
+                "ai_follow_path_simple", "ai_goto_room",
+                "ai_goto_object", "ai_pick_up_object",
+                "ai_land_on_object", "ai_circle_distance",
+                "ai_clear_goal",
+                "inv_add", "inv_add_named", "inv_remove",
+                "clipboard_store", "clipboard_move", "attach",
+                "attach_existing", "detach", "give_key",
+                "give_invisible_key",
+                "door_lock", "door_activate", "door_set_pos",
+                "door_stop",
+            };
+        private static readonly HashSet<string> kPhysicalOps =
+            new HashSet<string>
+            {
+                "ghost", "hide", "uncloak", "cloak", "set_shields",
+                "door_lock", "door_activate",
+                "ai_power", "ai_max_speed", "ai_fov",
+                "inv_add", "inv_add_named", "inv_remove",
+                "give_key", "give_invisible_key",
+                "var_set", "var_inc", "var_dec", "flag_set",
+                "mission_flag_set", "mission_level_flag_set",
+                "mission_secret_flag_set",
+                "level_timer", "object_timer", "cancel_timer",
+                "save_handle", "vulnerable", "invulnerable",
+            };
+        private static readonly HashSet<string> kTargetlessOps =
+            new HashSet<string>
+            {
+                "var_set", "var_inc", "var_dec", "flag_set",
+                "mission_flag_set", "mission_level_flag_set",
+                "mission_secret_flag_set", "level_timer",
+                "cancel_timer", "timer_show", "give_invisible_key",
+            };
+
+        private static bool ParseScriptState(JObject root,
+            SidecarData data, out string refusal)
+        {
+            refusal = null;
+            JToken token = root["script_state"];
+            if (token == null)
+                return true;
+            JObject section = token as JObject;
+            JArray actions = section != null
+                ? section["actions"] as JArray : null;
+            if (actions == null)
+            {
+                refusal = "script_state is not an object with an " +
+                    "actions array";
+                return false;
+            }
+            for (int i = 0; i < actions.Count; i++)
+            {
+                JObject rec = actions[i] as JObject;
+                string family = rec != null
+                    ? GetString(rec, "family") : null;
+                string op = rec != null ? GetString(rec, "op") : null;
+                string fn = rec != null ? GetString(rec, "fn") : null;
+                string route = rec != null
+                    ? GetString(rec, "route") : null;
+                int index, timerId, script, rootScript;
+                bool guardSupported, active, physical;
+                if (rec == null ||
+                    string.IsNullOrEmpty(family) ||
+                    op == null || !kScriptStateOps.Contains(op) ||
+                    string.IsNullOrEmpty(fn) ||
+                    route == null ||
+                    !GetNullableInt(rec, "index", out index) ||
+                    !GetNullableInt(rec, "timer_id", out timerId) ||
+                    !GetInt(rec, "script", out script) ||
+                    !GetInt(rec, "root_script", out rootScript) ||
+                    !GetBool(rec, "guard_supported",
+                        out guardSupported) ||
+                    !GetBool(rec, "consumer_active", out active) ||
+                    !GetBool(rec, "physical_active", out physical))
+                {
+                    refusal = "script_state.actions[" + i +
+                        "] malformed record";
+                    return false;
+                }
+                var action = new ScriptStateActionRecord
+                {
+                    Family = family,
+                    Op = op,
+                    Fn = fn,
+                    Index = index,
+                    TimerId = timerId,
+                    Script = script,
+                    RootScript = rootScript,
+                    Route = route,
+                    GuardSupported = guardSupported,
+                    ConsumerActive = active,
+                    PhysicalActive = physical,
+                    AtS = -1f,
+                    TargetKind = "none",
+                    TargetSlot = -1,
+                };
+                float value;
+                if (GetFloat(rec, "value", out value))
+                {
+                    action.Value = value;
+                    action.HasValue = true;
+                }
+                float delay;
+                if (GetFloat(rec, "delay_s", out delay))
+                    action.DelayS = delay;
+                float atS;
+                if (GetFloat(rec, "at_s", out atS))
+                    action.AtS = atS;
+                Vector3 rootPos;
+                if (GetPosArray(rec["root_pos"], out rootPos))
+                {
+                    action.RootPos = rootPos;
+                    action.HasRootPos = true;
+                }
+                JObject target = rec["target"] as JObject;
+                if (target == null)
+                {
+                    refusal = "script_state.actions[" + i +
+                        "] target missing";
+                    return false;
+                }
+                action.TargetKind = GetString(target, "kind") ??
+                    "none";
+                string targetName, targetType;
+                if (!GetNullableString(target, "name",
+                        out targetName) ||
+                    !GetNullableString(target, "type",
+                        out targetType))
+                {
+                    refusal = "script_state.actions[" + i +
+                        "] target malformed";
+                    return false;
+                }
+                action.TargetName = targetName;
+                action.TargetType = targetType;
+                Vector3 targetPos;
+                if (GetPosArray(target["pos"], out targetPos))
+                {
+                    action.TargetPos = targetPos;
+                    action.HasTargetPos = true;
+                }
+                int slot;
+                if (GetNullableInt(target, "slot", out slot))
+                    action.TargetSlot = slot;
+                JObject extra = rec["extra"] as JObject;
+                if (extra != null)
+                {
+                    string pathName, roomName;
+                    if (GetNullableString(extra, "path_name",
+                            out pathName))
+                        action.PathName = pathName;
+                    if (GetNullableString(extra, "room_name",
+                            out roomName))
+                        action.RoomName = roomName;
+                }
+                JArray conds = rec["guard_conditions"] as JArray;
+                if (conds == null)
+                {
+                    refusal = "script_state.actions[" + i +
+                        "] guard_conditions not an array";
+                    return false;
+                }
+                for (int j = 0; j < conds.Count; j++)
+                {
+                    JObject cond = conds[j] as JObject;
+                    int condIndex;
+                    float condValue;
+                    string kind = cond != null
+                        ? GetString(cond, "kind") : null;
+                    string condOp = cond != null
+                        ? GetString(cond, "op") : null;
+                    if (cond == null || kind == null ||
+                        condOp == null ||
+                        !GetInt(cond, "index", out condIndex) ||
+                        !GetFloat(cond, "value", out condValue))
+                    {
+                        refusal = "script_state.actions[" + i +
+                            "] guard_conditions[" + j +
+                            "] malformed";
+                        return false;
+                    }
+                    action.GuardConditions.Add(
+                        new GuardConditionRecord
+                        {
+                            Kind = kind,
+                            Index = condIndex,
+                            Op = condOp,
+                            Value = condValue,
+                        });
+                }
+                // Re-derive consumer_active / physical_active
+                // exactly as the converter did.
+                bool derivableActive = guardSupported &&
+                    route != "none" && action.AtS >= 0f;
+                if (!kTargetlessOps.Contains(op))
+                {
+                    if (action.TargetKind == "object" &&
+                        !action.HasTargetPos)
+                        derivableActive = false;
+                    else if (action.TargetKind == "none")
+                        derivableActive = false;
+                }
+                if ((op == "var_set" || op == "var_inc" ||
+                     op == "var_dec" || op == "flag_set" ||
+                     op == "mission_flag_set" ||
+                     op == "mission_level_flag_set") && index < 0)
+                    derivableActive = false;
+                if ((op == "level_timer" ||
+                     op == "object_timer") &&
+                    (rec["delay_s"] == null ||
+                     rec["delay_s"].Type == JTokenType.Null ||
+                     timerId < 0))
+                    derivableActive = false;
+                if (active != derivableActive)
+                {
+                    refusal = "script_state.actions[" + i +
+                        "] consumer_active " + active +
+                        " disagrees with its fields (" +
+                        derivableActive + ")";
+                    return false;
+                }
+                bool derivablePhysical = active &&
+                    kPhysicalOps.Contains(op);
+                if ((op == "ghost" || op == "hide" ||
+                     op == "cloak" || op == "uncloak" ||
+                     op == "set_shields" ||
+                     op == "invulnerable" ||
+                     op == "vulnerable") &&
+                    targetType != "ENEMY" && targetType != "ITEM")
+                    derivablePhysical = false;
+                if (physical != derivablePhysical)
+                {
+                    refusal = "script_state.actions[" + i +
+                        "] physical_active " + physical +
+                        " disagrees with its fields (" +
+                        derivablePhysical + ")";
+                    return false;
+                }
+                data.ScriptStateActions.Add(action);
             }
             return true;
         }

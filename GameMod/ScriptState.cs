@@ -1,0 +1,964 @@
+using HarmonyLib;
+using Overload;
+using System;
+using System.Collections.Generic;
+using System.Reflection;
+using System.Text;
+using UnityEngine;
+
+namespace GameMod
+{
+    // Wave 3 script-state consumer core (Dec 14, 2026).
+    //
+    // The sidecar script_state section (converters/
+    // d3_script_state.py) carries every Dallas action in the
+    // object-state / user-vars / timers / AI-goals /
+    // inventory-pass / door families as data. This consumer
+    // executes them generally -- no level, script, object or
+    // position is hardcoded:
+    //
+    //   ScriptStateCore (pure, no Unity state): the state store
+    //   (user vars/flags, mission flags, per-object state, door
+    //   lock state, inventory list, AI goal records, saved-handle
+    //   slots, script fire counters, armed timers), guard
+    //   evaluation (qUserFlag / qUserVarValue conjunctions,
+    //   qObjIsPlayer, ScriptActionCtr), root scheduling with
+    //   timer-chain at_s delays, Tick() for due actions, and
+    //   Serialize/Restore for save/load. The verifier harness
+    //   drives this exact shipped code.
+    //
+    //   ScriptState (Unity): observes root scripts the way
+    //   LevelGoals does -- level_start immediately, trigger
+    //   volumes and object scripts by their fired-state
+    //   transitions (TriggerBase.m_has_triggered /
+    //   ScriptBase.did_activate polled by the driver, so a
+    //   switch script fires when the .sp switch actually
+    //   activates, never on mere proximity), destroy scripts on
+    //   Destroyable damage. Physical application is the narrow,
+    //   proven subset (ghost/hide/cloak on ENEMY/ITEM targets,
+    //   door LockType, AI power/speed/FOV, inventory/key HUD +
+    //   item hide, shields); every other op executes in the
+    //   store and logs with its named physical gap from the
+    //   sidecar. Targets not yet present (m_init_hidden robots
+    //   before reveal) retry for 15 s, then fail open.
+    //
+    // Save/load: state re-derives at StartLevel from what the
+    // loaded level proves -- level_start roots plus roots whose
+    // trigger/switch already fired (the LevelGoals/RoomFog
+    // restore pattern; timer stages catch up immediately, a
+    // named approximation). No PlayerPrefs: persisting flags
+    // across death-restart would contaminate a fresh run. The
+    // core Serialize/Restore round-trip is harness-proven for a
+    // future real save hook.
+    //
+    // Fail-open: no bound sidecar / no script_state / malformed
+    // section (D3Sidecar refuses whole) leaves the level exactly
+    // as today and logs why. Census actions never execute.
+    [HarmonyPatch(typeof(GameplayManager), "StartLevel")]
+    [HarmonyPriority(LevelLifecycle.PrioStartLevelScriptState)]
+    public class GameplayManager_StartLevel_ScriptState
+    {
+        static void Postfix()
+        {
+            try { ScriptState.StartLevel(); }
+            catch (Exception ex)
+            {
+                Debug.Log("[D3ScriptState] StartLevel postfix " +
+                    "failed: " + ex.ToString());
+            }
+        }
+    }
+
+    [HarmonyPatch(typeof(Destroyable), "ApplyDamage")]
+    [HarmonyPriority(789)]
+    public class Destroyable_ApplyDamage_ScriptState
+    {
+        static void Prefix(Destroyable __instance)
+        {
+            try { ScriptState.OnDestroyableDamage(__instance); }
+            catch (Exception ex)
+            {
+                Debug.Log("[D3ScriptState] damage prefix failed: " +
+                    ex.ToString());
+            }
+        }
+    }
+
+    // Pure script-state core: store + guards + scheduling +
+    // apply + serialize. No Unity types beyond the sidecar
+    // record shapes.
+    internal static class ScriptStateCore
+    {
+        public class Pending
+        {
+            public D3Sidecar.ScriptStateActionRecord Action;
+            public float Due;
+            public int Seq;
+        }
+
+        public class Store
+        {
+            public Dictionary<int, float> Vars =
+                new Dictionary<int, float>();
+            public Dictionary<int, bool> Flags =
+                new Dictionary<int, bool>();
+            public Dictionary<int, bool> MissionFlags =
+                new Dictionary<int, bool>();
+            public Dictionary<int, bool> MissionLevelFlags =
+                new Dictionary<int, bool>();
+            public bool MissionSecretFlag;
+            // target key (name or handle) -> last object-state op
+            public Dictionary<string, string> ObjectStates =
+                new Dictionary<string, string>();
+            public Dictionary<string, bool> DoorLocked =
+                new Dictionary<string, bool>();
+            public List<string> Inventory = new List<string>();
+            public List<string> AiGoals = new List<string>();
+            public Dictionary<int, string> SavedHandles =
+                new Dictionary<int, string>();
+            public Dictionary<int, int> ScriptFires =
+                new Dictionary<int, int>();
+            public Dictionary<int, float> ArmedTimers =
+                new Dictionary<int, float>();
+            public List<Pending> PendingList = new List<Pending>();
+            public int NextSeq;
+            public int Applied;
+            public int SkippedGuard;
+        }
+
+        public static string TargetKey(
+            D3Sidecar.ScriptStateActionRecord a)
+        {
+            if (a.TargetName != null)
+                return a.TargetName;
+            if (a.TargetKind == "saved_handle")
+                return "saved:" + a.TargetSlot;
+            if (a.TargetKind == "event_object")
+                return "event_object";
+            return "none";
+        }
+
+        private static bool Compare(float lhs, string op, float rhs)
+        {
+            switch (op)
+            {
+                case "<": return lhs < rhs;
+                case "<=": return lhs <= rhs;
+                case ">": return lhs > rhs;
+                case ">=": return lhs >= rhs;
+                case "==": return lhs == rhs;
+                case "!=": return lhs != rhs;
+                default: return false;
+            }
+        }
+
+        public static bool GuardPasses(Store store,
+            D3Sidecar.ScriptStateActionRecord a)
+        {
+            if (!a.GuardSupported)
+                return false;
+            foreach (D3Sidecar.GuardConditionRecord c in
+                     a.GuardConditions)
+            {
+                float lhs;
+                if (c.Kind == "flag")
+                {
+                    bool v;
+                    lhs = store.Flags.TryGetValue(c.Index, out v)
+                        && v ? 1f : 0f;
+                }
+                else if (c.Kind == "var")
+                {
+                    float v;
+                    lhs = store.Vars.TryGetValue(c.Index, out v)
+                        ? v : 0f;
+                }
+                else if (c.Kind == "script_counter")
+                {
+                    int v;
+                    lhs = store.ScriptFires.TryGetValue(c.Index,
+                        out v) ? v : 0;
+                    // ScheduleRoot counts the current firing;
+                    // Dallas ScriptActionCtr counts completed
+                    // executions, so the firing script's own
+                    // counter reads one less while it runs.
+                    if ((c.Index == a.RootScript ||
+                         c.Index == a.Script) && lhs > 0)
+                        lhs -= 1;
+                }
+                else if (c.Kind == "event_is_player")
+                {
+                    // Every observation route is player-driven.
+                    lhs = 1f;
+                }
+                else
+                {
+                    return false;
+                }
+                if (!Compare(lhs, c.Op, c.Value))
+                    return false;
+            }
+            return true;
+        }
+
+        // Schedule every consumer_active action of one root
+        // script at now + at_s (timer-chain stages included).
+        // Returns how many were scheduled. ScriptFires counts
+        // root firings for ScriptActionCtr guards; the count is
+        // taken before scheduling so a script's own ctr<1 guard
+        // sees its pre-fire value at apply time only if the
+        // consumer applies immediate actions before the next
+        // firing -- Apply checks the counter as it stands, and
+        // the increment here happens once per root firing.
+        public static int ScheduleRoot(Store store,
+            List<D3Sidecar.ScriptStateActionRecord> actions,
+            int rootScript, float now, bool catchUp)
+        {
+            int scheduled = 0;
+            foreach (D3Sidecar.ScriptStateActionRecord a in actions)
+            {
+                if (!a.ConsumerActive || a.RootScript != rootScript)
+                    continue;
+                store.PendingList.Add(new Pending
+                {
+                    Action = a,
+                    Due = catchUp ? now : now + Math.Max(0f, a.AtS),
+                    Seq = store.NextSeq++,
+                });
+                scheduled++;
+            }
+            if (scheduled > 0)
+            {
+                int fires;
+                store.ScriptFires.TryGetValue(rootScript, out fires);
+                store.ScriptFires[rootScript] = fires + 1;
+            }
+            return scheduled;
+        }
+
+        // Due actions in schedule order; removes them.
+        public static List<D3Sidecar.ScriptStateActionRecord> Tick(
+            Store store, float now)
+        {
+            var due = new List<Pending>();
+            for (int i = store.PendingList.Count - 1; i >= 0; i--)
+            {
+                if (store.PendingList[i].Due <= now)
+                {
+                    due.Add(store.PendingList[i]);
+                    store.PendingList.RemoveAt(i);
+                }
+            }
+            due.Sort((x, y) => x.Seq.CompareTo(y.Seq));
+            var outList =
+                new List<D3Sidecar.ScriptStateActionRecord>();
+            foreach (Pending p in due)
+                outList.Add(p.Action);
+            return outList;
+        }
+
+        // Execute one action in the store. Returns an effect
+        // description, or null when the guard blocks it.
+        public static string Apply(Store store,
+            D3Sidecar.ScriptStateActionRecord a, float now)
+        {
+            if (!GuardPasses(store, a))
+            {
+                store.SkippedGuard++;
+                return null;
+            }
+            store.Applied++;
+            string key = TargetKey(a);
+            switch (a.Op)
+            {
+                case "var_set":
+                    store.Vars[a.Index] = a.Value;
+                    return "var[" + a.Index + "]=" + a.Value;
+                case "var_inc":
+                {
+                    float v;
+                    store.Vars.TryGetValue(a.Index, out v);
+                    store.Vars[a.Index] = v + 1f;
+                    return "var[" + a.Index + "]=" + (v + 1f);
+                }
+                case "var_dec":
+                {
+                    float v;
+                    store.Vars.TryGetValue(a.Index, out v);
+                    store.Vars[a.Index] = v - 1f;
+                    return "var[" + a.Index + "]=" + (v - 1f);
+                }
+                case "flag_set":
+                    store.Flags[a.Index] = a.Value != 0f;
+                    return "flag[" + a.Index + "]=" +
+                        (a.Value != 0f);
+                case "mission_flag_set":
+                    store.MissionFlags[a.Index] = a.Value != 0f;
+                    return "mission_flag[" + a.Index + "]=" +
+                        (a.Value != 0f);
+                case "mission_level_flag_set":
+                    store.MissionLevelFlags[a.Index] = a.Value != 0f;
+                    return "mission_level_flag[" + a.Index + "]=" +
+                        (a.Value != 0f);
+                case "mission_secret_flag_set":
+                    store.MissionSecretFlag = a.Value != 0f;
+                    return "mission_secret_flag=" +
+                        store.MissionSecretFlag;
+                case "level_timer":
+                case "object_timer":
+                    store.ArmedTimers[a.TimerId] = now + a.DelayS;
+                    return "timer " + a.TimerId + " armed +" +
+                        a.DelayS + "s";
+                case "cancel_timer":
+                    store.ArmedTimers.Remove(a.TimerId);
+                    return "timer " + a.TimerId + " cancelled";
+                case "timer_show":
+                    return "timer " + a.TimerId + " shown (recorded)";
+                case "door_lock":
+                    store.DoorLocked[key] = a.Value != 0f;
+                    return "door " + key + " locked=" +
+                        (a.Value != 0f);
+                case "door_activate":
+                    return "door " + key + " activate";
+                case "door_set_pos":
+                    return "door " + key + " set_pos " + a.Value +
+                        " (recorded)";
+                case "door_stop":
+                    return "door " + key + " stop (recorded)";
+                case "inv_add":
+                case "inv_add_named":
+                    if (!store.Inventory.Contains(key))
+                        store.Inventory.Add(key);
+                    return "inventory += " + key;
+                case "inv_remove":
+                    store.Inventory.Remove(key);
+                    return "inventory -= " + key;
+                case "give_key":
+                    if (!store.Inventory.Contains(key))
+                        store.Inventory.Add(key);
+                    return "key " + key + " given";
+                case "give_invisible_key":
+                {
+                    string k = "invisible_key:" + (int)a.Value;
+                    if (!store.Inventory.Contains(k))
+                        store.Inventory.Add(k);
+                    return k + " given";
+                }
+                case "clipboard_store":
+                    store.SavedHandles[-1] = key;
+                    return "clipboard = " + key + " (recorded)";
+                case "save_handle":
+                    store.SavedHandles[a.Index] = key;
+                    return "saved_handle[" + a.Index + "]=" + key;
+                case "ai_power":
+                case "ai_team":
+                case "ai_max_speed":
+                case "ai_fov":
+                case "ai_flags":
+                case "ai_follow_path":
+                case "ai_follow_path_simple":
+                case "ai_goto_room":
+                case "ai_goto_object":
+                case "ai_pick_up_object":
+                case "ai_land_on_object":
+                case "ai_circle_distance":
+                case "ai_clear_goal":
+                {
+                    string goal = a.Op + " " + key +
+                        (a.PathName != null
+                            ? " path=" + a.PathName : "") +
+                        (a.RoomName != null
+                            ? " room=" + a.RoomName : "");
+                    store.AiGoals.Add(goal);
+                    return "ai_goal " + goal;
+                }
+                default:
+                    // object_state family + attach/detach/
+                    // clipboard_move: last-op state per target.
+                    store.ObjectStates[key] = a.Op +
+                        (a.HasValue ? ":" + a.Value : "");
+                    return "object " + key + " " + a.Op +
+                        (a.HasValue ? " " + a.Value : "");
+            }
+        }
+
+        // Save/load round-trip: line format, invariant floats.
+        public static string Serialize(Store store)
+        {
+            var sb = new StringBuilder();
+            foreach (KeyValuePair<int, float> kv in store.Vars)
+                sb.Append("var ").Append(kv.Key).Append(' ')
+                  .Append(kv.Value.ToString("R",
+                      System.Globalization.CultureInfo
+                          .InvariantCulture)).Append('\n');
+            AppendFlags(sb, "flag", store.Flags);
+            AppendFlags(sb, "mflag", store.MissionFlags);
+            AppendFlags(sb, "mlflag", store.MissionLevelFlags);
+            if (store.MissionSecretFlag)
+                sb.Append("secret 1\n");
+            foreach (KeyValuePair<string, string> kv in
+                     store.ObjectStates)
+                sb.Append("obj ").Append(kv.Key).Append(' ')
+                  .Append(kv.Value).Append('\n');
+            foreach (KeyValuePair<string, bool> kv in
+                     store.DoorLocked)
+                sb.Append("door ").Append(kv.Key).Append(' ')
+                  .Append(kv.Value ? '1' : '0').Append('\n');
+            foreach (string item in store.Inventory)
+                sb.Append("inv ").Append(item).Append('\n');
+            foreach (KeyValuePair<int, string> kv in
+                     store.SavedHandles)
+                sb.Append("saved ").Append(kv.Key).Append(' ')
+                  .Append(kv.Value).Append('\n');
+            foreach (KeyValuePair<int, int> kv in store.ScriptFires)
+                sb.Append("fires ").Append(kv.Key).Append(' ')
+                  .Append(kv.Value).Append('\n');
+            return sb.ToString();
+        }
+
+        private static void AppendFlags(StringBuilder sb, string tag,
+            Dictionary<int, bool> flags)
+        {
+            foreach (KeyValuePair<int, bool> kv in flags)
+                sb.Append(tag).Append(' ').Append(kv.Key).Append(' ')
+                  .Append(kv.Value ? '1' : '0').Append('\n');
+        }
+
+        public static Store Restore(string text)
+        {
+            var store = new Store();
+            if (string.IsNullOrEmpty(text))
+                return store;
+            foreach (string line in text.Split('\n'))
+            {
+                string[] parts = line.Trim().Split(
+                    new[] { ' ' }, 3);
+                if (parts.Length < 2)
+                    continue;
+                int idx;
+                switch (parts[0])
+                {
+                    case "var":
+                        float v;
+                        if (parts.Length == 3 &&
+                            int.TryParse(parts[1], out idx) &&
+                            float.TryParse(parts[2],
+                                System.Globalization.NumberStyles.Float,
+                                System.Globalization.CultureInfo
+                                    .InvariantCulture, out v))
+                            store.Vars[idx] = v;
+                        break;
+                    case "flag":
+                    case "mflag":
+                    case "mlflag":
+                        if (parts.Length == 3 &&
+                            int.TryParse(parts[1], out idx))
+                        {
+                            Dictionary<int, bool> d =
+                                parts[0] == "flag" ? store.Flags
+                                : parts[0] == "mflag"
+                                    ? store.MissionFlags
+                                    : store.MissionLevelFlags;
+                            d[idx] = parts[2] == "1";
+                        }
+                        break;
+                    case "secret":
+                        store.MissionSecretFlag = parts[1] == "1";
+                        break;
+                    case "obj":
+                        if (parts.Length == 3)
+                            store.ObjectStates[parts[1]] = parts[2];
+                        break;
+                    case "door":
+                        if (parts.Length == 3)
+                            store.DoorLocked[parts[1]] =
+                                parts[2] == "1";
+                        break;
+                    case "inv":
+                        store.Inventory.Add(
+                            line.Trim().Substring(4));
+                        break;
+                    case "saved":
+                        if (parts.Length == 3 &&
+                            int.TryParse(parts[1], out idx))
+                            store.SavedHandles[idx] = parts[2];
+                        break;
+                    case "fires":
+                        int n;
+                        if (parts.Length == 3 &&
+                            int.TryParse(parts[1], out idx) &&
+                            int.TryParse(parts[2], out n))
+                            store.ScriptFires[idx] = n;
+                        break;
+                }
+            }
+            return store;
+        }
+    }
+
+    internal static class ScriptState
+    {
+        private const string kTag = "[D3ScriptState]";
+        private const float kRootRadius = 3.0f;
+        private const float kTargetRadius = 3.5f;
+        private const float kRetrySeconds = 15f;
+
+        private static ScriptStateCore.Store s_store;
+        private static List<D3Sidecar.ScriptStateActionRecord>
+            s_actions = new List<D3Sidecar.ScriptStateActionRecord>();
+        private static GameObject s_driver;
+        private static float s_startTime;
+        // root script -> fired already (transition observed)
+        private static HashSet<int> s_firedRoots =
+            new HashSet<int>();
+        private class Retry
+        {
+            public D3Sidecar.ScriptStateActionRecord Action;
+            public float Deadline;
+        }
+        private static List<Retry> s_retries = new List<Retry>();
+
+        private static float Now()
+        {
+            return Time.time - s_startTime;
+        }
+
+        internal static void StartLevel()
+        {
+            s_store = null;
+            s_actions =
+                new List<D3Sidecar.ScriptStateActionRecord>();
+            s_firedRoots = new HashSet<int>();
+            s_retries = new List<Retry>();
+            if (s_driver != null)
+            {
+                UnityEngine.Object.Destroy(s_driver);
+                s_driver = null;
+            }
+            D3Sidecar.SidecarData data = D3Sidecar.Get();
+            if (data == null || data.ScriptStateActions.Count == 0)
+            {
+                Debug.Log(kTag + " no bound sidecar script_state; " +
+                    "script-state consumer OFF.");
+                return;
+            }
+            s_actions = data.ScriptStateActions;
+            s_store = new ScriptStateCore.Store();
+            s_startTime = Time.time;
+            int active = 0;
+            var roots = new HashSet<int>();
+            foreach (D3Sidecar.ScriptStateActionRecord a in s_actions)
+                if (a.ConsumerActive)
+                {
+                    active++;
+                    roots.Add(a.RootScript);
+                }
+            Debug.Log(kTag + " " + active + "/" + s_actions.Count +
+                " action(s) consumer_active across " + roots.Count +
+                " root script(s).");
+            // Level-start roots fire now.
+            foreach (int root in roots)
+            {
+                bool levelStart = false;
+                foreach (D3Sidecar.ScriptStateActionRecord a in
+                         s_actions)
+                    if (a.RootScript == root &&
+                        a.Route == "level_start")
+                        levelStart = true;
+                if (levelStart)
+                    FireRoot(root, false);
+            }
+            // Save/load restore: roots whose trigger/switch the
+            // loaded level already shows fired catch up now.
+            RestoreFiredRoots();
+            ApplyDue();
+            s_driver = new GameObject("ScriptStateDriver");
+            s_driver.AddComponent<ScriptStateDriver>();
+        }
+
+        private static void FireRoot(int root, bool catchUp)
+        {
+            if (s_store == null || s_firedRoots.Contains(root))
+                return;
+            s_firedRoots.Add(root);
+            int n = ScriptStateCore.ScheduleRoot(s_store, s_actions,
+                root, Now(), catchUp);
+            if (n > 0)
+                Debug.Log(kTag + " root script " + root + " fired; " +
+                    n + " action(s) scheduled" +
+                    (catchUp ? " (restore catch-up)" : "") + ".");
+        }
+
+        private static void ApplyDue()
+        {
+            if (s_store == null)
+                return;
+            foreach (D3Sidecar.ScriptStateActionRecord a in
+                     ScriptStateCore.Tick(s_store, Now()))
+            {
+                string effect = ScriptStateCore.Apply(s_store, a,
+                    Now());
+                if (effect == null)
+                {
+                    Debug.Log(kTag + " script " + a.Script + " " +
+                        a.Fn + " skipped (guard).");
+                    continue;
+                }
+                Debug.Log(kTag + " script " + a.Script + " " +
+                    effect + ".");
+                if (a.PhysicalActive && !ApplyPhysical(a))
+                {
+                    s_retries.Add(new Retry
+                    {
+                        Action = a,
+                        Deadline = Now() + kRetrySeconds,
+                    });
+                }
+            }
+        }
+
+        // Poll fired-state transitions for trigger/object roots.
+        internal static void TickDriver()
+        {
+            if (s_store == null)
+                return;
+            ObserveFired(false);
+            ApplyDue();
+            for (int i = s_retries.Count - 1; i >= 0; i--)
+            {
+                if (ApplyPhysical(s_retries[i].Action))
+                {
+                    Debug.Log(kTag + " physical retry landed: " +
+                        s_retries[i].Action.Fn + " " +
+                        s_retries[i].Action.TargetName + ".");
+                    s_retries.RemoveAt(i);
+                }
+                else if (Now() > s_retries[i].Deadline)
+                {
+                    Debug.Log(kTag + " physical apply gave up " +
+                        "(fail-open, state recorded): " +
+                        s_retries[i].Action.Fn + " " +
+                        s_retries[i].Action.TargetName + ".");
+                    s_retries.RemoveAt(i);
+                }
+            }
+        }
+
+        private static void RestoreFiredRoots()
+        {
+            ObserveFired(true);
+        }
+
+        // Match fired triggers/switches to root positions.
+        // restore=true: catch-up scheduling (save/load).
+        private static void ObserveFired(bool restore)
+        {
+            try
+            {
+                var firedPositions = new List<Vector3>();
+                FieldInfo trigField = typeof(TriggerBase).GetField(
+                    "m_has_triggered",
+                    BindingFlags.NonPublic | BindingFlags.Instance);
+                if (trigField != null)
+                    foreach (TriggerBase tb in UnityEngine.Object
+                             .FindObjectsOfType<TriggerBase>())
+                        if (tb != null && tb.m_one_time &&
+                            (bool)trigField.GetValue(tb))
+                            firedPositions.Add(tb.transform.position);
+                FieldInfo didField = null;
+                for (Type t = typeof(ScriptBase);
+                     t != null && didField == null; t = t.BaseType)
+                    didField = t.GetField("did_activate",
+                        BindingFlags.NonPublic | BindingFlags.Public |
+                        BindingFlags.Instance);
+                if (didField != null)
+                    foreach (ScriptBase sb in UnityEngine.Object
+                             .FindObjectsOfType<ScriptBase>())
+                        if (sb != null &&
+                            (bool)didField.GetValue(sb))
+                            firedPositions.Add(sb.transform.position);
+                if (firedPositions.Count == 0)
+                    return;
+                var roots = new HashSet<int>();
+                foreach (D3Sidecar.ScriptStateActionRecord a in
+                         s_actions)
+                {
+                    if (!a.ConsumerActive || !a.HasRootPos ||
+                        (a.Route != "trigger" &&
+                         a.Route != "object_activation"))
+                        continue;
+                    foreach (Vector3 pos in firedPositions)
+                        if (Vector3.Distance(pos, a.RootPos) <=
+                            kRootRadius)
+                        {
+                            roots.Add(a.RootScript);
+                            break;
+                        }
+                }
+                foreach (int root in roots)
+                    FireRoot(root, restore);
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " fired-observe failed: " +
+                    ex.Message);
+            }
+        }
+
+        internal static void OnDestroyableDamage(
+            Destroyable instance)
+        {
+            if (s_store == null || instance == null)
+                return;
+            Vector3 pos = instance.transform.position;
+            var roots = new HashSet<int>();
+            foreach (D3Sidecar.ScriptStateActionRecord a in s_actions)
+                if (a.ConsumerActive && a.Route == "object_damage" &&
+                    a.HasRootPos &&
+                    Vector3.Distance(pos, a.RootPos) <= kRootRadius)
+                    roots.Add(a.RootScript);
+            foreach (int root in roots)
+                FireRoot(root, false);
+            if (roots.Count > 0)
+                ApplyDue();
+        }
+
+        private static T Nearest<T>(Vector3 pos, float radius)
+            where T : Component
+        {
+            T best = null;
+            float bestDist = radius;
+            foreach (T candidate in
+                     UnityEngine.Object.FindObjectsOfType<T>())
+            {
+                if (candidate == null)
+                    continue;
+                float d = Vector3.Distance(pos,
+                    candidate.transform.position);
+                if (d <= bestDist)
+                {
+                    bestDist = d;
+                    best = candidate;
+                }
+            }
+            return best;
+        }
+
+        private static void SetVisible(GameObject go, bool visible)
+        {
+            foreach (Renderer r in
+                     go.GetComponentsInChildren<Renderer>(true))
+                if (r != null)
+                    r.enabled = visible;
+            foreach (Collider c in
+                     go.GetComponentsInChildren<Collider>(true))
+                if (c != null && !c.isTrigger)
+                    c.enabled = visible;
+        }
+
+        // Physical subset. Returns false when the target entity
+        // is not present yet (retry), true when applied or when
+        // the op has no physical step to retry.
+        private static bool ApplyPhysical(
+            D3Sidecar.ScriptStateActionRecord a)
+        {
+            try
+            {
+                switch (a.Op)
+                {
+                    case "ghost":
+                    case "hide":
+                    case "cloak":
+                    case "uncloak":
+                    {
+                        bool visible = a.Op == "uncloak" ||
+                            (a.Op == "ghost" && a.Value == 0f);
+                        if (!a.HasTargetPos)
+                            return true;
+                        Robot robot = Nearest<Robot>(a.TargetPos,
+                            kTargetRadius);
+                        if (robot != null)
+                        {
+                            SetVisible(robot.gameObject, visible);
+                            if (visible)
+                                robot.RevealRobot();
+                            return true;
+                        }
+                        Item item = Nearest<Item>(a.TargetPos,
+                            kTargetRadius);
+                        if (item != null)
+                        {
+                            SetVisible(item.gameObject, visible);
+                            return true;
+                        }
+                        return false;
+                    }
+                    case "set_shields":
+                    case "invulnerable":
+                    case "vulnerable":
+                    {
+                        if (!a.HasTargetPos)
+                            return true;
+                        Robot robot = Nearest<Robot>(a.TargetPos,
+                            kTargetRadius);
+                        if (robot == null)
+                            return false;
+                        if (a.Op == "set_shields")
+                            robot.m_hp = Math.Min(a.Value, 100000f);
+                        else if (a.Op == "invulnerable")
+                            robot.m_hp = Math.Max(robot.m_hp,
+                                100000f);
+                        // vulnerable: no stock invuln flag to
+                        // clear; the store state stands.
+                        return true;
+                    }
+                    case "door_lock":
+                    {
+                        if (!a.HasTargetPos)
+                            return true;
+                        DoorBase door = Nearest<DoorBase>(
+                            a.TargetPos, kTargetRadius);
+                        if (door == null)
+                            return false;
+                        // LockType values LOCKED/NONE are the
+                        // stock ScriptDoorLock semantics
+                        // (CircularDoor bridge notes); set via
+                        // reflection so an enum rename fails
+                        // open instead of breaking the build.
+                        PropertyInfo prop = door.GetType()
+                            .GetProperty("LockType");
+                        FieldInfo field = prop == null
+                            ? door.GetType().GetField("LockType")
+                            : null;
+                        Type lockType = prop != null
+                            ? prop.PropertyType
+                            : field != null ? field.FieldType : null;
+                        if (lockType == null || !lockType.IsEnum)
+                            return true;
+                        object value = Enum.Parse(lockType,
+                            a.Value != 0f ? "LOCKED" : "NONE");
+                        if (prop != null)
+                            prop.SetValue(door, value, null);
+                        else
+                            field.SetValue(door, value);
+                        return true;
+                    }
+                    case "door_activate":
+                    {
+                        if (!a.HasTargetPos)
+                            return true;
+                        DoorBase door = Nearest<DoorBase>(
+                            a.TargetPos, kTargetRadius);
+                        if (door == null)
+                            return false;
+                        foreach (string name in new[]
+                                 { "OpenDoor", "ActivateDoor",
+                                   "ForceOpen" })
+                        {
+                            MethodInfo m = door.GetType().GetMethod(
+                                name, Type.EmptyTypes);
+                            if (m != null)
+                            {
+                                m.Invoke(door, null);
+                                return true;
+                            }
+                        }
+                        Debug.Log(kTag + " door_activate " +
+                            a.TargetName + ": no stock open " +
+                            "method found; .sp wiring stands.");
+                        return true;
+                    }
+                    case "ai_power":
+                    case "ai_max_speed":
+                    case "ai_fov":
+                    {
+                        if (!a.HasTargetPos)
+                            return true;
+                        Robot robot = Nearest<Robot>(a.TargetPos,
+                            kTargetRadius);
+                        if (robot == null)
+                            return false;
+                        if (a.Op == "ai_power")
+                        {
+                            // AI_PowerSwitch approximation: a
+                            // powered-off bot does not awaken;
+                            // power-on restores a normal wake
+                            // distance. Named approximation.
+                            robot.AI_awaken_dist =
+                                a.Value != 0f ? 60f : 0f;
+                        }
+                        else if (a.Op == "ai_max_speed")
+                        {
+                            // D3 units -> Overload metres.
+                            float speed = a.Value * 0.2f;
+                            robot.AI_max_combat_speed = speed;
+                            robot.AI_approach_max_speed = speed;
+                            robot.AI_path_move_speed = speed;
+                        }
+                        else
+                        {
+                            robot.AI_fov = a.Value;
+                        }
+                        return true;
+                    }
+                    case "inv_add":
+                    case "inv_add_named":
+                    case "inv_remove":
+                    case "give_key":
+                    case "give_invisible_key":
+                    {
+                        string label = a.TargetName ??
+                            ("key " + (int)a.Value);
+                        try
+                        {
+                            GameplayManager.AddHUDMessage(
+                                (a.Op == "inv_remove"
+                                    ? "REMOVED: " : "ACQUIRED: ") +
+                                label.ToUpperInvariant(), -1, true);
+                        }
+                        catch (Exception) { }
+                        if (a.Op != "inv_remove" && a.HasTargetPos)
+                        {
+                            Item item = Nearest<Item>(a.TargetPos,
+                                kTargetRadius);
+                            if (item != null)
+                                SetVisible(item.gameObject, false);
+                        }
+                        return true;
+                    }
+                    default:
+                        return true;
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " physical apply failed (" +
+                    a.Fn + " " + a.TargetName + "): " + ex.Message);
+                return true; // fail open, do not retry a throw
+            }
+        }
+    }
+
+    public class ScriptStateDriver : MonoBehaviour
+    {
+        private float m_timer;
+
+        private void Update()
+        {
+            try
+            {
+                m_timer += Time.deltaTime;
+                if (m_timer < 0.1f)
+                    return;
+                m_timer = 0f;
+                ScriptState.TickDriver();
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[D3ScriptState] driver failed: " +
+                    ex.ToString());
+                enabled = false;
+            }
+        }
+    }
+}

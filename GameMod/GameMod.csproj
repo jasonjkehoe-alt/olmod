@@ -160,6 +160,7 @@
     <Compile Include="RoomFog.cs" />
     <Compile Include="StaticFog.cs" />
     <Compile Include="LevelGoals.cs" />
+    <Compile Include="ScriptState.cs" />
     <Compile Include="RotatingLights.cs" />
     <Compile Include="Room79PokeFix.cs" />
     <Compile Include="BlackSteamDouble.cs" />
