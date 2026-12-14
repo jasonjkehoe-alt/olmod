@@ -174,6 +174,29 @@ namespace GameMod
             return min;
         }
 
+        // Bot ambient gate (Wave 3, Dec 14): the Dec 14 flight
+        // logged 1,160 "Can not play a disabled audio source"
+        // warnings, new in Wave 2B. The ticker called Play()
+        // every 0.25 s on any latched bot in range whose loop
+        // was not playing -- including hidden container bots
+        // (GameObject inactive, so the child AudioSource is
+        // disabled): Play() warns, isPlaying stays false, and
+        // the next tick warns again. A hidden bot is not
+        // spawned in D3 terms and must not sound anyway, so
+        // want requires the source active in the hierarchy.
+        // Pure decision: 1 = Play, -1 = Pause, 0 = nothing.
+        internal static int AmbientDecision(bool want,
+            bool isPlaying, bool sourceActive)
+        {
+            if (!sourceActive)
+                return 0;
+            if (want && !isPlaying)
+                return 1;
+            if (!want && isPlaying)
+                return -1;
+            return 0;
+        }
+
         // Level-load lifecycle (BotWeapons pattern): 1 = (re)latch
         // for this D3 level, -1 = clear (stock level), 0 = no-op
         // (ticker rescan still catches late releases).
@@ -226,6 +249,7 @@ namespace GameMod
         private static float s_nextTick;
         private static float s_nextRescan;
         private static bool s_ambiguousDoorLogged;
+        private static int s_ambientSuppressed;
 
         private static bool IsD3Level()
         {
@@ -258,6 +282,7 @@ namespace GameMod
             s_clips.Clear();
             s_levelTag = null;
             s_ambiguousDoorLogged = false;
+            s_ambientSuppressed = 0;
         }
 
         // ---- Clips (poc bundle, BotWeapons LoadClip pattern) ----
@@ -1186,11 +1211,30 @@ namespace GameMod
                         {
                             bool want = alive && hasPlayer &&
                                 playerDist <= ambient.MaxDistM;
-                            if (want && !state.Ambient.isPlaying)
+                            bool sourceActive =
+                                state.Ambient.isActiveAndEnabled;
+                            int decision = AmbientDecision(want,
+                                state.Ambient.isPlaying,
+                                sourceActive);
+                            if (decision > 0)
                                 state.Ambient.Play();
-                            else if (!want &&
-                                     state.Ambient.isPlaying)
+                            else if (decision < 0)
                                 state.Ambient.Pause();
+                            else if (want && !sourceActive)
+                            {
+                                // Hidden/disabled bot in range:
+                                // counted, logged once, never
+                                // Play()-warned (see
+                                // AmbientDecision).
+                                s_ambientSuppressed++;
+                                if (s_ambientSuppressed == 1)
+                                    Debug.Log(kTag +
+                                        " bot ambient suppressed" +
+                                        " for inactive source" +
+                                        " (hidden bot in range);" +
+                                        " further suppressions" +
+                                        " counted silently");
+                            }
                         }
                     }
 
