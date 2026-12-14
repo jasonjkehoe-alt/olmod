@@ -152,6 +152,7 @@ namespace GameMod
             public int Segnum; // -1 when the record carries none
             public int MineIndex; // -1 when the record carries none
             public string D3Type; // may be null
+            public DoorSoundsRecord Sounds; // Wave 2B, may be null
         }
 
         // doors[] record (contract section 4): one per emitted
@@ -196,6 +197,7 @@ namespace GameMod
             public string BottomLeafName;
             public string CenterLeafName; // nested center, may be null
             public string LatchName; // may be null
+            public DoorSoundsRecord Sounds; // Wave 2B, may be null
 
             // True iff DoorPropMirror can mirror this door: a
             // native door whose kinematics route is the stock door
@@ -392,6 +394,7 @@ namespace GameMod
             public string HpSource; // table_gam|settled_override|none
             public List<BotWeaponInstanceRecord> Instances =
                 new List<BotWeaponInstanceRecord>();
+            public RobotSoundsRecord Sounds; // Wave 2B, may be null
         }
 
         // matcens[] record (contract section 4): pos plus the D3
@@ -587,6 +590,78 @@ namespace GameMod
                 new List<Vector3>();
         }
 
+        // Door + bot sound records (Wave 2B, Dec 13 2026 --
+        // additive fields on doors[]/circular_doors[]/pits[]/
+        // robots[], schema stays 1; absent in older sidecars,
+        // which parse as null = stock sounds stand). One
+        // SoundRecord per D3 sound slot: name is the table.gam
+        // sound name, Clip the poc AudioClip (sound-page wav
+        // stem), ConsumerActive exact -- a consumer hook exists
+        // for the slot/role AND the sound page exists AND the
+        // clip is staged in the poc. A named sound with no page
+        // ("INVALID SOUND NAME") is census: Clip null, inactive.
+        // The parse below re-derives ConsumerActive from the
+        // record's own fields; a lie refuses the whole sidecar.
+        internal class SoundRecord
+        {
+            public string Slot;
+            public string Name;
+            public string Clip; // poc AudioClip name, may be null
+            public bool ClipStaged;
+            public bool ConsumerActive;
+            public bool HasSoundPage;
+            public string SoundFile; // may be null
+            public bool Looped;
+            public float MinDistM;
+            public float MaxDistM;
+            public float ImportVolume;
+        }
+
+        // doors[]/circular_doors[]/pits[] sounds: door-page
+        // flags (DF_BLASTABLE=1, DF_SEETHROUGH=2), hit_points,
+        // script/module name, open time, open/close sounds.
+        // Seethrough is carried as data only -- no rendering
+        // consumer yet (named gap, Wave 2B report).
+        internal class DoorSoundsRecord
+        {
+            public int Flags;
+            public int HitPoints;
+            public bool Blastable;
+            public bool Seethrough;
+            public string ScriptName; // may be null
+            public float OpenS;
+            public SoundRecord Open; // may be null (empty slot)
+            public SoundRecord Close; // may be null
+        }
+
+        // robots[] sounds: generic-page obj ambient/explode +
+        // AI attack/see/flee/angry/turret. Angry is census-only
+        // (empty on all 786 generics; no stock hook distinct
+        // from attack). ExplodeFallback carries the D3 default
+        // explode pair when the explode slot is empty.
+        internal class RobotSoundsRecord
+        {
+            public SoundRecord Ambient;
+            public SoundRecord Explode;
+            public SoundRecord Attack;
+            public SoundRecord See;
+            public SoundRecord Flee;
+            public SoundRecord Angry;
+            public SoundRecord Turret;
+            public List<SoundRecord> ExplodeFallback =
+                new List<SoundRecord>();
+        }
+
+        // circular_doors[] record (deep-validated Wave 2B with
+        // its sound consumer; previously presence-only).
+        internal class CircularDoorRecord
+        {
+            public Vector3 Pos;
+            public int Segnum; // -1 when the record carries none
+            public string D3Type; // may be null
+            public DoorSoundsRecord Sounds; // may be null
+        }
+
         internal class SidecarData
         {
             public string LevelTag;
@@ -599,6 +674,8 @@ namespace GameMod
             public List<ClawRecord> Claws = new List<ClawRecord>();
             public List<PitRecord> Pits = new List<PitRecord>();
             public List<DoorRecord> Doors = new List<DoorRecord>();
+            public List<CircularDoorRecord> CircularDoors =
+                new List<CircularDoorRecord>();
             public List<PickupRecord> Pickups = new List<PickupRecord>();
             public List<RelentlessSpawnRecord> RelentlessSpawns =
                 new List<RelentlessSpawnRecord>();
@@ -1524,12 +1601,61 @@ namespace GameMod
                             "] d3_type is not a string or null";
                         return null;
                     }
+                    DoorSoundsRecord pitSounds;
+                    if (!TryParseDoorSounds(rec["sounds"],
+                            "trapdoor_pit", "pits[" + i + "]",
+                            out pitSounds, out refusalReason))
+                        return null;
                     data.Pits.Add(new PitRecord
                     {
                         Pos = pos,
                         Segnum = segnum,
                         MineIndex = mineIndex,
                         D3Type = d3Type,
+                        Sounds = pitSounds,
+                    });
+                }
+
+                // circular_doors[] deep validation (Wave 2B
+                // sound consumer): role circular_door, pos,
+                // segnum, d3_type typed-or-null, sounds exact.
+                // A trapdoor/door record smuggled here refuses.
+                JArray circularDoors =
+                    (JArray)root["circular_doors"];
+                for (int i = 0; i < circularDoors.Count; i++)
+                {
+                    JObject rec = circularDoors[i] as JObject;
+                    if (rec == null ||
+                        GetString(rec, "role") != "circular_door")
+                    {
+                        refusalReason = "circular_doors[" + i +
+                            "] is not a circular_door record";
+                        return null;
+                    }
+                    Vector3 pos;
+                    int segnum;
+                    string d3Type;
+                    if (!GetPos(rec, out pos) ||
+                        !GetSegnum(rec, segmentCount, out segnum) ||
+                        !GetNullableString(rec, "d3_type",
+                            out d3Type))
+                    {
+                        refusalReason = "circular_doors[" + i +
+                            "] pos/segnum/d3_type malformed";
+                        return null;
+                    }
+                    DoorSoundsRecord cdSounds;
+                    if (!TryParseDoorSounds(rec["sounds"],
+                            "circular_door",
+                            "circular_doors[" + i + "]",
+                            out cdSounds, out refusalReason))
+                        return null;
+                    data.CircularDoors.Add(new CircularDoorRecord
+                    {
+                        Pos = pos,
+                        Segnum = segnum,
+                        D3Type = d3Type,
+                        Sounds = cdSounds,
                     });
                 }
 
@@ -1759,6 +1885,12 @@ namespace GameMod
                             door.CenterLeafName = center;
                         }
                     }
+                    DoorSoundsRecord doorSounds;
+                    if (!TryParseDoorSounds(rec["sounds"], role,
+                            "doors[" + i + "]", out doorSounds,
+                            out refusalReason))
+                        return null;
+                    door.Sounds = doorSounds;
                     data.Doors.Add(door);
                 }
 
@@ -2498,6 +2630,13 @@ namespace GameMod
                                         "source"),
                                 });
                         }
+                        RobotSoundsRecord robotSounds;
+                        if (!TryParseRobotSounds(rec["sounds"],
+                                "robots[" + i + "]",
+                                out robotSounds,
+                                out refusalReason))
+                            return null;
+                        robotRecord.Sounds = robotSounds;
                         data.Robots.Add(robotRecord);
                     }
                 }
@@ -2907,6 +3046,107 @@ namespace GameMod
             return true;
         }
 
+        // Wave 2B sound-record parse: absent/null token = no
+        // sounds (older sidecar, stock stands). A present
+        // record must be exact: slot agrees, clip is the
+        // sound-page wav stem, clip_staged implies a page, and
+        // consumer_active re-derives as hook && page && staged.
+        // Any disagreement refuses the whole sidecar -- an
+        // active lie would silently play nothing (or a census
+        // record claiming active would play a guess).
+        private static bool TryParseSoundRecord(JToken token,
+            string slot, bool hook, string where,
+            out SoundRecord rec, out string refusal)
+        {
+            rec = null;
+            refusal = null;
+            if (token == null || token.Type == JTokenType.Null)
+                return true;
+            JObject obj = token as JObject;
+            string name, clip;
+            bool clipStaged, active;
+            if (obj == null ||
+                GetString(obj, "slot") != slot ||
+                string.IsNullOrEmpty(GetString(obj, "name")) ||
+                !GetNullableString(obj, "clip", out clip) ||
+                !GetBool(obj, "clip_staged", out clipStaged) ||
+                !GetBool(obj, "consumer_active", out active))
+            {
+                refusal = where + " sounds." + slot +
+                    " malformed record";
+                return false;
+            }
+            name = GetString(obj, "name");
+            rec = new SoundRecord
+            {
+                Slot = slot,
+                Name = name,
+                Clip = clip,
+                ClipStaged = clipStaged,
+                ConsumerActive = active,
+            };
+            JToken pageToken = obj["sound_page"];
+            if (pageToken != null &&
+                pageToken.Type != JTokenType.Null)
+            {
+                JObject page = pageToken as JObject;
+                bool looped;
+                float minDistM, maxDistM, importVolume;
+                string file = page != null
+                    ? GetString(page, "file") : null;
+                if (page == null ||
+                    GetString(page, "name") != name ||
+                    !IsBareFileName(file) ||
+                    !GetBool(page, "looped", out looped) ||
+                    !GetNonNegativeFloat(page, "min_dist_m",
+                        out minDistM) ||
+                    !GetNonNegativeFloat(page, "max_dist_m",
+                        out maxDistM) ||
+                    maxDistM < minDistM ||
+                    !GetNonNegativeFloat(page, "import_volume",
+                        out importVolume))
+                {
+                    refusal = where + " sounds." + slot +
+                        " malformed sound_page";
+                    return false;
+                }
+                string stem = file;
+                if (stem.ToLowerInvariant().EndsWith(".wav"))
+                    stem = stem.Substring(0, stem.Length - 4);
+                if (clip != stem)
+                {
+                    refusal = where + " sounds." + slot +
+                        " clip '" + (clip ?? "<null>") +
+                        "' is not the sound-page wav stem '" +
+                        stem + "'";
+                    return false;
+                }
+                rec.HasSoundPage = true;
+                rec.SoundFile = file;
+                rec.Looped = looped;
+                rec.MinDistM = minDistM;
+                rec.MaxDistM = maxDistM;
+                rec.ImportVolume = importVolume;
+            }
+            else if (clip != null || clipStaged)
+            {
+                refusal = where + " sounds." + slot +
+                    " claims a clip with no sound page";
+                return false;
+            }
+            bool derivable = hook && rec.HasSoundPage &&
+                clipStaged && !string.IsNullOrEmpty(clip);
+            if (active != derivable)
+            {
+                refusal = where + " sounds." + slot +
+                    " consumer_active " + active +
+                    " disagrees with its fields (" +
+                    derivable + ")";
+                return false;
+            }
+            return true;
+        }
+
         private static bool ParseGoals(JObject root, SidecarData data,
             out string refusal)
         {
@@ -3128,6 +3368,139 @@ namespace GameMod
                 }
                 data.FogCarriers.Add(carrier);
             }
+            return true;
+        }
+
+        private static bool TryParseDoorSounds(JToken token,
+            string role, string where,
+            out DoorSoundsRecord rec, out string refusal)
+        {
+            rec = null;
+            refusal = null;
+            if (token == null || token.Type == JTokenType.Null)
+                return true;
+            JObject obj = token as JObject;
+            int flags, hitPoints;
+            bool blastable, seethrough;
+            string scriptName;
+            float openS;
+            if (obj == null ||
+                !GetInt(obj, "flags", out flags) || flags < 0 ||
+                !GetInt(obj, "hit_points", out hitPoints) ||
+                hitPoints < 0 ||
+                !GetBool(obj, "blastable", out blastable) ||
+                !GetBool(obj, "seethrough", out seethrough) ||
+                blastable != ((flags & 1) != 0) ||
+                seethrough != ((flags & 2) != 0) ||
+                !GetNullableString(obj, "script_name",
+                    out scriptName) ||
+                !GetNonNegativeFloat(obj, "open_s", out openS))
+            {
+                refusal = where + " sounds malformed door " +
+                    "flags/hit_points/open_s";
+                return false;
+            }
+            // Consumer hook exists only for a door that
+            // actually opens (converter rule, d3_sounds.py):
+            // native/circular/trapdoor role, not blastable,
+            // open time > 0. Static prop doors and blastable
+            // grates are census-only.
+            bool hook = (role == "door" ||
+                         role == "circular_door" ||
+                         role == "trapdoor_pit") &&
+                        !blastable && openS > 0f;
+            SoundRecord open, close;
+            if (!TryParseSoundRecord(obj["open"], "open", hook,
+                    where, out open, out refusal) ||
+                !TryParseSoundRecord(obj["close"], "close", hook,
+                    where, out close, out refusal))
+                return false;
+            rec = new DoorSoundsRecord
+            {
+                Flags = flags,
+                HitPoints = hitPoints,
+                Blastable = blastable,
+                Seethrough = seethrough,
+                ScriptName = scriptName,
+                OpenS = openS,
+                Open = open,
+                Close = close,
+            };
+            return true;
+        }
+
+        private static bool TryParseRobotSounds(JToken token,
+            string where, out RobotSoundsRecord rec,
+            out string refusal)
+        {
+            rec = null;
+            refusal = null;
+            if (token == null || token.Type == JTokenType.Null)
+                return true;
+            JObject obj = token as JObject;
+            if (obj == null)
+            {
+                refusal = where + " sounds is not an object";
+                return false;
+            }
+            var sounds = new RobotSoundsRecord();
+            // Angry: no consumer hook (census-only, empty in
+            // the data); every other slot has a hook.
+            if (!TryParseSoundRecord(obj["ambient"], "ambient",
+                    true, where, out sounds.Ambient,
+                    out refusal) ||
+                !TryParseSoundRecord(obj["explode"], "explode",
+                    true, where, out sounds.Explode,
+                    out refusal) ||
+                !TryParseSoundRecord(obj["attack"], "attack",
+                    true, where, out sounds.Attack,
+                    out refusal) ||
+                !TryParseSoundRecord(obj["see"], "see",
+                    true, where, out sounds.See, out refusal) ||
+                !TryParseSoundRecord(obj["flee"], "flee",
+                    true, where, out sounds.Flee, out refusal) ||
+                !TryParseSoundRecord(obj["angry"], "angry",
+                    false, where, out sounds.Angry,
+                    out refusal) ||
+                !TryParseSoundRecord(obj["turret"], "turret",
+                    true, where, out sounds.Turret,
+                    out refusal))
+                return false;
+            JArray fallback = obj["explode_fallback"] as JArray;
+            if (fallback == null)
+            {
+                refusal = where +
+                    " sounds.explode_fallback is not an array";
+                return false;
+            }
+            for (int i = 0; i < fallback.Count; i++)
+            {
+                SoundRecord fb;
+                if (!TryParseSoundRecord(fallback[i],
+                        "explode_fallback", true, where,
+                        out fb, out refusal) || fb == null)
+                {
+                    if (refusal == null)
+                        refusal = where +
+                            " sounds.explode_fallback[" + i +
+                            "] is null";
+                    return false;
+                }
+                sounds.ExplodeFallback.Add(fb);
+            }
+            // Converter rule: the default pair rides only an
+            // empty explode slot, exactly two records.
+            if ((sounds.Explode != null &&
+                 sounds.ExplodeFallback.Count != 0) ||
+                (sounds.Explode == null &&
+                 sounds.ExplodeFallback.Count != 2))
+            {
+                refusal = where + " sounds.explode_fallback " +
+                    "count " + sounds.ExplodeFallback.Count +
+                    " disagrees with explode slot";
+                return false;
+            }
+            rec = sounds;
             return true;
         }
 

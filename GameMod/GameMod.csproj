@@ -203,6 +203,7 @@
     <Compile Include="LaserPickupUpgrade.cs" />
     <Compile Include="LaserLookSound.cs" />
     <Compile Include="BotWeapons.cs" />
+    <Compile Include="DoorBotSounds.cs" />
     <Compile Include="D3Difficulty.cs" />
     <Compile Include="RobotHp.cs" />
     <Compile Include="PickupAmounts.cs" />

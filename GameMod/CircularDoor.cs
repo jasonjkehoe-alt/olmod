@@ -166,6 +166,37 @@ namespace GameMod
 
             CircularDoorController ctl = marker.gameObject.AddComponent<CircularDoorController>();
             ctl.Init(slab, diameter);
+            // Wave 2B: nearest circular_doors[] record's door
+            // sounds (sidecar identity by position; the carrier
+            // sits at the emitted prop position). No record /
+            // no sidecar = silent slab, as before.
+            try
+            {
+                D3Sidecar.SidecarData data = D3Sidecar.Get();
+                if (data != null)
+                {
+                    D3Sidecar.CircularDoorRecord best = null;
+                    float bestDist = float.MaxValue;
+                    foreach (D3Sidecar.CircularDoorRecord rec in
+                             data.CircularDoors)
+                    {
+                        float d = Vector3.Distance(
+                            marker.transform.position, rec.Pos);
+                        if (d < bestDist)
+                        {
+                            bestDist = d;
+                            best = rec;
+                        }
+                    }
+                    if (best != null && bestDist <= 3.0f)
+                        ctl.Sounds = best.Sounds;
+                }
+            }
+            catch (System.Exception ex)
+            {
+                Debug.Log("[CircularDoor] sound record match " +
+                    "failed (fail open): " + ex.Message);
+            }
             Debug.Log("[CircularDoor] Built slab at " + marker.transform.position
                 + " diameter " + diameter.ToString("F2") + " m (opening " + opening.ToString("F2")
                 + " m), hid " + hidden + " carrier renderer(s).");
@@ -189,6 +220,11 @@ namespace GameMod
 
         // D3 DF_LOCKED equivalent. Set only via SetLocked (script bridge).
         public bool Locked { get; private set; }
+
+        // Wave 2B door-page open/close sounds (sidecar
+        // circular_doors[] record matched at build); null =
+        // silent slab, as before.
+        internal D3Sidecar.DoorSoundsRecord Sounds;
 
         public Vector3 ClosedPosition { get { return m_closedPos; } }
 
@@ -240,6 +276,11 @@ namespace GameMod
                 m_farTimer = 0f;
                 return;
             }
+            // Wave 2B close sound on the force-close transition
+            // (not when already closing).
+            if (m_state == 1 || m_state == 2)
+                DoorBotSounds.PlayDoorRecordSound(Sounds, false,
+                    m_closedPos);
             // Closing lerps Lerp(open, closed, t): the current position
             // (fraction f from closed) is t = 1 - f.
             m_state = 3;
@@ -289,6 +330,8 @@ namespace GameMod
                 {
                     m_state = 1;
                     m_animT = 0f;
+                    DoorBotSounds.PlayDoorRecordSound(Sounds,
+                        true, m_closedPos);
                     Debug.Log("[CircularDoor] Opening slab at " + m_closedPos + ".");
                 }
             }
@@ -308,6 +351,8 @@ namespace GameMod
                     {
                         m_state = 3;
                         m_animT = 0f;
+                        DoorBotSounds.PlayDoorRecordSound(Sounds,
+                            false, m_closedPos);
                         Debug.Log("[CircularDoor] Closing slab at " + m_closedPos + ".");
                     }
                 }
@@ -325,6 +370,8 @@ namespace GameMod
                 {
                     m_state = 1;
                     m_animT = 1f - Mathf.Clamp01(m_animT);
+                    DoorBotSounds.PlayDoorRecordSound(Sounds,
+                        true, m_closedPos);
                     return;
                 }
                 m_animT += Time.deltaTime / CircularDoorPatch.kSlideDuration;
