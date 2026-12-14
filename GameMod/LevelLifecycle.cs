@@ -90,6 +90,7 @@ namespace GameMod
         internal const int PrioStartLevelPlayerWeapons = 822;
         internal const int PrioStartLevelCircularDoor = 830;
         internal const int PrioStartLevelRobotDamage = 822;
+        internal const int PrioStartLevelKeyframes = 821;
         internal const int PrioStartLevelFireDamage = 820;
         internal const int PrioStartLevelBlackSteam = 810;
         internal const int PrioStartLevelTextureMotion = 800;
