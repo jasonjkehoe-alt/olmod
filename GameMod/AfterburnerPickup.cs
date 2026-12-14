@@ -43,16 +43,50 @@ namespace GameMod
     // while keeping a post-pickup checkpoint would re-strip
     // boost until the globe is re-touched -- the item-presence
     // rule is the authority either way.
+    //
+    // Visual (Dec 14, 2026, Jason): the pickup wears the D3
+    // Afterburner powerup object (table.gam generic
+    // "Afterburner", Afterburner2.OOF) spinning as original,
+    // not the stock upgrade globe. The poc bundle carries it as
+    // loose assets mesh_afterburner_item +
+    // mat_afterburner_item_<i> (SetupPropAssets.
+    // BuildAfterburnerItem, the BuildLaserItem pattern); here
+    // the globe's renderers/particles are hidden and the D3
+    // mesh is grafted as one child at the item origin (the D3
+    // submodel pivot), so trigger, light, level collider,
+    // pickup logic and item-presence state are all untouched.
+    // Spin: the OOF submodel props are "$rotate=2" with
+    // movement_type 1 (rotation); in the Outrage polymodel
+    // convention $rotate is seconds per complete revolution,
+    // so 180 deg/s. Stock Item.UpdateDynamic already rotates
+    // the whole item root about the vertical (Y) axis at
+    // m_rotate_speed deg/s (IL-verified: Rotate() returns
+    // Euler(0, m_rotation, 0)), so the graft only sets that
+    // field -- no second spinner to fight the stock one. The
+    // stock green globe light is recoloured afterburner
+    // orange (intensity/range/fade untouched). Fail-open: if
+    // the poc assets are missing the globe stays exactly as
+    // Dec 13 and the logic is unaffected.
     internal static class AfterburnerPickup
     {
         private const string kTag = "[AfterburnerPickup]";
         internal const float kGateRadius = 2.0f;
         private const float kEnforceSeconds = 10f;
+        // D3 Afterburner2.OOF submodel props "$rotate=2":
+        // seconds per complete revolution (Outrage polymodel
+        // convention), about the vertical axis.
+        internal const float kD3RotateSecondsPerRev = 2.0f;
+        internal const string kVisualChildName =
+            "D3AfterburnerVisual";
 
         private static bool s_active;
         private static bool s_collected;
         private static float s_enforceUntil;
         private static GameObject s_driver;
+        private static D3Sidecar.SidecarData s_data;
+        private static Mesh s_visualMesh;
+        private static Material[] s_visualMaterials;
+        private static bool s_visualLoadFailed;
 
         // Pure start-state decision (offline-verifier driven):
         // returns the m_unlock_boost value to assert, or null
@@ -66,6 +100,16 @@ namespace GameMod
             return !itemPresent;
         }
 
+        // Pure spin-rate decision (offline-verifier driven):
+        // $rotate seconds/rev -> Item.m_rotate_speed deg/s.
+        internal static float SpinDegreesPerSecond(
+            float rotateSecondsPerRev)
+        {
+            if (rotateSecondsPerRev <= 0f)
+                return 0f;
+            return 360f / rotateSecondsPerRev;
+        }
+
         internal static bool IsAfterburnerPickup(
             D3Sidecar.SidecarData data, Vector3 pos)
         {
@@ -77,6 +121,8 @@ namespace GameMod
         {
             s_active = false;
             s_collected = false;
+            s_data = null;
+            s_visualLoadFailed = false;
             if (s_driver != null)
             {
                 UnityEngine.Object.Destroy(s_driver);
@@ -101,8 +147,10 @@ namespace GameMod
                 return;
             s_active = true;
             s_collected = unlock.Value;
+            s_data = data;
             ApplyUnlock(unlock.Value, "StartLevel itemPresent=" +
                 itemPresent);
+            ApplyVisuals(data);
             s_enforceUntil = Time.time + kEnforceSeconds;
             s_driver = new GameObject("AfterburnerPickupDriver");
             s_driver.AddComponent<AfterburnerPickupDriver>();
@@ -158,6 +206,153 @@ namespace GameMod
                 return;
             }
             ApplyUnlock(s_collected, "ticker enforce");
+            // Re-assert the visual inside the same window: a
+            // late-spawned/respawned item (or a bundle that was
+            // not ready at StartLevel) still gets the D3 object;
+            // ApplyVisual is idempotent per item.
+            if (s_data != null)
+                ApplyVisuals(s_data);
+        }
+
+        // ---- D3 visual graft (fail-open to the globe) ----
+
+        private static bool LoadVisualAssets()
+        {
+            if (s_visualMesh != null && s_visualMaterials != null &&
+                s_visualMaterials.Length > 0 &&
+                s_visualMaterials[0] != null)
+                return true;
+            if (s_visualLoadFailed)
+                return false;
+            try
+            {
+                foreach (AssetBundle bundle in
+                         AssetBundle.GetAllLoadedAssetBundles())
+                {
+                    if (bundle == null)
+                        continue;
+                    Mesh mesh = bundle.LoadAsset<Mesh>(
+                        "mesh_afterburner_item");
+                    if (mesh == null)
+                        continue;
+                    Material[] mats =
+                        new Material[mesh.subMeshCount];
+                    bool complete = mesh.subMeshCount > 0;
+                    for (int i = 0; i < mats.Length; i++)
+                    {
+                        mats[i] = bundle.LoadAsset<Material>(
+                            "mat_afterburner_item_" + i);
+                        if (mats[i] == null)
+                            complete = false;
+                    }
+                    if (!complete)
+                    {
+                        Debug.Log(kTag + " poc afterburner mesh " +
+                            "found but materials incomplete (" +
+                            mesh.subMeshCount + " submeshes); " +
+                            "globe visual stands (fail open).");
+                        s_visualLoadFailed = true;
+                        return false;
+                    }
+                    s_visualMesh = mesh;
+                    s_visualMaterials = mats;
+                    Debug.Log(kTag + " poc afterburner visual " +
+                        "loaded: mesh=" + mesh.name +
+                        " submeshes=" + mesh.subMeshCount);
+                    return true;
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " LoadVisualAssets failed " +
+                    "(fail open): " + ex.Message);
+            }
+            // Bundle may simply not be loaded yet at StartLevel;
+            // the ticker retries inside the enforce window.
+            return false;
+        }
+
+        private static void ApplyVisuals(
+            D3Sidecar.SidecarData data)
+        {
+            try
+            {
+                if (!LoadVisualAssets())
+                    return;
+                foreach (Item item in
+                         UnityEngine.Object.FindObjectsOfType<Item>())
+                {
+                    if (item == null || item.transform == null)
+                        continue;
+                    if (item.m_type != ItemType.UPGRADE_L1)
+                        continue;
+                    if (!IsAfterburnerPickup(data,
+                            item.transform.position))
+                        continue;
+                    ApplyVisual(item);
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " ApplyVisuals failed " +
+                    "(fail open): " + ex.Message);
+            }
+        }
+
+        private static void ApplyVisual(Item item)
+        {
+            Transform root = item.transform;
+            if (root.Find(kVisualChildName) != null)
+                return;
+            // Hide the stock globe: every existing renderer and
+            // ambient particle system. Trigger, level collider,
+            // light and the Item itself stay stock, so pickup
+            // and item-presence logic cannot tell the difference.
+            int hiddenRenderers = 0;
+            foreach (MeshRenderer mr in
+                     item.GetComponentsInChildren<MeshRenderer>(true))
+            {
+                if (mr != null && mr.enabled)
+                {
+                    mr.enabled = false;
+                    hiddenRenderers++;
+                }
+            }
+            int hiddenParticles = 0;
+            foreach (ParticleSystem ps in
+                     item.GetComponentsInChildren<ParticleSystem>(true))
+            {
+                if (ps != null && ps.gameObject.activeSelf)
+                {
+                    ps.gameObject.SetActive(false);
+                    hiddenParticles++;
+                }
+            }
+            GameObject visual = new GameObject(kVisualChildName);
+            visual.layer = item.gameObject.layer;
+            visual.transform.SetParent(root, false);
+            visual.transform.localPosition = Vector3.zero;
+            visual.transform.localRotation = Quaternion.identity;
+            visual.transform.localScale = Vector3.one;
+            MeshFilter filter = visual.AddComponent<MeshFilter>();
+            filter.sharedMesh = s_visualMesh;
+            MeshRenderer renderer =
+                visual.AddComponent<MeshRenderer>();
+            renderer.sharedMaterials = s_visualMaterials;
+            // D3 spin via the stock item rotator (Y axis).
+            item.m_rotate_speed = SpinDegreesPerSecond(
+                kD3RotateSecondsPerRev);
+            // Stock globe light is green; the D3 object is
+            // orange/blue. Colour only -- intensity, range and
+            // the distance fade stay stock.
+            Light itemLight =
+                item.GetComponentInChildren<Light>(true);
+            if (itemLight != null)
+                itemLight.color = new Color(1.0f, 0.55f, 0.2f);
+            Debug.Log(kTag + " visual grafted: D3 afterburner " +
+                "object replaces globe (hidden renderers=" +
+                hiddenRenderers + " particles=" + hiddenParticles +
+                ", spin=" + item.m_rotate_speed + " deg/s Y).");
         }
 
         internal static void OnCollected(Player player)
