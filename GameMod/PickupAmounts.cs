@@ -1,0 +1,176 @@
+using System;
+using HarmonyLib;
+using Overload;
+using UnityEngine;
+
+namespace GameMod
+{
+    // Pickup amounts consumer (Wave 1C, Dec 13 2026): D3
+    // amounts for placed pickups, from the sidecar pickups[]
+    // d3_name + d3_ammo_count (table.gam generic ammo_count).
+    //
+    // D3 semantics (multisafe.cpp):
+    //   - Shield / Energy: 12 x Diff_shield_energy_scalar
+    //     (D3Difficulty.ShieldEnergyAmount). Stock Overload
+    //     gives dl_powerup_shields/energy {20,18,15,12,10};
+    //     D3 Hotshot gives 12. MAX is 200 in both games.
+    //     Gated on the exact D3 name: Cloak/Invulnerability/
+    //     Invisiblepowerup degrade to a SHIELDS item and
+    //     Converter/Fullmap to ENERGY in the converter --
+    //     those keep the stock amount (their real D3 effect
+    //     is a separate build, audit bucket 3), never the
+    //     Shield/Energy amount by item type alone.
+    //   - Missile secondaries: ammo_count missiles
+    //     (Concussion 1, 4packConc 4, Homing 1, 4packHoming
+    //     4, Guided 1, Mega/Smart 1). Stock uses the prefab
+    //     m_amount; the D3 count makes singles vs 4-packs
+    //     data-driven. Count 0 (Betty4pack, Seeker3pack --
+    //     table carries no count) keeps stock.
+    //   - POWERUP_AMMO (Vauss clip 1250 tenths, MassDriverAmmo
+    //     5 rounds, NapalmTank 100 fuel): carried in the
+    //     sidecar as census, NOT applied. D3 counts are
+    //     weapon-specific units and Overload ammo is one
+    //     generic pool; there is no D3-derived exchange rate
+    //     and inventing one is out of bounds. Named gap.
+    //   - Multiplayer: stock amounts stand (D3 SP model).
+    //
+    // Mechanism: Item.OnTriggerEnter prefix matches the item
+    // to the nearest sidecar pickup record (typed by the
+    // decision below, which keys on both the runtime item
+    // type and the D3 name, so a nearest-match anomaly like
+    // an upgrade orb beside a 4-pack cannot cross-apply) and
+    // stashes a pending amount; Player.AddArmor/AddEnergy/
+    // AddMissileAmmo prefixes substitute it. Stock removal,
+    // FX, stats, and full-inventory refusal all stay stock.
+    // Postfix clears the pending amount, so a refused pickup
+    // (full shields) cannot leak into a later grant.
+    internal static class PickupAmounts
+    {
+        private const string kTag = "[D3PickupAmounts]";
+        private const float kMatchTolerance = 1f;
+
+        internal const int kKindNone = 0;
+        internal const int kKindArmor = 1;
+        internal const int kKindEnergy = 2;
+        internal const int kKindMissile = 3;
+
+        private static int s_pendingKind = kKindNone;
+        private static float s_pendingAmount;
+
+        // Pure decision (offline-verifier driven): which D3
+        // amount, if any, this pickup grants. Returns the
+        // kind; amount is the grant (armor/energy points or
+        // missile count). difficulty is the Overload level.
+        internal static int Decide(string d3Name, string itemType,
+            int ammoCount, int difficulty, bool isMultiplayer,
+            out float amount)
+        {
+            amount = 0f;
+            if (isMultiplayer || d3Name == null || itemType == null)
+                return kKindNone;
+            if (itemType == "POWERUP_SHIELD" && d3Name == "Shield")
+            {
+                amount = D3Difficulty.ShieldEnergyAmount(difficulty);
+                return kKindArmor;
+            }
+            if (itemType == "POWERUP_ENERGY" && d3Name == "Energy")
+            {
+                amount = D3Difficulty.ShieldEnergyAmount(difficulty);
+                return kKindEnergy;
+            }
+            if (itemType.StartsWith("MISSILE_") && ammoCount > 0)
+            {
+                amount = ammoCount;
+                return kKindMissile;
+            }
+            return kKindNone;
+        }
+
+        [HarmonyPatch(typeof(Item), "OnTriggerEnter")]
+        internal static class ItemOnTriggerEnterPatch
+        {
+            private static void Prefix(Item __instance)
+            {
+                try
+                {
+                    s_pendingKind = kKindNone;
+                    if (__instance == null)
+                        return;
+                    D3Sidecar.SidecarData data = D3Sidecar.Get();
+                    if (data == null || data.Pickups.Count == 0)
+                        return;
+                    Vector3 pos = __instance.transform.position;
+                    D3Sidecar.PickupRecord best = null;
+                    float bestDist = float.MaxValue;
+                    foreach (D3Sidecar.PickupRecord rec in
+                             data.Pickups)
+                    {
+                        float d = Vector3.Distance(pos, rec.Pos);
+                        if (d < bestDist)
+                        {
+                            bestDist = d;
+                            best = rec;
+                        }
+                    }
+                    if (best == null || bestDist > kMatchTolerance)
+                        return;
+                    float amount;
+                    int kind = Decide(
+                        best.D3Name, __instance.m_type.ToString(),
+                        best.D3AmmoCount,
+                        D3Difficulty.CurrentDifficulty(),
+                        GameplayManager.IsMultiplayerActive,
+                        out amount);
+                    if (kind == kKindNone)
+                        return;
+                    s_pendingKind = kind;
+                    s_pendingAmount = amount;
+                    Debug.Log(kTag + " " + best.D3Name + " (" +
+                              __instance.m_type + ") D3 amount " +
+                              amount + " kind " + kind);
+                }
+                catch (Exception ex)
+                {
+                    s_pendingKind = kKindNone;
+                    Debug.Log(kTag + " OnTriggerEnter prefix " +
+                              "failed (fail open): " + ex.Message);
+                }
+            }
+
+            private static void Postfix()
+            {
+                s_pendingKind = kKindNone;
+            }
+        }
+
+        [HarmonyPatch(typeof(Player), "AddArmor")]
+        internal static class AddArmorPatch
+        {
+            private static void Prefix(ref float armor)
+            {
+                if (s_pendingKind == kKindArmor)
+                    armor = s_pendingAmount;
+            }
+        }
+
+        [HarmonyPatch(typeof(Player), "AddEnergy")]
+        internal static class AddEnergyPatch
+        {
+            private static void Prefix(ref float energy)
+            {
+                if (s_pendingKind == kKindEnergy)
+                    energy = s_pendingAmount;
+            }
+        }
+
+        [HarmonyPatch(typeof(Player), "AddMissileAmmo")]
+        internal static class AddMissileAmmoPatch
+        {
+            private static void Prefix(ref int amt)
+            {
+                if (s_pendingKind == kKindMissile)
+                    amt = (int)s_pendingAmount;
+            }
+        }
+    }
+}

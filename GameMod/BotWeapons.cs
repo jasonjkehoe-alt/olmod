@@ -32,8 +32,15 @@
 // Dec 11 orange blob), sets damage/speed/lifetime from the recipe
 // (Projectile.Fire recomputes all three per shot, verified in IL,
 // so per-shot overrides are pool-safe), and zeroes homing for the
-// dumbfire concussion. Damage override removes stock difficulty
-// scaling for these shots; speed is D3 velocity x converter SCALE.
+// dumbfire concussion. Damage is the D3 player_damage; stock
+// difficulty scaling still applies hit-side (PlayerShip x
+// dl_player_damage -- the override never removed it, Wave 1C
+// control finding; D3 Diff_player_damage is unused in D3
+// source and deliberately not applied, see D3Difficulty.cs).
+// Speed is D3 velocity x converter SCALE x D3
+// Diff_ai_weapon_speed[difficulty] (Wave 1C; Hotshot 1.0 =
+// the flight-proven baseline), homing likewise x
+// Diff_homing_strength when the recipe carries homing.
 //
 // Microwave ring (Dec 13 2026, closing the v1 earmark): D3
 // Robot Microwave is a WF_IMAGE_BITMAP+WF_PLANAR+WF_SATURATE
@@ -1382,11 +1389,15 @@ namespace GameMod
                     if (bat.Record.LifeS > 0f)
                         SetPrivateFloat(__instance, "m_lifetime",
                             bat.Record.LifeS);
+                    int difficulty =
+                        D3Difficulty.CurrentDifficulty();
                     if (bat.Record.HasHoming)
                     {
-                        __instance.m_homing_strength = bat.Record.Homing;
+                        float homing = D3Difficulty.DrivenHoming(
+                            bat.Record.Homing, difficulty);
+                        __instance.m_homing_strength = homing;
                         SetPrivateFloat(__instance,
-                            "m_homing_cur_strength", bat.Record.Homing);
+                            "m_homing_cur_strength", homing);
                     }
                     if (bat.Record.SpeedMps > 0f &&
                         __instance.c_rigidbody != null)
@@ -1394,7 +1405,9 @@ namespace GameMod
                         Vector3 vel = __instance.c_rigidbody.velocity;
                         if (vel.sqrMagnitude > 0.0001f)
                             __instance.c_rigidbody.velocity =
-                                vel.normalized * bat.Record.SpeedMps;
+                                vel.normalized *
+                                D3Difficulty.DrivenSpeed(
+                                    bat.Record.SpeedMps, difficulty);
                     }
 
                     int nextMask;
@@ -1415,7 +1428,11 @@ namespace GameMod
                                     bat.Record.Clips)
                                 : "") + " damage=" +
                             bat.Record.Damage + " speed=" +
-                            bat.Record.SpeedMps + " visual=" +
+                            D3Difficulty.DrivenSpeed(
+                                bat.Record.SpeedMps, difficulty) +
+                            " (recipe " + bat.Record.SpeedMps +
+                            " difficulty " + difficulty +
+                            ") visual=" +
                             (bat.Record.HasVisual
                                 ? bat.Record.VisualKind + " d=" +
                                   bat.Record.VisualDiameterM + "m"

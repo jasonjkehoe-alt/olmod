@@ -248,6 +248,10 @@ namespace GameMod
             public int Segnum; // -1 when the record carries none
             public string ItemType; // Overload item type, may be null
             public string D3Name; // D3 object name, may be null
+            // D3 generic ammo_count (Wave 1C pickup amounts);
+            // -1 when the sidecar carries none (older sidecar,
+            // unknown D3 name, non-powerup page).
+            public int D3AmmoCount;
         }
 
         // relentless_spawns[] record (contract section 4):
@@ -368,6 +372,28 @@ namespace GameMod
                 new List<BotWeaponBatteryRecord>();
         }
 
+        // robots[] records (contract section 4, added Dec 13
+        // 2026 Wave 1C -- additive section, schema stays 1;
+        // absent in older sidecars, which parse as an empty
+        // list and leave stock/robotdata HP in place). One
+        // record per D3 robot gname present, armed or not.
+        // Hp is the value the RobotHp consumer applies
+        // (settled override or D3 hit_points); Hp <= 0 means
+        // census only, apply nothing. Identity per-instance
+        // plus matcen-prod naming, same as bot_weapons[].
+        internal class RobotRecord
+        {
+            public string Gname;
+            public string EnemyType; // may be null (matcen prod only)
+            public string SkinPrefab; // may be null
+            public bool MatcenProd;
+            public int HitPoints; // raw D3 value, -1 when absent
+            public int Hp; // applied HP, -1 = census only
+            public string HpSource; // table_gam|settled_override|none
+            public List<BotWeaponInstanceRecord> Instances =
+                new List<BotWeaponInstanceRecord>();
+        }
+
         // matcens[] record (contract section 4): pos plus the D3
         // product gnames. Deep-validated for the BotWeapons spawn
         // identity (Dec 13, 2026); MatcenSkinFix keeps its own
@@ -477,6 +503,8 @@ namespace GameMod
                 new List<MatcenRecord>();
             public List<BotWeaponsRecord> BotWeapons =
                 new List<BotWeaponsRecord>();
+            public List<RobotRecord> Robots =
+                new List<RobotRecord>();
             public List<ScriptedLightingRecord> ScriptedLighting =
                 new List<ScriptedLightingRecord>();
             public AlarmRecord Alarm; // null = level has no alarm
@@ -896,6 +924,7 @@ namespace GameMod
                 ", pits " + data.Pits.Count +
                 ", doors " + data.Doors.Count +
                 " (" + data.MirrorableDoorCount + " mirrorable)" +
+                ", robots " + data.Robots.Count +
                 ", pickups " + data.Pickups.Count +
                 " (" + data.SuperLaserCount + " super_laser)" +
                 ", relentless_spawns " + data.RelentlessSpawns.Count +
@@ -1683,6 +1712,15 @@ namespace GameMod
                             "] item_type/d3_name is not typed-or-null";
                         return null;
                     }
+                    int ammoCount;
+                    if (!GetNullableInt(rec, "d3_ammo_count",
+                            out ammoCount) || ammoCount < -1)
+                    {
+                        refusalReason = "pickups[" + i +
+                            "] d3_ammo_count is not a " +
+                            "non-negative int or null";
+                        return null;
+                    }
                     data.Pickups.Add(new PickupRecord
                     {
                         Role = role,
@@ -1690,6 +1728,7 @@ namespace GameMod
                         Segnum = segnum,
                         ItemType = itemType,
                         D3Name = d3Name,
+                        D3AmmoCount = ammoCount,
                     });
                 }
 
@@ -2244,6 +2283,113 @@ namespace GameMod
                         }
                         bwRecord.ConsumerActive = allMapped;
                         data.BotWeapons.Add(bwRecord);
+                    }
+                }
+
+                // robots[] deep validation (Dec 13, 2026 Wave
+                // 1C HP consumer): additive section, absent in
+                // older sidecars (empty list, stock HP stands).
+                // Present but malformed refuses whole. hp is a
+                // positive int or null (census); hp_source must
+                // agree: null hp only with source "none", a
+                // positive hp never with "none".
+                JToken robotsToken = root["robots"];
+                if (robotsToken != null)
+                {
+                    JArray robots = robotsToken as JArray;
+                    if (robots == null)
+                    {
+                        refusalReason = "robots is not an array";
+                        return null;
+                    }
+                    var robotGnames = new HashSet<string>();
+                    for (int i = 0; i < robots.Count; i++)
+                    {
+                        JObject rec = robots[i] as JObject;
+                        if (rec == null ||
+                            GetString(rec, "role") != "robot")
+                        {
+                            refusalReason = "robots[" + i +
+                                "] is not a robot record";
+                            return null;
+                        }
+                        string gname = GetString(rec, "gname");
+                        if (string.IsNullOrEmpty(gname) ||
+                            !robotGnames.Add(gname))
+                        {
+                            refusalReason = "robots[" + i +
+                                "] gname missing or duplicate";
+                            return null;
+                        }
+                        string rEnemyType;
+                        string rSkinPrefab;
+                        bool rMatcenProd;
+                        int hitPoints;
+                        int hp;
+                        string hpSource = GetString(rec, "hp_source");
+                        if (!GetNullableString(rec, "enemy_type",
+                                out rEnemyType) ||
+                            !GetNullableString(rec, "skin_prefab",
+                                out rSkinPrefab) ||
+                            !GetBool(rec, "matcen_prod",
+                                out rMatcenProd) ||
+                            !GetNullableInt(rec, "hit_points",
+                                out hitPoints) ||
+                            !GetNullableInt(rec, "hp", out hp) ||
+                            (hpSource != "table_gam" &&
+                             hpSource != "settled_override" &&
+                             hpSource != "none") ||
+                            (hp == -1 && hpSource != "none") ||
+                            (hp != -1 && (hp <= 0 ||
+                                          hpSource == "none")))
+                        {
+                            refusalReason = "robots[" + i +
+                                "] hp fields malformed or " +
+                                "inconsistent";
+                            return null;
+                        }
+                        var robotRecord = new RobotRecord
+                        {
+                            Gname = gname,
+                            EnemyType = rEnemyType,
+                            SkinPrefab = rSkinPrefab,
+                            MatcenProd = rMatcenProd,
+                            HitPoints = hitPoints,
+                            Hp = hp,
+                            HpSource = hpSource,
+                        };
+                        JArray instances = rec["instances"] as JArray;
+                        if (instances == null)
+                        {
+                            refusalReason = "robots[" + i +
+                                "] instances is not an array";
+                            return null;
+                        }
+                        for (int j = 0; j < instances.Count; j++)
+                        {
+                            JObject inst = instances[j] as JObject;
+                            Vector3 ipos;
+                            int isegnum;
+                            if (inst == null ||
+                                !GetPos(inst, out ipos) ||
+                                !GetSegnum(inst, segmentCount,
+                                    out isegnum))
+                            {
+                                refusalReason = "robots[" + i +
+                                    "] instances[" + j +
+                                    "] malformed";
+                                return null;
+                            }
+                            robotRecord.Instances.Add(
+                                new BotWeaponInstanceRecord
+                                {
+                                    Pos = ipos,
+                                    Segnum = isegnum,
+                                    Source = GetString(inst,
+                                        "source"),
+                                });
+                        }
+                        data.Robots.Add(robotRecord);
                     }
                 }
 
