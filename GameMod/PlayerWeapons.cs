@@ -29,7 +29,9 @@ namespace GameMod
     // a D3 level), save/death/restart re-derivation from item
     // presence (afterburner precedent), a dev grant console
     // command (d3gun) for flight proof on gunless L1, and the
-    // Vauss fire consumer. Identities whose fire_built is
+    // Vauss (slice 1), Napalm stream+burn (slice 2) and
+    // Plasma (slice 3) fire consumers. Identities whose
+    // fire_built is
     // false keep their carrier's stock fire pattern until
     // their slice -- identity/ammo/HUD/cycle are live, the
     // stock pattern is the named placeholder, never silent.
@@ -39,14 +41,26 @@ namespace GameMod
     // weapons whole (converter .sp item types are the old map,
     // which is the stock fallback). MP untouched.
     //
-    // Poc load timing (Dec 14 lesson): Vauss poc assets are
+    // Poc load timing (Dec 14 lesson): poc clips are
     // PRELOADED in the PostLoadCleanup Prefix while the bundle
     // is still loaded; first-shot lazy loading fails open to
     // stock visuals silently, so it is never the only path.
-    // No Vauss poc clip/mesh is staged yet (slice 1 staging
-    // debt, named): preload attempts the sidecar-named clip
-    // and logs the miss once; fire uses the stock DRILLER
-    // projectile/cue with D3 damage/speed/life/cadence/ammo.
+    // Loop clips (Vauss steady, Napalm) are loop-baked wavs
+    // staged in the poc bundle; when a clip is missing the
+    // carrier stock cue stands and the miss logs once (named
+    // debt, never silent). Projectile visuals are the carrier
+    // stock prefabs (DRILLER/FLAK/CYCLONE) with D3 damage/
+    // speed/life/cadence/cost until poc meshes are staged.
+    //
+    // Napalm burn (D3 damage.cpp SetNapalmDamageEffect): a
+    // player proj_flak_cannon hit in a D3 level IS a Napalm
+    // hit (FLAK only fires as Napalm identity here), so burn
+    // attribution rides DamageInfo.weapon+owner; seconds/
+    // cap/tick/DPS are sidecar data (burn block), tick damage
+    // is guard-flagged so it cannot re-add burn seconds. The
+    // tracker is the shared consumer the FlameRAS bot slice
+    // reuses. Plasma energy dry does not auto-switch (energy
+    // regens; ammo-dry Vauss/Napalm switch to Laser).
     internal static class PlayerWeapons
     {
         private const string kTag = "[D3PlayerWeapons]";
@@ -66,11 +80,28 @@ namespace GameMod
         private static bool s_quad;
         private static bool s_superLaser;
         private static int s_vaussStep;
-        private static bool s_pendingVauss;
+        private static int s_pendingIdentity = -1;
         private static float s_enforceUntil;
         private static GameObject s_driver;
-        private static AudioClip s_vaussClip;
-        private static bool s_vaussClipMissLogged;
+        private static readonly Dictionary<string, AudioClip>
+            s_clips = new Dictionary<string, AudioClip>();
+        private static readonly HashSet<string> s_clipMissLogged =
+            new HashSet<string>();
+        private static AudioSource s_loopSource;
+        private static AudioSource s_oneShotSource;
+        private static float s_loopStopAt;
+        private static bool s_plasmaDryLogged;
+        private static bool s_applyingBurn;
+
+        private class BurnState
+        {
+            public Component Target; // Robot or Destroyable
+            public float SecondsLeft;
+            public float NextTickAt;
+        }
+
+        private static readonly Dictionary<int, BurnState> s_burn =
+            new Dictionary<int, BurnState>();
 
         // ---- pure decisions (offline-verifier driven) ----
 
@@ -169,6 +200,30 @@ namespace GameMod
         }
 
 
+        // Napalm burn stack (damage.cpp): each hit adds
+        // seconds_per_hit, total capped; tick damage is DPS x
+        // tick_s x damage_factor, applied once per tick_s
+        // (object.cpp applies damage_per_second once a second).
+        internal static float BurnAdd(float current,
+            float secondsPerHit, float capS)
+        {
+            return Math.Min(capS, current + secondsPerHit);
+        }
+
+        internal static float BurnTickDamage(float dps,
+            float tickS, float damageFactor)
+        {
+            return dps * tickS * damageFactor;
+        }
+
+        // Plasma volley energy gate: exact D3 energy_usage per
+        // volley (mask 6 = two bolts, one cost).
+        internal static bool EnergyDecision(float energy,
+            float energyUsage)
+        {
+            return energyUsage <= 0f || energy >= energyUsage;
+        }
+
         internal static bool TryCarrier(string name,
             out WeaponType carrier)
         {
@@ -212,27 +267,44 @@ namespace GameMod
 
         // ---- lifecycle ----
 
+        // Poc clip names by identity: Vauss/Napalm firing
+        // loops (loop-baked to the sound-page loop region),
+        // Plasma per-gunpoint one-shot (sits on unfired gp0
+        // in the SHIP page; it is the gun's named fire sound).
+        // Stems of the sidecar sound-record files, staged by
+        // tools/stage_player_gun_clips.py; preload runs before
+        // StartLevel binds the sidecar, so they are named
+        // here.
+        private static readonly string[] kClipNames =
+        {
+            "MicrowaveSQ_loop",
+            "DragonNapalm3_loop",
+            "Lazor1HitB",
+        };
+
         internal static void PreloadAssets()
         {
             // PostLoadCleanup Prefix: bundle still loaded.
-            s_vaussClipMissLogged = false;
-            if (s_vaussClip != null)
-                return;
             try
             {
-                foreach (AssetBundle bundle in
-                         AssetBundle.GetAllLoadedAssetBundles())
+                foreach (string name in kClipNames)
                 {
-                    if (bundle == null)
+                    if (s_clips.ContainsKey(name))
                         continue;
-                    AudioClip clip = bundle.LoadAsset<AudioClip>(
-                        "WpnPyroGLVaussSteadyFire");
-                    if (clip != null)
+                    foreach (AssetBundle bundle in
+                             AssetBundle.GetAllLoadedAssetBundles())
                     {
-                        s_vaussClip = clip;
-                        Debug.Log(kTag + " preloaded Vauss clip " +
-                            clip.name);
-                        return;
+                        if (bundle == null)
+                            continue;
+                        AudioClip clip =
+                            bundle.LoadAsset<AudioClip>(name);
+                        if (clip != null)
+                        {
+                            s_clips[name] = clip;
+                            Debug.Log(kTag + " preloaded clip " +
+                                clip.name);
+                            break;
+                        }
                     }
                 }
             }
@@ -243,6 +315,85 @@ namespace GameMod
             }
         }
 
+        private static AudioClip ClipOrLogMiss(string name,
+            string stockCue)
+        {
+            AudioClip clip;
+            if (s_clips.TryGetValue(name, out clip) &&
+                clip != null)
+                return clip;
+            if (s_clipMissLogged.Add(name))
+                Debug.Log(kTag + " poc clip " + name +
+                    " not staged; " + stockCue +
+                    " stands (named debt).");
+            return null;
+        }
+
+        private static void EnsureAudioSources()
+        {
+            if (s_driver == null)
+                return;
+            if (s_loopSource == null)
+            {
+                s_loopSource =
+                    s_driver.AddComponent<AudioSource>();
+                s_loopSource.loop = true;
+                s_loopSource.playOnAwake = false;
+                s_loopSource.spatialBlend = 0f;
+            }
+            if (s_oneShotSource == null)
+            {
+                s_oneShotSource =
+                    s_driver.AddComponent<AudioSource>();
+                s_oneShotSource.playOnAwake = false;
+                s_oneShotSource.spatialBlend = 0f;
+            }
+        }
+
+        // ON_OFF loop layer: start/refresh on each volley,
+        // Tick stops it when volleys cease (trigger released,
+        // dry, switch). Returns true when the D3 loop is
+        // carrying the sound (stock cue suppressed).
+        private static bool PlayLoop(string clipName,
+            string stockCue, float wait)
+        {
+            AudioClip clip = ClipOrLogMiss(clipName, stockCue);
+            if (clip == null)
+                return false;
+            EnsureAudioSources();
+            if (s_loopSource == null)
+                return false;
+            if (s_loopSource.clip != clip)
+            {
+                s_loopSource.clip = clip;
+                s_loopSource.Stop();
+            }
+            if (!s_loopSource.isPlaying)
+                s_loopSource.Play();
+            s_loopStopAt = Time.time + wait * 1.6f + 0.05f;
+            return true;
+        }
+
+        private static void StopLoop()
+        {
+            if (s_loopSource != null && s_loopSource.isPlaying)
+                s_loopSource.Stop();
+            s_loopStopAt = 0f;
+        }
+
+        private static bool PlayOneShot(string clipName,
+            string stockCue)
+        {
+            AudioClip clip = ClipOrLogMiss(clipName, stockCue);
+            if (clip == null)
+                return false;
+            EnsureAudioSources();
+            if (s_oneShotSource == null)
+                return false;
+            s_oneShotSource.PlayOneShot(clip);
+            return true;
+        }
+
         internal static void StartLevel()
         {
             s_active = false;
@@ -251,7 +402,12 @@ namespace GameMod
             s_quad = false;
             s_superLaser = false;
             s_vaussStep = 0;
-            s_pendingVauss = false;
+            s_pendingIdentity = -1;
+            s_plasmaDryLogged = false;
+            s_burn.Clear();
+            StopLoop();
+            s_loopSource = null;
+            s_oneShotSource = null;
             for (int i = 0; i < 10; i++)
             {
                 s_owned[i] = false;
@@ -493,19 +649,124 @@ namespace GameMod
         {
             if (!s_active)
                 return;
-            if (Time.time > s_enforceUntil)
+            if (Time.time <= s_enforceUntil)
             {
-                if (s_driver != null)
+                // Re-assert against late Deserialize/Initialize
+                // order (afterburner pattern): a save load that
+                // restores stock unlocks cannot fail open.
+                ApplyCarrierState("ticker");
+            }
+            if (s_loopSource != null && s_loopSource.isPlaying &&
+                Time.time > s_loopStopAt)
+                StopLoop();
+            TickBurn();
+        }
+
+        // ---- Napalm burn tracker (shared FlameRAS consumer) ----
+
+        internal static void NoteNapalmHit(Component target,
+            DamageInfo di)
+        {
+            if (!s_active || s_applyingBurn || target == null ||
+                di.damage <= 0f ||
+                di.weapon != ProjPrefab.proj_flak_cannon ||
+                di.owner == null ||
+                di.owner.tag != "PlayerShip")
+                return;
+            D3Sidecar.PlayerWeaponRecord rec = Record(s_data, 7);
+            if (rec == null || rec.BurnSecondsPerHit <= 0f)
+                return;
+            Robot robot = target as Robot;
+            if (robot != null &&
+                (robot.m_is_guide_bot || robot.m_dying))
+                return;
+            Destroyable dest = target as Destroyable;
+            if (dest != null && (dest.m_invulnerable ||
+                dest.m_dying))
+                return;
+            int id = target.GetInstanceID();
+            BurnState state;
+            if (!s_burn.TryGetValue(id, out state))
+            {
+                state = new BurnState
                 {
-                    UnityEngine.Object.Destroy(s_driver);
-                    s_driver = null;
-                }
+                    Target = target,
+                    SecondsLeft = 0f,
+                    NextTickAt = Time.time + rec.BurnTickS,
+                };
+                s_burn[id] = state;
+                Debug.Log(kTag + " burn start on " +
+                    target.gameObject.name);
+            }
+            state.SecondsLeft = BurnAdd(state.SecondsLeft,
+                rec.BurnSecondsPerHit, rec.BurnCapS);
+        }
+
+        private static void TickBurn()
+        {
+            if (s_burn.Count == 0)
+                return;
+            D3Sidecar.PlayerWeaponRecord rec = Record(s_data, 7);
+            if (rec == null)
+            {
+                s_burn.Clear();
                 return;
             }
-            // Re-assert against late Deserialize/Initialize
-            // order (afterburner pattern): a save load that
-            // restores stock unlocks cannot fail open.
-            ApplyCarrierState("ticker");
+            Player player = GameManager.m_local_player;
+            GameObject owner = player != null &&
+                player.c_player_ship != null
+                ? player.c_player_ship.gameObject : null;
+            var done = new List<int>();
+            foreach (KeyValuePair<int, BurnState> kv in s_burn)
+            {
+                BurnState state = kv.Value;
+                Component target = state.Target;
+                Robot robot = target as Robot;
+                Destroyable dest = target as Destroyable;
+                if (target == null ||
+                    (robot != null && robot.m_dying) ||
+                    (dest != null && dest.m_dying))
+                {
+                    done.Add(kv.Key);
+                    continue;
+                }
+                state.SecondsLeft -= Time.deltaTime;
+                if (Time.time >= state.NextTickAt &&
+                    state.SecondsLeft > -rec.BurnTickS)
+                {
+                    state.NextTickAt = Time.time + rec.BurnTickS;
+                    var di = new DamageInfo
+                    {
+                        owner = owner,
+                        damage = BurnTickDamage(
+                            rec.BurnDpsGeneric, rec.BurnTickS,
+                            rec.DamageFactor),
+                        stun_multiplier = 0f,
+                        push_force = 0f,
+                        push_torque = 0f,
+                        pos = target.transform.position,
+                        push_dir = Vector3.zero,
+                        type = DamageType.GENERIC,
+                        weapon = ProjPrefab.proj_flak_cannon,
+                    };
+                    s_applyingBurn = true;
+                    try
+                    {
+                        if (robot != null)
+                            robot.ApplyDamage(di);
+                        else if (dest != null)
+                            dest.ApplyDamage(di);
+                    }
+                    finally
+                    {
+                        s_applyingBurn = false;
+                    }
+                }
+                if (state.SecondsLeft <= 0f)
+                    done.Add(kv.Key);
+            }
+            foreach (int id in done)
+                s_burn.Remove(id);
         }
 
         internal static void SelectIdentity(int index, string why)
@@ -514,6 +775,7 @@ namespace GameMod
                 !s_owned[index])
                 return;
             s_selected = index;
+            StopLoop();
             Player player = GameManager.m_local_player;
             ApplyCarrierState(why);
             if (player != null && player.c_player_ship != null)
@@ -687,67 +949,181 @@ namespace GameMod
             return true;
         }
 
-        // ---- Vauss fire (slice 1) ----
+        // ---- fire consumers (Vauss 1, Napalm 2, Plasma 3) ----
+
+        internal static bool TryFire(PlayerShip ship)
+        {
+            if (!s_active || ship == null ||
+                ship.c_player == null)
+                return false;
+            switch (s_selected)
+            {
+                case 1: return TryFireVauss(ship);
+                case 3: return TryFirePlasma(ship);
+                case 7: return TryFireNapalm(ship);
+                default: return false;
+            }
+        }
+
+        private static bool OwnCadence(PlayerShip ship)
+        {
+            return ship.m_refire_time > 0f ||
+                ship.c_player.m_spectator;
+        }
+
+        private static void FireBolt(PlayerShip ship,
+            ProjPrefab prefab, Transform muzzle, Quaternion rot,
+            int identity, bool noSound, int slot)
+        {
+            s_pendingIdentity = identity;
+            try
+            {
+                ProjectileManager.PlayerFire(ship.c_player,
+                    prefab, muzzle.position, rot, 0f,
+                    WeaponUnlock.LEVEL_0, noSound, slot);
+            }
+            finally
+            {
+                s_pendingIdentity = -1;
+            }
+        }
 
         internal static bool TryFireVauss(PlayerShip ship)
         {
-            if (!s_active || s_selected != 1 || ship == null ||
-                ship.c_player == null)
-                return false;
             D3Sidecar.PlayerWeaponRecord rec = Record(s_data, 1);
             if (rec == null)
                 return false;
-            if (ship.m_refire_time > 0f || ship.c_player.m_spectator)
+            if (OwnCadence(ship))
                 return true; // own the cadence, skip stock
             int cost = (int)Math.Ceiling(rec.AmmoUsage);
             if (s_ammo[1] < cost)
             {
                 ship.m_refire_time = 0.5f;
+                StopLoop();
                 Debug.Log(kTag + " Vauss dry (ammo " + s_ammo[1] +
                     "); selecting Laser");
                 SelectIdentity(0, "vauss dry");
                 return true;
             }
             s_ammo[1] -= cost;
+            float wait = rec.Waits.Length > 0 ? rec.Waits[0] : 0.1f;
+            bool loop = PlayLoop("MicrowaveSQ_loop",
+                "stock DRILLER cue", wait);
             // Masks [4,2] alternate gunpoints; right/left muzzle
             // mapping is the named assumption until poc gunpoint
             // geometry is staged.
             Transform muzzle = (s_vaussStep % 2 == 0)
                 ? ship.m_muzzle_right : ship.m_muzzle_left;
             s_vaussStep++;
-            s_pendingVauss = true;
-            try
-            {
-                ProjectileManager.PlayerFire(ship.c_player,
-                    ProjPrefab.proj_driller, muzzle.position,
-                    ship.c_transform.localRotation, 0f,
-                    WeaponUnlock.LEVEL_0, false, s_vaussStep % 2);
-            }
-            finally
-            {
-                s_pendingVauss = false;
-            }
-            float wait = rec.Waits.Length > 0 ? rec.Waits[0] : 0.1f;
+            FireBolt(ship, ProjPrefab.proj_driller, muzzle,
+                ship.c_transform.localRotation, 1, loop,
+                s_vaussStep % 2);
             ship.m_refire_time += wait;
             ship.c_player.PlayCameraShake(
                 CameraShakeType.FIRE_DRILLER, 0.7f, 0.7f);
-            if (s_vaussClip == null && !s_vaussClipMissLogged)
-            {
-                s_vaussClipMissLogged = true;
-                Debug.Log(kTag + " Vauss poc clip not staged; " +
-                    "stock DRILLER cue stands (named debt).");
-            }
             SyncStockAmmo(ship.c_player);
             return true;
         }
 
-        internal static void ApplyVaussShot(Projectile proj,
+        // Napalm: mask 6 = two spray bolts per volley, 0.15 s,
+        // 7 ammo/volley (tenths HUD), 34 m/s, 0.6 s life
+        // (~20 m stream), generic 4/bolt + burn (tracker
+        // above). Spread is named tuning: D3 spray spread is
+        // visual (DoSprayEffect); 2.5 deg cone keeps the
+        // stream coherent at stream range, flight-tunable.
+        private const float kNapalmSpreadDeg = 2.5f;
+
+        internal static bool TryFireNapalm(PlayerShip ship)
+        {
+            D3Sidecar.PlayerWeaponRecord rec = Record(s_data, 7);
+            if (rec == null)
+                return false;
+            if (OwnCadence(ship))
+                return true;
+            int cost = (int)Math.Ceiling(rec.AmmoUsage);
+            if (s_ammo[7] < cost)
+            {
+                ship.m_refire_time = 0.5f;
+                StopLoop();
+                Debug.Log(kTag + " Napalm dry (ammo " + s_ammo[7] +
+                    "); selecting Laser");
+                SelectIdentity(0, "napalm dry");
+                return true;
+            }
+            s_ammo[7] -= cost;
+            float wait = rec.Waits.Length > 0 ? rec.Waits[0] : 0.15f;
+            bool loop = PlayLoop("DragonNapalm3_loop",
+                "stock FLAK cue", wait);
+            Quaternion rot = ship.c_transform.localRotation;
+            FireBolt(ship, ProjPrefab.proj_flak_cannon,
+                ship.m_muzzle_right, Spread(rot, kNapalmSpreadDeg),
+                7, true, 0);
+            FireBolt(ship, ProjPrefab.proj_flak_cannon,
+                ship.m_muzzle_left, Spread(rot, kNapalmSpreadDeg),
+                7, loop, 1);
+            ship.m_refire_time += wait;
+            ship.c_player.PlayCameraShake(
+                CameraShakeType.FIRE_FLAK, 0.6f, 1f);
+            SyncStockAmmo(ship.c_player);
+            return true;
+        }
+
+        // Plasma: mask 6 = two bolts, 0.15 s, 0.1 energy/volley
+        // (UseEnergy applies the stock upgrade scalar -- named
+        // approximation, same economy path as stock guns),
+        // 34 m/s, 5 s life, generic 9/bolt. Energy dry holds
+        // the identity (energy regens), unlike ammo guns.
+        internal static bool TryFirePlasma(PlayerShip ship)
+        {
+            D3Sidecar.PlayerWeaponRecord rec = Record(s_data, 3);
+            if (rec == null)
+                return false;
+            if (OwnCadence(ship))
+                return true;
+            float energy = (float)ship.c_player.m_energy;
+            if (!EnergyDecision(energy, rec.EnergyUsage))
+            {
+                ship.m_refire_time = 0.25f;
+                if (!s_plasmaDryLogged)
+                {
+                    s_plasmaDryLogged = true;
+                    Debug.Log(kTag + " Plasma energy dry (" +
+                        energy + "); holding identity");
+                }
+                return true;
+            }
+            s_plasmaDryLogged = false;
+            ship.c_player.UseEnergy(rec.EnergyUsage);
+            float wait = rec.Waits.Length > 0 ? rec.Waits[0] : 0.15f;
+            bool shot = PlayOneShot("Lazor1HitB",
+                "stock CYCLONE cue");
+            Quaternion rot = ship.c_transform.localRotation;
+            FireBolt(ship, ProjPrefab.proj_vortex,
+                ship.m_muzzle_right, rot, 3, true, 0);
+            FireBolt(ship, ProjPrefab.proj_vortex,
+                ship.m_muzzle_left, rot, 3, shot, 1);
+            ship.m_refire_time += wait;
+            ship.c_player.PlayCameraShake(
+                CameraShakeType.FIRE_CYCLONE, 0.8f, 0.8f);
+            return true;
+        }
+
+        private static Quaternion Spread(Quaternion rot,
+            float degrees)
+        {
+            Vector3 axis = UnityEngine.Random.onUnitSphere;
+            float angle = UnityEngine.Random.Range(0f, degrees);
+            return rot * Quaternion.AngleAxis(angle, axis);
+        }
+
+        internal static void ApplyShot(Projectile proj,
             GameObject owner, ProjTeam team)
         {
-            if (!s_pendingVauss || proj == null ||
+            if (s_pendingIdentity < 0 || proj == null ||
                 team != ProjTeam.PLAYER)
                 return;
-            D3Sidecar.PlayerWeaponRecord rec = Record(s_data, 1);
+            D3Sidecar.PlayerWeaponRecord rec =
+                Record(s_data, s_pendingIdentity);
             if (rec == null)
                 return;
             SetPrivateFloat(proj, "m_damage",
@@ -937,7 +1313,7 @@ namespace GameMod
     {
         static bool Prefix(PlayerShip __instance)
         {
-            try { return !PlayerWeapons.TryFireVauss(__instance); }
+            try { return !PlayerWeapons.TryFire(__instance); }
             catch (Exception ex)
             {
                 Debug.Log("[D3PlayerWeapons] MaybeFire prefix " +
@@ -956,13 +1332,42 @@ namespace GameMod
         {
             try
             {
-                PlayerWeapons.ApplyVaussShot(__instance, owner,
+                PlayerWeapons.ApplyShot(__instance, owner,
                     team);
             }
             catch (Exception ex)
             {
                 Debug.Log("[D3PlayerWeapons] Projectile.Fire " +
                     "postfix failed (fail open): " + ex.Message);
+            }
+        }
+    }
+
+    [HarmonyPatch(typeof(Robot), "ApplyDamage")]
+    public class PlayerWeapons_Robot_ApplyDamage
+    {
+        static void Postfix(Robot __instance, DamageInfo di)
+        {
+            try { PlayerWeapons.NoteNapalmHit(__instance, di); }
+            catch (Exception ex)
+            {
+                Debug.Log("[D3PlayerWeapons] burn robot hook " +
+                    "failed (fail open): " + ex.Message);
+            }
+        }
+    }
+
+    [HarmonyPatch(typeof(Destroyable), "ApplyDamage")]
+    public class PlayerWeapons_Destroyable_ApplyDamage
+    {
+        static void Postfix(Destroyable __instance,
+            DamageInfo di)
+        {
+            try { PlayerWeapons.NoteNapalmHit(__instance, di); }
+            catch (Exception ex)
+            {
+                Debug.Log("[D3PlayerWeapons] burn destroyable " +
+                    "hook failed (fail open): " + ex.Message);
             }
         }
     }

@@ -296,6 +296,13 @@ namespace GameMod
             public string PickupGeneric;
             public int PickupAmmoCount; // -1 = none carried
             public string PickupModel;
+            // Napalm burn block (null in sidecar = all zero):
+            // seconds added per hit, cap, tick interval, DPS.
+            public float BurnSecondsPerHit;
+            public float BurnCapS;
+            public float BurnTickS;
+            public float BurnDpsGeneric;
+            public float BurnDpsPlayer;
         }
 
         // relentless_spawns[] record (contract section 4):
@@ -3255,6 +3262,33 @@ namespace GameMod
                         "] pickup.model not string-or-null";
                     return false;
                 }
+                // burn: absent/null = no burn; present object
+                // must carry all five non-negative fields.
+                float burnPerHit = 0f, burnCap = 0f,
+                    burnTick = 0f, burnDpsG = 0f, burnDpsP = 0f;
+                JToken burnToken = rec["burn"];
+                if (burnToken != null &&
+                    burnToken.Type != JTokenType.Null)
+                {
+                    JObject burn = burnToken as JObject;
+                    if (burn == null ||
+                        !GetNonNegativeFloat(burn,
+                            "seconds_per_hit", out burnPerHit) ||
+                        !GetNonNegativeFloat(burn, "cap_s",
+                            out burnCap) ||
+                        !GetNonNegativeFloat(burn, "tick_s",
+                            out burnTick) ||
+                        !GetNonNegativeFloat(burn, "dps_generic",
+                            out burnDpsG) ||
+                        !GetNonNegativeFloat(burn, "dps_player",
+                            out burnDpsP) ||
+                        burnTick <= 0f)
+                    {
+                        refusal = "player_weapons[" + i +
+                            "] burn block malformed";
+                        return false;
+                    }
+                }
                 data.PlayerWeapons.Add(new PlayerWeaponRecord
                 {
                     Index = index,
@@ -3287,6 +3321,11 @@ namespace GameMod
                     PickupGeneric = GetString(pickup, "generic"),
                     PickupAmmoCount = pickupAmmo,
                     PickupModel = pickupModel,
+                    BurnSecondsPerHit = burnPerHit,
+                    BurnCapS = burnCap,
+                    BurnTickS = burnTick,
+                    BurnDpsGeneric = burnDpsG,
+                    BurnDpsPlayer = burnDpsP,
                 });
             }
             data.PlayerWeapons.Sort(
