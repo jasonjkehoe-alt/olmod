@@ -158,6 +158,8 @@
     <Compile Include="LoginAlarm.cs" />
     <Compile Include="ScriptedFaceSwaps.cs" />
     <Compile Include="RoomFog.cs" />
+    <Compile Include="StaticFog.cs" />
+    <Compile Include="LevelGoals.cs" />
     <Compile Include="RotatingLights.cs" />
     <Compile Include="Room79PokeFix.cs" />
     <Compile Include="BlackSteamDouble.cs" />

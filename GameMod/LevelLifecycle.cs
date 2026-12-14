@@ -76,6 +76,8 @@ namespace GameMod
         internal const int PrioStartLevelConsoleMotion = 840;
         internal const int PrioStartLevelScriptedFaceSwaps = 835;
         internal const int PrioStartLevelRoomFog = 832;
+        internal const int PrioStartLevelStaticFog = 831;
+        internal const int PrioStartLevelLevelGoals = 825;
         internal const int PrioStartLevelCircularDoor = 830;
         internal const int PrioStartLevelFireDamage = 820;
         internal const int PrioStartLevelBlackSteam = 810;
