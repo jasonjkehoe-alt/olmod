@@ -91,6 +91,36 @@ namespace GameMod
             return idx;
         }
 
+        // Which scripted_lighting[] records this consumer drives.
+        // consumer_active is per-kind, NOT global: room_fog records
+        // are consumer_active for the RoomFog consumer and carry no
+        // face geometry (FaceVerts/FaceUvs null, Stages empty).
+        // Selecting on ConsumerActive alone fed the first active
+        // room_fog record (L1 FireRoomTrap) to BuildOverlay, which
+        // NRE'd on FaceVerts.Length after the 3 console overlays
+        // and aborted StartLevel before the driver was created --
+        // so later stages/scroll never ticked (Dec 13, 2026
+        // evening flight, the log's sole exception). RoomFog
+        // already filters on Kind first; mirror it.
+        public static bool IsFaceSwapConsumerRecord(string kind,
+            bool consumerActive)
+        {
+            return consumerActive && kind == "face_texture_swap";
+        }
+
+        // Overlay geometry gate (counts, -1 = array absent): a
+        // record that reaches BuildOverlay without a real face
+        // (future kind, malformed sidecar) is skipped fail-open
+        // instead of NRE-ing the whole StartLevel. The sidecar
+        // parser deep-validates active face swaps; this is the
+        // consumer-side belt to that brace.
+        public static bool HasOverlayGeometry(int vertCount,
+            int uvCount, int stageCount, float normalSqrMagnitude)
+        {
+            return vertCount >= 3 && uvCount == vertCount &&
+                stageCount > 0 && normalSqrMagnitude > 0f;
+        }
+
         // Scroll offset component wrapped to [0,1): slide (UV/s)
         // * speed * seconds since the stage started. Negative
         // slides wrap upward, matching TextureMotionManager.
@@ -141,20 +171,42 @@ namespace GameMod
                 return;
             }
             int inactive = 0;
+            int otherKind = 0;
             foreach (D3Sidecar.ScriptedLightingRecord rec in data.ScriptedLighting)
             {
-                if (!rec.ConsumerActive)
+                if (rec == null ||
+                    !FaceSwapScheduleMath.IsFaceSwapConsumerRecord(
+                        rec.Kind, rec.ConsumerActive))
                 {
-                    inactive++;
+                    // Other kinds (room_fog, census) belong to
+                    // their own consumers / nobody; never feed
+                    // them to BuildOverlay.
+                    if (rec != null && rec.Kind == "face_texture_swap")
+                        inactive++;
+                    else
+                        otherKind++;
                     continue;
                 }
-                ActiveSchedule sched = BuildOverlay(rec);
-                if (sched != null)
-                    s_schedules.Add(sched);
+                // Per-record fail-open: one bad record must not
+                // abort StartLevel (driver creation + restore
+                // below) or the other consoles' schedules.
+                try
+                {
+                    ActiveSchedule sched = BuildOverlay(rec);
+                    if (sched != null)
+                        s_schedules.Add(sched);
+                }
+                catch (Exception ex)
+                {
+                    Debug.Log("[ScriptedFaceSwaps] overlay failed for " +
+                        rec.TriggerName + " (schedule skipped): " +
+                        ex.Message);
+                }
             }
             Debug.Log("[ScriptedFaceSwaps] StartLevel: " + s_schedules.Count +
                 " active face-swap schedule(s), " + inactive +
-                " inactive scripted-lighting record(s) (census).");
+                " inactive face-swap record(s), " + otherKind +
+                " other-kind scripted-lighting record(s) (census).");
             if (s_schedules.Count == 0)
                 return;
             s_driver = new GameObject("ScriptedFaceSwapsDriver");
@@ -165,6 +217,25 @@ namespace GameMod
         private static ActiveSchedule BuildOverlay(
             D3Sidecar.ScriptedLightingRecord rec)
         {
+            int vertCount = rec == null || rec.FaceVerts == null
+                ? -1 : rec.FaceVerts.Length;
+            int uvCount = rec == null || rec.FaceUvs == null
+                ? -1 : rec.FaceUvs.Length;
+            int stageCount = rec == null || rec.Stages == null
+                ? -1 : rec.Stages.Count;
+            float normalSqr = rec == null
+                ? 0f : rec.FaceNormal.sqrMagnitude;
+            if (!FaceSwapScheduleMath.HasOverlayGeometry(
+                    vertCount, uvCount, stageCount, normalSqr))
+            {
+                Debug.Log("[ScriptedFaceSwaps] overlay skipped: kind '" +
+                    (rec == null ? "<null>" : rec.Kind) + "' trigger '" +
+                    (rec == null ? "<null>" : rec.TriggerName) +
+                    "' has no overlay geometry (verts " + vertCount +
+                    ", uvs " + uvCount + ", stages " + stageCount +
+                    ", normalSqr " + normalSqr + ").");
+                return null;
+            }
             Material mat = CloneInitialMaterial(rec.InitialTexture);
             if (mat == null)
             {
