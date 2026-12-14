@@ -1169,11 +1169,11 @@ namespace GameMod
                 try
                 {
                     // Battery shots that own their look/sound
-                    // (Orbot purple/microwave, Squid plasma) are
-                    // BotWeapons' alone: no cue double-swap.
-                    // Gyro/RAS1 red battery shots carry no
-                    // tint/clip and still land here for the
-                    // flight-proven red + laser1.
+                    // (Gyro red, Orbot purple/microwave, Squid
+                    // plasma, Swatter green) are BotWeapons'
+                    // alone: no cue double-swap. The GRUNTA
+                    // red + laser1 branch below is the
+                    // no-sidecar/inactive fallback (Wave 1B).
                     if (BotWeapons.DrivenShotOwnsLook(owner))
                         return;
                     if (IsBotRedLaserShot(__instance, owner, team))

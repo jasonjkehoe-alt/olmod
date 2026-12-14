@@ -52,13 +52,20 @@
 // All-bots migration (Dec 13, 2026, Jason go): Gyro/RAS1
 // (Laser Level 1 - Red, burst 4x0.2s + 2.4s pause) and
 // Squidnew (Robot Plasma, two identical batteries, green
-// tint, plasmaNEW clip) are now battery-driven too. The red
-// recipe carries no tint/clip: LaserLookSound keeps owning
-// the flight-proven red look + laser1 sound for those shots,
-// while DrivenShotOwnsLook shields tinted/clipped driven
-// shots (purple/microwave/plasma) from LaserLookSound's
-// pool-restore branch, which would otherwise overwrite the
-// battery tint with captured stock materials.
+// tint, plasmaNEW clip) are now battery-driven too.
+// DrivenShotOwnsLook shields tinted/clipped driven shots
+// from LaserLookSound's pool-restore branch, which would
+// otherwise overwrite the battery tint with captured stock
+// materials.
+//
+// Gyro authentic sounds (Wave 1B, Dec 13, 2026, Jason go):
+// the red recipe now carries tint [1,0,0] (weapon-page light
+// RGB) and per-step clips from the fm fire sounds -- RAS1
+// LaserBlueD x3 then Laser-n2, Lev0specialRAS Laser-n2 x4 --
+// so BotWeapons owns driven red look+sound like every other
+// tinted/clipped battery. LaserLookSound's GRUNTA red +
+// laser1 branch stays the no-sidecar/inactive fallback. A
+// missing poc clip fails open to the stock beam cue.
 //
 // Swatter migration (Dec 13, 2026, Jason go: Swatters look/
 // sound D3, earlier green exclusion obsolete). Mask-aware
@@ -630,13 +637,11 @@ namespace GameMod
 
         // True when the shot inside the current MaybeFire is a
         // battery shot whose recipe owns the bolt look/sound
-        // (tint and/or clip: purple, microwave, plasma).
-        // LaserLookSound must not touch those (its pool-restore
-        // branch would overwrite the battery tint, its cue
-        // capture would double-swap). Driven shots with neither
-        // (Gyro/RAS1 red) return false: LaserLookSound owns
-        // their red look + laser1 sound exactly as before the
-        // battery migration.
+        // (tint and/or clip: red, purple, microwave, plasma,
+        // green). LaserLookSound must not touch those (its
+        // pool-restore branch would overwrite the battery
+        // tint, its cue capture would double-swap). Driven
+        // shots with neither (concussion) return false.
         internal static bool DrivenShotOwnsLook(GameObject owner)
         {
             try
@@ -1362,7 +1367,7 @@ namespace GameMod
                     if (bat.Record.HasTint)
                         ApplyTint(__instance, bat.Record.Tint);
                     else
-                        // Untinted driven shot (Gyro/RAS1 red):
+                        // Untinted driven shot (concussion):
                         // hand the pool slot back stock-clean
                         // before LaserLookSound captures its
                         // originals at lower priority, so a slot

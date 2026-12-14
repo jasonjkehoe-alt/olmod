@@ -458,6 +458,40 @@ namespace GameMod
             public List<FogStage> FogStages = new List<FogStage>();
         }
 
+        // soundsources[] records (contract section 4, added
+        // Dec 13, 2026 Wave 1B -- additive section, schema stays
+        // 1; absent in older sidecars, which parse as an empty
+        // list). One record per D3 OBJ_SOUNDSOURCE with its
+        // table.gam sound-page tail (min/max distance, loop,
+        // import volume). The .sp AudioSource emitters are the
+        // playback consumer (stock GatherAmbientSounds); this
+        // parse keeps the export honest -- a malformed section
+        // or a consumer_active lie refuses whole, like every
+        // other deep-validated section. ConsumerActive means
+        // derivable today (embedded sound named, poc clip
+        // staged, volume > 0); a level hand table may still
+        // supersede the clip choice (L1 script anchors).
+        internal class SoundsourceRecord
+        {
+            public int Index;
+            public string Name; // D3 object name, may be null
+            public int Room;
+            public Vector3 Pos;
+            public string SoundName; // embedded sound, may be null
+            public float Volume;
+            public string Clip; // poc AudioClip name, may be null
+            public bool ClipStaged;
+            public bool ConsumerActive;
+            // Sound-page tail; HasSoundPage false = silent stub
+            // or script-started anchor with no embedded sound.
+            public bool HasSoundPage;
+            public string SoundFile;
+            public bool Looped;
+            public float MinDistM;
+            public float MaxDistM;
+            public float ImportVolume;
+        }
+
         internal class SidecarData
         {
             public string LevelTag;
@@ -479,6 +513,8 @@ namespace GameMod
                 new List<BotWeaponsRecord>();
             public List<ScriptedLightingRecord> ScriptedLighting =
                 new List<ScriptedLightingRecord>();
+            public List<SoundsourceRecord> Soundsources =
+                new List<SoundsourceRecord>();
             public AlarmRecord Alarm; // null = level has no alarm
             public TerrainBoundsRecord TerrainBounds; // null = no terrain
 
@@ -2453,6 +2489,120 @@ namespace GameMod
                             return null;
                         }
                         data.ScriptedLighting.Add(slRecord);
+                    }
+                }
+
+                // soundsources[] deep validation (Dec 13, 2026
+                // Wave 1B): additive section; absent = empty list
+                // (older sidecars). Every record validates, and
+                // consumer_active must agree with its own fields
+                // (embedded sound + staged clip + sound page +
+                // volume > 0), so an active lie refuses whole.
+                JToken soundsourcesToken = root["soundsources"];
+                if (soundsourcesToken != null)
+                {
+                    JArray soundsources =
+                        soundsourcesToken as JArray;
+                    if (soundsources == null)
+                    {
+                        refusalReason =
+                            "soundsources is not an array";
+                        return null;
+                    }
+                    var seenIndices = new HashSet<int>();
+                    for (int i = 0; i < soundsources.Count; i++)
+                    {
+                        JObject rec = soundsources[i] as JObject;
+                        int index, room;
+                        Vector3 pos;
+                        float volume;
+                        bool clipStaged, active;
+                        string name, soundName, clip;
+                        if (rec == null ||
+                            GetString(rec, "role") != "soundsource" ||
+                            !GetInt(rec, "index", out index) ||
+                            index < 0 ||
+                            !seenIndices.Add(index) ||
+                            !GetInt(rec, "room", out room) ||
+                            !GetPos(rec, out pos) ||
+                            !GetNonNegativeFloat(rec, "volume",
+                                out volume) ||
+                            !GetBool(rec, "clip_staged",
+                                out clipStaged) ||
+                            !GetBool(rec, "consumer_active",
+                                out active) ||
+                            !GetNullableString(rec, "name",
+                                out name) ||
+                            !GetNullableString(rec, "sound_name",
+                                out soundName) ||
+                            !GetNullableString(rec, "clip",
+                                out clip))
+                        {
+                            refusalReason = "soundsources[" + i +
+                                "] malformed record";
+                            return null;
+                        }
+                        var ssRecord = new SoundsourceRecord
+                        {
+                            Index = index,
+                            Name = name,
+                            Room = room,
+                            Pos = pos,
+                            SoundName = soundName,
+                            Volume = volume,
+                            Clip = clip,
+                            ClipStaged = clipStaged,
+                            ConsumerActive = active,
+                        };
+                        JToken pageToken = rec["sound_page"];
+                        if (pageToken != null &&
+                            pageToken.Type != JTokenType.Null)
+                        {
+                            JObject page = pageToken as JObject;
+                            bool looped;
+                            float minDistM, maxDistM, importVolume;
+                            if (page == null ||
+                                string.IsNullOrEmpty(
+                                    GetString(page, "name")) ||
+                                string.IsNullOrEmpty(
+                                    GetString(page, "file")) ||
+                                !GetBool(page, "looped",
+                                    out looped) ||
+                                !GetNonNegativeFloat(page,
+                                    "min_dist_m", out minDistM) ||
+                                !GetNonNegativeFloat(page,
+                                    "max_dist_m", out maxDistM) ||
+                                maxDistM < minDistM ||
+                                !GetNonNegativeFloat(page,
+                                    "import_volume",
+                                    out importVolume))
+                            {
+                                refusalReason = "soundsources[" +
+                                    i + "] malformed sound_page";
+                                return null;
+                            }
+                            ssRecord.HasSoundPage = true;
+                            ssRecord.SoundFile =
+                                GetString(page, "file");
+                            ssRecord.Looped = looped;
+                            ssRecord.MinDistM = minDistM;
+                            ssRecord.MaxDistM = maxDistM;
+                            ssRecord.ImportVolume = importVolume;
+                        }
+                        bool derivable =
+                            !string.IsNullOrEmpty(soundName) &&
+                            !string.IsNullOrEmpty(clip) &&
+                            clipStaged && ssRecord.HasSoundPage &&
+                            volume > 0f;
+                        if (active != derivable)
+                        {
+                            refusalReason = "soundsources[" + i +
+                                "] consumer_active " + active +
+                                " disagrees with its fields (" +
+                                derivable + ")";
+                            return null;
+                        }
+                        data.Soundsources.Add(ssRecord);
                     }
                 }
                 return data;
