@@ -42,6 +42,16 @@ class H {
     Check("derive collected", (bool)Call(t,"DeriveOwned",2,1,false));
     Check("derive uncollected", !(bool)Call(t,"DeriveOwned",2,2,true));
     Check("derive no-placement save unlock", (bool)Call(t,"DeriveOwned",0,0,true));
+    // Napalm burn decisions (damage.cpp: +2s/hit, cap 10)
+    Check("burn add 0+2", (float)Call(t,"BurnAdd",0f,2f,10f)==2f);
+    Check("burn add stacks", (float)Call(t,"BurnAdd",6f,2f,10f)==8f);
+    Check("burn add caps 10", (float)Call(t,"BurnAdd",9f,2f,10f)==10f);
+    Check("burn tick dps 4x1x1", (float)Call(t,"BurnTickDamage",4f,1f,1f)==4f);
+    Check("burn tick factor", (float)Call(t,"BurnTickDamage",4f,1f,0.5f)==2f);
+    // Plasma energy gate (0.1/volley)
+    Check("plasma energy enough", (bool)Call(t,"EnergyDecision",0.1f,0.1f));
+    Check("plasma energy dry", !(bool)Call(t,"EnergyDecision",0.05f,0.1f));
+    Check("hud napalm after volley 49.3", (string)Call(t,"HudAmmoText",493,8,7f)=="49.3");
     Console.WriteLine("RESULT PASS="+pass+" FAIL="+fail);
     Environment.Exit(fail==0?0:1);
   }
