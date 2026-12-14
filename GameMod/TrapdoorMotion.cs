@@ -119,6 +119,19 @@ namespace GameMod
                 D3Sidecar.PitRecord pit = MatchPit(data,
                     carrier.position);
                 motion.Sounds = pit != null ? pit.Sounds : null;
+                // Wave 3 keyframes: the general player drives
+                // the pose from the sidecar keyframes[] record
+                // for this pit's D3 type (deimostrapdoor,
+                // playback general). Absent/non-general record
+                // (older sidecar) = hand tables below, the
+                // stock fallback; timing/collider/sounds stay
+                // with TrapdoorCycle either way.
+                D3Sidecar.KeyframeRecord kf = pit != null
+                    ? KeyframePlayer.RecordForGname(data,
+                        pit.D3Type)
+                    : null;
+                motion.Keyframes = KeyframePlayer.IsPlayable(kf)
+                    ? kf : null;
                 attached++;
                 Debug.Log("[Trapdoor] attached to pit carrier at " + carrier.position);
             }
@@ -203,6 +216,27 @@ namespace GameMod
             get { return IsActive ? SampleFloat(kTimes, kSm3Angles, m_time) : 0f; }
         }
 
+        // D3 frame at cycle time t (Wave 3 keyframes): open
+        // frames 0->20 over 1 s, hold frame 20, close 20->0
+        // over 3 s (wobble retraced in reverse). The general
+        // sampler's pose at this frame reproduces the hand
+        // angle tables above within their whole-degree
+        // rounding (verifier control).
+        public float Frame
+        {
+            get
+            {
+                if (!IsActive)
+                    return 0f;
+                if (m_time < kOpenDuration)
+                    return 20f * m_time / kOpenDuration;
+                if (m_time < kHoldEnd)
+                    return 20f;
+                return 20f * (1f - (m_time - kHoldEnd)
+                    / (kCycleDuration - kHoldEnd));
+            }
+        }
+
         public void Update(float dt, bool trigger)
         {
             if (trigger)
@@ -266,6 +300,11 @@ namespace GameMod
         // silent trapdoor, as before.
         internal D3Sidecar.DoorSoundsRecord Sounds;
 
+        // Wave 3 keyframes record (general playback) or null
+        // for the hand-table fallback.
+        internal D3Sidecar.KeyframeRecord Keyframes;
+        private KeyframeMotion m_keyframeMotion;
+
         private Transform m_sm2, m_sm3;
         private BoxCollider m_stumpCollider;
         private TrapdoorCycle m_cycle;
@@ -288,6 +327,26 @@ namespace GameMod
                 if (m_stumpCollider == null)
                     throw new System.Exception("_stump has no BoxCollider");
                 m_cycle = new TrapdoorCycle();
+                if (Keyframes != null)
+                {
+                    m_keyframeMotion =
+                        GetComponent<KeyframeMotion>();
+                    if (m_keyframeMotion == null)
+                        m_keyframeMotion =
+                            gameObject.AddComponent<KeyframeMotion>();
+                    if (!m_keyframeMotion.Bind(Keyframes))
+                    {
+                        Debug.Log("[Trapdoor] keyframes bind "
+                            + "failed; hand tables stand");
+                        m_keyframeMotion = null;
+                        Keyframes = null;
+                    }
+                    else
+                        Debug.Log("[Trapdoor] general keyframe "
+                            + "player bound (" + Keyframes.Gname
+                            + ", " + Keyframes.Tracks.Count
+                            + " tracks)");
+                }
             }
             catch (System.Exception ex)
             {
@@ -322,8 +381,13 @@ namespace GameMod
                         DoorBotSounds.PlayDoorRecordSound(Sounds,
                             false, transform.position);
                 }
-                m_sm2.localRotation = Quaternion.AngleAxis(m_cycle.Sm2Angle, kSpinAxis);
-                m_sm3.localRotation = Quaternion.AngleAxis(m_cycle.Sm3Angle, kSpinAxis);
+                if (m_keyframeMotion != null)
+                    m_keyframeMotion.ApplyFrame(m_cycle.Frame);
+                else
+                {
+                    m_sm2.localRotation = Quaternion.AngleAxis(m_cycle.Sm2Angle, kSpinAxis);
+                    m_sm3.localRotation = Quaternion.AngleAxis(m_cycle.Sm3Angle, kSpinAxis);
+                }
                 m_stumpCollider.enabled = m_cycle.ColliderEnabled;
             }
             catch (System.Exception ex)

@@ -1,0 +1,446 @@
+using HarmonyLib;
+using Overload;
+using System;
+using System.Collections.Generic;
+using UnityEngine;
+
+namespace GameMod
+{
+    // General D3 keyframe animation player (Wave 3 keyframes,
+    // Dec 14 2026): plays sidecar keyframes[] records (generic
+    // anim ranges + .oof RANI/PANI tracks, converter
+    // converters/d3_keyframes.py) on any poc carrier with a D3
+    // moving_smN submodel hierarchy. This is the consumer the
+    // hand motions (DataClaw/Console/Trapdoor) were prototypes
+    // of; TrapdoorMotion is migrated onto it this slice as the
+    // proof carrier, DataClaw/Console stay hand_existing (their
+    // records ride the sidecar, the player refuses to
+    // double-drive them), robots are stock_fallback (poc skins
+    // ride stock rigs -- no D3 submodels exist to drive, stock
+    // animation stands whole), and props without a poc
+    // hierarchy are no_carrier. A future poc hierarchy prefab
+    // flips its records to playback "general" in converter data
+    // and plays here with no DLL change; the script-state
+    // aObjPlayAnim consumer calls PlayByHandle/PlayAt with the
+    // Dallas (startframe, endframe, cycletime, looping) args.
+    //
+    // Sampler semantics (D3 polymodel.cpp per-frame arrays):
+    // value at integer frame f is the RANI cumulative quaternion
+    // of the last key at/before f (identity if none; RANI keys
+    // are deltas, the converter emits the accumulated cum_quat)
+    // and the PANI position of the key AT f (zero if none --
+    // dataclaw sm3 returns to 0 at frames 7/15/22 because those
+    // frames carry no key). A fractional frame slerps/lerps
+    // between the neighbouring integer-frame values, exactly
+    // the hand tables' hold-pin behaviour without the pins.
+    // Frame->time: anim_frame advances linearly from `from` to
+    // `to` over cycletime (ai_do_animation), looping wraps.
+    //
+    // Fail-open everywhere: no sidecar / no record / playback
+    // not general / carrier hierarchy missing a track's
+    // moving_smN child = stock behaviour stands, logged once
+    // per record. Never half-drive: Bind requires EVERY track
+    // child present before any pose is applied.
+    internal static class KeyframePlayer
+    {
+        internal const string kTag = "[D3Keyframes]";
+        private static readonly HashSet<string> s_logged =
+            new HashSet<string>();
+        private static string s_loggedLevelTag;
+
+        // ---- pure sampler (offline-verifier driven) ----
+
+        // Frame at elapsed seconds into a from->to cycle.
+        internal static float FrameAt(float from, float to,
+            float cycleS, float elapsed, bool loop)
+        {
+            if (cycleS <= 0f)
+                return to;
+            float f = elapsed / cycleS;
+            if (loop)
+                f = f - (float)Math.Floor(f);
+            else
+                f = Math.Max(0f, Math.Min(1f, f));
+            return from + (to - from) * f;
+        }
+
+        private static Quaternion RaniAt(
+            D3Sidecar.KeyframeTrackRecord track, int frame)
+        {
+            Quaternion q = Quaternion.identity;
+            foreach (D3Sidecar.KeyframeRaniKey key in track.Rani)
+            {
+                if (key.Frame > frame)
+                    break;
+                q = key.CumQuat;
+            }
+            return q;
+        }
+
+        private static Vector3 PaniAt(
+            D3Sidecar.KeyframeTrackRecord track, int frame)
+        {
+            foreach (D3Sidecar.KeyframePaniKey key in track.Pani)
+            {
+                if (key.Frame == frame)
+                    return key.PosM;
+                if (key.Frame > frame)
+                    break;
+            }
+            return Vector3.zero;
+        }
+
+        // Pose of one submodel track at a fractional frame.
+        internal static void SampleTrack(
+            D3Sidecar.KeyframeTrackRecord track, float frame,
+            out Quaternion rot, out Vector3 pos)
+        {
+            int f0 = (int)Math.Floor(frame);
+            float frac = frame - f0;
+            if (frac <= 0f)
+            {
+                rot = RaniAt(track, f0);
+                pos = PaniAt(track, f0);
+                return;
+            }
+            rot = SlerpManaged(RaniAt(track, f0),
+                               RaniAt(track, f0 + 1), frac);
+            Vector3 a = PaniAt(track, f0);
+            Vector3 b = PaniAt(track, f0 + 1);
+            pos = new Vector3(a.x + (b.x - a.x) * frac,
+                              a.y + (b.y - a.y) * frac,
+                              a.z + (b.z - a.z) * frac);
+        }
+
+        // Managed slerp (Quaternion.Slerp is a Unity ECall and
+        // cannot run in the offline reflection harness; this
+        // keeps the shipped sampler harness-drivable, the
+        // RobotAi pure-decision pattern).
+        private static Quaternion SlerpManaged(Quaternion a,
+            Quaternion b, float t)
+        {
+            double dot = a.x * b.x + a.y * b.y + a.z * b.z
+                + a.w * b.w;
+            if (dot < 0.0)
+            {
+                b = new Quaternion(-b.x, -b.y, -b.z, -b.w);
+                dot = -dot;
+            }
+            if (dot > 0.9995)
+            {
+                Quaternion q = new Quaternion(
+                    a.x + (b.x - a.x) * t,
+                    a.y + (b.y - a.y) * t,
+                    a.z + (b.z - a.z) * t,
+                    a.w + (b.w - a.w) * t);
+                float n = (float)Math.Sqrt(q.x * q.x + q.y * q.y
+                    + q.z * q.z + q.w * q.w);
+                return n > 0f
+                    ? new Quaternion(q.x / n, q.y / n, q.z / n,
+                                     q.w / n)
+                    : a;
+            }
+            double theta = Math.Acos(Math.Min(1.0, dot));
+            double sin = Math.Sin(theta);
+            double wa = Math.Sin((1.0 - t) * theta) / sin;
+            double wb = Math.Sin(t * theta) / sin;
+            return new Quaternion(
+                (float)(a.x * wa + b.x * wb),
+                (float)(a.y * wa + b.y * wb),
+                (float)(a.z * wa + b.z * wb),
+                (float)(a.w * wa + b.w * wb));
+        }
+
+        internal static D3Sidecar.KeyframeRecord RecordForGname(
+            D3Sidecar.SidecarData data, string gname)
+        {
+            if (data == null || gname == null)
+                return null;
+            foreach (D3Sidecar.KeyframeRecord rec in data.Keyframes)
+                if (rec.Gname == gname)
+                    return rec;
+            return null;
+        }
+
+        // Playback gate, data-only: only "general" records may
+        // be driven. hand_existing would double-drive a hand
+        // motion; stock_fallback/no_carrier have no hierarchy.
+        internal static bool IsPlayable(
+            D3Sidecar.KeyframeRecord rec)
+        {
+            return rec != null && rec.Playback == "general"
+                && rec.Tracks.Count > 0;
+        }
+
+        private static void LogOnce(string key, string msg)
+        {
+            D3Sidecar.SidecarData data = D3Sidecar.Get();
+            string tag = data != null ? data.LevelTag : null;
+            if (tag != s_loggedLevelTag)
+            {
+                s_logged.Clear();
+                s_loggedLevelTag = tag;
+            }
+            if (s_logged.Add(key))
+                Debug.Log(kTag + " " + msg);
+        }
+
+        // Find a carrier: the nearest transform at/near pos that
+        // has at least one moving_smN descendant (the poc
+        // hierarchy root sits at the emitted prop position).
+        private static Transform FindCarrier(Vector3 pos,
+            float radius)
+        {
+            Transform best = null;
+            float bestDist = float.MaxValue;
+            foreach (Transform t in
+                     UnityEngine.Object.FindObjectsOfType<Transform>())
+            {
+                if (t == null || !t.name.StartsWith("moving_sm")
+                    || t.parent == null)
+                    continue;
+                // Walk to the hierarchy root: the highest
+                // ancestor still named moving_smN, then its
+                // parent is the carrier.
+                Transform node = t;
+                while (node.parent != null
+                       && node.parent.name.StartsWith("moving_sm"))
+                    node = node.parent;
+                Transform carrier = node.parent;
+                if (carrier == null)
+                    continue;
+                float d = Vector3.Distance(carrier.position, pos);
+                if (d <= radius && d < bestDist)
+                {
+                    bestDist = d;
+                    best = carrier;
+                }
+            }
+            return best;
+        }
+
+        // aObjPlayAnim entry: play gname's tracks on the carrier
+        // at pos. Returns false (stock stands) for any
+        // non-general record or missing carrier.
+        internal static bool PlayAt(D3Sidecar.SidecarData data,
+            string gname, Vector3 pos, float from, float to,
+            float cycleS, bool loop)
+        {
+            D3Sidecar.KeyframeRecord rec =
+                RecordForGname(data, gname);
+            if (!IsPlayable(rec))
+            {
+                LogOnce("play:" + gname,
+                    "PlayAt " + gname + " not playable ("
+                    + (rec == null ? "no record"
+                       : rec.Playback) + "); stock stands");
+                return false;
+            }
+            Transform carrier = FindCarrier(pos, 3f);
+            if (carrier == null)
+            {
+                LogOnce("carrier:" + gname,
+                    "PlayAt " + gname + " no moving_sm carrier "
+                    + "near " + pos + "; stock stands");
+                return false;
+            }
+            return PlayOn(rec, carrier, from, to, cycleS, loop);
+        }
+
+        // aObjPlayAnim by D3 object handle (script-state
+        // consumer identity): the record instance carrying the
+        // handle gives the carrier position.
+        internal static bool PlayByHandle(
+            D3Sidecar.SidecarData data, int handle, float from,
+            float to, float cycleS, bool loop)
+        {
+            if (data == null)
+                return false;
+            foreach (D3Sidecar.KeyframeRecord rec in data.Keyframes)
+                foreach (D3Sidecar.KeyframeInstanceRecord inst
+                         in rec.Instances)
+                    if (inst.Handle == handle && inst.HasPos)
+                        return PlayAt(data, rec.Gname, inst.Pos,
+                                      from, to, cycleS, loop);
+            LogOnce("handle:" + handle,
+                "PlayByHandle " + handle
+                + " no keyframes instance; stock stands");
+            return false;
+        }
+
+        internal static bool PlayOn(D3Sidecar.KeyframeRecord rec,
+            Transform carrier, float from, float to, float cycleS,
+            bool loop)
+        {
+            if (!IsPlayable(rec) || carrier == null)
+                return false;
+            KeyframeMotion motion =
+                carrier.gameObject.GetComponent<KeyframeMotion>();
+            if (motion == null)
+                motion = carrier.gameObject
+                    .AddComponent<KeyframeMotion>();
+            if (!motion.Bind(rec))
+            {
+                LogOnce("bind:" + rec.Gname,
+                    "carrier for " + rec.Gname + " at "
+                    + carrier.position
+                    + " lacks a track child; stock stands");
+                return false;
+            }
+            motion.Play(from, to, cycleS, loop);
+            Debug.Log(kTag + " playing " + rec.Gname + " frames "
+                + from + "->" + to + " over " + cycleS + "s"
+                + (loop ? " looping" : "")
+                + " on carrier at " + carrier.position);
+            return true;
+        }
+
+        // Level census: what the data says vs what can play.
+        // No auto-play here -- triggers belong to the owning
+        // consumers (TrapdoorMotion, script-state aObjPlayAnim,
+        // future bot state machine); this log is the flight
+        // evidence that records bound and fallbacks are named.
+        internal static void Census()
+        {
+            D3Sidecar.SidecarData data = D3Sidecar.Get();
+            if (data == null || data.Keyframes.Count == 0)
+            {
+                Debug.Log(kTag + " no keyframes[] records; "
+                    + "stock animation stands whole");
+                return;
+            }
+            int general = 0, hand = 0, stock = 0, none = 0;
+            int anims = 0, tracks = 0;
+            foreach (D3Sidecar.KeyframeRecord rec in data.Keyframes)
+            {
+                anims += rec.Anims.Count;
+                tracks += rec.Tracks.Count;
+                if (rec.Playback == "general") general++;
+                else if (rec.Playback == "hand_existing") hand++;
+                else if (rec.Playback == "stock_fallback") stock++;
+                else none++;
+            }
+            Debug.Log(kTag + " census: " + data.Keyframes.Count
+                + " records (" + general + " general, " + hand
+                + " hand_existing, " + stock + " stock_fallback, "
+                + none + " no_carrier), " + anims
+                + " anim ranges, " + tracks + " submodel tracks");
+        }
+    }
+
+    [HarmonyPatch(typeof(GameplayManager), "StartLevel")]
+    [HarmonyPriority(LevelLifecycle.PrioStartLevelKeyframes)]
+    public class GameplayManager_StartLevel_Keyframes
+    {
+        static void Postfix()
+        {
+            try { KeyframePlayer.Census(); }
+            catch (Exception ex)
+            {
+                Debug.Log("[D3Keyframes] census failed: " + ex);
+            }
+        }
+    }
+
+    // Per-carrier animator. Bind captures each track child's
+    // base localPosition; Play drives frame over cycle time;
+    // pose = cum_quat rotation + base + PANI offset, the exact
+    // hand-motion application shape. One-shot latches the final
+    // pose; looping wraps. Re-Play restarts the cycle.
+    public class KeyframeMotion : MonoBehaviour
+    {
+        private D3Sidecar.KeyframeRecord m_rec;
+        private Transform[] m_children;
+        private Vector3[] m_basePos;
+        private float m_from, m_to, m_cycleS, m_elapsed;
+        private bool m_loop, m_playing;
+
+        internal bool Bind(D3Sidecar.KeyframeRecord rec)
+        {
+            if (m_rec == rec && m_children != null)
+                return true;
+            Transform[] all =
+                GetComponentsInChildren<Transform>(true);
+            var children = new Transform[rec.Tracks.Count];
+            var bases = new Vector3[rec.Tracks.Count];
+            for (int i = 0; i < rec.Tracks.Count; i++)
+            {
+                string name = "moving_sm" + rec.Tracks[i].Sm;
+                Transform found = null;
+                foreach (Transform t in all)
+                    if (t != transform && t.name == name)
+                    {
+                        found = t;
+                        break;
+                    }
+                if (found == null)
+                    return false; // never half-drive
+                children[i] = found;
+                bases[i] = found.localPosition;
+            }
+            m_rec = rec;
+            m_children = children;
+            m_basePos = bases;
+            return true;
+        }
+
+        internal void Play(float from, float to, float cycleS,
+            bool loop)
+        {
+            m_from = from;
+            m_to = to;
+            m_cycleS = cycleS;
+            m_loop = loop;
+            m_elapsed = 0f;
+            m_playing = true;
+            Apply(0f);
+        }
+
+        internal void Stop()
+        {
+            m_playing = false;
+        }
+
+        // Apply the pose at a fractional frame (also the
+        // TrapdoorMotion migration path: its cycle state
+        // machine owns timing, this owns the pose).
+        internal void ApplyFrame(float frame)
+        {
+            if (m_rec == null || m_children == null)
+                return;
+            for (int i = 0; i < m_rec.Tracks.Count; i++)
+            {
+                Quaternion rot;
+                Vector3 pos;
+                KeyframePlayer.SampleTrack(m_rec.Tracks[i], frame,
+                                           out rot, out pos);
+                m_children[i].localRotation = rot;
+                m_children[i].localPosition = m_basePos[i] + pos;
+            }
+        }
+
+        private void Apply(float elapsed)
+        {
+            ApplyFrame(KeyframePlayer.FrameAt(m_from, m_to,
+                m_cycleS, elapsed, m_loop));
+        }
+
+        void Update()
+        {
+            if (!m_playing)
+                return;
+            try
+            {
+                m_elapsed += Time.deltaTime;
+                Apply(m_elapsed);
+                if (!m_loop && m_elapsed >= m_cycleS)
+                    m_playing = false; // final pose latched
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[D3Keyframes] update failed: " + ex);
+                m_playing = false;
+            }
+        }
+    }
+}

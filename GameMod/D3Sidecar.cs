@@ -791,6 +791,70 @@ namespace GameMod
             public DoorSoundsRecord Sounds; // may be null
         }
 
+        // keyframes[] records (Wave 3 keyframes, Dec 14 2026):
+        // generic anim ranges + .oof RANI/PANI tracks per
+        // animated gname, with poc carrier/playback census.
+        // Playback general = KeyframePlayer drives it;
+        // hand_existing = a hand motion owns the carrier (player
+        // must not double-drive); stock_fallback = robot on a
+        // stock rig; no_carrier = prop awaiting a poc hierarchy.
+        internal class KeyframeAnimRecord
+        {
+            public int Class;
+            public int Anim;
+            public int Start;
+            public int End;
+            public float CycleS;
+            public string Sound; // may be null
+        }
+
+        internal class KeyframeRaniKey
+        {
+            public int Frame;
+            public Quaternion CumQuat;
+        }
+
+        internal class KeyframePaniKey
+        {
+            public int Frame;
+            public Vector3 PosM;
+        }
+
+        internal class KeyframeTrackRecord
+        {
+            public int Sm;
+            public List<KeyframeRaniKey> Rani =
+                new List<KeyframeRaniKey>();
+            public List<KeyframePaniKey> Pani =
+                new List<KeyframePaniKey>();
+        }
+
+        internal class KeyframeInstanceRecord
+        {
+            public int Handle; // -1 when none
+            public string Name; // may be null
+            public string Type; // may be null
+            public Vector3 Pos;
+            public bool HasPos;
+        }
+
+        internal class KeyframeRecord
+        {
+            public string Gname;
+            public string Model; // may be null
+            public bool Robot;
+            public string Carrier; // moving_sm|stock_rig|none
+            public string Playback; // general|hand_existing|
+                                    // stock_fallback|no_carrier
+            public string Prefab; // may be null
+            public List<KeyframeAnimRecord> Anims =
+                new List<KeyframeAnimRecord>();
+            public List<KeyframeTrackRecord> Tracks =
+                new List<KeyframeTrackRecord>();
+            public List<KeyframeInstanceRecord> Instances =
+                new List<KeyframeInstanceRecord>();
+        }
+
         internal class SidecarData
         {
             public string LevelTag;
@@ -828,6 +892,8 @@ namespace GameMod
                 new List<SpewerRecord>();
             public List<RoomAmbientRecord> RoomAmbient =
                 new List<RoomAmbientRecord>();
+            public List<KeyframeRecord> Keyframes =
+                new List<KeyframeRecord>();
             public AlarmRecord Alarm; // null = level has no alarm
             public TerrainBoundsRecord TerrainBounds; // null = no terrain
 
@@ -3193,6 +3259,8 @@ namespace GameMod
                     !ParseRoomAmbient(root, data,
                         out wave2aRefusal) ||
                     !ParsePlayerWeapons(root, data,
+                        out wave2aRefusal) ||
+                    !ParseKeyframes(root, data,
                         out wave2aRefusal))
                 {
                     refusalReason = wave2aRefusal;
@@ -4353,6 +4421,262 @@ namespace GameMod
                         return false;
                     }
                 }
+            }
+            return true;
+        }
+
+        // keyframes[] deep validation (Wave 3 keyframes):
+        // additive section; absent = empty (older sidecar,
+        // stock animation stands whole). Present records must
+        // be internally consistent -- carrier/playback pairing,
+        // anim bounds, unit cum_quats, unique gname/sm -- or
+        // the sidecar refuses whole: a record claiming
+        // "general" without a moving_sm carrier would silently
+        // never play, and a hand_existing record mislabelled
+        // general would double-drive a hand motion.
+        private static bool ParseKeyframes(JObject root,
+            SidecarData data, out string refusal)
+        {
+            refusal = null;
+            JToken token = root["keyframes"];
+            if (token == null)
+                return true;
+            JArray array = token as JArray;
+            if (array == null)
+            {
+                refusal = "keyframes is not an array";
+                return false;
+            }
+            var seenGnames = new HashSet<string>();
+            for (int i = 0; i < array.Count; i++)
+            {
+                JObject rec = array[i] as JObject;
+                JObject poc = rec == null ? null
+                    : rec["poc"] as JObject;
+                string gname = rec == null ? null
+                    : GetString(rec, "gname");
+                string model, prefab;
+                bool robot;
+                if (rec == null || poc == null
+                    || string.IsNullOrEmpty(gname)
+                    || !seenGnames.Add(gname)
+                    || !GetNullableString(rec, "model", out model)
+                    || !GetBool(rec, "robot", out robot)
+                    || !GetNullableString(poc, "prefab",
+                        out prefab))
+                {
+                    refusal = "keyframes[" + i
+                        + "] malformed record";
+                    return false;
+                }
+                string carrier = GetString(poc, "carrier");
+                string playback = GetString(poc, "playback");
+                bool pairing =
+                    ((playback == "general"
+                      || playback == "hand_existing")
+                     && carrier == "moving_sm")
+                    || (playback == "stock_fallback"
+                        && carrier == "stock_rig")
+                    || (playback == "no_carrier"
+                        && carrier == "none");
+                if (!pairing)
+                {
+                    refusal = "keyframes[" + i + "] carrier "
+                        + carrier + " / playback " + playback
+                        + " pairing invalid";
+                    return false;
+                }
+                var record = new KeyframeRecord
+                {
+                    Gname = gname,
+                    Model = model,
+                    Robot = robot,
+                    Carrier = carrier,
+                    Playback = playback,
+                    Prefab = prefab,
+                };
+                JArray anims = rec["anims"] as JArray;
+                JArray tracks = rec["tracks"] as JArray;
+                JArray instances = rec["instances"] as JArray;
+                if (anims == null || tracks == null
+                    || instances == null
+                    || (anims.Count == 0 && tracks.Count == 0))
+                {
+                    refusal = "keyframes[" + i
+                        + "] anims/tracks/instances malformed "
+                        + "or empty record";
+                    return false;
+                }
+                for (int a = 0; a < anims.Count; a++)
+                {
+                    JObject anim = anims[a] as JObject;
+                    int cls, idx, start, end;
+                    float cycle;
+                    string sound;
+                    if (anim == null
+                        || !GetInt(anim, "class", out cls)
+                        || !GetInt(anim, "anim", out idx)
+                        || !GetInt(anim, "start", out start)
+                        || !GetInt(anim, "end", out end)
+                        || !GetFloat(anim, "cycle_s", out cycle)
+                        || !GetNullableString(anim, "sound",
+                            out sound)
+                        || cls < 0 || cls > 4
+                        || idx < 0 || idx > 23
+                        || start < 0 || end < start || end > 1000
+                        || cycle <= 0f || cycle > 60f)
+                    {
+                        refusal = "keyframes[" + i + "] anims["
+                            + a + "] malformed";
+                        return false;
+                    }
+                    record.Anims.Add(new KeyframeAnimRecord
+                    {
+                        Class = cls, Anim = idx, Start = start,
+                        End = end, CycleS = cycle, Sound = sound,
+                    });
+                }
+                var seenSm = new HashSet<int>();
+                for (int t = 0; t < tracks.Count; t++)
+                {
+                    JObject track = tracks[t] as JObject;
+                    int sm;
+                    JArray rani = track == null ? null
+                        : track["rani"] as JArray;
+                    JArray pani = track == null ? null
+                        : track["pani"] as JArray;
+                    if (track == null || rani == null
+                        || pani == null
+                        || !GetInt(track, "sm", out sm) || sm < 0
+                        || !seenSm.Add(sm)
+                        || (rani.Count == 0 && pani.Count == 0))
+                    {
+                        refusal = "keyframes[" + i + "] tracks["
+                            + t + "] malformed";
+                        return false;
+                    }
+                    var trackRec = new KeyframeTrackRecord
+                    {
+                        Sm = sm,
+                    };
+                    int prevFrame = -1;
+                    for (int k = 0; k < rani.Count; k++)
+                    {
+                        JObject key = rani[k] as JObject;
+                        int frame;
+                        JArray quat = key == null ? null
+                            : key["cum_quat"] as JArray;
+                        if (key == null || quat == null
+                            || quat.Count != 4
+                            || !GetInt(key, "frame", out frame)
+                            || frame < 0 || frame <= prevFrame)
+                        {
+                            refusal = "keyframes[" + i
+                                + "] tracks[" + t + "] rani["
+                                + k + "] malformed";
+                            return false;
+                        }
+                        prevFrame = frame;
+                        float[] q = new float[4];
+                        double norm = 0;
+                        for (int c = 0; c < 4; c++)
+                        {
+                            JToken elem = quat[c];
+                            if (elem.Type != JTokenType.Integer
+                                && elem.Type != JTokenType.Float)
+                            {
+                                refusal = "keyframes[" + i
+                                    + "] cum_quat non-numeric";
+                                return false;
+                            }
+                            double v = (double)elem;
+                            if (double.IsNaN(v)
+                                || double.IsInfinity(v))
+                            {
+                                refusal = "keyframes[" + i
+                                    + "] cum_quat non-finite";
+                                return false;
+                            }
+                            q[c] = (float)v;
+                            norm += v * v;
+                        }
+                        if (norm < 0.98 || norm > 1.02)
+                        {
+                            refusal = "keyframes[" + i
+                                + "] cum_quat not unit (norm2 "
+                                + norm + ")";
+                            return false;
+                        }
+                        trackRec.Rani.Add(new KeyframeRaniKey
+                        {
+                            Frame = frame,
+                            CumQuat = new Quaternion(q[0], q[1],
+                                                     q[2], q[3]),
+                        });
+                    }
+                    prevFrame = -1;
+                    for (int k = 0; k < pani.Count; k++)
+                    {
+                        JObject key = pani[k] as JObject;
+                        int frame;
+                        Vector3 pos;
+                        if (key == null
+                            || !GetInt(key, "frame", out frame)
+                            || frame < 0 || frame <= prevFrame
+                            || !GetPosArray(key["pos_m"], out pos))
+                        {
+                            refusal = "keyframes[" + i
+                                + "] tracks[" + t + "] pani["
+                                + k + "] malformed";
+                            return false;
+                        }
+                        prevFrame = frame;
+                        trackRec.Pani.Add(new KeyframePaniKey
+                        {
+                            Frame = frame, PosM = pos,
+                        });
+                    }
+                    record.Tracks.Add(trackRec);
+                }
+                for (int n = 0; n < instances.Count; n++)
+                {
+                    JObject inst = instances[n] as JObject;
+                    int handle;
+                    string name, type;
+                    if (inst == null
+                        || !GetNullableInt(inst, "handle",
+                            out handle)
+                        || !GetNullableString(inst, "name",
+                            out name)
+                        || !GetNullableString(inst, "type",
+                            out type))
+                    {
+                        refusal = "keyframes[" + i
+                            + "] instances[" + n + "] malformed";
+                        return false;
+                    }
+                    var instRec = new KeyframeInstanceRecord
+                    {
+                        Handle = handle, Name = name, Type = type,
+                    };
+                    JToken posToken = inst["pos"];
+                    if (posToken != null
+                        && posToken.Type != JTokenType.Null)
+                    {
+                        Vector3 pos;
+                        if (!GetPosArray(posToken, out pos))
+                        {
+                            refusal = "keyframes[" + i
+                                + "] instances[" + n
+                                + "] pos malformed";
+                            return false;
+                        }
+                        instRec.Pos = pos;
+                        instRec.HasPos = true;
+                    }
+                    record.Instances.Add(instRec);
+                }
+                data.Keyframes.Add(record);
             }
             return true;
         }
