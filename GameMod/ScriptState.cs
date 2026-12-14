@@ -94,6 +94,7 @@ namespace GameMod
             public D3Sidecar.ScriptStateActionRecord Action;
             public float Due;
             public int Seq;
+            public int Batch;
         }
 
         public class Store
@@ -122,6 +123,11 @@ namespace GameMod
                 new Dictionary<int, float>();
             public List<Pending> PendingList = new List<Pending>();
             public int NextSeq;
+            public int NextBatch;
+            // batch|guard_group -> result (Dallas block guard
+            // evaluates once at block entry).
+            public Dictionary<string, bool> GuardCache =
+                new Dictionary<string, bool>();
             public int Applied;
             public int SkippedGuard;
         }
@@ -215,6 +221,7 @@ namespace GameMod
             int rootScript, float now, bool catchUp)
         {
             int scheduled = 0;
+            int batch = store.NextBatch++;
             foreach (D3Sidecar.ScriptStateActionRecord a in actions)
             {
                 if (!a.ConsumerActive || a.RootScript != rootScript)
@@ -224,6 +231,7 @@ namespace GameMod
                     Action = a,
                     Due = catchUp ? now : now + Math.Max(0f, a.AtS),
                     Seq = store.NextSeq++,
+                    Batch = batch,
                 });
                 scheduled++;
             }
@@ -236,9 +244,8 @@ namespace GameMod
             return scheduled;
         }
 
-        // Due actions in schedule order; removes them.
-        public static List<D3Sidecar.ScriptStateActionRecord> Tick(
-            Store store, float now)
+        // Due pendings in schedule order; removes them.
+        public static List<Pending> Tick(Store store, float now)
         {
             var due = new List<Pending>();
             for (int i = store.PendingList.Count - 1; i >= 0; i--)
@@ -250,19 +257,25 @@ namespace GameMod
                 }
             }
             due.Sort((x, y) => x.Seq.CompareTo(y.Seq));
-            var outList =
-                new List<D3Sidecar.ScriptStateActionRecord>();
-            foreach (Pending p in due)
-                outList.Add(p.Action);
-            return outList;
+            return due;
         }
 
         // Execute one action in the store. Returns an effect
         // description, or null when the guard blocks it.
-        public static string Apply(Store store,
-            D3Sidecar.ScriptStateActionRecord a, float now)
+        public static string Apply(Store store, Pending pending,
+            float now)
         {
-            if (!GuardPasses(store, a))
+            D3Sidecar.ScriptStateActionRecord a = pending.Action;
+            string cacheKey = pending.Batch + "|" +
+                (a.GuardGroup ?? "");
+            bool guardResult;
+            if (!store.GuardCache.TryGetValue(cacheKey,
+                    out guardResult))
+            {
+                guardResult = GuardPasses(store, a);
+                store.GuardCache[cacheKey] = guardResult;
+            }
+            if (!guardResult)
             {
                 store.SkippedGuard++;
                 return null;
@@ -593,11 +606,13 @@ namespace GameMod
         {
             if (s_store == null)
                 return;
-            foreach (D3Sidecar.ScriptStateActionRecord a in
+            foreach (ScriptStateCore.Pending pending in
                      ScriptStateCore.Tick(s_store, Now()))
             {
-                string effect = ScriptStateCore.Apply(s_store, a,
-                    Now());
+                D3Sidecar.ScriptStateActionRecord a =
+                    pending.Action;
+                string effect = ScriptStateCore.Apply(s_store,
+                    pending, Now());
                 if (effect == null)
                 {
                     Debug.Log(kTag + " script " + a.Script + " " +

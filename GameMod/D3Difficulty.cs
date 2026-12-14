@@ -24,12 +24,19 @@ namespace GameMod
     //     Diff_shield_energy_scalar. MAX_SHIELDS/MAX_ENERGY
     //     are 200 in both games, so the amount ports 1:1.
     //   - Damage TO robots: damage.cpp ApplyDamageToGeneric
-    //     x Diff_robot_damage {2.75,1.5,1,0.8,0.6}. NOT
-    //     applied here: stock dl_hp_scale already scales all
-    //     robot damage hit-side, and replacing it would change
-    //     every player weapon, which is outside the driven-
-    //     shot scope. Named open decision in the Wave 1C
-    //     report; Hotshot is 1.0 under both models.
+    //     x Diff_robot_damage {2.75,1.5,1,0.8,0.6}. Wave 3
+    //     (Dec 14) named default, Jason's call to change:
+    //     ADOPT the D3 table as the net scaling on D3 levels
+    //     (RobotDamage.cs), because robot HP is already
+    //     D3-true (Wave 1C) -- stock dl_hp_scale
+    //     {1.45,1.2,1,0.95,0.9,0.9} (read from the real
+    //     Assembly-CSharp static init, Dec 14) would double-
+    //     count difficulty against D3 HP. The consumer
+    //     multiplies incoming damage by Diff/dl_hp_scale so
+    //     the net is exactly the D3 table; Hotshot (the
+    //     flight-proven baseline) is 1.0 under both models,
+    //     so nothing changes there. Insane+ clamps to D3
+    //     Insane (0.6) against stock 0.9.
     //   - Damage TO the player: Diff_player_damage
     //     {0.3,0.6,1,1.5,2} is defined but never used in the
     //     D3 source (ApplyDamageToPlayer applies armor scalars
@@ -49,6 +56,14 @@ namespace GameMod
             { 0.20f, 0.70f, 1.00f, 1.20f, 1.40f };
         private static readonly float[] kShieldEnergyScalar =
             { 2.25f, 1.50f, 1.00f, 0.75f, 0.50f };
+        // difficulty.cpp Diff_robot_damage, D3 levels 0..4.
+        private static readonly float[] kRobotDamage =
+            { 2.75f, 1.50f, 1.00f, 0.80f, 0.60f };
+        // Stock GameplayManager.dl_hp_scale, Overload levels
+        // 0..5, read from the real Assembly-CSharp.dll static
+        // initializer (Dec 14, 2026) -- not the decompile.
+        private static readonly float[] kStockHpScale =
+            { 1.45f, 1.20f, 1.00f, 0.95f, 0.90f, 0.90f };
 
         // multisafe.cpp SHIELD_BONUS / ENERGY_BONUS.
         internal const float kShieldEnergyBonus = 12f;
@@ -104,6 +119,30 @@ namespace GameMod
         {
             return kShieldEnergyBonus *
                    ShieldEnergyScalar(overloadDifficulty);
+        }
+
+        // Net D3 damage-to-robots scalar at this Overload
+        // difficulty. Pure.
+        internal static float RobotDamageScalar(
+            int overloadDifficulty)
+        {
+            return kRobotDamage[MapLevel(overloadDifficulty)];
+        }
+
+        // Multiplier applied to incoming robot damage so the
+        // net scaling (stock dl_hp_scale hit-side x this)
+        // equals the D3 Diff_robot_damage table. Pure.
+        // Hotshot = 1.0 exactly (flight-proven baseline
+        // unchanged); Trainee 2.75/1.45, Rookie 1.25,
+        // Ace 0.8/0.95, Insane 0.6/0.9, Insane+ same.
+        internal static float RobotDamageCorrection(
+            int overloadDifficulty)
+        {
+            int stock = overloadDifficulty;
+            if (stock < 0) stock = 0;
+            if (stock > 5) stock = 5;
+            return RobotDamageScalar(overloadDifficulty) /
+                   kStockHpScale[stock];
         }
 
         internal static int CurrentDifficulty()

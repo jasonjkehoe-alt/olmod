@@ -26,14 +26,23 @@ namespace GameMod
     // goals are unordered and shown only when nothing ordered
     // remains), else the first enabled incomplete secondary.
     //
-    // Completion routes (converter-resolved, per goal):
+    // Completion routes (converter-resolved, per goal; an
+    // event may carry several, Wave 3 Dec 14 after the Dec 14
+    // flight left goals 0/2/3/4 uncompleted):
     //   Dallas events -- trigger volume touch (TriggerBase
-    //     prefix, position match), object damage
-    //     (Destroyable.ApplyDamage prefix; EVT_DESTROY scripts),
-    //     object proximity (EVT_COLLIDE/EVT_USE scripts: player
-    //     within 3.5 m, the pickup/collide approximation), level
-    //     start. Counter guards (qUserVarValue > N) require that
-    //     many distinct event positions before completing.
+    //     prefix, position match), trigger-face proximity
+    //     (player within the authored face radius of its
+    //     centre; D3 triggers are not emitted as TRIGGER:BOX
+    //     entities in general, so the face crossing is the
+    //     observable event), object damage
+    //     (Destroyable.ApplyDamage prefix; EVT_DESTROY and
+    //     switch/console EVT_COLLIDE scripts -- a shot switch
+    //     never sees the ship centre within proximity range),
+    //     object proximity (player within 3.5 m; the only
+    //     route when the Dallas guard requires the player
+    //     object, e.g. a passkey), level start. Counter
+    //     guards (qUserVarValue > N) require that many
+    //     distinct event positions before completing.
     //   Item modes -- enter (player inside the room AABB;
     //     approximation, AABBs overlap), destroy/player_weapon
     //     (damage at the item position), player (proximity),
@@ -281,7 +290,7 @@ namespace GameMod
             foreach (D3Sidecar.GoalRecord goal in s_goals)
                 foreach (D3Sidecar.GoalEventRecord ev in
                         goal.CompletionEvents)
-                    if (ev.Route == "level_start")
+                    if (ev.Routes.Contains("level_start"))
                         CompleteByEvent(goal, ev, "level_start");
             RestoreFiredEvents();
             s_driver = new GameObject("LevelGoalsDriver");
@@ -410,17 +419,25 @@ namespace GameMod
                 foreach (D3Sidecar.GoalEventRecord ev in
                         goal.CompletionEvents)
                 {
-                    if (!ev.HasPos || ev.Route != routeKind)
+                    if (!ev.HasPos ||
+                        !ev.Routes.Contains(routeKind))
                         continue;
-                    if (Vector3.Distance(pos, ev.Pos) <= radius)
+                    float reach = routeKind ==
+                        "trigger_proximity" && ev.RadiusM > 0f
+                        ? ev.RadiusM : radius;
+                    if (Vector3.Distance(pos, ev.Pos) <= reach)
                         CompleteByEvent(goal, ev, PosKey(ev.Pos));
                 }
                 foreach (D3Sidecar.GoalEventRecord ev in
                         goal.EnableEvents)
                 {
-                    if (!ev.HasPos || ev.Route != routeKind)
+                    if (!ev.HasPos ||
+                        !ev.Routes.Contains(routeKind))
                         continue;
-                    if (Vector3.Distance(pos, ev.Pos) <= radius)
+                    float reach = routeKind ==
+                        "trigger_proximity" && ev.RadiusM > 0f
+                        ? ev.RadiusM : radius;
+                    if (Vector3.Distance(pos, ev.Pos) <= reach)
                         ApplyEnableEvent(goal, ev);
                 }
                 if (goal.CompMode == "activate" &&
@@ -476,6 +493,7 @@ namespace GameMod
                 return;
             Vector3 pos = ship.transform.position;
             Observe(pos, "object_proximity", kProximityRadius);
+            Observe(pos, "trigger_proximity", kProximityRadius);
             foreach (D3Sidecar.GoalRecord goal in s_goals)
             {
                 if (goal.CompMode == "player")
@@ -549,7 +567,8 @@ namespace GameMod
         {
             if (!ev.HasPos)
                 return false;
-            if (ev.Route == "trigger" && trigField != null)
+            if (ev.Routes.Contains("trigger") &&
+                trigField != null)
             {
                 foreach (TriggerBase tb in triggers)
                     if (tb != null && tb.m_one_time &&
@@ -559,8 +578,8 @@ namespace GameMod
                         return true;
                 return false;
             }
-            if ((ev.Route == "object_damage" ||
-                 ev.Route == "object_proximity") &&
+            if ((ev.Routes.Contains("object_damage") ||
+                 ev.Routes.Contains("object_proximity")) &&
                 didField != null)
             {
                 foreach (ScriptBase sb in scripts)

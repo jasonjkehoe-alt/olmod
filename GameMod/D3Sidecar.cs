@@ -577,9 +577,65 @@ namespace GameMod
             public string Name; // may be null
             public Vector3 Pos;
             public bool HasPos;
-            public string Route; // trigger|object_damage|object_proximity|level_start|none
+            public string Route; // primary route (see Routes)
+            // All observation routes (Wave 3, Dec 14): trigger|
+            // trigger_proximity|object_damage|object_proximity|
+            // level_start|none. Older sidecars carry only the
+            // primary route; parse fills Routes from it.
+            public List<string> Routes = new List<string>();
+            public float RadiusM; // trigger_proximity face radius
             public int RequiredCount; // distinct positions to fire
             public bool Enable; // enable_events only
+            public bool On; // spewer events only
+        }
+
+        // spewers[] records (Wave 2C/3, Dec 14): Dallas
+        // aTurnOnSpew/aTurnOffSpew resolved to the spewer
+        // object + observation-route events. ConsumerActive =
+        // a steam carrier is placed at Pos and the state is
+        // observable; flame-jet spewers are census (wired via
+        // SCRIPT DEACTIVATE, never double-toggled).
+        internal class SpewerRecord
+        {
+            public int SpewHandle; // -1 = unnamed spew
+            public string ObjectName; // may be null
+            public string Gname; // may be null
+            public Vector3 Pos;
+            public bool HasPos;
+            public int EffectType; // -1 unknown
+            public bool InitialOn;
+            public bool SteamCarrier;
+            public bool ConsumerActive;
+            public List<GoalEventRecord> Events =
+                new List<GoalEventRecord>();
+        }
+
+        // room_ambient[] records (Wave 2C/3, Dec 14): room
+        // ambient pattern (ambient.dat) resolved per room.
+        // ConsumerActive exact: pattern found and every named
+        // element clip staged in the poc.
+        internal class RoomAmbientSoundRecord
+        {
+            public string Name; // may be null (silent element)
+            public string Clip; // may be null
+            public bool ClipStaged;
+            public float MinVolume;
+            public float MaxVolume;
+            public int Probability; // 0..100 weight
+        }
+
+        internal class RoomAmbientRecord
+        {
+            public int Room;
+            public string Pattern;
+            public float MinDelayS;
+            public float MaxDelayS;
+            public Vector3 Centre;
+            public Vector3 Extents;
+            public bool HasBounds;
+            public bool ConsumerActive;
+            public List<RoomAmbientSoundRecord> Sounds =
+                new List<RoomAmbientSoundRecord>();
         }
 
         internal class GoalRecord
@@ -732,6 +788,7 @@ namespace GameMod
             public bool HasRootPos;
             public float AtS; // timer-chain delay, -1 unreachable
             public bool GuardSupported;
+            public string GuardGroup; // Dallas if-block identity
             public List<GuardConditionRecord> GuardConditions =
                 new List<GuardConditionRecord>();
             public bool ConsumerActive;
@@ -773,6 +830,10 @@ namespace GameMod
                 new List<FogCarrierRecord>();
             public List<ScriptStateActionRecord> ScriptStateActions =
                 new List<ScriptStateActionRecord>();
+            public List<SpewerRecord> Spewers =
+                new List<SpewerRecord>();
+            public List<RoomAmbientRecord> RoomAmbient =
+                new List<RoomAmbientRecord>();
             public AlarmRecord Alarm; // null = level has no alarm
             public TerrainBoundsRecord TerrainBounds; // null = no terrain
 
@@ -3114,6 +3175,9 @@ namespace GameMod
                     !ParseFogCarriers(root, data,
                         out wave2aRefusal) ||
                     !ParseScriptState(root, data,
+                        out wave2aRefusal) ||
+                    !ParseSpewers(root, data, out wave2aRefusal) ||
+                    !ParseRoomAmbient(root, data,
                         out wave2aRefusal))
                 {
                     refusalReason = wave2aRefusal;
@@ -3175,12 +3239,60 @@ namespace GameMod
                 bool enable;
                 if (GetBool(entry, "enable", out enable))
                     ev.Enable = enable;
-                if (ev.Route != "none" && ev.Route != "level_start" &&
-                    !ev.HasPos)
+                bool on;
+                if (GetBool(entry, "on", out on))
+                    ev.On = on;
+                float radiusM;
+                if (GetNonNegativeFloat(entry, "radius_m",
+                        out radiusM))
+                    ev.RadiusM = radiusM;
+                JArray routes = entry["routes"] as JArray;
+                if (routes != null)
                 {
-                    refusal = field + "[" + i + "] route " + ev.Route +
-                        " without a position";
+                    foreach (JToken routeToken in routes)
+                    {
+                        string route = routeToken != null &&
+                            routeToken.Type == JTokenType.String
+                            ? (string)routeToken : null;
+                        if (route != "trigger" &&
+                            route != "trigger_proximity" &&
+                            route != "object_damage" &&
+                            route != "object_proximity" &&
+                            route != "level_start" &&
+                            route != "none")
+                        {
+                            refusal = field + "[" + i +
+                                "] unknown route " + route;
+                            return false;
+                        }
+                        if (!ev.Routes.Contains(route))
+                            ev.Routes.Add(route);
+                    }
+                }
+                if (ev.Routes.Count == 0)
+                    ev.Routes.Add(ev.Route);
+                if (!ev.Routes.Contains(ev.Route))
+                {
+                    refusal = field + "[" + i + "] primary route " +
+                        ev.Route + " not in routes";
                     return false;
+                }
+                foreach (string route in ev.Routes)
+                {
+                    if (route != "none" &&
+                        route != "level_start" && !ev.HasPos)
+                    {
+                        refusal = field + "[" + i + "] route " +
+                            route + " without a position";
+                        return false;
+                    }
+                    if (route == "trigger_proximity" &&
+                        ev.RadiusM <= 0f)
+                    {
+                        refusal = field + "[" + i +
+                            "] trigger_proximity without radius_m";
+                        return false;
+                    }
                 }
                 into.Add(ev);
             }
@@ -3399,8 +3511,9 @@ namespace GameMod
                     bool dallasRoute = false;
                     foreach (GoalEventRecord ev in
                             goal.CompletionEvents)
-                        if (ev.Route != "none")
-                            dallasRoute = true;
+                        foreach (string route in ev.Routes)
+                            if (route != "none")
+                                dallasRoute = true;
                     bool itemRoute = goal.Items.Count > 0 &&
                         (compMode == "enter" ||
                          compMode == "destroy" ||
@@ -3599,6 +3712,10 @@ namespace GameMod
                             out roomName))
                         action.RoomName = roomName;
                 }
+                string guardGroup;
+                if (GetNullableString(rec, "guard_group",
+                        out guardGroup))
+                    action.GuardGroup = guardGroup;
                 JArray conds = rec["guard_conditions"] as JArray;
                 if (conds == null)
                 {
@@ -3683,6 +3800,199 @@ namespace GameMod
                     return false;
                 }
                 data.ScriptStateActions.Add(action);
+            }
+            return true;
+        }
+
+        private static bool ParseSpewers(JObject root,
+            SidecarData data, out string refusal)
+        {
+            refusal = null;
+            JToken token = root["spewers"];
+            if (token == null)
+                return true;
+            JArray spewers = token as JArray;
+            if (spewers == null)
+            {
+                refusal = "spewers is not an array";
+                return false;
+            }
+            for (int i = 0; i < spewers.Count; i++)
+            {
+                JObject rec = spewers[i] as JObject;
+                int handle;
+                string objectName, gname;
+                bool initialOn, steam, active;
+                if (rec == null ||
+                    !GetInt(rec, "spew_handle", out handle) ||
+                    !GetNullableString(rec, "object_name",
+                        out objectName) ||
+                    !GetNullableString(rec, "gname", out gname) ||
+                    !GetBool(rec, "initial_on", out initialOn) ||
+                    !GetBool(rec, "steam_carrier", out steam) ||
+                    !GetBool(rec, "consumer_active", out active))
+                {
+                    refusal = "spewers[" + i + "] malformed record";
+                    return false;
+                }
+                var spewer = new SpewerRecord
+                {
+                    SpewHandle = handle,
+                    ObjectName = objectName,
+                    Gname = gname,
+                    EffectType = -1,
+                    InitialOn = initialOn,
+                    SteamCarrier = steam,
+                    ConsumerActive = active,
+                };
+                int effectType;
+                if (GetInt(rec, "effect_type", out effectType))
+                    spewer.EffectType = effectType;
+                Vector3 pos;
+                if (GetPosArray(rec["pos"], out pos))
+                {
+                    spewer.Pos = pos;
+                    spewer.HasPos = true;
+                }
+                string eventRefusal;
+                if (!ParseGoalEvents(rec, "events",
+                        spewer.Events, out eventRefusal))
+                {
+                    refusal = "spewers[" + i + "] " + eventRefusal;
+                    return false;
+                }
+                bool hasRoute = false;
+                foreach (GoalEventRecord ev in spewer.Events)
+                    foreach (string route in ev.Routes)
+                        if (route != "none")
+                            hasRoute = true;
+                bool derivable = steam && spewer.HasPos &&
+                    (initialOn || hasRoute);
+                if (active != derivable)
+                {
+                    refusal = "spewers[" + i +
+                        "] consumer_active " + active +
+                        " disagrees with its fields (" +
+                        derivable + ")";
+                    return false;
+                }
+                data.Spewers.Add(spewer);
+            }
+            return true;
+        }
+
+        private static bool ParseRoomAmbient(JObject root,
+            SidecarData data, out string refusal)
+        {
+            refusal = null;
+            JToken token = root["room_ambient"];
+            if (token == null)
+                return true;
+            JArray rooms = token as JArray;
+            if (rooms == null)
+            {
+                refusal = "room_ambient is not an array";
+                return false;
+            }
+            for (int i = 0; i < rooms.Count; i++)
+            {
+                JObject rec = rooms[i] as JObject;
+                int room;
+                bool active;
+                if (rec == null ||
+                    !GetInt(rec, "room", out room) ||
+                    string.IsNullOrEmpty(
+                        GetString(rec, "pattern")) ||
+                    !GetBool(rec, "consumer_active", out active))
+                {
+                    refusal = "room_ambient[" + i +
+                        "] malformed record";
+                    return false;
+                }
+                var record = new RoomAmbientRecord
+                {
+                    Room = room,
+                    Pattern = GetString(rec, "pattern"),
+                    ConsumerActive = active,
+                };
+                float delay;
+                if (GetNonNegativeFloat(rec, "min_delay_s",
+                        out delay))
+                    record.MinDelayS = delay;
+                if (GetNonNegativeFloat(rec, "max_delay_s",
+                        out delay))
+                    record.MaxDelayS = delay;
+                Vector3 centre, extents;
+                if (GetPosArray(rec["centre"], out centre) &&
+                    GetPosArray(rec["extents"], out extents))
+                {
+                    record.Centre = centre;
+                    record.Extents = extents;
+                    record.HasBounds = true;
+                }
+                JArray sounds = rec["sounds"] as JArray;
+                if (sounds == null)
+                {
+                    refusal = "room_ambient[" + i +
+                        "] sounds is not an array";
+                    return false;
+                }
+                bool anyNamed = false;
+                bool allStaged = true;
+                for (int j = 0; j < sounds.Count; j++)
+                {
+                    JObject sound = sounds[j] as JObject;
+                    string name, clip;
+                    bool staged;
+                    float minVol, maxVol;
+                    int probability;
+                    if (sound == null ||
+                        !GetNullableString(sound, "name",
+                            out name) ||
+                        !GetNullableString(sound, "clip",
+                            out clip) ||
+                        !GetBool(sound, "clip_staged",
+                            out staged) ||
+                        !GetNonNegativeFloat(sound, "min_volume",
+                            out minVol) ||
+                        !GetNonNegativeFloat(sound, "max_volume",
+                            out maxVol) ||
+                        !GetInt(sound, "probability",
+                            out probability) ||
+                        probability < 0)
+                    {
+                        refusal = "room_ambient[" + i +
+                            "] sounds[" + j + "] malformed";
+                        return false;
+                    }
+                    if (!string.IsNullOrEmpty(name))
+                    {
+                        anyNamed = true;
+                        if (!staged ||
+                            string.IsNullOrEmpty(clip))
+                            allStaged = false;
+                    }
+                    record.Sounds.Add(
+                        new RoomAmbientSoundRecord
+                        {
+                            Name = name, Clip = clip,
+                            ClipStaged = staged,
+                            MinVolume = minVol,
+                            MaxVolume = maxVol,
+                            Probability = probability,
+                        });
+                }
+                bool derivable = record.HasBounds && anyNamed &&
+                    allStaged && record.Sounds.Count > 0;
+                if (active != derivable)
+                {
+                    refusal = "room_ambient[" + i +
+                        "] consumer_active " + active +
+                        " disagrees with its fields (" +
+                        derivable + ")";
+                    return false;
+                }
+                data.RoomAmbient.Add(record);
             }
             return true;
         }
