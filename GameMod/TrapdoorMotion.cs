@@ -111,7 +111,14 @@ namespace GameMod
                 }
                 if (carrier.gameObject.GetComponent<TrapdoorMotion>() != null)
                     continue;
-                carrier.gameObject.AddComponent<TrapdoorMotion>();
+                TrapdoorMotion motion =
+                    carrier.gameObject.AddComponent<TrapdoorMotion>();
+                // Wave 2B: hand the matched pit record's door
+                // sounds to the animator (nearest pits[] record
+                // inside the same gate radius).
+                D3Sidecar.PitRecord pit = MatchPit(data,
+                    carrier.position);
+                motion.Sounds = pit != null ? pit.Sounds : null;
                 attached++;
                 Debug.Log("[Trapdoor] attached to pit carrier at " + carrier.position);
             }
@@ -128,6 +135,27 @@ namespace GameMod
             if (data == null)
                 return false;
             return data.MatchesPit(pos, kGateRadius);
+        }
+
+        // Nearest pits[] record inside the gate radius (Wave 2B
+        // sound identity); null when none / no sidecar.
+        internal static D3Sidecar.PitRecord MatchPit(
+            D3Sidecar.SidecarData data, Vector3 pos)
+        {
+            if (data == null)
+                return null;
+            D3Sidecar.PitRecord best = null;
+            float bestDist = float.MaxValue;
+            foreach (D3Sidecar.PitRecord rec in data.Pits)
+            {
+                float d = Vector3.Distance(pos, rec.Pos);
+                if (d <= kGateRadius && d < bestDist)
+                {
+                    bestDist = d;
+                    best = rec;
+                }
+            }
+            return best;
         }
     }
 
@@ -233,6 +261,11 @@ namespace GameMod
 
         private static readonly Vector3 kSpinAxis = Vector3.forward; // sm2/sm3 RANI: Z
 
+        // Wave 2B door-page open/close sounds for this pit
+        // (sidecar pits[] record matched at attach); null =
+        // silent trapdoor, as before.
+        internal D3Sidecar.DoorSoundsRecord Sounds;
+
         private Transform m_sm2, m_sm3;
         private BoxCollider m_stumpCollider;
         private TrapdoorCycle m_cycle;
@@ -268,7 +301,27 @@ namespace GameMod
             try
             {
                 bool trigger = PlayerInTriggerBox() || ProjectileInTriggerBox();
+                bool wasActive = m_cycle.IsActive;
+                float prevTime = m_cycle.Time;
                 m_cycle.Update(Time.deltaTime, trigger);
+                // Wave 2B: D3 trapdoor open/close sounds on cycle
+                // transitions -- open on a trigger that starts or
+                // restarts the cycle (closed, or re-open from
+                // closing), close when the hold expires into
+                // closing. Hold-restart triggers stay silent.
+                if (Sounds != null)
+                {
+                    if (trigger && (!wasActive ||
+                            prevTime >= TrapdoorCycle.kHoldEnd))
+                        DoorBotSounds.PlayDoorRecordSound(Sounds,
+                            true, transform.position);
+                    else if (wasActive &&
+                            prevTime < TrapdoorCycle.kHoldEnd &&
+                            m_cycle.IsActive &&
+                            m_cycle.Time >= TrapdoorCycle.kHoldEnd)
+                        DoorBotSounds.PlayDoorRecordSound(Sounds,
+                            false, transform.position);
+                }
                 m_sm2.localRotation = Quaternion.AngleAxis(m_cycle.Sm2Angle, kSpinAxis);
                 m_sm3.localRotation = Quaternion.AngleAxis(m_cycle.Sm3Angle, kSpinAxis);
                 m_stumpCollider.enabled = m_cycle.ColliderEnabled;
