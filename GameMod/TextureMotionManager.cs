@@ -245,9 +245,23 @@ namespace GameMod
             // Ping-pong playback (Nov 29): when true the frames play
             // 0..N-1 then N-1..0 instead of wrapping (see FrameCycle).
             public bool pingPong;
+            // Wave 2D (Dec 13 2026): general .oaf consumer. When the
+            // converter's ANIMATED_DATA section carries this texture,
+            // framePngs holds base64 PNGs for frames 1..N-1 and
+            // frameInterval is the .oaf frame_time -- no hand list,
+            // no hardcoded 0.07. Null/0 for the embedded fallback
+            // (matcen procedural ping-pong, and datapani/pillar on
+            // levels converted before Wave 2D).
+            public string[] framePngs;
+            public float frameInterval;
             public AnimatedDef(string name, int frameCount) { this.name = name; this.frameCount = frameCount; this.pingPong = false; }
             public AnimatedDef(string name, int frameCount, bool pingPong) { this.name = name; this.frameCount = frameCount; this.pingPong = pingPong; }
         }
+
+        // Wave 2D: animated defs parsed from the level's
+        // ANIMATED_DATA section (converter-generated from table.gam
+        // .oaf bitmaps). Preferred over kAnimated; cleared per Start.
+        private static List<AnimatedDef> s_dataAnimated = new List<AnimatedDef>();
 
         private static readonly AnimatedDef[] kAnimated = new AnimatedDef[]
         {
@@ -303,7 +317,8 @@ namespace GameMod
             }
 
             List<Entry> entries = Parse(text);
-            if (entries.Count == 0)
+            s_dataAnimated = ParseAnimated(text);
+            if (entries.Count == 0 && s_dataAnimated.Count == 0)
             {
                 Debug.Log("[TextureMotion] texturemotion data parsed to 0 entries; manager not started.");
                 return;
@@ -337,7 +352,7 @@ namespace GameMod
             TextureMotionBehaviour behaviour = go.AddComponent<TextureMotionBehaviour>();
             behaviour.Init(scrolling);
             s_manager = go;
-            Debug.Log("[TextureMotion] started: " + entries.Count + " entr(ies), " + scrolling.Count + " material(s) scrolling.");
+            Debug.Log("[TextureMotion] started: " + entries.Count + " entr(ies), " + s_dataAnimated.Count + " animated def(s), " + scrolling.Count + " material(s) scrolling.");
         }
 
         private static List<Entry> Parse(string text)
@@ -379,6 +394,60 @@ namespace GameMod
                 entries.Add(e);
             }
             return entries;
+        }
+
+        // Wave 2D animated section: after the scroll entries,
+        //   ANIMATED_DATA
+        //   <count>
+        //   anim;<name>;<frame_time>;<frame_count>;<b64 frame1>;...
+        // Frame 0 is the bundle texture (not carried). Old files
+        // have no section -> empty list, embedded fallback only.
+        // Malformed lines are skipped loud, never fatal.
+        private static List<AnimatedDef> ParseAnimated(string text)
+        {
+            List<AnimatedDef> defs = new List<AnimatedDef>();
+            string[] lines = text.Split(new char[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            int idx = -1;
+            for (int i = 0; i < lines.Length; i++)
+            {
+                if (lines[i].Trim() == "ANIMATED_DATA") { idx = i; break; }
+            }
+            if (idx < 0 || idx + 1 >= lines.Length)
+                return defs;
+            int count;
+            if (!int.TryParse(lines[idx + 1].Trim(), out count))
+            {
+                Debug.Log("[TextureMotion] bad ANIMATED_DATA count line: '" + lines[idx + 1] + "'.");
+                return defs;
+            }
+            for (int i = idx + 2; i < lines.Length && defs.Count < count; i++)
+            {
+                string[] parts = lines[i].Split(';');
+                if (parts.Length < 5 || parts[0].Trim() != "anim")
+                {
+                    Debug.Log("[TextureMotion] skipping malformed anim line (parts=" + parts.Length + ").");
+                    continue;
+                }
+                float frameTime;
+                int frameCount;
+                if (!float.TryParse(parts[2].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out frameTime) ||
+                    !int.TryParse(parts[3].Trim(), out frameCount) ||
+                    frameCount < 2 || frameTime <= 0f || frameTime > 2f ||
+                    parts.Length != 4 + (frameCount - 1))
+                {
+                    Debug.Log("[TextureMotion] skipping anim line with bad header: '" + parts[1] + "' frame_time=" + parts[2] + " frames=" + parts[3] + " parts=" + parts.Length + ".");
+                    continue;
+                }
+                AnimatedDef def = new AnimatedDef(parts[1].Trim().ToLowerInvariant(), frameCount);
+                def.frameInterval = frameTime;
+                def.framePngs = new string[frameCount - 1];
+                for (int f = 0; f < frameCount - 1; f++)
+                    def.framePngs[f] = parts[4 + f].Trim();
+                defs.Add(def);
+            }
+            if (defs.Count > 0)
+                Debug.Log("[TextureMotion] animated defs from data: " + defs.Count + " (" + string.Join(", ", defs.ConvertAll(d => d.name + " " + d.frameCount + "f@" + d.frameInterval + "s").ToArray()) + ")");
+            return defs;
         }
 
         // Mean colour of a texture (0-1 per channel), or false when
@@ -582,6 +651,16 @@ namespace GameMod
         // renderer has no glow script).
         private static bool TryGetAnimatedDef(string texName, out AnimatedDef def)
         {
+            // Wave 2D: converter ANIMATED_DATA wins over the hand
+            // list (per-texture frame_time, any .oaf texture).
+            foreach (AnimatedDef d in s_dataAnimated)
+            {
+                if (string.Equals(texName, d.name, StringComparison.OrdinalIgnoreCase))
+                {
+                    def = d;
+                    return true;
+                }
+            }
             foreach (AnimatedDef d in kAnimated)
             {
                 if (string.Equals(texName, d.name, StringComparison.OrdinalIgnoreCase))
@@ -592,6 +671,32 @@ namespace GameMod
             }
             def = null;
             return false;
+        }
+
+        // Wave 2D: decode one base64 PNG frame from ANIMATED_DATA.
+        // Same fail-open contract as LoadFrameTexture.
+        private static Texture2D LoadDataFrameTexture(string texName, int frameIndex, string b64, Texture2D frame0)
+        {
+            try
+            {
+                byte[] bytes = Convert.FromBase64String(b64);
+                Texture2D tex = new Texture2D(2, 2, TextureFormat.ARGB32, false);
+                if (!ImageConversion.LoadImage(tex, bytes))
+                {
+                    Debug.Log("[TextureMotion] LoadImage failed for data frame '" + texName + "' frame " + frameIndex);
+                    UnityEngine.Object.Destroy(tex);
+                    return null;
+                }
+                tex.name = texName + "_frame" + frameIndex;
+                tex.wrapMode = frame0.wrapMode;
+                tex.filterMode = frame0.filterMode;
+                return tex;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[TextureMotion] data frame load failed for '" + texName + "' frame " + frameIndex + ": " + ex.Message);
+                return null;
+            }
         }
 
         // Load one embedded animation frame as a Texture2D. The PNG
@@ -684,7 +789,9 @@ namespace GameMod
             masks[0] = frame0Mask;
             for (int i = 1; i < def.frameCount; i++)
             {
-                Texture2D f = LoadFrameTexture(texName, i, frame0);
+                Texture2D f = (def.framePngs != null && i - 1 < def.framePngs.Length)
+                    ? LoadDataFrameTexture(texName, i, def.framePngs[i - 1], frame0)
+                    : LoadFrameTexture(texName, i, frame0);
                 if (f == null)
                 {
                     Debug.Log("[TextureMotion] frame cycling '" + texName + "': frame " + i + " failed to load - scroll-only fallback");
@@ -703,10 +810,10 @@ namespace GameMod
             }
             sm.frames = frames;
             sm.frameMasks = masks;
-            sm.frameInterval = kFrameInterval;
+            sm.frameInterval = def.frameInterval > 0f ? def.frameInterval : kFrameInterval;
             sm.pingPong = def.pingPong;
             sm.currentFrame = 0;
-            Debug.Log("[TextureMotion] frame cycling '" + texName + "': " + def.frameCount + " frames @ " + kFrameInterval + "s (" + (frame0Mask != null ? "masked" : "unmasked") + ")" + (def.pingPong ? " (ping-pong)" : ""));
+            Debug.Log("[TextureMotion] frame cycling '" + texName + "': " + def.frameCount + " frames @ " + sm.frameInterval + "s (" + (frame0Mask != null ? "masked" : "unmasked") + ")" + (def.pingPong ? " (ping-pong)" : "") + (def.framePngs != null ? " (data)" : " (embedded)"));
         }
 
         private static List<ScrollingMaterial> Scan(List<Entry> entries)
