@@ -254,6 +254,48 @@ namespace GameMod
             // -1 when the sidecar carries none (older sidecar,
             // unknown D3 name, non-powerup page).
             public int D3AmmoCount;
+            // Wave 3 player guns: D3 primary index 0-9 for
+            // role player_gun/player_ammo (and super_laser=5);
+            // -1 when the pickup is not a primary identity.
+            public int PlayerWeaponIndex;
+        }
+
+        // player_weapons[] record (Wave 3 identity core,
+        // Dec 14 2026): one per D3 primary from the extra.hog
+        // SHIP page. Carrier is the Overload WeaponType name
+        // the identity rides; EMD/Omega share CRUSHER.
+        internal class PlayerWeaponRecord
+        {
+            public int Index;
+            public string Name;
+            public string Ship;
+            public string Carrier;
+            public bool SharedCarrier;
+            public bool FireBuilt;
+            public int FireFlags;
+            public int MaxAmmo;
+            public float EnergyUsage;
+            public float AmmoUsage;
+            public int BatteryFlags;
+            public int[] Masks;
+            public float[] Waits;
+            public int QuadMask;
+            public string WeaponPageName;
+            public string FireImage;
+            public float PlayerDamage;
+            public float GenericDamage;
+            public float ImpactGenericDamage;
+            public float DamageFactor;
+            public float SpeedMps;
+            public float AppliedSpeedMps;
+            public float LifeS;
+            public float AppliedLifeS;
+            public string VisualKind;
+            public string FiringSoundName;
+            public string ReleaseSoundName;
+            public string PickupGeneric;
+            public int PickupAmmoCount; // -1 = none carried
+            public string PickupModel;
         }
 
         // relentless_spawns[] record (contract section 4):
@@ -764,6 +806,8 @@ namespace GameMod
             public List<CircularDoorRecord> CircularDoors =
                 new List<CircularDoorRecord>();
             public List<PickupRecord> Pickups = new List<PickupRecord>();
+            public List<PlayerWeaponRecord> PlayerWeapons =
+                new List<PlayerWeaponRecord>();
             public List<RelentlessSpawnRecord> RelentlessSpawns =
                 new List<RelentlessSpawnRecord>();
             public List<MatcenRecord> Matcens =
@@ -2043,12 +2087,15 @@ namespace GameMod
                     if (role != "super_laser" &&
                         role != "afterburner" &&
                         role != "security_key" &&
-                        role != "security_pass" && role != "pickup")
+                        role != "security_pass" && role != "pickup" &&
+                        role != "player_gun" &&
+                        role != "player_ammo" && role != "quad")
                     {
                         refusalReason = "pickups[" + i + "] role is " +
                             (role ?? "<missing>") +
                             ", expected super_laser|afterburner|" +
-                            "security_key|security_pass|pickup";
+                            "security_key|security_pass|pickup|" +
+                            "player_gun|player_ammo|quad";
                         return null;
                     }
                     Vector3 pos;
@@ -2089,6 +2136,23 @@ namespace GameMod
                             "non-negative int or null";
                         return null;
                     }
+                    int pwIndex;
+                    if (!GetNullableInt(rec,
+                            "player_weapon_index", out pwIndex) ||
+                        pwIndex < -1 || pwIndex > 9)
+                    {
+                        refusalReason = "pickups[" + i +
+                            "] player_weapon_index is not " +
+                            "0-9 or null";
+                        return null;
+                    }
+                    if ((role == "player_gun" ||
+                         role == "player_ammo") && pwIndex < 0)
+                    {
+                        refusalReason = "pickups[" + i + "] role " +
+                            role + " without player_weapon_index";
+                        return null;
+                    }
                     data.Pickups.Add(new PickupRecord
                     {
                         Role = role,
@@ -2097,6 +2161,7 @@ namespace GameMod
                         ItemType = itemType,
                         D3Name = d3Name,
                         D3AmmoCount = ammoCount,
+                        PlayerWeaponIndex = pwIndex,
                     });
                 }
 
@@ -3126,6 +3191,8 @@ namespace GameMod
                         out wave2aRefusal) ||
                     !ParseSpewers(root, data, out wave2aRefusal) ||
                     !ParseRoomAmbient(root, data,
+                        out wave2aRefusal) ||
+                    !ParsePlayerWeapons(root, data,
                         out wave2aRefusal))
                 {
                     refusalReason = wave2aRefusal;
@@ -3140,6 +3207,191 @@ namespace GameMod
             }
         }
 
+
+
+        // player_weapons[] deep validation (Wave 3 identity
+        // core): additive section; absent = empty (older
+        // sidecar, identity core off, stock weapons stand).
+        // Present must be the full 10-primary table with unique
+        // indices 0-9 and known carriers -- a partial table
+        // would half-own the player's primaries, so it refuses
+        // whole like every other malformed section.
+        private static bool ParsePlayerWeapons(JObject root,
+            SidecarData data, out string refusal)
+        {
+            refusal = null;
+            JToken token = root["player_weapons"];
+            if (token == null)
+                return true;
+            JArray array = token as JArray;
+            if (array == null || array.Count != 10)
+            {
+                refusal = "player_weapons is not a 10-record array";
+                return false;
+            }
+            var carriers = new HashSet<string> {
+                "IMPULSE", "CYCLONE", "REFLEX", "CRUSHER",
+                "DRILLER", "FLAK", "THUNDERBOLT", "LANCER" };
+            var seen = new HashSet<int>();
+            for (int i = 0; i < array.Count; i++)
+            {
+                JObject rec = array[i] as JObject;
+                JObject battery = rec == null ? null
+                    : rec["battery"] as JObject;
+                JObject page = rec == null ? null
+                    : rec["weapon_page"] as JObject;
+                JObject visual = rec == null ? null
+                    : rec["visual"] as JObject;
+                JObject sounds = rec == null ? null
+                    : rec["sounds"] as JObject;
+                JObject pickup = rec == null ? null
+                    : rec["pickup"] as JObject;
+                if (rec == null || battery == null || page == null ||
+                    visual == null || sounds == null ||
+                    pickup == null)
+                {
+                    refusal = "player_weapons[" + i +
+                        "] missing battery/weapon_page/visual/" +
+                        "sounds/pickup object";
+                    return false;
+                }
+                int index, fireFlags, maxAmmo, batteryFlags,
+                    quadMask, pickupAmmo;
+                bool shared, fireBuilt;
+                float energy, ammo, pDmg, gDmg, iDmg, factor,
+                    speed, appliedSpeed, life, appliedLife;
+                string carrier = GetString(rec, "carrier");
+                string name = GetString(rec, "name");
+                if (GetString(rec, "role") != "player_weapon" ||
+                    !GetInt(rec, "index", out index) ||
+                    index < 0 || index > 9 || !seen.Add(index) ||
+                    string.IsNullOrEmpty(name) ||
+                    carrier == null || !carriers.Contains(carrier) ||
+                    !GetBool(rec, "shared_carrier", out shared) ||
+                    !GetBool(rec, "fire_built", out fireBuilt) ||
+                    !GetInt(rec, "fire_flags", out fireFlags) ||
+                    !GetInt(rec, "max_ammo", out maxAmmo) ||
+                    maxAmmo < 0 ||
+                    !GetNonNegativeFloat(battery, "energy_usage",
+                        out energy) ||
+                    !GetNonNegativeFloat(battery, "ammo_usage",
+                        out ammo) ||
+                    !GetInt(battery, "flags", out batteryFlags) ||
+                    !GetInt(battery, "gp_quad_fire_mask",
+                        out quadMask) ||
+                    !GetNonNegativeFloat(page, "player_damage",
+                        out pDmg) ||
+                    !GetNonNegativeFloat(page, "generic_damage",
+                        out gDmg) ||
+                    !GetNonNegativeFloat(page,
+                        "impact_generic_damage", out iDmg) ||
+                    !GetNonNegativeFloat(page, "damage_factor",
+                        out factor) ||
+                    !GetNonNegativeFloat(page, "speed_mps",
+                        out speed) ||
+                    !GetNonNegativeFloat(page, "applied_speed_mps",
+                        out appliedSpeed) ||
+                    !GetNonNegativeFloat(page, "life_s", out life) ||
+                    !GetNonNegativeFloat(page, "applied_life_s",
+                        out appliedLife) ||
+                    !GetNullableInt(pickup, "ammo_count",
+                        out pickupAmmo) || pickupAmmo < -1)
+                {
+                    refusal = "player_weapons[" + i +
+                        "] scalar fields malformed";
+                    return false;
+                }
+                JArray masksArr = battery["masks"] as JArray;
+                JArray waitsArr = battery["waits"] as JArray;
+                if (masksArr == null || waitsArr == null ||
+                    masksArr.Count == 0 ||
+                    masksArr.Count != waitsArr.Count ||
+                    masksArr.Count > 8)
+                {
+                    refusal = "player_weapons[" + i +
+                        "] masks/waits misaligned";
+                    return false;
+                }
+                int[] masks = new int[masksArr.Count];
+                float[] waits = new float[waitsArr.Count];
+                for (int k = 0; k < masksArr.Count; k++)
+                {
+                    JToken mt = masksArr[k];
+                    JToken wt = waitsArr[k];
+                    if (mt.Type != JTokenType.Integer ||
+                        wt.Type != JTokenType.Integer &&
+                        wt.Type != JTokenType.Float)
+                    {
+                        refusal = "player_weapons[" + i +
+                            "] mask/wait " + k + " not numeric";
+                        return false;
+                    }
+                    double mv = (double)mt;
+                    double wv = (double)wt;
+                    if (mv < 0 || mv > 255 ||
+                        wv < 0 || double.IsNaN(wv) ||
+                        double.IsInfinity(wv))
+                    {
+                        refusal = "player_weapons[" + i +
+                            "] mask/wait " + k + " malformed";
+                        return false;
+                    }
+                    masks[k] = (int)mv;
+                    waits[k] = (float)wv;
+                }
+                string firingName = null, releaseName = null;
+                JObject firing = sounds["firing"] as JObject;
+                JObject release = sounds["release"] as JObject;
+                if (firing != null)
+                    firingName = GetString(firing, "name");
+                if (release != null)
+                    releaseName = GetString(release, "name");
+                string pickupModel;
+                if (!GetNullableString(pickup, "model",
+                        out pickupModel))
+                {
+                    refusal = "player_weapons[" + i +
+                        "] pickup.model not string-or-null";
+                    return false;
+                }
+                data.PlayerWeapons.Add(new PlayerWeaponRecord
+                {
+                    Index = index,
+                    Name = name,
+                    Ship = GetString(rec, "ship"),
+                    Carrier = carrier,
+                    SharedCarrier = shared,
+                    FireBuilt = fireBuilt,
+                    FireFlags = fireFlags,
+                    MaxAmmo = maxAmmo,
+                    EnergyUsage = energy,
+                    AmmoUsage = ammo,
+                    BatteryFlags = batteryFlags,
+                    Masks = masks,
+                    Waits = waits,
+                    QuadMask = quadMask,
+                    WeaponPageName = GetString(page, "name"),
+                    FireImage = GetString(page, "fire_image"),
+                    PlayerDamage = pDmg,
+                    GenericDamage = gDmg,
+                    ImpactGenericDamage = iDmg,
+                    DamageFactor = factor,
+                    SpeedMps = speed,
+                    AppliedSpeedMps = appliedSpeed,
+                    LifeS = life,
+                    AppliedLifeS = appliedLife,
+                    VisualKind = GetString(visual, "kind"),
+                    FiringSoundName = firingName,
+                    ReleaseSoundName = releaseName,
+                    PickupGeneric = GetString(pickup, "generic"),
+                    PickupAmmoCount = pickupAmmo,
+                    PickupModel = pickupModel,
+                });
+            }
+            data.PlayerWeapons.Sort(
+                (a, b) => a.Index.CompareTo(b.Index));
+            return true;
+        }
 
         private static bool ParseGoalEvents(JObject rec, string field,
             List<GoalEventRecord> into, out string refusal)
