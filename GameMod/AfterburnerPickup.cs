@@ -66,7 +66,19 @@ namespace GameMod
     // stock green globe light is recoloured afterburner
     // orange (intensity/range/fade untouched). Fail-open: if
     // the poc assets are missing the globe stays exactly as
-    // Dec 13 and the logic is unaffected.
+    // Dec 13 and the logic is unaffected (loudly logged once).
+    //
+    // Asset-load timing (Dec 14 flight miss): the poc bundle is
+    // UNLOADED by UserLevelLoader.PostLoadCleanup's body, which
+    // runs before GameplayManager.StartLevel (LevelLifecycle).
+    // The first build only scanned loaded bundles at StartLevel
+    // + the 10 s ticker -- always too late, so LoadAsset never
+    // found the mesh and the globe stood, silently. The assets
+    // are therefore PRELOADED in a PostLoadCleanup Prefix while
+    // the bundle is still loaded (the LaserLookSound.LoadAssets
+    // pattern; unloadAllLoadedObjects is false, so the cached
+    // mesh/materials survive the unload). The graft itself
+    // stays at StartLevel/ticker, where the item is present.
     internal static class AfterburnerPickup
     {
         private const string kTag = "[AfterburnerPickup]";
@@ -87,6 +99,7 @@ namespace GameMod
         private static Mesh s_visualMesh;
         private static Material[] s_visualMaterials;
         private static bool s_visualLoadFailed;
+        private static bool s_visualMissingLogged;
 
         // Pure start-state decision (offline-verifier driven):
         // returns the m_unlock_boost value to assert, or null
@@ -122,7 +135,7 @@ namespace GameMod
             s_active = false;
             s_collected = false;
             s_data = null;
-            s_visualLoadFailed = false;
+            s_visualMissingLogged = false;
             if (s_driver != null)
             {
                 UnityEngine.Object.Destroy(s_driver);
@@ -216,6 +229,17 @@ namespace GameMod
 
         // ---- D3 visual graft (fail-open to the globe) ----
 
+        // Called from the PostLoadCleanup Prefix, while the poc
+        // bundle is still loaded (see header). A fresh add-on
+        // load re-arms the incomplete-materials latch so a poc
+        // fixed between loads is picked up; cached assets from
+        // an earlier load are kept (they survive bundle unload).
+        internal static void PreloadVisualAssets()
+        {
+            s_visualLoadFailed = false;
+            LoadVisualAssets();
+        }
+
         private static bool LoadVisualAssets()
         {
             if (s_visualMesh != null && s_visualMaterials != null &&
@@ -267,8 +291,10 @@ namespace GameMod
                 Debug.Log(kTag + " LoadVisualAssets failed " +
                     "(fail open): " + ex.Message);
             }
-            // Bundle may simply not be loaded yet at StartLevel;
-            // the ticker retries inside the enforce window.
+            // Not found in any loaded bundle. At StartLevel this
+            // is expected if the PostLoadCleanup preload missed
+            // (bundle already unloaded by then); ApplyVisuals
+            // logs it loudly once instead of failing silent.
             return false;
         }
 
@@ -278,7 +304,18 @@ namespace GameMod
             try
             {
                 if (!LoadVisualAssets())
+                {
+                    if (!s_visualMissingLogged)
+                    {
+                        s_visualMissingLogged = true;
+                        Debug.Log(kTag + " visual assets missing " +
+                            "(mesh_afterburner_item not in any " +
+                            "loaded bundle; preload runs in the " +
+                            "PostLoadCleanup prefix); globe " +
+                            "visual stands (fail open).");
+                    }
                     return;
+                }
                 foreach (Item item in
                          UnityEngine.Object.FindObjectsOfType<Item>())
                 {
@@ -385,6 +422,25 @@ namespace GameMod
                 Debug.Log("[AfterburnerPickup] driver failed: " +
                     ex.ToString());
                 enabled = false;
+            }
+        }
+    }
+
+    // Preload the poc visual assets while the bundle is still
+    // loaded: PostLoadCleanup's body unloads it, and StartLevel
+    // (below) runs after that (LevelLifecycle phase order).
+    [HarmonyPatch(typeof(UserLevelLoader), "PostLoadCleanup")]
+    [HarmonyPriority(
+        LevelLifecycle.PrioPostLoadPrefixAfterburner)]
+    public class AfterburnerPickup_PostLoadCleanup
+    {
+        static void Prefix()
+        {
+            try { AfterburnerPickup.PreloadVisualAssets(); }
+            catch (Exception ex)
+            {
+                Debug.Log("[AfterburnerPickup] PostLoadCleanup " +
+                    "prefix failed (fail open): " + ex.ToString());
             }
         }
     }
