@@ -518,6 +518,75 @@ namespace GameMod
             public float ImportVolume;
         }
 
+        // goals[] records (Wave 2A, Dec 13, 2026): the LVLG
+        // chunk parsed generally -- title/item/description/
+        // completion message, priority, LGF flags, target items
+        // resolved to positions, Dallas completion/enable events
+        // bound by goal title. Additive section; absent in older
+        // sidecars, which parse as an empty list.
+        internal class GoalItemRecord
+        {
+            public string Type; // room|object|trigger|terrain_cell|any_mine
+            public int Handle;
+            public string Name; // may be null (unresolved)
+            public Vector3 Pos;
+            public bool HasPos;
+            public Vector3 Centre;
+            public Vector3 Extents;
+            public bool HasBounds; // room items: AABB centre/extents
+        }
+
+        internal class GoalEventRecord
+        {
+            public int Script;
+            public string Kind; // object|trigger|level_start|interval|timer|level
+            public string Name; // may be null
+            public Vector3 Pos;
+            public bool HasPos;
+            public string Route; // trigger|object_damage|object_proximity|level_start|none
+            public int RequiredCount; // distinct positions to fire
+            public bool Enable; // enable_events only
+        }
+
+        internal class GoalRecord
+        {
+            public int Index;
+            public string Title;
+            public string ItemName; // may be null
+            public string Description; // may be null
+            public string CompletionMessage; // may be null
+            public int Priority;
+            public int Flags;
+            public bool Secondary;
+            public bool Enabled;
+            public string CompMode; // dallas|enter|destroy|player_weapon|player|activate|null
+            public bool ConsumerActive;
+            public List<GoalItemRecord> Items =
+                new List<GoalItemRecord>();
+            public List<GoalEventRecord> CompletionEvents =
+                new List<GoalEventRecord>();
+            public List<GoalEventRecord> EnableEvents =
+                new List<GoalEventRecord>();
+        }
+
+        // fog_carriers[] records (Wave 2A): one per RF_FOG room
+        // with a placed vehicle carrier; true colour/depth/
+        // density for the StaticFog tint consumer. Scripted=true
+        // rooms are owned by the RoomFog consumer and skipped.
+        internal class FogCarrierRecord
+        {
+            public int RoomNum;
+            public string RoomName; // may be null
+            public float R, G, B;
+            public float DepthD3;
+            public float Density;
+            public int CarrierIndex;
+            public bool Scripted;
+            public bool ConsumerActive;
+            public List<Vector3> CarrierPositions =
+                new List<Vector3>();
+        }
+
         internal class SidecarData
         {
             public string LevelTag;
@@ -543,6 +612,10 @@ namespace GameMod
                 new List<ScriptedLightingRecord>();
             public List<SoundsourceRecord> Soundsources =
                 new List<SoundsourceRecord>();
+            public List<GoalRecord> Goals =
+                new List<GoalRecord>();
+            public List<FogCarrierRecord> FogCarriers =
+                new List<FogCarrierRecord>();
             public AlarmRecord Alarm; // null = level has no alarm
             public TerrainBoundsRecord TerrainBounds; // null = no terrain
 
@@ -2751,6 +2824,21 @@ namespace GameMod
                         data.Soundsources.Add(ssRecord);
                     }
                 }
+
+                // goals[] + fog_carriers[] deep validation
+                // (Wave 2A): additive sections; absent = empty
+                // lists (older sidecars). An active record must
+                // carry a real consumer route or the sidecar
+                // refuses whole -- an active lie would silently
+                // never complete / never tint.
+                string wave2aRefusal;
+                if (!ParseGoals(root, data, out wave2aRefusal) ||
+                    !ParseFogCarriers(root, data,
+                        out wave2aRefusal))
+                {
+                    refusalReason = wave2aRefusal;
+                    return null;
+                }
                 return data;
             }
             catch (Exception ex)
@@ -2758,6 +2846,289 @@ namespace GameMod
                 refusalReason = "validation exception: " + ex.Message;
                 return null;
             }
+        }
+
+
+        private static bool ParseGoalEvents(JObject rec, string field,
+            List<GoalEventRecord> into, out string refusal)
+        {
+            refusal = null;
+            JToken token = rec[field];
+            if (token == null)
+                return true;
+            JArray array = token as JArray;
+            if (array == null)
+            {
+                refusal = field + " is not an array";
+                return false;
+            }
+            for (int i = 0; i < array.Count; i++)
+            {
+                JObject entry = array[i] as JObject;
+                int script, required;
+                string name;
+                if (entry == null ||
+                    !GetInt(entry, "script", out script) ||
+                    !GetInt(entry, "required_count", out required) ||
+                    required < 1 ||
+                    !GetNullableString(entry, "name", out name) ||
+                    string.IsNullOrEmpty(GetString(entry, "kind")) ||
+                    string.IsNullOrEmpty(GetString(entry, "route")))
+                {
+                    refusal = field + "[" + i + "] malformed event";
+                    return false;
+                }
+                var ev = new GoalEventRecord
+                {
+                    Script = script,
+                    Kind = GetString(entry, "kind"),
+                    Name = name,
+                    Route = GetString(entry, "route"),
+                    RequiredCount = required,
+                };
+                Vector3 pos;
+                if (GetPosArray(entry["pos"], out pos))
+                {
+                    ev.Pos = pos;
+                    ev.HasPos = true;
+                }
+                bool enable;
+                if (GetBool(entry, "enable", out enable))
+                    ev.Enable = enable;
+                if (ev.Route != "none" && ev.Route != "level_start" &&
+                    !ev.HasPos)
+                {
+                    refusal = field + "[" + i + "] route " + ev.Route +
+                        " without a position";
+                    return false;
+                }
+                into.Add(ev);
+            }
+            return true;
+        }
+
+        private static bool ParseGoals(JObject root, SidecarData data,
+            out string refusal)
+        {
+            refusal = null;
+            JToken token = root["goals"];
+            if (token == null)
+                return true;
+            JArray goals = token as JArray;
+            if (goals == null)
+            {
+                refusal = "goals is not an array";
+                return false;
+            }
+            var seen = new HashSet<int>();
+            for (int i = 0; i < goals.Count; i++)
+            {
+                JObject rec = goals[i] as JObject;
+                int index, priority, flags;
+                bool secondary, enabled, active;
+                string itemName, description, completion, compMode;
+                if (rec == null ||
+                    !GetInt(rec, "index", out index) || index < 0 ||
+                    !seen.Add(index) ||
+                    string.IsNullOrEmpty(GetString(rec, "title")) ||
+                    !GetInt(rec, "priority", out priority) ||
+                    !GetInt(rec, "flags", out flags) ||
+                    !GetBool(rec, "secondary", out secondary) ||
+                    !GetBool(rec, "enabled", out enabled) ||
+                    !GetBool(rec, "consumer_active", out active) ||
+                    !GetNullableString(rec, "item_name",
+                        out itemName) ||
+                    !GetNullableString(rec, "description",
+                        out description) ||
+                    !GetNullableString(rec, "completion_message",
+                        out completion) ||
+                    !GetNullableString(rec, "comp_mode",
+                        out compMode))
+                {
+                    refusal = "goals[" + i + "] malformed record";
+                    return false;
+                }
+                var goal = new GoalRecord
+                {
+                    Index = index,
+                    Title = GetString(rec, "title"),
+                    ItemName = itemName,
+                    Description = description,
+                    CompletionMessage = completion,
+                    Priority = priority,
+                    Flags = flags,
+                    Secondary = secondary,
+                    Enabled = enabled,
+                    CompMode = compMode,
+                    ConsumerActive = active,
+                };
+                JArray items = rec["items"] as JArray;
+                if (items == null)
+                {
+                    refusal = "goals[" + i + "] items is not an array";
+                    return false;
+                }
+                for (int j = 0; j < items.Count; j++)
+                {
+                    JObject item = items[j] as JObject;
+                    int handle;
+                    string name;
+                    if (item == null ||
+                        string.IsNullOrEmpty(
+                            GetString(item, "type")) ||
+                        !GetInt(item, "handle", out handle) ||
+                        !GetNullableString(item, "name", out name))
+                    {
+                        refusal = "goals[" + i + "] items[" + j +
+                            "] malformed";
+                        return false;
+                    }
+                    var itemRec = new GoalItemRecord
+                    {
+                        Type = GetString(item, "type"),
+                        Handle = handle,
+                        Name = name,
+                    };
+                    Vector3 pos, centre, extents;
+                    if (GetPosArray(item["pos"], out pos))
+                    {
+                        itemRec.Pos = pos;
+                        itemRec.HasPos = true;
+                    }
+                    if (GetPosArray(item["centre"], out centre) &&
+                        GetPosArray(item["extents"], out extents))
+                    {
+                        itemRec.Centre = centre;
+                        itemRec.Extents = extents;
+                        itemRec.HasBounds = true;
+                    }
+                    goal.Items.Add(itemRec);
+                }
+                string eventRefusal;
+                if (!ParseGoalEvents(rec, "completion_events",
+                        goal.CompletionEvents, out eventRefusal) ||
+                    !ParseGoalEvents(rec, "enable_events",
+                        goal.EnableEvents, out eventRefusal))
+                {
+                    refusal = "goals[" + i + "] " + eventRefusal;
+                    return false;
+                }
+                if (active)
+                {
+                    bool dallasRoute = false;
+                    foreach (GoalEventRecord ev in
+                            goal.CompletionEvents)
+                        if (ev.Route != "none")
+                            dallasRoute = true;
+                    bool itemRoute = goal.Items.Count > 0 &&
+                        (compMode == "enter" ||
+                         compMode == "destroy" ||
+                         compMode == "player_weapon" ||
+                         compMode == "player" ||
+                         compMode == "activate");
+                    if (itemRoute)
+                        foreach (GoalItemRecord item in goal.Items)
+                            if (!item.HasPos)
+                                itemRoute = false;
+                    if (!dallasRoute && !itemRoute)
+                    {
+                        refusal = "goals[" + i +
+                            "] consumer_active without a completion " +
+                            "route";
+                        return false;
+                    }
+                }
+                data.Goals.Add(goal);
+            }
+            return true;
+        }
+
+        private static bool ParseFogCarriers(JObject root,
+            SidecarData data, out string refusal)
+        {
+            refusal = null;
+            JToken token = root["fog_carriers"];
+            if (token == null)
+                return true;
+            JArray carriers = token as JArray;
+            if (carriers == null)
+            {
+                refusal = "fog_carriers is not an array";
+                return false;
+            }
+            var seenRooms = new HashSet<int>();
+            for (int i = 0; i < carriers.Count; i++)
+            {
+                JObject rec = carriers[i] as JObject;
+                int roomNum, carrierIndex;
+                float depth, density;
+                bool scripted, active;
+                string roomName;
+                Vector3 colour;
+                if (rec == null ||
+                    !GetInt(rec, "room_num", out roomNum) ||
+                    !seenRooms.Add(roomNum) ||
+                    !GetNullableString(rec, "room_name",
+                        out roomName) ||
+                    !GetPosArray(rec["colour"], out colour) ||
+                    colour.x < 0f || colour.x > 1f ||
+                    colour.y < 0f || colour.y > 1f ||
+                    colour.z < 0f || colour.z > 1f ||
+                    !GetNonNegativeFloat(rec, "depth_d3",
+                        out depth) || depth <= 0f ||
+                    !GetNonNegativeFloat(rec, "density",
+                        out density) || density <= 0f ||
+                    density > 1f ||
+                    !GetInt(rec, "carrier_index",
+                        out carrierIndex) ||
+                    (carrierIndex != 5 && carrierIndex != 6) ||
+                    !GetBool(rec, "scripted", out scripted) ||
+                    !GetBool(rec, "consumer_active", out active))
+                {
+                    refusal = "fog_carriers[" + i +
+                        "] malformed record";
+                    return false;
+                }
+                var carrier = new FogCarrierRecord
+                {
+                    RoomNum = roomNum,
+                    RoomName = roomName,
+                    R = colour.x, G = colour.y, B = colour.z,
+                    DepthD3 = depth,
+                    Density = density,
+                    CarrierIndex = carrierIndex,
+                    Scripted = scripted,
+                    ConsumerActive = active,
+                };
+                JArray positions =
+                    rec["carrier_positions"] as JArray;
+                if (positions == null)
+                {
+                    refusal = "fog_carriers[" + i +
+                        "] carrier_positions is not an array";
+                    return false;
+                }
+                for (int j = 0; j < positions.Count; j++)
+                {
+                    Vector3 pos;
+                    if (!GetPosArray(positions[j], out pos))
+                    {
+                        refusal = "fog_carriers[" + i +
+                            "] carrier_positions[" + j +
+                            "] is not a position";
+                        return false;
+                    }
+                    carrier.CarrierPositions.Add(pos);
+                }
+                if (active && carrier.CarrierPositions.Count == 0)
+                {
+                    refusal = "fog_carriers[" + i +
+                        "] consumer_active without carrier positions";
+                    return false;
+                }
+                data.FogCarriers.Add(carrier);
+            }
+            return true;
         }
 
         // room_fog deep parse (Dec 13, 2026): stages, rooms with

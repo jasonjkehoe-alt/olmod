@@ -1,0 +1,599 @@
+using HarmonyLib;
+using Overload;
+using System;
+using System.Collections.Generic;
+using System.Reflection;
+using UnityEngine;
+
+namespace GameMod
+{
+    // LVLG level goals consumer (Wave 2A, Dec 13, 2026): the
+    // sidecar goals[] section carries every D3 goal (title, item,
+    // description, completion message, priority, LGF flags,
+    // resolved target items, Dallas aGoalCompleted /
+    // aGoalEnableDisable events bound by title). This consumer
+    // displays and tracks them as far as Overload honestly
+    // allows; no level, goal, trigger or position is hardcoded.
+    //
+    // Display: Overload has no custom-text objective list (the
+    // .sp objective is one stock special_index line), so the
+    // current goal is shown with GameplayManager.AddHUDMessage
+    // at level start and whenever it changes, and completions
+    // announce the goal's completion message (or title). The
+    // full list with descriptions is in the log at StartLevel.
+    // Current = enabled, incomplete, non-secondary goal with the
+    // lowest priority value > 0 (D3 priority order; priority 0
+    // goals are unordered and shown only when nothing ordered
+    // remains), else the first enabled incomplete secondary.
+    //
+    // Completion routes (converter-resolved, per goal):
+    //   Dallas events -- trigger volume touch (TriggerBase
+    //     prefix, position match), object damage
+    //     (Destroyable.ApplyDamage prefix; EVT_DESTROY scripts),
+    //     object proximity (EVT_COLLIDE/EVT_USE scripts: player
+    //     within 3.5 m, the pickup/collide approximation), level
+    //     start. Counter guards (qUserVarValue > N) require that
+    //     many distinct event positions before completing.
+    //   Item modes -- enter (player inside the room AABB;
+    //     approximation, AABBs overlap), destroy/player_weapon
+    //     (damage at the item position), player (proximity),
+    //     activate (trigger touch at the item position). All
+    //     items must complete (designer intent; D3's Inform
+    //     all-items check has an index bug that completes on the
+    //     first item -- deliberately not replicated).
+    // Enable events are observed on the same routes and flip the
+    // goal's enabled state (L2 enables most goals as you go).
+    //
+    // Honest limits: no stock objective-list UI; damage routes
+    // complete on the first damaging hit at the position, not
+    // proven destruction; proximity/AABB are approximations of
+    // D3 collide/room membership; interval/timer Dallas events
+    // with no position stay census (consumer_active=false in the
+    // sidecar, displayed but never marked complete); save/load
+    // restores only what trigger/switch state proves (the
+    // RoomFog restore pattern), not proximity completions.
+    //
+    // Fail-open: no bound sidecar / no goals leaves the level
+    // exactly as today and logs why.
+    [HarmonyPatch(typeof(GameplayManager), "StartLevel")]
+    [HarmonyPriority(LevelLifecycle.PrioStartLevelLevelGoals)]
+    public class GameplayManager_StartLevel_LevelGoals
+    {
+        static void Postfix()
+        {
+            try { LevelGoals.StartLevel(); }
+            catch (Exception ex)
+            {
+                Debug.Log("[LevelGoals] StartLevel postfix failed: " +
+                    ex.ToString());
+            }
+        }
+    }
+
+    [HarmonyPatch(typeof(TriggerBase), "OnTrigger")]
+    public class TriggerBase_OnTrigger_LevelGoals
+    {
+        static void Prefix(TriggerBase __instance, Collider other,
+            bool ___m_has_triggered)
+        {
+            try
+            {
+                LevelGoals.OnTriggerPrefix(__instance, other,
+                    ___m_has_triggered);
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[LevelGoals] trigger prefix failed: " +
+                    ex.ToString());
+            }
+        }
+    }
+
+    [HarmonyPatch(typeof(Destroyable), "ApplyDamage")]
+    [HarmonyPriority(790)]
+    public class Destroyable_ApplyDamage_LevelGoals
+    {
+        static void Prefix(Destroyable __instance)
+        {
+            try { LevelGoals.OnDestroyableDamage(__instance); }
+            catch (Exception ex)
+            {
+                Debug.Log("[LevelGoals] damage prefix failed: " +
+                    ex.ToString());
+            }
+        }
+    }
+
+    // Pure goal tracking (no Unity types): the verifier harness
+    // drives this exact shipped code via reflection.
+    public static class GoalTracker
+    {
+        public class GoalState
+        {
+            public int Index;
+            public string Title;
+            public int Priority;
+            public bool Secondary;
+            public bool Enabled;
+            public bool ConsumerActive;
+            public bool Completed;
+            public int ItemCount;
+            public readonly HashSet<int> ItemsDone =
+                new HashSet<int>();
+            public int RequiredEventCount = 1;
+            public readonly HashSet<string> EventPositionsFired =
+                new HashSet<string>();
+        }
+
+        public class Tracker
+        {
+            public readonly List<GoalState> Goals =
+                new List<GoalState>();
+
+            public GoalState ByIndex(int index)
+            {
+                foreach (GoalState g in Goals)
+                    if (g.Index == index)
+                        return g;
+                return null;
+            }
+
+            // Current goal: enabled + incomplete primaries with
+            // priority > 0, lowest priority first; then priority
+            // 0 primaries in file order; then secondaries.
+            public GoalState Current()
+            {
+                GoalState best = null;
+                foreach (GoalState g in Goals)
+                {
+                    if (!g.Enabled || g.Completed || g.Secondary ||
+                        g.Priority <= 0)
+                        continue;
+                    if (best == null || g.Priority < best.Priority)
+                        best = g;
+                }
+                if (best != null)
+                    return best;
+                foreach (GoalState g in Goals)
+                    if (g.Enabled && !g.Completed && !g.Secondary)
+                        return g;
+                foreach (GoalState g in Goals)
+                    if (g.Enabled && !g.Completed)
+                        return g;
+                return null;
+            }
+
+            // Dallas completion event fired at a position key.
+            // Returns true only on the call that completes the
+            // goal (counter guards need RequiredEventCount
+            // distinct positions).
+            public bool FireEvent(int index, string positionKey)
+            {
+                GoalState g = ByIndex(index);
+                if (g == null || g.Completed || !g.ConsumerActive)
+                    return false;
+                g.EventPositionsFired.Add(positionKey);
+                if (g.EventPositionsFired.Count <
+                        g.RequiredEventCount)
+                    return false;
+                g.Completed = true;
+                return true;
+            }
+
+            // One target item completed (item modes). All items
+            // must complete.
+            public bool FireItem(int index, int item)
+            {
+                GoalState g = ByIndex(index);
+                if (g == null || g.Completed || !g.ConsumerActive)
+                    return false;
+                g.ItemsDone.Add(item);
+                if (g.ItemCount <= 0 ||
+                    g.ItemsDone.Count < g.ItemCount)
+                    return false;
+                g.Completed = true;
+                return true;
+            }
+
+            public bool SetEnabled(int index, bool enabled)
+            {
+                GoalState g = ByIndex(index);
+                if (g == null || g.Enabled == enabled)
+                    return false;
+                g.Enabled = enabled;
+                return true;
+            }
+
+            public int CompletedCount
+            {
+                get
+                {
+                    int n = 0;
+                    foreach (GoalState g in Goals)
+                        if (g.Completed)
+                            n++;
+                    return n;
+                }
+            }
+        }
+    }
+
+    public static class LevelGoals
+    {
+        private const float kTriggerRadius = 3.0f;
+        private const float kObjectRadius = 2.5f;
+        private const float kProximityRadius = 3.5f;
+
+        private static GoalTracker.Tracker s_tracker;
+        private static List<D3Sidecar.GoalRecord> s_goals =
+            new List<D3Sidecar.GoalRecord>();
+        private static GameObject s_driver;
+        private static int s_announcedIndex = -2;
+
+        internal static void StartLevel()
+        {
+            s_tracker = null;
+            s_goals = new List<D3Sidecar.GoalRecord>();
+            s_announcedIndex = -2;
+            if (s_driver != null)
+            {
+                UnityEngine.Object.Destroy(s_driver);
+                s_driver = null;
+            }
+            D3Sidecar.SidecarData data = D3Sidecar.Get();
+            if (data == null || data.Goals.Count == 0)
+            {
+                Debug.Log("[LevelGoals] no bound sidecar goals; " +
+                    "goal display/tracking OFF.");
+                return;
+            }
+            s_goals = data.Goals;
+            s_tracker = new GoalTracker.Tracker();
+            foreach (D3Sidecar.GoalRecord goal in s_goals)
+            {
+                int required = 1;
+                foreach (D3Sidecar.GoalEventRecord ev in
+                        goal.CompletionEvents)
+                    if (ev.RequiredCount > required)
+                        required = ev.RequiredCount;
+                s_tracker.Goals.Add(new GoalTracker.GoalState
+                {
+                    Index = goal.Index,
+                    Title = goal.Title,
+                    Priority = goal.Priority,
+                    Secondary = goal.Secondary,
+                    Enabled = goal.Enabled,
+                    ConsumerActive = goal.ConsumerActive,
+                    ItemCount = goal.Items.Count,
+                    RequiredEventCount = required,
+                });
+                Debug.Log("[LevelGoals] goal " + goal.Index +
+                    " prio " + goal.Priority +
+                    (goal.Secondary ? " secondary" : "") +
+                    (goal.Enabled ? " enabled" : " disabled") +
+                    " mode " + (goal.CompMode ?? "none") +
+                    (goal.ConsumerActive ? " active" : " census") +
+                    ": " + goal.Title +
+                    (goal.Description != null
+                        ? " -- " + goal.Description : ""));
+            }
+            // Level-start Dallas events complete immediately.
+            foreach (D3Sidecar.GoalRecord goal in s_goals)
+                foreach (D3Sidecar.GoalEventRecord ev in
+                        goal.CompletionEvents)
+                    if (ev.Route == "level_start")
+                        CompleteByEvent(goal, ev, "level_start");
+            RestoreFiredEvents();
+            s_driver = new GameObject("LevelGoalsDriver");
+            s_driver.AddComponent<LevelGoalsDriver>();
+            AnnounceCurrent(true);
+        }
+
+        private static D3Sidecar.GoalRecord RecordOf(int index)
+        {
+            foreach (D3Sidecar.GoalRecord goal in s_goals)
+                if (goal.Index == index)
+                    return goal;
+            return null;
+        }
+
+        private static string PosKey(Vector3 pos)
+        {
+            return pos.x.ToString("F1") + "," +
+                   pos.y.ToString("F1") + "," +
+                   pos.z.ToString("F1");
+        }
+
+        private static void AnnounceCurrent(bool force)
+        {
+            if (s_tracker == null)
+                return;
+            GoalTracker.GoalState current = s_tracker.Current();
+            int index = current != null ? current.Index : -1;
+            if (!force && index == s_announcedIndex)
+                return;
+            s_announcedIndex = index;
+            if (current == null)
+            {
+                Debug.Log("[LevelGoals] no current goal (" +
+                    s_tracker.CompletedCount + "/" +
+                    s_tracker.Goals.Count + " completed).");
+                return;
+            }
+            Debug.Log("[LevelGoals] current goal " + current.Index +
+                ": " + current.Title);
+            try
+            {
+                GameplayManager.AddHUDMessage(
+                    "OBJECTIVE: " + current.Title.ToUpperInvariant(),
+                    -1, true);
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[LevelGoals] HUD announce failed: " +
+                    ex.Message);
+            }
+        }
+
+        private static void OnGoalCompleted(
+            D3Sidecar.GoalRecord goal)
+        {
+            string message = goal.CompletionMessage ?? goal.Title;
+            Debug.Log("[LevelGoals] goal " + goal.Index +
+                " COMPLETED: " + goal.Title);
+            try
+            {
+                GameplayManager.AddHUDMessage(
+                    "OBJECTIVE COMPLETE: " +
+                    message.ToUpperInvariant(), -1, true);
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[LevelGoals] HUD complete failed: " +
+                    ex.Message);
+            }
+            AnnounceCurrent(false);
+        }
+
+        private static void CompleteByEvent(
+            D3Sidecar.GoalRecord goal,
+            D3Sidecar.GoalEventRecord ev, string key)
+        {
+            if (s_tracker == null)
+                return;
+            if (s_tracker.FireEvent(goal.Index, key))
+                OnGoalCompleted(goal);
+            else
+            {
+                GoalTracker.GoalState state =
+                    s_tracker.ByIndex(goal.Index);
+                if (state != null && !state.Completed)
+                    Debug.Log("[LevelGoals] goal " + goal.Index +
+                        " event " + (ev.Name ?? ev.Kind) + " fired (" +
+                        state.EventPositionsFired.Count + "/" +
+                        state.RequiredEventCount + ").");
+            }
+        }
+
+        private static void CompleteByItem(
+            D3Sidecar.GoalRecord goal, int item)
+        {
+            if (s_tracker != null &&
+                s_tracker.FireItem(goal.Index, item))
+                OnGoalCompleted(goal);
+        }
+
+        private static void ApplyEnableEvent(
+            D3Sidecar.GoalRecord goal,
+            D3Sidecar.GoalEventRecord ev)
+        {
+            if (s_tracker != null &&
+                s_tracker.SetEnabled(goal.Index, ev.Enable))
+            {
+                Debug.Log("[LevelGoals] goal " + goal.Index +
+                    (ev.Enable ? " ENABLED: " : " DISABLED: ") +
+                    goal.Title);
+                AnnounceCurrent(false);
+            }
+        }
+
+        // One observed position (trigger touch / damage /
+        // proximity) against every event + item route that
+        // matches its kind.
+        private static void Observe(Vector3 pos, string routeKind,
+            float radius)
+        {
+            if (s_tracker == null)
+                return;
+            foreach (D3Sidecar.GoalRecord goal in s_goals)
+            {
+                foreach (D3Sidecar.GoalEventRecord ev in
+                        goal.CompletionEvents)
+                {
+                    if (!ev.HasPos || ev.Route != routeKind)
+                        continue;
+                    if (Vector3.Distance(pos, ev.Pos) <= radius)
+                        CompleteByEvent(goal, ev, PosKey(ev.Pos));
+                }
+                foreach (D3Sidecar.GoalEventRecord ev in
+                        goal.EnableEvents)
+                {
+                    if (!ev.HasPos || ev.Route != routeKind)
+                        continue;
+                    if (Vector3.Distance(pos, ev.Pos) <= radius)
+                        ApplyEnableEvent(goal, ev);
+                }
+                if (goal.CompMode == "activate" &&
+                    routeKind == "trigger")
+                    for (int i = 0; i < goal.Items.Count; i++)
+                        if (goal.Items[i].HasPos &&
+                            Vector3.Distance(pos,
+                                goal.Items[i].Pos) <= radius)
+                            CompleteByItem(goal, i);
+                if ((goal.CompMode == "destroy" ||
+                     goal.CompMode == "player_weapon") &&
+                    routeKind == "object_damage")
+                    for (int i = 0; i < goal.Items.Count; i++)
+                        if (goal.Items[i].HasPos &&
+                            Vector3.Distance(pos,
+                                goal.Items[i].Pos) <= radius)
+                            CompleteByItem(goal, i);
+            }
+        }
+
+        internal static void OnTriggerPrefix(TriggerBase instance,
+            Collider other, bool hasTriggered)
+        {
+            if (instance == null || other == null ||
+                s_tracker == null)
+                return;
+            if ((instance.m_one_time && hasTriggered) ||
+                (other.gameObject.layer == 12 &&
+                 !instance.m_player_weapons))
+                return;
+            Observe(instance.transform.position, "trigger",
+                kTriggerRadius);
+        }
+
+        internal static void OnDestroyableDamage(
+            Destroyable instance)
+        {
+            if (instance == null || s_tracker == null)
+                return;
+            Observe(instance.transform.position, "object_damage",
+                kObjectRadius);
+        }
+
+        // Proximity routes, ticked by the driver: Dallas
+        // collide/use events, player item mode, enter item mode
+        // (room AABB).
+        internal static void TickProximity()
+        {
+            if (s_tracker == null)
+                return;
+            PlayerShip ship = GameManager.m_player_ship;
+            if (ship == null)
+                return;
+            Vector3 pos = ship.transform.position;
+            Observe(pos, "object_proximity", kProximityRadius);
+            foreach (D3Sidecar.GoalRecord goal in s_goals)
+            {
+                if (goal.CompMode == "player")
+                    for (int i = 0; i < goal.Items.Count; i++)
+                        if (goal.Items[i].HasPos &&
+                            Vector3.Distance(pos,
+                                goal.Items[i].Pos) <=
+                                kProximityRadius)
+                            CompleteByItem(goal, i);
+                if (goal.CompMode == "enter")
+                    for (int i = 0; i < goal.Items.Count; i++)
+                    {
+                        D3Sidecar.GoalItemRecord item =
+                            goal.Items[i];
+                        if (!item.HasBounds)
+                            continue;
+                        Vector3 d = pos - item.Centre;
+                        if (Math.Abs(d.x) <= item.Extents.x &&
+                            Math.Abs(d.y) <= item.Extents.y &&
+                            Math.Abs(d.z) <= item.Extents.z)
+                            CompleteByItem(goal, i);
+                    }
+            }
+        }
+
+        // Save/load restore: completion/enable events whose
+        // trigger already fired or whose switch already
+        // activated apply immediately (RoomFog pattern).
+        private static void RestoreFiredEvents()
+        {
+            try
+            {
+                TriggerBase[] triggers =
+                    UnityEngine.Object.FindObjectsOfType<TriggerBase>();
+                ScriptBase[] scripts =
+                    UnityEngine.Object.FindObjectsOfType<ScriptBase>();
+                FieldInfo trigField = typeof(TriggerBase).GetField(
+                    "m_has_triggered",
+                    BindingFlags.NonPublic | BindingFlags.Instance);
+                FieldInfo didField = null;
+                for (Type t = typeof(ScriptBase);
+                     t != null && didField == null; t = t.BaseType)
+                    didField = t.GetField("did_activate",
+                        BindingFlags.NonPublic |
+                        BindingFlags.Public | BindingFlags.Instance);
+                foreach (D3Sidecar.GoalRecord goal in s_goals)
+                {
+                    foreach (D3Sidecar.GoalEventRecord ev in
+                            goal.CompletionEvents)
+                        if (EventAlreadyFired(ev, triggers, scripts,
+                                trigField, didField))
+                            CompleteByEvent(goal, ev, PosKey(ev.Pos));
+                    foreach (D3Sidecar.GoalEventRecord ev in
+                            goal.EnableEvents)
+                        if (EventAlreadyFired(ev, triggers, scripts,
+                                trigField, didField))
+                            ApplyEnableEvent(goal, ev);
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[LevelGoals] restore failed: " +
+                    ex.Message);
+            }
+        }
+
+        private static bool EventAlreadyFired(
+            D3Sidecar.GoalEventRecord ev, TriggerBase[] triggers,
+            ScriptBase[] scripts, FieldInfo trigField,
+            FieldInfo didField)
+        {
+            if (!ev.HasPos)
+                return false;
+            if (ev.Route == "trigger" && trigField != null)
+            {
+                foreach (TriggerBase tb in triggers)
+                    if (tb != null && tb.m_one_time &&
+                        Vector3.Distance(tb.transform.position,
+                            ev.Pos) <= kTriggerRadius &&
+                        (bool)trigField.GetValue(tb))
+                        return true;
+                return false;
+            }
+            if ((ev.Route == "object_damage" ||
+                 ev.Route == "object_proximity") &&
+                didField != null)
+            {
+                foreach (ScriptBase sb in scripts)
+                    if (sb != null &&
+                        Vector3.Distance(sb.transform.position,
+                            ev.Pos) <= kObjectRadius &&
+                        (bool)didField.GetValue(sb))
+                        return true;
+            }
+            return false;
+        }
+    }
+
+    public class LevelGoalsDriver : MonoBehaviour
+    {
+        private float m_timer;
+
+        private void Update()
+        {
+            try
+            {
+                m_timer += Time.deltaTime;
+                if (m_timer < 0.25f)
+                    return;
+                m_timer = 0f;
+                LevelGoals.TickProximity();
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[LevelGoals] driver failed: " +
+                    ex.ToString());
+                enabled = false;
+            }
+        }
+    }
+}
