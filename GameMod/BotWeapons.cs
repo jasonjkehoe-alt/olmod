@@ -124,6 +124,18 @@
 // projectile axis and hides the stock core. Trails stay
 // suppressed; stock/player shots never enter this path
 // (driven battery shots only, pool restore in RemoveVisual).
+// LOAD TIMING (Dec 14 click-through, Jason: bolts still
+// formless): LoadBoltAssets was only called lazily at the
+// first driven shot, after PostLoadCleanup's body had
+// unloaded the poc bundle -- log "bolt assets missing
+// (mesh=False mats=False)", fail-open kept the tinted stock
+// core, HideStockMesh never ran. The assets themselves were
+// fine (LaserLookSound loaded the same names in its
+// PostLoadCleanup Prefix: blueMesh=True blueMats=True).
+// Fix: load bolt assets in OnLevelLoad alongside LoadClips,
+// inside the same bundle-still-loaded window; the lazy call
+// in ApplyBoltVisual stays as a fallback. ClearAll resets
+// the cached mesh/materials/log flags like the clips.
 // clips and material caches (Phase 3 lifecycle pattern); pooled
 // projectile materials restore on the next non-bot-weapons shot
 // reusing the slot, before LaserLookSound's postfix runs
@@ -412,6 +424,10 @@ namespace GameMod
             s_cueCapture = null;
             s_clips.Clear();
             s_clipsLoaded = false;
+            s_boltMesh = null;
+            s_boltMats = null;
+            s_boltLogged = false;
+            s_boltMissingLogged = false;
             s_tintCache.Clear();
             s_origMats.Clear();
             // Pooled projectiles die with the level; any visual
@@ -1148,8 +1164,12 @@ namespace GameMod
 
         // Load the D3 bolt mesh/materials from the poc bundle
         // (LaserLookSound.LoadAssets pattern: scan loaded
-        // bundles by asset name). Fail-open: no assets = the
-        // tinted stock core stands, loudly logged once.
+        // bundles by asset name). MUST run while the bundle is
+        // still loaded -- OnLevelLoad in the PostLoadCleanup
+        // Prefix, alongside LoadClips; by the first shot the
+        // bundle is unloaded and this finds nothing (Dec 14).
+        // Fail-open: no assets = the tinted stock core stands,
+        // loudly logged once.
         private static bool LoadBoltAssets()
         {
             if (s_boltMesh != null && s_boltMats != null)
@@ -1192,6 +1212,10 @@ namespace GameMod
                     (s_boltMats != null) +
                     "); driven lasers keep tinted stock core");
             }
+            if (s_boltMesh != null && s_boltMats != null)
+                Debug.Log(kTag + " bolt assets loaded mesh=" +
+                    s_boltMesh.name + " mats=" +
+                    s_boltMats.Length);
             return s_boltMesh != null && s_boltMats != null;
         }
 
@@ -1716,7 +1740,12 @@ namespace GameMod
                 // Same-state reload/respawn: re-scan for container
                 // bots released since, keep existing clocks.
                 if (isD3)
+                {
+                    // Retry in case the first load missed the
+                    // bundle window; no-op once cached.
+                    LoadBoltAssets();
                     LatchLevelRobots();
+                }
                 return;
             }
             if (decision > 0)
@@ -1727,6 +1756,11 @@ namespace GameMod
                     ClearAll("new D3 level " + tag);
                 s_latchedLevelTag = tag;
                 LoadClips();
+                // Same bundle-still-loaded window as the clips:
+                // PostLoadCleanup's body unloads the poc bundle
+                // afterwards (loaded assets survive, the bundle
+                // lookup does not).
+                LoadBoltAssets();
                 LatchLevelRobots();
                 s_lifecycleKnown = true;
                 s_lifecycleD3Applied = true;
