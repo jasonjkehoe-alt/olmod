@@ -14,7 +14,7 @@
 // multiplayer hooks below 400).
 //
 // Phase order on an add-on (custom/D3) level load:
-//   1. UserLevelLoader.Awake -> PostLoadCleanup PREFIXES (960..920):
+//   1. UserLevelLoader.Awake -> PostLoadCleanup PREFIXES (960..915):
 //      snapshot clone materials / prefabs BEFORE the original body
 //      clears m_assetDatabaseAssets and unloads bundles; the laser
 //      applies/restores here while the poc bundle is still loaded.
@@ -59,6 +59,9 @@ namespace GameMod
         internal const int PrioPostLoadPrefixMatcenSkin = 940;
         internal const int PrioPostLoadPrefixMatcenD3Bot = 930;
         internal const int PrioPostLoadPrefixLaser = 920;
+        // Afterburner visual asset preload (bundle still loaded;
+        // graft itself runs at StartLevel, priority 823 below).
+        internal const int PrioPostLoadPrefixAfterburner = 915;
         // PostLoadCleanup postfixes (act on activated scene).
         internal const int PrioPostLoadPostfixReflectionProbeFix = 560;
         internal const int PrioPostLoadPostfixDoorSkin = 550;
