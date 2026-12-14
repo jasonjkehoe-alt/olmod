@@ -207,6 +207,7 @@
     <Compile Include="AfterburnerPickup.cs" />
     <Compile Include="D3Difficulty.cs" />
     <Compile Include="RobotHp.cs" />
+    <Compile Include="RobotAi.cs" />
     <Compile Include="PickupAmounts.cs" />
     <Compile Include="LevelError.cs" />
     <Compile Include="LevelLifecycle.cs" />

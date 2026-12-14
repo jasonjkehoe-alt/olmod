@@ -1,0 +1,379 @@
+using System;
+using System.Collections.Generic;
+using HarmonyLib;
+using Overload;
+using UnityEngine;
+
+namespace GameMod
+{
+    // Robot AI consumer (Wave 3 Slice 1, Dec 14 2026):
+    // per-instance D3 AI-chunk parameters from the sidecar
+    // robots[].ai.overload section (converter ai_record in
+    // converters/d3_bot_weapons.py). General mechanism: any
+    // D3 robot gname present in any level, identity by the
+    // same typed-nearest instance latch as RobotHp (never
+    // enemy_type alone -- DRONEA is shared by 19 D3 bots),
+    // matcen prods by sidecar matcens[] prod names.
+    //
+    // Applied (null field = stock value stands, fail-open
+    // per field; absent ai / older sidecar = stock brain
+    // whole):
+    //   AI_fov              floor only: max(current, D3 deg).
+    //                       The settled wake triple (FOV 360
+    //                       + near sensor + aim 12) is never
+    //                       narrowed by this slice.
+    //   AI_max_combat_speed / AI_approach_max_speed /
+    //   AI_path_move_speed  D3 max_vel x SCALE (x attack %
+    //                       for combat), capped 12.
+    //   m_dodge_speed       0 when D3 dodge_percent is 0
+    //                       (never-dodge proven), else
+    //                       dodge_vel% x max_vel x SCALE.
+    //   AI_legal_BACKOFF / AI_legal_RUNAWAY
+    //                       false when life_preservation 0
+    //                       (never-flee proven), else true.
+    //   AI_backoff_speed    -flee_vel% x max_vel x SCALE.
+    //   AI_max_backoff_dist circle_distance x SCALE.
+    //   AI_target_lead_scale lead_accuracy direct.
+    //   m_firing_spread     fire_spread radians -> degrees.
+    //   AI_awaken_dist      stock x hearing (relative).
+    //   AI_pathfind_to_approach_dist
+    //                       stock x (0.5 + aggression).
+    // Relative fields are computed from a per-instance
+    // baseline captured before first apply, so re-apply
+    // (ReadPresetData + Start + Reveal) never compounds.
+    // GuideBot is excluded (never in robots[]; gate anyway).
+    // Super/variant robots whose D3 record matched ARE
+    // driven (superthief's generic is its own D3 identity;
+    // RobotHp precedent) -- unmatched stock bots keep the
+    // stock brain. Carried raw in the sidecar, named
+    // unapplied: turn rates (units unproven), dodge
+    // probability (no stock field), melee damage/latency
+    // (no stock field), frustration/roaming/curiousity/
+    // vision/fight_*/biased flight/avoid-friends.
+    internal static class RobotAi
+    {
+        private const string kTag = "[D3RobotAi]";
+        private const float kMatchTolerance = 6f;
+
+        private static readonly Dictionary<int,
+            D3Sidecar.RobotAiRecord> s_latched =
+            new Dictionary<int, D3Sidecar.RobotAiRecord>();
+        private static readonly Dictionary<int, float[]>
+            s_baseline = new Dictionary<int, float[]>();
+        private static string s_latchedLevelTag;
+
+        // Pure decisions (offline-verifier driven).
+        internal static float FovFloor(float current, float d3Deg)
+        {
+            return Math.Max(current, d3Deg);
+        }
+
+        internal static float ScaledDist(float baseline,
+            float scale)
+        {
+            return baseline * scale;
+        }
+
+        private static D3Sidecar.RobotRecord RecordForGname(
+            D3Sidecar.SidecarData data, string gname)
+        {
+            foreach (D3Sidecar.RobotRecord rec in data.Robots)
+                if (rec.Gname == gname)
+                    return rec;
+            return null;
+        }
+
+        private static void Apply(Robot robot,
+            D3Sidecar.RobotAiRecord ai, string gname, string via)
+        {
+            int id = robot.GetInstanceID();
+            float[] baseline;
+            if (!s_baseline.TryGetValue(id, out baseline))
+            {
+                baseline = new float[] {
+                    robot.AI_awaken_dist,
+                    robot.AI_pathfind_to_approach_dist,
+                };
+                s_baseline[id] = baseline;
+            }
+            if (ai.FovDeg.HasValue)
+                robot.AI_fov = FovFloor(robot.AI_fov,
+                                        ai.FovDeg.Value);
+            if (ai.CombatSpeed.HasValue)
+                robot.AI_max_combat_speed = ai.CombatSpeed.Value;
+            if (ai.ApproachSpeed.HasValue)
+                robot.AI_approach_max_speed =
+                    ai.ApproachSpeed.Value;
+            if (ai.PathSpeed.HasValue)
+                robot.AI_path_move_speed = ai.PathSpeed.Value;
+            if (ai.DodgeSpeed.HasValue)
+                robot.m_dodge_speed = ai.DodgeSpeed.Value;
+            if (ai.BackoffSpeed.HasValue)
+                robot.AI_backoff_speed = ai.BackoffSpeed.Value;
+            if (ai.BackoffDist.HasValue)
+                robot.AI_max_backoff_dist = ai.BackoffDist.Value;
+            if (ai.LegalBackoff.HasValue)
+                robot.AI_legal_BACKOFF = ai.LegalBackoff.Value;
+            if (ai.LegalRunaway.HasValue)
+                robot.AI_legal_RUNAWAY = ai.LegalRunaway.Value;
+            if (ai.LeadScale.HasValue)
+                robot.AI_target_lead_scale = ai.LeadScale.Value;
+            if (ai.FiringSpreadDeg.HasValue)
+                robot.m_firing_spread = ai.FiringSpreadDeg.Value;
+            if (ai.AwakenScale.HasValue)
+                robot.AI_awaken_dist = ScaledDist(baseline[0],
+                                                  ai.AwakenScale.Value);
+            if (ai.PathfindScale.HasValue)
+                robot.AI_pathfind_to_approach_dist =
+                    ScaledDist(baseline[1],
+                               ai.PathfindScale.Value);
+            s_latched[id] = ai;
+            Debug.Log(kTag + " " + gname + " via " + via +
+                      " type=" + robot.robot_type +
+                      " fov=" + robot.AI_fov +
+                      " combat=" + robot.AI_max_combat_speed +
+                      " dodge=" + robot.m_dodge_speed +
+                      " lead=" + robot.AI_target_lead_scale +
+                      " awaken=" + robot.AI_awaken_dist);
+        }
+
+        private static D3Sidecar.RobotRecord MatchRobot(
+            D3Sidecar.SidecarData data, Robot robot,
+            HashSet<string> claimed, out string claimKey)
+        {
+            claimKey = null;
+            if (robot.m_is_guide_bot)
+                return null;
+            Vector3 pos = robot.transform.position;
+            D3Sidecar.RobotRecord best = null;
+            string bestKey = null;
+            float bestDist = float.MaxValue;
+            foreach (D3Sidecar.RobotRecord rec in data.Robots)
+            {
+                if (rec.Ai == null)
+                    continue;
+                if (rec.EnemyType != null &&
+                    robot.robot_type.ToString() != rec.EnemyType)
+                    continue;
+                for (int i = 0; i < rec.Instances.Count; i++)
+                {
+                    string key = rec.Gname + "#" + i;
+                    if (claimed != null && claimed.Contains(key))
+                        continue;
+                    float d = Vector3.Distance(
+                        pos, rec.Instances[i].Pos);
+                    if (d < bestDist)
+                    {
+                        bestDist = d;
+                        best = rec;
+                        bestKey = key;
+                    }
+                }
+            }
+            if (best == null || bestDist > kMatchTolerance)
+                return null;
+            claimKey = bestKey;
+            return best;
+        }
+
+        private static void LevelScan(string via)
+        {
+            D3Sidecar.SidecarData data = D3Sidecar.Get();
+            if (data == null || data.Robots.Count == 0)
+                return;
+            if (data.LevelTag != s_latchedLevelTag)
+            {
+                s_latched.Clear();
+                s_baseline.Clear();
+                s_latchedLevelTag = data.LevelTag;
+            }
+            Robot[] robots =
+                UnityEngine.Object.FindObjectsOfType<Robot>();
+            if (robots == null || robots.Length == 0)
+                return;
+            var pairs = new List<KeyValuePair<float, Robot>>();
+            foreach (Robot robot in robots)
+            {
+                if (robot == null || robot.m_is_guide_bot)
+                    continue;
+                string key;
+                D3Sidecar.RobotRecord rec =
+                    MatchRobot(data, robot, null, out key);
+                if (rec == null)
+                    continue;
+                float best = float.MaxValue;
+                foreach (var inst in rec.Instances)
+                {
+                    float d = Vector3.Distance(
+                        robot.transform.position, inst.Pos);
+                    if (d < best) best = d;
+                }
+                pairs.Add(new KeyValuePair<float, Robot>(best, robot));
+            }
+            pairs.Sort((a, b) => a.Key.CompareTo(b.Key));
+            var claimed = new HashSet<string>();
+            int patched = 0;
+            foreach (KeyValuePair<float, Robot> pair in pairs)
+            {
+                string key;
+                D3Sidecar.RobotRecord rec = MatchRobot(
+                    data, pair.Value, claimed, out key);
+                if (rec == null)
+                    continue;
+                claimed.Add(key);
+                Apply(pair.Value, rec.Ai, rec.Gname, via);
+                patched++;
+            }
+            if (patched > 0)
+                Debug.Log(kTag + " patched " + patched +
+                          " robot(s) via " + via + " on " +
+                          data.LevelTag);
+        }
+
+        [HarmonyPatch(typeof(RobotManager), "ReadPresetData")]
+        internal static class ReadPresetDataPatch
+        {
+            private static void Postfix(GameObject[] robot_prefab)
+            {
+                try
+                {
+                    if (robot_prefab != null)
+                        return;
+                    LevelScan("ReadPresetData");
+                }
+                catch (Exception ex)
+                {
+                    Debug.Log(kTag + " ReadPresetData postfix " +
+                              "failed (fail open): " + ex.Message);
+                }
+            }
+        }
+
+        [HarmonyPatch(typeof(Robot), "Start")]
+        internal static class RobotStartPatch
+        {
+            private static void Postfix(Robot __instance)
+            {
+                try
+                {
+                    if (__instance == null ||
+                        __instance.m_is_guide_bot)
+                        return;
+                    D3Sidecar.SidecarData data = D3Sidecar.Get();
+                    if (data == null || data.Robots.Count == 0)
+                        return;
+                    string key;
+                    D3Sidecar.RobotRecord rec = MatchRobot(
+                        data, __instance, null, out key);
+                    if (rec == null)
+                        return;
+                    Apply(__instance, rec.Ai, rec.Gname,
+                          "Robot.Start");
+                }
+                catch (Exception ex)
+                {
+                    Debug.Log(kTag + " Robot.Start postfix " +
+                              "failed (fail open): " + ex.Message);
+                }
+            }
+        }
+
+        [HarmonyPatch(typeof(Robot), "RevealRobot")]
+        internal static class RevealRobotPatch
+        {
+            private static void Postfix(Robot __instance)
+            {
+                try
+                {
+                    D3Sidecar.RobotAiRecord ai;
+                    if (__instance == null ||
+                        !s_latched.TryGetValue(
+                            __instance.GetInstanceID(), out ai))
+                        return;
+                    Apply(__instance, ai, "latched",
+                          "RevealRobot");
+                }
+                catch (Exception ex)
+                {
+                    Debug.Log(kTag + " RevealRobot postfix " +
+                              "failed (fail open): " + ex.Message);
+                }
+            }
+        }
+
+        [HarmonyPatch(typeof(Robot), "SpawnRobotFromMatcen")]
+        internal static class SpawnRobotFromMatcenPatch
+        {
+            private static void Postfix(Vector3 spawn_position,
+                RobotMatcen matcen)
+            {
+                try
+                {
+                    if (matcen == null)
+                        return;
+                    D3Sidecar.SidecarData data = D3Sidecar.Get();
+                    if (data == null || data.Robots.Count == 0)
+                        return;
+                    Vector3 mpos = matcen.transform != null
+                        ? matcen.transform.position
+                        : spawn_position;
+                    D3Sidecar.MatcenRecord best = null;
+                    float bestDist = float.MaxValue;
+                    foreach (D3Sidecar.MatcenRecord rec in
+                             data.Matcens)
+                    {
+                        float d = Vector3.Distance(mpos, rec.Pos);
+                        if (d < bestDist)
+                        {
+                            bestDist = d;
+                            best = rec;
+                        }
+                    }
+                    if (best == null || bestDist > 6f)
+                        return;
+                    Robot[] robots = UnityEngine.Object
+                        .FindObjectsOfType<Robot>();
+                    Robot spawned = null;
+                    float sd = float.MaxValue;
+                    foreach (Robot robot in robots)
+                    {
+                        if (robot == null || robot.m_is_guide_bot)
+                            continue;
+                        float d = Vector3.Distance(
+                            robot.transform.position, spawn_position);
+                        if (d < sd)
+                        {
+                            sd = d;
+                            spawned = robot;
+                        }
+                    }
+                    if (spawned == null || sd > 6f)
+                        return;
+                    D3Sidecar.RobotRecord r1 = best.Prod1 != null
+                        ? RecordForGname(data, best.Prod1) : null;
+                    D3Sidecar.RobotRecord r2 = best.Prod2 != null
+                        ? RecordForGname(data, best.Prod2) : null;
+                    string prod = RobotHp.ChooseProd(
+                        best.Prod1, best.Prod2,
+                        r1 != null ? r1.EnemyType : null,
+                        r2 != null ? r2.EnemyType : null,
+                        spawned.robot_type.ToString());
+                    if (prod == null)
+                        return;
+                    D3Sidecar.RobotRecord record =
+                        RecordForGname(data, prod);
+                    if (record == null || record.Ai == null)
+                        return;
+                    Apply(spawned, record.Ai, prod,
+                          "matcen spawn");
+                }
+                catch (Exception ex)
+                {
+                    Debug.Log(kTag + " SpawnRobotFromMatcen " +
+                              "postfix failed (fail open): " +
+                              ex.Message);
+                }
+            }
+        }
+    }
+}

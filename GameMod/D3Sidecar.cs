@@ -396,6 +396,36 @@ namespace GameMod
             public List<BotWeaponInstanceRecord> Instances =
                 new List<BotWeaponInstanceRecord>();
             public RobotSoundsRecord Sounds; // Wave 2B, may be null
+            public RobotAiRecord Ai; // Wave 3 Slice 1, may be null
+        }
+
+        // robots[].ai.overload (Wave 3 Slice 1, Dec 14 2026):
+        // derived Overload values from the D3 generic-page AI
+        // chunk (converter ai_record; raw D3 fields ride the
+        // sidecar as census and are not parsed here). Every
+        // field nullable: null = leave the stock/robotdata
+        // value (fail-open per field). FovDeg is applied as a
+        // floor only (settled wake triple never narrowed);
+        // AwakenScale/PathfindScale multiply the robot's
+        // stock distances (hearing/aggression relative, no
+        // invented absolute). Absent ai (older sidecars) or
+        // consumer_active false parses as Ai == null and the
+        // stock brain stands whole.
+        internal class RobotAiRecord
+        {
+            public float? FovDeg;
+            public float? CombatSpeed;
+            public float? ApproachSpeed;
+            public float? PathSpeed;
+            public float? DodgeSpeed;
+            public float? BackoffSpeed; // negative or null
+            public float? BackoffDist;
+            public bool? LegalBackoff;
+            public bool? LegalRunaway;
+            public float? LeadScale;
+            public float? FiringSpreadDeg;
+            public float? AwakenScale;
+            public float? PathfindScale;
         }
 
         // matcens[] record (contract section 4): pos plus the D3
@@ -2691,6 +2721,12 @@ namespace GameMod
                                 out refusalReason))
                             return null;
                         robotRecord.Sounds = robotSounds;
+                        RobotAiRecord robotAi;
+                        if (!TryParseRobotAi(rec["ai"],
+                                "robots[" + i + "]",
+                                out robotAi, out refusalReason))
+                            return null;
+                        robotRecord.Ai = robotAi;
                         data.Robots.Add(robotRecord);
                     }
                 }
@@ -3782,6 +3818,104 @@ namespace GameMod
             if (raw < int.MinValue || raw > int.MaxValue)
                 return false;
             value = (int)raw;
+            return true;
+        }
+
+
+        // robots[].ai deep validation (Wave 3 Slice 1):
+        // absent/null/inactive = null record (stock brain).
+        // Present+active must carry an overload object whose
+        // fields are null or finite numbers inside the
+        // converter's clamped ranges; anything else is
+        // malformed data and refuses the sidecar whole
+        // (contract pattern), never a guessed brain.
+        private static bool TryParseRobotAi(JToken token,
+            string where, out RobotAiRecord rec,
+            out string refusal)
+        {
+            rec = null;
+            refusal = null;
+            if (token == null || token.Type == JTokenType.Null)
+                return true;
+            JObject obj = token as JObject;
+            bool active;
+            if (obj == null ||
+                !GetBool(obj, "consumer_active", out active))
+            {
+                refusal = where + " ai malformed";
+                return false;
+            }
+            if (!active)
+                return true;
+            JObject ov = obj["overload"] as JObject;
+            if (ov == null)
+            {
+                refusal = where + " ai.overload is not an object";
+                return false;
+            }
+            var ai = new RobotAiRecord();
+            bool ok =
+                GetNullableFloatInRange(ov, "fov_deg", 0f, 360f,
+                    out ai.FovDeg) &&
+                GetNullableFloatInRange(ov, "combat_speed", 0f,
+                    12f, out ai.CombatSpeed) &&
+                GetNullableFloatInRange(ov, "approach_speed", 0f,
+                    12f, out ai.ApproachSpeed) &&
+                GetNullableFloatInRange(ov, "path_speed", 0f,
+                    12f, out ai.PathSpeed) &&
+                GetNullableFloatInRange(ov, "dodge_speed", 0f,
+                    8f, out ai.DodgeSpeed) &&
+                GetNullableFloatInRange(ov, "backoff_speed",
+                    -12f, 0f, out ai.BackoffSpeed) &&
+                GetNullableFloatInRange(ov, "backoff_dist", 0f,
+                    20f, out ai.BackoffDist) &&
+                GetNullableBool(ov, "legal_backoff",
+                    out ai.LegalBackoff) &&
+                GetNullableBool(ov, "legal_runaway",
+                    out ai.LegalRunaway) &&
+                GetNullableFloatInRange(ov, "lead_scale", 0f, 1f,
+                    out ai.LeadScale) &&
+                GetNullableFloatInRange(ov, "firing_spread_deg",
+                    0f, 15f, out ai.FiringSpreadDeg) &&
+                GetNullableFloatInRange(ov, "awaken_scale", 0f,
+                    1f, out ai.AwakenScale) &&
+                GetNullableFloatInRange(ov, "pathfind_scale",
+                    0.5f, 1.5f, out ai.PathfindScale);
+            if (!ok)
+            {
+                refusal = where +
+                    " ai.overload field malformed or out of range";
+                return false;
+            }
+            rec = ai;
+            return true;
+        }
+
+        private static bool GetNullableFloatInRange(JObject obj,
+            string field, float lo, float hi, out float? value)
+        {
+            value = null;
+            JToken token = obj[field];
+            if (token == null || token.Type == JTokenType.Null)
+                return true;
+            float v;
+            if (!GetFloat(obj, field, out v) || v < lo || v > hi)
+                return false;
+            value = v;
+            return true;
+        }
+
+        private static bool GetNullableBool(JObject obj,
+            string field, out bool? value)
+        {
+            value = null;
+            JToken token = obj[field];
+            if (token == null || token.Type == JTokenType.Null)
+                return true;
+            bool v;
+            if (!GetBool(obj, field, out v))
+                return false;
+            value = v;
             return true;
         }
 
