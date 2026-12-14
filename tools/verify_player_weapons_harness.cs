@@ -52,6 +52,33 @@ class H {
     Check("plasma energy enough", (bool)Call(t,"EnergyDecision",0.1f,0.1f));
     Check("plasma energy dry", !(bool)Call(t,"EnergyDecision",0.05f,0.1f));
     Check("hud napalm after volley 49.3", (string)Call(t,"HudAmmoText",493,8,7f)=="49.3");
+    // Rest guns (Dec 14): Fusion charge scalar
+    Check("fusion tap x1", (float)Call(t,"FusionScalar",0f,3f,3f,-1f)==1f);
+    Check("fusion 3s hold x4", (float)Call(t,"FusionScalar",3f,3f,3f,-1f)==4f);
+    Check("fusion 6s uncapped x7", (float)Call(t,"FusionScalar",6f,3f,3f,-1f)==7f);
+    Check("fusion cap honoured", (float)Call(t,"FusionScalar",6f,3f,3f,4f)==4f);
+    // MassDriver zoom FOV (delay .5 full 1.0 target 18)
+    Check("zoom pre-delay base", (float)Call(t,"ZoomFov",0.4f,0.5f,1f,18f,90f)==90f);
+    Check("zoom mid 54", (float)Call(t,"ZoomFov",0.75f,0.5f,1f,18f,90f)==54f);
+    Check("zoom full 18", (float)Call(t,"ZoomFov",1.5f,0.5f,1f,18f,90f)==18f);
+    // Quad scalars
+    Check("quad energy x2", (float)Call(t,"QuadCost",0.15f,true,2f)==0.3f);
+    Check("quad wait +25pct", Math.Abs((float)Call(t,"QuadCost",0.25f,true,1.25f)-0.3125f)<0.0001f);
+    Check("nonquad cost plain", (float)Call(t,"QuadCost",0.15f,false,2f)==0.15f);
+    Check("quad mask 30 = 4 bolts", (int)Call(t,"MaskBolts",30)==4);
+    Check("mask 6 = 2 bolts", (int)Call(t,"MaskBolts",6)==2);
+    Check("mask 8 = 1 bolt", (int)Call(t,"MaskBolts",8)==1);
+    // Omega dps/leech/cone
+    Check("omega dps tick", Math.Abs((float)Call(t,"OmegaDamage",30f,0.1f,1f)-3f)<0.0001f);
+    Check("omega leech 10pct", Math.Abs((float)Call(t,"OmegaLeech",3f,0.1f)-0.3f)<0.0001f);
+    Check("omega in cone+range", (bool)Call(t,"OmegaInCone",0.9f,0.8f,9f,10f));
+    Check("omega out of cone", !(bool)Call(t,"OmegaInCone",0.5f,0.8f,5f,10f));
+    Check("omega out of range", !(bool)Call(t,"OmegaInCone",1f,0.8f,11f,10f));
+    // Gunboy grant cap 4
+    object[] g={0,4,1,false};
+    Check("gunboy grant 0->1", (int)Call(t,"GunboyGrant",g)==1 && (bool)g[3]);
+    g=new object[]{4,4,1,false};
+    Check("gunboy full refused", (int)Call(t,"GunboyGrant",g)==4 && !(bool)g[3]);
     Console.WriteLine("RESULT PASS="+pass+" FAIL="+fail);
     Environment.Exit(fail==0?0:1);
   }
