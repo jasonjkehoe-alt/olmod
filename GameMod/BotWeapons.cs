@@ -941,6 +941,76 @@ namespace GameMod
             return clone;
         }
 
+        // Bolt-only tint clone (Dec 14 evening flight fix).
+        // TintClone is wrong for the poc bolt materials in two
+        // measured ways (poc windows 2bead0a2, UnityPy):
+        //  * mat_laser_blue_0/2 (star/blob) are Particles/
+        //    Additive with _TintColor 0.5 grey and a shaped
+        //    _MainTex (white core, alpha 0 at the corners).
+        //    TintClone dropped _MainTex, so the additive quads
+        //    rendered as solid tinted squares -- the opaque
+        //    magenta square in Jason's Dec 14 screenshot. Keep
+        //    the texture: its alpha/white core carries the
+        //    shape, the tint carries the colour (blue fringe
+        //    x red/green tint goes dark, which additive reads
+        //    as fade-out, exactly the saturate look).
+        //  * mat_laser_blue_1 (body) is Standard with BOTH
+        //    _MainTex and _EmissionMap = bluelaserbody (blue)
+        //    and _EmissionColor HDR white 1.4. TintClone
+        //    dropped only _MainTex and set _EmissionColor to
+        //    the bare tint, so emission was tint x blue map
+        //    (red x blue ~ black) -- the dark-red bolt in the
+        //    same flight. Drop the blue emission map too and
+        //    drive emission at HDR gain so red/purple/green
+        //    read solid bright with no trail.
+        internal const float kBoltEmissionGain = 2.2f;
+
+        private static Material BoltTintClone(Material src,
+            Color tint)
+        {
+            if (src == null) return null;
+            bool additive = src.shader != null &&
+                src.shader.name.IndexOf("Additive",
+                    System.StringComparison.OrdinalIgnoreCase)
+                    >= 0;
+            string key = "bolt:" + src.GetInstanceID() + ":" +
+                tint.r.ToString("0.00") + "," +
+                tint.g.ToString("0.00") + "," +
+                tint.b.ToString("0.00") + ":" +
+                (additive ? "add" : "body");
+            Material clone;
+            if (s_tintCache.TryGetValue(key, out clone) &&
+                clone != null)
+                return clone;
+            clone = new Material(src);
+            if (additive)
+            {
+                // Keep _MainTex (shape/alpha); tint only.
+                if (clone.HasProperty("_TintColor"))
+                    clone.SetColor("_TintColor", tint);
+                if (clone.HasProperty("_Color"))
+                    clone.SetColor("_Color", tint);
+            }
+            else
+            {
+                if (clone.HasProperty("_MainTex"))
+                    clone.SetTexture("_MainTex", null);
+                if (clone.HasProperty("_EmissionMap"))
+                    clone.SetTexture("_EmissionMap", null);
+                if (clone.HasProperty("_Color"))
+                    clone.SetColor("_Color", tint);
+                if (clone.HasProperty("_EmissionColor"))
+                    clone.SetColor("_EmissionColor",
+                        new Color(tint.r * kBoltEmissionGain,
+                            tint.g * kBoltEmissionGain,
+                            tint.b * kBoltEmissionGain, 1f));
+                if (clone.HasProperty("_TintColor"))
+                    clone.SetColor("_TintColor", tint);
+            }
+            s_tintCache[key] = clone;
+            return clone;
+        }
+
         private static void ApplyTint(Projectile proj, Color tint)
         {
             int instId = proj.GetInstanceID();
@@ -1222,10 +1292,9 @@ namespace GameMod
         // Solid D3 bolt form for a driven laser shot (see
         // header): poc bolt mesh (1.871 m x 0.144 m, opaque
         // Standard body + additive star/blob) tinted with the
-        // recipe colour via TintClone -- the same clone the
-        // flight-proven red Gyro impulse bolt used (blue
-        // textures dropped, _Color/_EmissionColor/_TintColor
-        // carry the colour, geometry carries the form).
+        // recipe colour via BoltTintClone (additive star/blob
+        // keep their shaped texture; body drops the blue
+        // albedo+emission maps and emits at HDR gain).
         // Identity local rotation: the mesh is Z-long and the
         // projectile transform's forward is its travel axis
         // (stock _mesh length also lies along Z). Scale is
@@ -1245,7 +1314,7 @@ namespace GameMod
                 ? record.Tint : record.VisualColor;
             Material[] mats = new Material[s_boltMats.Length];
             for (int i = 0; i < mats.Length; i++)
-                mats[i] = TintClone(s_boltMats[i], tint);
+                mats[i] = BoltTintClone(s_boltMats[i], tint);
             visual.GetComponent<MeshRenderer>().sharedMaterials =
                 mats;
             visual.transform.localPosition = Vector3.zero;
@@ -1264,7 +1333,9 @@ namespace GameMod
                 Debug.Log(kTag + " bolt visual: mesh=" +
                     s_boltMesh.name + " mats=" + mats.Length +
                     " length=" + record.VisualLengthM +
-                    "m tint=" + tint);
+                    "m tint=" + tint +
+                    " emissionGain=" + kBoltEmissionGain +
+                    " additiveTex=kept");
             }
         }
 

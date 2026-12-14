@@ -119,19 +119,16 @@ namespace GameMod
                 D3Sidecar.PitRecord pit = MatchPit(data,
                     carrier.position);
                 motion.Sounds = pit != null ? pit.Sounds : null;
-                // Wave 3 keyframes: the general player drives
-                // the pose from the sidecar keyframes[] record
-                // for this pit's D3 type (deimostrapdoor,
-                // playback general). Absent/non-general record
-                // (older sidecar) = hand tables below, the
-                // stock fallback; timing/collider/sounds stay
-                // with TrapdoorCycle either way.
-                D3Sidecar.KeyframeRecord kf = pit != null
-                    ? KeyframePlayer.RecordForGname(data,
-                        pit.D3Type)
-                    : null;
-                motion.Keyframes = KeyframePlayer.IsPlayable(kf)
-                    ? kf : null;
+                // Dec 14 evening (Jason): trapdoor pose is back
+                // on the pre-keyframe hand tables -- he prefers
+                // the old gradual-down + bounce timing over the
+                // Wave 3 general keyframe player's pose. The
+                // Wave 2B door sounds above stay, and the
+                // general KeyframePlayer stays live for other
+                // carriers; only this carrier stops binding it.
+                // (TrapdoorCycle timing/collider/sounds were
+                // never keyframe-owned.)
+                motion.Keyframes = null;
                 attached++;
                 Debug.Log("[Trapdoor] attached to pit carrier at " + carrier.position);
             }
