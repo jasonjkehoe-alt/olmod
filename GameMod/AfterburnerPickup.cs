@@ -113,6 +113,13 @@ namespace GameMod
             return !itemPresent;
         }
 
+        // Visual scale (Dec 14 evening, Jason): D3 pickup
+        // objects read small against Overload's, so the grafted
+        // twin-tube renders at 2x its previous size. Spin,
+        // light, trigger and pickup logic are unchanged; only
+        // the visual child's localScale moves.
+        internal const float kVisualScale = 2.0f;
+
         // Pure spin-rate decision (offline-verifier driven):
         // $rotate seconds/rev -> Item.m_rotate_speed deg/s.
         internal static float SpinDegreesPerSecond(
@@ -370,7 +377,8 @@ namespace GameMod
             visual.transform.SetParent(root, false);
             visual.transform.localPosition = Vector3.zero;
             visual.transform.localRotation = Quaternion.identity;
-            visual.transform.localScale = Vector3.one;
+            visual.transform.localScale =
+                Vector3.one * kVisualScale;
             MeshFilter filter = visual.AddComponent<MeshFilter>();
             filter.sharedMesh = s_visualMesh;
             MeshRenderer renderer =
@@ -389,7 +397,8 @@ namespace GameMod
             Debug.Log(kTag + " visual grafted: D3 afterburner " +
                 "object replaces globe (hidden renderers=" +
                 hiddenRenderers + " particles=" + hiddenParticles +
-                ", spin=" + item.m_rotate_speed + " deg/s Y).");
+                ", spin=" + item.m_rotate_speed +
+                " deg/s Y, visualScale=" + kVisualScale + ").");
         }
 
         internal static void OnCollected(Player player)
