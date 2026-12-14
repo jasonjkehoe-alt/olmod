@@ -26,12 +26,22 @@ namespace GameMod
     //     m_amount; the D3 count makes singles vs 4-packs
     //     data-driven. Count 0 (Betty4pack, Seeker3pack --
     //     table carries no count) keeps stock.
-    //   - POWERUP_AMMO (Vauss clip 1250 tenths, MassDriverAmmo
-    //     5 rounds, NapalmTank 100 fuel): carried in the
-    //     sidecar as census, NOT applied. D3 counts are
-    //     weapon-specific units and Overload ammo is one
-    //     generic pool; there is no D3-derived exchange rate
-    //     and inventing one is out of bounds. Named gap.
+    //   - POWERUP_AMMO: Wave 3 (Dec 14) named default,
+    //     Jason's call to change: 1 generic Overload ammo
+    //     unit = 1 D3 shot/fuel unit of the named weapon.
+    //     Vauss clip ammo_count 1250 tenths = 125 rounds;
+    //     MassDriverAmmo 5 rounds; NapalmTank 100 fuel.
+    //     Stock dl_powerup_ammo is {130,120,110,100,100,100}
+    //     (real DLL static init, Dec 14), so a Vauss clip
+    //     (125) sits right at stock scale and the default
+    //     is sane until the player-guns slice maps D3
+    //     weapons to slots with real per-shot costs, at
+    //     which point this table is the named place to
+    //     revisit. Only the three exact D3 names apply;
+    //     guidebot items (Buddyextinguisher/antivirus,
+    //     ammo_count 0) and every other AMMO pickup keep
+    //     stock. The grant substitutes Player.AddAmmo via
+    //     the same pending-amount mechanism.
     //   - Multiplayer: stock amounts stand (D3 SP model).
     //
     // Mechanism: Item.OnTriggerEnter prefix matches the item
@@ -53,6 +63,31 @@ namespace GameMod
         internal const int kKindArmor = 1;
         internal const int kKindEnergy = 2;
         internal const int kKindMissile = 3;
+        internal const int kKindAmmo = 4;
+
+        // POWERUP_AMMO named default table (see header):
+        // exact D3 name -> generic ammo units granted.
+        // Vauss clip is ammo_count/10 (tenths -> rounds);
+        // the other two are ammo_count as-is. Decide()
+        // re-derives from the sidecar ammo_count and only
+        // applies when it matches the table, so a data
+        // change fails open to stock instead of granting a
+        // stale amount.
+        private static bool AmmoDefault(string d3Name,
+            int ammoCount, out float amount)
+        {
+            amount = 0f;
+            if (d3Name == "Vauss clip" && ammoCount == 1250)
+                amount = 125f;
+            else if (d3Name == "MassDriverAmmo" &&
+                     ammoCount == 5)
+                amount = 5f;
+            else if (d3Name == "NapalmTank" && ammoCount == 100)
+                amount = 100f;
+            else
+                return false;
+            return true;
+        }
 
         private static int s_pendingKind = kKindNone;
         private static float s_pendingAmount;
@@ -83,6 +118,10 @@ namespace GameMod
                 amount = ammoCount;
                 return kKindMissile;
             }
+            if (itemType == "POWERUP_AMMO" &&
+                AmmoDefault(d3Name, ammoCount, out amount))
+                return kKindAmmo;
+            amount = 0f;
             return kKindNone;
         }
 
@@ -160,6 +199,16 @@ namespace GameMod
             {
                 if (s_pendingKind == kKindEnergy)
                     energy = s_pendingAmount;
+            }
+        }
+
+        [HarmonyPatch(typeof(Player), "AddAmmo")]
+        internal static class AddAmmoPatch
+        {
+            private static void Prefix(ref int ammo)
+            {
+                if (s_pendingKind == kKindAmmo)
+                    ammo = (int)s_pendingAmount;
             }
         }
 
