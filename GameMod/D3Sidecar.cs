@@ -303,6 +303,62 @@ namespace GameMod
             public float BurnTickS;
             public float BurnDpsGeneric;
             public float BurnDpsPlayer;
+            // Fire-consumer block (Wave 3 rest, Dec 14): kind
+            // selects the consumer shape; absent fire block
+            // (older sidecar) = FireKind null, identity-only.
+            public string FireKind;
+            public bool OnOff;
+            public float QuadAmmoScalar = 1f;
+            public float QuadWaitScalar = 1f;
+            public bool Persistent;
+            public float ChargeRampTimeS;
+            public float ChargeRampMult;
+            public float ChargeScalarCap = -1f; // -1 = no cap
+            public float ZoomFovTarget;
+            public float ZoomDelayS;
+            public float ZoomFullS;
+            public float ZoomStayS;
+            public float ElecRangeM;
+            public float ElecConeDot;
+            public float ElecDpsGeneric;
+            public float ElecDpsPlayer;
+            public float ElecEnergyPerS;
+            public float ElecLeechFrac;
+            public float ElecLeechCap;
+            public float ElecArcWidthM;
+            public bool HasHoming;
+            public float HomingFovDot;
+            public float HomingMaxDistM;
+            public float HomingThrustTimeS;
+            public float HomingTerminalSpeedMps;
+            public float HomingStrength;
+            public bool HomingSilent;
+            public float DeformTimeS;
+            public float DeformRange;
+            // Visual recipe (planar ring diameter/alpha/color)
+            // + weapon light RGB for arc/ring tinting.
+            public float VisualDiameterM;
+            public float VisualAlpha = 1f;
+            public Color VisualColor = Color.white;
+            public Color LightColor = Color.white;
+        }
+
+        // gunboy section (Wave 3 rest): countermeasure
+        // companion cap/grant + robot battery/weapon data.
+        internal class GunboyRecord
+        {
+            public int Cap;
+            public int Grant;
+            public int HitPoints;
+            public int[] Masks;
+            public float[] Waits;
+            public string FireSoundName;
+            public string WeaponName;
+            public float GenericDamage;
+            public float ImpactGenericDamage;
+            public float DamageFactor = 1f;
+            public float AppliedSpeedMps;
+            public float LifeS;
         }
 
         // relentless_spawns[] record (contract section 4):
@@ -729,6 +785,7 @@ namespace GameMod
             public List<PickupRecord> Pickups = new List<PickupRecord>();
             public List<PlayerWeaponRecord> PlayerWeapons =
                 new List<PlayerWeaponRecord>();
+            public GunboyRecord Gunboy; // null = older sidecar
             public List<RelentlessSpawnRecord> RelentlessSpawns =
                 new List<RelentlessSpawnRecord>();
             public List<MatcenRecord> Matcens =
@@ -2006,13 +2063,14 @@ namespace GameMod
                         role != "security_key" &&
                         role != "security_pass" && role != "pickup" &&
                         role != "player_gun" &&
-                        role != "player_ammo" && role != "quad")
+                        role != "player_ammo" && role != "quad" &&
+                        role != "gunboy")
                     {
                         refusalReason = "pickups[" + i + "] role is " +
                             (role ?? "<missing>") +
                             ", expected super_laser|afterburner|" +
                             "security_key|security_pass|pickup|" +
-                            "player_gun|player_ammo|quad";
+                            "player_gun|player_ammo|quad|gunboy";
                         return null;
                     }
                     Vector3 pos;
@@ -3101,6 +3159,8 @@ namespace GameMod
                     !ParseFogCarriers(root, data,
                         out wave2aRefusal) ||
                     !ParsePlayerWeapons(root, data,
+                        out wave2aRefusal) ||
+                    !ParseGunboy(root, data,
                         out wave2aRefusal))
                 {
                     refusalReason = wave2aRefusal;
@@ -3289,6 +3349,180 @@ namespace GameMod
                         return false;
                     }
                 }
+                // fire block: absent = older sidecar
+                // (identity-only); present must be well-formed
+                // with a known kind, sub-blocks matching kind.
+                string fireKind = null;
+                bool onOff = false, persistent = false;
+                float quadAmmoScalar = 1f, quadWaitScalar = 1f;
+                float chargeRamp = 0f, chargeMult = 0f,
+                    chargeCap = -1f;
+                float zoomFov = 0f, zoomDelay = 0f, zoomFull = 0f,
+                    zoomStay = 0f;
+                float elecRange = 0f, elecCone = 0f, elecDpsG = 0f,
+                    elecDpsP = 0f, elecEnergy = 0f, elecLeech = 0f,
+                    elecLeechCap = 0f, elecArc = 0f;
+                bool hasHoming = false, homingSilent = false;
+                float homFov = 0f, homDist = 0f, homThrust = 0f,
+                    homTerminal = 0f, homStrength = 0f;
+                float deformTime = 0f, deformRange = 0f;
+                JToken fireToken = rec["fire"];
+                if (fireToken != null &&
+                    fireToken.Type != JTokenType.Null)
+                {
+                    JObject fire = fireToken as JObject;
+                    fireKind = fire == null ? null
+                        : GetString(fire, "kind");
+                    var kinds = new HashSet<string> {
+                        "volley", "charge_release",
+                        "zoom_release", "electrical" };
+                    if (fire == null || fireKind == null ||
+                        !kinds.Contains(fireKind) ||
+                        !GetBool(fire, "on_off", out onOff) ||
+                        !GetBool(fire, "persistent",
+                            out persistent) ||
+                        !GetNonNegativeFloat(fire,
+                            "quad_ammo_scalar",
+                            out quadAmmoScalar) ||
+                        !GetNonNegativeFloat(fire,
+                            "quad_wait_scalar",
+                            out quadWaitScalar) ||
+                        quadAmmoScalar <= 0f ||
+                        quadWaitScalar <= 0f)
+                    {
+                        refusal = "player_weapons[" + i +
+                            "] fire block malformed";
+                        return false;
+                    }
+                    JObject charge = fire["charge"] as JObject;
+                    if (fireKind == "charge_release" &&
+                        (charge == null ||
+                         !GetNonNegativeFloat(charge,
+                             "ramp_time_s", out chargeRamp) ||
+                         !GetNonNegativeFloat(charge,
+                             "ramp_mult", out chargeMult) ||
+                         chargeRamp <= 0f))
+                    {
+                        refusal = "player_weapons[" + i +
+                            "] charge block malformed";
+                        return false;
+                    }
+                    if (charge != null &&
+                        charge["scalar_cap"] != null &&
+                        charge["scalar_cap"].Type !=
+                            JTokenType.Null &&
+                        !GetNonNegativeFloat(charge, "scalar_cap",
+                            out chargeCap))
+                    {
+                        refusal = "player_weapons[" + i +
+                            "] charge cap malformed";
+                        return false;
+                    }
+                    JObject zoom = fire["zoom"] as JObject;
+                    if (fireKind == "zoom_release" &&
+                        (zoom == null ||
+                         !GetNonNegativeFloat(zoom, "fov_target",
+                             out zoomFov) ||
+                         !GetNonNegativeFloat(zoom, "delay_s",
+                             out zoomDelay) ||
+                         !GetNonNegativeFloat(zoom, "full_s",
+                             out zoomFull) ||
+                         !GetNonNegativeFloat(zoom, "stay_s",
+                             out zoomStay) ||
+                         zoomFov <= 0f || zoomFull <= zoomDelay))
+                    {
+                        refusal = "player_weapons[" + i +
+                            "] zoom block malformed";
+                        return false;
+                    }
+                    JObject elec = fire["electrical"] as JObject;
+                    if (fireKind == "electrical" &&
+                        (elec == null ||
+                         !GetNonNegativeFloat(elec, "range_m",
+                             out elecRange) ||
+                         !GetFloat(elec, "cone_dot",
+                             out elecCone) ||
+                         !GetNonNegativeFloat(elec,
+                             "dps_generic", out elecDpsG) ||
+                         !GetNonNegativeFloat(elec, "dps_player",
+                             out elecDpsP) ||
+                         !GetNonNegativeFloat(elec,
+                             "energy_per_s", out elecEnergy) ||
+                         !GetNonNegativeFloat(elec, "leech_frac",
+                             out elecLeech) ||
+                         !GetNonNegativeFloat(elec, "leech_cap",
+                             out elecLeechCap) ||
+                         !GetNonNegativeFloat(elec, "arc_width_m",
+                             out elecArc) ||
+                         elecRange <= 0f || elecCone < -1f ||
+                         elecCone > 1f))
+                    {
+                        refusal = "player_weapons[" + i +
+                            "] electrical block malformed";
+                        return false;
+                    }
+                    JObject homing = fire["homing"] as JObject;
+                    if (homing != null)
+                    {
+                        if (!GetFloat(homing, "fov_dot",
+                                out homFov) ||
+                            !GetNonNegativeFloat(homing,
+                                "max_dist_m", out homDist) ||
+                            !GetNonNegativeFloat(homing,
+                                "thrust_time_s", out homThrust) ||
+                            !GetNonNegativeFloat(homing,
+                                "terminal_speed_mps",
+                                out homTerminal) ||
+                            !GetNonNegativeFloat(homing,
+                                "strength", out homStrength) ||
+                            !GetBool(homing, "silent",
+                                out homingSilent))
+                        {
+                            refusal = "player_weapons[" + i +
+                                "] homing block malformed";
+                            return false;
+                        }
+                        hasHoming = true;
+                    }
+                    JObject deform = fire["deform"] as JObject;
+                    if (deform != null &&
+                        (!GetNonNegativeFloat(deform, "time_s",
+                             out deformTime) ||
+                         !GetNonNegativeFloat(deform, "range",
+                             out deformRange)))
+                    {
+                        refusal = "player_weapons[" + i +
+                            "] deform block malformed";
+                        return false;
+                    }
+                }
+                // Visual recipe + light color (optional).
+                float visualDiameter = 0f, visualAlpha = 1f;
+                Color visualColor = Color.white;
+                Color lightColor = Color.white;
+                JObject recipe = visual["recipe"] as JObject;
+                if (recipe != null)
+                {
+                    float d, a;
+                    if (GetNonNegativeFloat(recipe, "diameter_m",
+                            out d))
+                        visualDiameter = d;
+                    if (GetNonNegativeFloat(recipe, "alpha",
+                            out a))
+                        visualAlpha = a;
+                    JArray col = recipe["color"] as JArray;
+                    if (col != null && col.Count == 3)
+                        visualColor = new Color(
+                            (float)(double)col[0],
+                            (float)(double)col[1],
+                            (float)(double)col[2]);
+                }
+                JArray lightRgb = page["light_rgb"] as JArray;
+                if (lightRgb != null && lightRgb.Count == 3)
+                    lightColor = new Color(
+                        (float)(double)lightRgb[0],
+                        (float)(double)lightRgb[1],
+                        (float)(double)lightRgb[2]);
                 data.PlayerWeapons.Add(new PlayerWeaponRecord
                 {
                     Index = index,
@@ -3326,10 +3560,127 @@ namespace GameMod
                     BurnTickS = burnTick,
                     BurnDpsGeneric = burnDpsG,
                     BurnDpsPlayer = burnDpsP,
+                    FireKind = fireKind,
+                    OnOff = onOff,
+                    QuadAmmoScalar = quadAmmoScalar,
+                    QuadWaitScalar = quadWaitScalar,
+                    Persistent = persistent,
+                    ChargeRampTimeS = chargeRamp,
+                    ChargeRampMult = chargeMult,
+                    ChargeScalarCap = chargeCap,
+                    ZoomFovTarget = zoomFov,
+                    ZoomDelayS = zoomDelay,
+                    ZoomFullS = zoomFull,
+                    ZoomStayS = zoomStay,
+                    ElecRangeM = elecRange,
+                    ElecConeDot = elecCone,
+                    ElecDpsGeneric = elecDpsG,
+                    ElecDpsPlayer = elecDpsP,
+                    ElecEnergyPerS = elecEnergy,
+                    ElecLeechFrac = elecLeech,
+                    ElecLeechCap = elecLeechCap,
+                    ElecArcWidthM = elecArc,
+                    HasHoming = hasHoming,
+                    HomingFovDot = homFov,
+                    HomingMaxDistM = homDist,
+                    HomingThrustTimeS = homThrust,
+                    HomingTerminalSpeedMps = homTerminal,
+                    HomingStrength = homStrength,
+                    HomingSilent = homingSilent,
+                    DeformTimeS = deformTime,
+                    DeformRange = deformRange,
+                    VisualDiameterM = visualDiameter,
+                    VisualAlpha = visualAlpha,
+                    VisualColor = visualColor,
+                    LightColor = lightColor,
                 });
             }
             data.PlayerWeapons.Sort(
                 (a, b) => a.Index.CompareTo(b.Index));
+            return true;
+        }
+
+        // gunboy section: absent = older sidecar (no
+        // companion); present must be well-formed or refuse
+        // whole, same rule as player_weapons.
+        private static bool ParseGunboy(JObject root,
+            SidecarData data, out string refusal)
+        {
+            refusal = null;
+            JToken token = root["gunboy"];
+            if (token == null || token.Type == JTokenType.Null)
+                return true;
+            JObject rec = token as JObject;
+            JObject battery = rec == null ? null
+                : rec["battery"] as JObject;
+            JObject page = rec == null ? null
+                : rec["weapon_page"] as JObject;
+            int cap, grant, hitPoints;
+            float gDmg, iDmg, factor, appliedSpeed, life;
+            if (rec == null || battery == null || page == null ||
+                GetString(rec, "role") != "gunboy" ||
+                !GetInt(rec, "cap", out cap) || cap <= 0 ||
+                !GetInt(rec, "grant", out grant) || grant <= 0 ||
+                !GetInt(rec, "hit_points", out hitPoints) ||
+                hitPoints <= 0 ||
+                !GetNonNegativeFloat(page, "generic_damage",
+                    out gDmg) ||
+                !GetNonNegativeFloat(page,
+                    "impact_generic_damage", out iDmg) ||
+                !GetNonNegativeFloat(page, "damage_factor",
+                    out factor) ||
+                !GetNonNegativeFloat(page, "applied_speed_mps",
+                    out appliedSpeed) ||
+                !GetNonNegativeFloat(page, "life_s", out life))
+            {
+                refusal = "gunboy section malformed";
+                return false;
+            }
+            JArray masksArr = battery["masks"] as JArray;
+            JArray waitsArr = battery["waits"] as JArray;
+            if (masksArr == null || waitsArr == null ||
+                masksArr.Count == 0 ||
+                masksArr.Count != waitsArr.Count ||
+                masksArr.Count > 8)
+            {
+                refusal = "gunboy masks/waits misaligned";
+                return false;
+            }
+            int[] masks = new int[masksArr.Count];
+            float[] waits = new float[waitsArr.Count];
+            for (int k = 0; k < masksArr.Count; k++)
+            {
+                if (masksArr[k].Type != JTokenType.Integer ||
+                    (waitsArr[k].Type != JTokenType.Integer &&
+                     waitsArr[k].Type != JTokenType.Float))
+                {
+                    refusal = "gunboy mask/wait not numeric";
+                    return false;
+                }
+                masks[k] = (int)(double)masksArr[k];
+                waits[k] = (float)(double)waitsArr[k];
+                if (masks[k] < 0 || masks[k] > 255 || waits[k] < 0f)
+                {
+                    refusal = "gunboy mask/wait malformed";
+                    return false;
+                }
+            }
+            data.Gunboy = new GunboyRecord
+            {
+                Cap = cap,
+                Grant = grant,
+                HitPoints = hitPoints,
+                Masks = masks,
+                Waits = waits,
+                FireSoundName = GetString(battery,
+                    "fire_sound_name"),
+                WeaponName = GetString(page, "name"),
+                GenericDamage = gDmg,
+                ImpactGenericDamage = iDmg,
+                DamageFactor = factor,
+                AppliedSpeedMps = appliedSpeed,
+                LifeS = life,
+            };
             return true;
         }
 

@@ -29,12 +29,18 @@ namespace GameMod
     // a D3 level), save/death/restart re-derivation from item
     // presence (afterburner precedent), a dev grant console
     // command (d3gun) for flight proof on gunless L1, and the
-    // Vauss (slice 1), Napalm stream+burn (slice 2) and
-    // Plasma (slice 3) fire consumers. Identities whose
-    // fire_built is
-    // false keep their carrier's stock fire pattern until
-    // their slice -- identity/ammo/HUD/cycle are live, the
-    // stock pattern is the named placeholder, never silent.
+    // Vauss (slice 1), Napalm stream+burn (slice 2), Plasma
+    // (slice 3), and the rest guns (Wave 3 rest, Dec 14):
+    // Microwave ring volley, Fusion charge-release, MassDriver
+    // zoom-release, EMD homing volley, Omega electrical arc,
+    // quad laser pattern, Gunboy countermeasure companion.
+    // All 10 primaries are fire_built; Laser/Super Laser
+    // non-quad fire stays LaserLookSound's. Input shapes are
+    // carrier-driven (ProcessFiringControls): THUNDERBOLT
+    // fires on release (Fusion fits), LANCER/CRUSHER are
+    // semi-auto JustPressed (MassDriver release and EMD/Omega
+    // hold-fire are driven from Tick), REFLEX/IMPULSE repeat
+    // while held (Microwave/quad ride MaybeFireWeapon).
     //
     // Gate: SP addon level with a bound sidecar carrying
     // player_weapons[]. No/refused/older sidecar = stock
@@ -92,6 +98,29 @@ namespace GameMod
         private static float s_loopStopAt;
         private static bool s_plasmaDryLogged;
         private static bool s_applyingBurn;
+        // Rest-guns state (Dec 14): per-identity mask step,
+        // charge/zoom hold tracking, Omega arc, Gunboy.
+        private static readonly int[] s_step = new int[10];
+        private static readonly HashSet<int> s_dryLogged =
+            new HashSet<int>();
+        private static bool s_holding;
+        private static float s_holdStart;
+        private static float s_pendingScalar = 1f;
+        private static bool s_pendingGunboy;
+        private static float s_zoomRestoreAt;
+        private static bool s_omegaFiring;
+        private static LineRenderer s_arc;
+        private static GameObject s_arcGo;
+        private static int s_gunboyCount;
+        private static GameObject s_gunboyGo;
+        private static float s_gunboyFireAt;
+        private static int s_gunboyStep;
+        private static readonly Dictionary<string, Mesh>
+            s_meshes = new Dictionary<string, Mesh>();
+        private static readonly Dictionary<string, Material[]>
+            s_meshMats = new Dictionary<string, Material[]>();
+        private static Material s_ringMat;
+        private static Mesh s_ringMesh;
 
         private class BurnState
         {
@@ -224,6 +253,81 @@ namespace GameMod
             return energyUsage <= 0f || energy >= energyUsage;
         }
 
+        // Fusion charge scalar (WeaponFire.cpp:2889):
+        // 1 + (hold / ramp_time) * ramp_mult, cap only when
+        // the sidecar carries one (D3 has none).
+        internal static float FusionScalar(float holdS,
+            float rampTimeS, float rampMult, float cap)
+        {
+            if (rampTimeS <= 0f)
+                return 1f;
+            float scalar = 1f + (Math.Max(0f, holdS) /
+                rampTimeS) * rampMult;
+            return cap > 0f ? Math.Min(cap, scalar) : scalar;
+        }
+
+        // MassDriver zoom FOV (DoZoomEffect): base until
+        // delay, linear to target at full, target after.
+        internal static float ZoomFov(float holdS, float delayS,
+            float fullS, float target, float baseFov)
+        {
+            if (holdS < delayS)
+                return baseFov;
+            if (holdS >= fullS || fullS <= delayS)
+                return target;
+            float norm = (holdS - delayS) / (fullS - delayS);
+            return target * norm + (1f - norm) * baseFov;
+        }
+
+        // Quad scalars (ammo/energy x2, wait +25%): sidecar
+        // data, applied only on quad-mask identities.
+        internal static float QuadCost(float cost, bool quad,
+            float scalar)
+        {
+            return quad ? cost * scalar : cost;
+        }
+
+        // Omega per-second damage/leech (generic_damage per
+        // second, leech 10% of damage dealt).
+        internal static float OmegaDamage(float dps, float dtS,
+            float damageFactor)
+        {
+            return dps * Math.Max(0f, dtS) * damageFactor;
+        }
+
+        internal static float OmegaLeech(float damage,
+            float leechFrac)
+        {
+            return Math.Max(0f, damage) * leechFrac;
+        }
+
+        // Omega target gate: cone dot + range (50 D3 units
+        // at SCALE, sidecar range_m).
+        internal static bool OmegaInCone(float dot, float coneDot,
+            float distM, float rangeM)
+        {
+            return dot >= coneDot && distM <= rangeM;
+        }
+
+        // Gunboy pickup grant (multisafe.cpp: +1, cap 4).
+        internal static int GunboyGrant(int count, int cap,
+            int grant, out bool accepted)
+        {
+            int next = Math.Min(cap, count + Math.Max(0, grant));
+            accepted = next > count;
+            return next;
+        }
+
+        // Bolts in a firing mask (mask 6 = 2, quad 30 = 4).
+        internal static int MaskBolts(int mask)
+        {
+            int n = 0;
+            for (int i = 0; i < 8; i++)
+                if ((mask & (1 << i)) != 0)
+                    n++;
+            return n;
+        }
+
         internal static bool TryCarrier(string name,
             out WeaponType carrier)
         {
@@ -280,7 +384,43 @@ namespace GameMod
             "MicrowaveSQ_loop",
             "DragonNapalm3_loop",
             "Lazor1HitB",
+            // Rest guns (Dec 14): loop-baked charge/loop
+            // layers + byte-exact release/fire one-shots,
+            // staged by tools/stage_player_gun_clips.py.
+            "TmpMicrowaveloop6_loop",
+            "tmpMicroEndC",
+            "VCwhirl_loop",
+            "FUSionBLAST",
+            "MDzoomtestB",
+            "MDfireB",
+            "WpnEMDDTrigger_loop",
+            "WpnEMDCRelease",
+            "new22",
+            "WpnOmegaFire_loop",
+            "WpnOmegaRelease",
         };
+
+        // Poc gun meshes (export_player_gun_meshes.py ->
+        // SetupPropAssets BuildPlayerGunAssets): mesh_<key> +
+        // mat_<key>_<i> per submesh. Identity -> key below.
+        private static readonly string[] kMeshKeys =
+        {
+            "fusion", "massdriver", "emd", "vauss", "plasma",
+            "gunboy",
+        };
+
+        private static string MeshKeyForIdentity(int identity)
+        {
+            switch (identity)
+            {
+                case 1: return "vauss";
+                case 3: return "plasma";
+                case 4: return "fusion";
+                case 6: return "massdriver";
+                case 8: return "emd";
+                default: return null;
+            }
+        }
 
         internal static void PreloadAssets()
         {
@@ -305,6 +445,46 @@ namespace GameMod
                                 clip.name);
                             break;
                         }
+                    }
+                }
+                foreach (string key in kMeshKeys)
+                {
+                    if (s_meshes.ContainsKey(key))
+                        continue;
+                    foreach (AssetBundle bundle in
+                             AssetBundle.GetAllLoadedAssetBundles())
+                    {
+                        if (bundle == null)
+                            continue;
+                        Mesh mesh = bundle.LoadAsset<Mesh>(
+                            "mesh_" + key);
+                        if (mesh == null)
+                            continue;
+                        var mats = new List<Material>();
+                        for (int i = 0; i < mesh.subMeshCount; i++)
+                        {
+                            Material mat =
+                                bundle.LoadAsset<Material>(
+                                    "mat_" + key + "_" + i);
+                            if (mat == null)
+                                break;
+                            mats.Add(mat);
+                        }
+                        if (mats.Count == mesh.subMeshCount)
+                        {
+                            s_meshes[key] = mesh;
+                            s_meshMats[key] = mats.ToArray();
+                            Debug.Log(kTag + " preloaded mesh " +
+                                mesh.name + " mats=" + mats.Count);
+                        }
+                        else
+                        {
+                            Debug.Log(kTag + " mesh " + key +
+                                " mats " + mats.Count + "/" +
+                                mesh.subMeshCount +
+                                "; stock visual stands.");
+                        }
+                        break;
                     }
                 }
             }
@@ -405,6 +585,27 @@ namespace GameMod
             s_pendingIdentity = -1;
             s_plasmaDryLogged = false;
             s_burn.Clear();
+            s_dryLogged.Clear();
+            for (int i = 0; i < 10; i++)
+                s_step[i] = 0;
+            s_holding = false;
+            s_pendingScalar = 1f;
+            s_pendingGunboy = false;
+            s_zoomRestoreAt = 0f;
+            s_omegaFiring = false;
+            s_gunboyCount = 0;
+            s_gunboyStep = 0;
+            if (s_arcGo != null)
+            {
+                UnityEngine.Object.Destroy(s_arcGo);
+                s_arcGo = null;
+                s_arc = null;
+            }
+            if (s_gunboyGo != null)
+            {
+                UnityEngine.Object.Destroy(s_gunboyGo);
+                s_gunboyGo = null;
+            }
             StopLoop();
             s_loopSource = null;
             s_oneShotSource = null;
@@ -461,10 +662,13 @@ namespace GameMod
             int[] present = new int[10];
             int[] collectedAmmo = new int[10];
             int quadPlaced = 0, quadPresent = 0;
+            int gunboyPlaced = 0, gunboyPresent = 0;
             foreach (D3Sidecar.PickupRecord rec in data.Pickups)
             {
                 if (rec.Role == "quad")
                     quadPlaced++;
+                else if (rec.Role == "gunboy")
+                    gunboyPlaced++;
                 else if (rec.PlayerWeaponIndex >= 0 &&
                          (rec.Role == "player_gun" ||
                           rec.Role == "super_laser"))
@@ -481,6 +685,8 @@ namespace GameMod
                     continue;
                 if (rec.Role == "quad")
                     quadPresent++;
+                else if (rec.Role == "gunboy")
+                    gunboyPresent++;
                 else if (rec.PlayerWeaponIndex >= 0 &&
                          (rec.Role == "player_gun" ||
                           rec.Role == "super_laser"))
@@ -523,6 +729,14 @@ namespace GameMod
             }
             s_superLaser = s_owned[5];
             s_quad = DeriveOwned(quadPlaced, quadPresent, false);
+            // Gunboy count re-derived like ammo: collected
+            // pickups grant, capped (generous on reload, same
+            // named rule as gun ammo). Companion redeploys in
+            // Tick when count > 0 and none active.
+            if (data.Gunboy != null)
+                s_gunboyCount = Math.Min(data.Gunboy.Cap,
+                    Math.Max(0, gunboyPlaced - gunboyPresent) *
+                    data.Gunboy.Grant);
             // Selected identity from the saved carrier; shared
             // CRUSHER defaults to EMD (named: identity is not
             // in the stock save).
@@ -576,6 +790,7 @@ namespace GameMod
                 if (rec.Role != "player_gun" &&
                     rec.Role != "player_ammo" &&
                     rec.Role != "quad" &&
+                    rec.Role != "gunboy" &&
                     rec.Role != "super_laser")
                     continue;
                 float d = Vector3.Distance(pos, rec.Pos);
@@ -660,6 +875,8 @@ namespace GameMod
                 Time.time > s_loopStopAt)
                 StopLoop();
             TickBurn();
+            TickRestGuns();
+            TickGunboy();
         }
 
         // ---- Napalm burn tracker (shared FlameRAS consumer) ----
@@ -776,6 +993,9 @@ namespace GameMod
                 return;
             s_selected = index;
             StopLoop();
+            s_holding = false;
+            StopOmega(false);
+            RestoreZoom();
             Player player = GameManager.m_local_player;
             ApplyCarrierState(why);
             if (player != null && player.c_player_ship != null)
@@ -803,6 +1023,14 @@ namespace GameMod
                 {
                     s_quad = true;
                     Debug.Log(kTag + " dev grant quad");
+                    return;
+                }
+                if (arg == "gunboy")
+                {
+                    if (s_data.Gunboy != null)
+                        s_gunboyCount = s_data.Gunboy.Cap;
+                    Debug.Log(kTag + " dev grant gunboy count=" +
+                        s_gunboyCount);
                     return;
                 }
                 for (int i = 1; i < 10; i++)
@@ -876,6 +1104,16 @@ namespace GameMod
                 }
                 else
                     accepted = player.AddEnergy(kOwnedEnergyGrant);
+            }
+            else if (rec.Role == "gunboy")
+            {
+                if (s_data.Gunboy == null)
+                    return false;
+                s_gunboyCount = GunboyGrant(s_gunboyCount,
+                    s_data.Gunboy.Cap, s_data.Gunboy.Grant,
+                    out accepted);
+                if (accepted)
+                    hud = "GUNBOY " + s_gunboyCount;
             }
             else if (rec.Role == "player_ammo")
             {
@@ -958,9 +1196,38 @@ namespace GameMod
                 return false;
             switch (s_selected)
             {
+                case 0:
+                case 5:
+                    // Quad pattern only; non-quad Laser fire
+                    // is LaserLookSound's, untouched.
+                    return s_quad && TryFireQuad(ship);
                 case 1: return TryFireVauss(ship);
+                case 2:
+                    return TryFireVolley(ship, 2,
+                        ProjPrefab.proj_reflex,
+                        "TmpMicrowaveloop6_loop", null);
                 case 3: return TryFirePlasma(ship);
+                case 4:
+                    // THUNDERBOLT fires on release; hold was
+                    // tracked in Tick.
+                    return TryFireFusion(ship);
+                case 6:
+                    // LANCER JustPressed semi-auto: own the
+                    // press (zoom hold), fire on release in
+                    // Tick. Never a stock shot.
+                    BeginHold("MDzoomtestB");
+                    return true;
                 case 7: return TryFireNapalm(ship);
+                case 8:
+                    // CRUSHER JustPressed: first volley now,
+                    // Tick continues while held.
+                    BeginHold(null);
+                    return TryFireVolley(ship, 8,
+                        ProjPrefab.proj_shotgun,
+                        "WpnEMDDTrigger_loop", "new22");
+                case 9:
+                    BeginHold(null);
+                    return true;
                 default: return false;
             }
         }
@@ -975,17 +1242,52 @@ namespace GameMod
             ProjPrefab prefab, Transform muzzle, Quaternion rot,
             int identity, bool noSound, int slot)
         {
+            FireBolt(ship, prefab, muzzle, rot, identity,
+                noSound, slot, WeaponUnlock.LEVEL_0);
+        }
+
+        private static void FireBolt(PlayerShip ship,
+            ProjPrefab prefab, Transform muzzle, Quaternion rot,
+            int identity, bool noSound, int slot,
+            WeaponUnlock upgrade)
+        {
             s_pendingIdentity = identity;
             try
             {
                 ProjectileManager.PlayerFire(ship.c_player,
                     prefab, muzzle.position, rot, 0f,
-                    WeaponUnlock.LEVEL_0, noSound, slot);
+                    upgrade, noSound, slot);
             }
             finally
             {
                 s_pendingIdentity = -1;
             }
+        }
+
+        private static Transform MuzzleForGunpoint(
+            PlayerShip ship, int gunpoint)
+        {
+            // Named gunpoint->muzzle assumption (D3 ship
+            // gunpoint geometry not staged): gp0 centre,
+            // gp1 right, gp2 left, gp3 right2, gp4 left2.
+            switch (gunpoint)
+            {
+                case 1: return ship.m_muzzle_right;
+                case 2: return ship.m_muzzle_left;
+                case 3: return ship.m_muzzle_right2;
+                case 4: return ship.m_muzzle_left2;
+                default: return ship.m_muzzle_center;
+            }
+        }
+
+        private static void BeginHold(string startClip)
+        {
+            if (s_holding)
+                return;
+            s_holding = true;
+            s_holdStart = Time.time;
+            if (startClip != null)
+                PlayOneShot(startClip, "stock cue");
         }
 
         internal static bool TryFireVauss(PlayerShip ship)
@@ -1119,15 +1421,59 @@ namespace GameMod
         internal static void ApplyShot(Projectile proj,
             GameObject owner, ProjTeam team)
         {
-            if (s_pendingIdentity < 0 || proj == null ||
-                team != ProjTeam.PLAYER)
+            if (proj == null)
                 return;
+            // Pool restore first: a slot wearing our gun
+            // visual reused by stock/bot/other fire sheds it
+            // on every Fire, before any early return.
+            if ((s_pendingIdentity < 0 && !s_pendingGunboy) ||
+                team != ProjTeam.PLAYER)
+            {
+                HideGunVisual(proj);
+                return;
+            }
+            if (s_pendingGunboy)
+            {
+                D3Sidecar.GunboyRecord gb = s_data == null
+                    ? null : s_data.Gunboy;
+                if (gb == null)
+                    return;
+                SetPrivateFloat(proj, "m_damage",
+                    gb.GenericDamage * gb.DamageFactor);
+                SetPrivateFloat(proj, "m_lifetime", gb.LifeS);
+                if (gb.AppliedSpeedMps > 0f &&
+                    proj.c_rigidbody != null &&
+                    proj.c_rigidbody.velocity.sqrMagnitude >
+                        0.0001f)
+                    proj.c_rigidbody.velocity =
+                        proj.c_rigidbody.velocity.normalized *
+                        gb.AppliedSpeedMps;
+                HideGunVisual(proj);
+                return;
+            }
             D3Sidecar.PlayerWeaponRecord rec =
                 Record(s_data, s_pendingIdentity);
             if (rec == null)
                 return;
             SetPrivateFloat(proj, "m_damage",
-                rec.GenericDamage * rec.DamageFactor);
+                rec.GenericDamage * rec.DamageFactor *
+                s_pendingScalar);
+            if (rec.HasHoming)
+            {
+                proj.m_homing_strength = rec.HomingStrength;
+                SetPrivateFloat(proj, "m_homing_cur_strength",
+                    rec.HomingStrength);
+                proj.m_homing_min_dot = rec.HomingFovDot;
+                proj.m_homing_max_dist = rec.HomingMaxDistM;
+                proj.m_lockon_sound = !rec.HomingSilent;
+            }
+            else if (proj.m_homing_strength > 0f)
+            {
+                proj.m_homing_strength = 0f;
+                SetPrivateFloat(proj, "m_homing_cur_strength",
+                    0f);
+            }
+            ApplyGunVisual(proj, s_pendingIdentity, rec);
             if (rec.AppliedLifeS > 0f)
                 SetPrivateFloat(proj, "m_lifetime",
                     rec.AppliedLifeS);
@@ -1166,6 +1512,712 @@ namespace GameMod
                 Debug.Log(kTag + " SetPrivateFloat " + name +
                     " failed (fail open): " + ex.Message);
             }
+        }
+
+        // ---- rest guns (Dec 14) ----
+
+        private static bool EnergyDry(PlayerShip ship,
+            D3Sidecar.PlayerWeaponRecord rec, int identity)
+        {
+            float energy = (float)ship.c_player.m_energy;
+            if (EnergyDecision(energy, rec.EnergyUsage))
+            {
+                s_dryLogged.Remove(identity);
+                return false;
+            }
+            ship.m_refire_time = 0.25f;
+            StopLoop();
+            if (s_dryLogged.Add(identity))
+                Debug.Log(kTag + " " + rec.Name +
+                    " energy dry (" + energy +
+                    "); holding identity");
+            return true;
+        }
+
+        // Generic mask-step volley: Microwave (2, REFLEX
+        // repeat) and EMD (8, CRUSHER + Tick hold). Bolts =
+        // mask bits at mapped muzzles; wait = this step's
+        // battery wait; energy once per volley (UseEnergy
+        // upgrade scalar = named approximation).
+        internal static bool TryFireVolley(PlayerShip ship,
+            int identity, ProjPrefab prefab, string loopClip,
+            string shotClip)
+        {
+            D3Sidecar.PlayerWeaponRecord rec =
+                Record(s_data, identity);
+            if (rec == null)
+                return false;
+            if (OwnCadence(ship))
+                return true;
+            if (EnergyDry(ship, rec, identity))
+                return true;
+            ship.c_player.UseEnergy(rec.EnergyUsage);
+            int step = rec.Masks.Length > 0
+                ? s_step[identity] % rec.Masks.Length : 0;
+            int mask = rec.Masks.Length > 0 ? rec.Masks[step] : 6;
+            float wait = rec.Waits.Length > step
+                ? rec.Waits[step] : 0.1f;
+            bool loop = loopClip != null && PlayLoop(loopClip,
+                "stock cue", Math.Max(wait, 0.2f));
+            bool shot = shotClip != null &&
+                PlayOneShot(shotClip, "stock cue");
+            Quaternion rot = ship.c_transform.localRotation;
+            int slot = 0;
+            for (int gp = 0; gp < 8; gp++)
+            {
+                if ((mask & (1 << gp)) == 0)
+                    continue;
+                FireBolt(ship, prefab,
+                    MuzzleForGunpoint(ship, gp), rot, identity,
+                    loop || shot, slot++);
+            }
+            s_step[identity]++;
+            ship.m_refire_time += wait;
+            ship.c_player.PlayCameraShake(
+                identity == 8 ? CameraShakeType.FIRE_CRUSHER
+                    : CameraShakeType.FIRE_REFLEX, 0.6f, 0.6f);
+            return true;
+        }
+
+        // Fusion: charge in Tick, fire on release (stock
+        // THUNDERBOLT MaybeFireWeapon release call, or Tick
+        // release edge -- first one wins, holding flag
+        // guards the double). Damage scalar from hold time;
+        // energy once on release (D3 deducts on release).
+        internal static bool TryFireFusion(PlayerShip ship)
+        {
+            D3Sidecar.PlayerWeaponRecord rec = Record(s_data, 4);
+            if (rec == null)
+                return false;
+            float hold = s_holding
+                ? Time.time - s_holdStart : 0f;
+            s_holding = false;
+            StopLoop();
+            ship.m_thunder_power = 0f;
+            if (OwnCadence(ship))
+                return true;
+            if (EnergyDry(ship, rec, 4))
+                return true;
+            ship.c_player.UseEnergy(rec.EnergyUsage);
+            float scalar = FusionScalar(hold,
+                rec.ChargeRampTimeS, rec.ChargeRampMult,
+                rec.ChargeScalarCap);
+            bool shot = PlayOneShot("FUSionBLAST",
+                "stock THUNDERBOLT cue");
+            Quaternion rot = ship.c_transform.localRotation;
+            int mask = rec.Masks.Length > 0 ? rec.Masks[0] : 6;
+            s_pendingScalar = scalar;
+            try
+            {
+                int slot = 0;
+                for (int gp = 0; gp < 8; gp++)
+                {
+                    if ((mask & (1 << gp)) == 0)
+                        continue;
+                    FireBolt(ship, ProjPrefab.proj_thunderbolt,
+                        MuzzleForGunpoint(ship, gp), rot, 4,
+                        shot, slot++);
+                }
+            }
+            finally
+            {
+                s_pendingScalar = 1f;
+            }
+            float wait = rec.Waits.Length > 0 ? rec.Waits[0]
+                : 0.66f;
+            ship.m_refire_time += wait;
+            ship.c_player.PlayCameraShake(
+                CameraShakeType.FIRE_THUNDER,
+                Math.Min(1.5f, 0.6f + 0.3f * scalar), 1f);
+            Debug.Log(kTag + " Fusion release hold=" +
+                hold.ToString("0.00") + " scalar=" +
+                scalar.ToString("0.00"));
+            return true;
+        }
+
+        // MassDriver release fire (Tick edge): single centre
+        // bolt, 1 ammo, recoil shake. Zoom FOV in Tick.
+        private static void FireMassDriver(PlayerShip ship)
+        {
+            D3Sidecar.PlayerWeaponRecord rec = Record(s_data, 6);
+            if (rec == null)
+                return;
+            if (ship.m_refire_time > 0f)
+                return;
+            int cost = Math.Max(1,
+                (int)Math.Ceiling(rec.AmmoUsage));
+            if (s_ammo[6] < cost)
+            {
+                ship.m_refire_time = 0.5f;
+                Debug.Log(kTag + " MassDriver dry (ammo " +
+                    s_ammo[6] + "); selecting Laser");
+                SelectIdentity(0, "massdriver dry");
+                return;
+            }
+            s_ammo[6] -= cost;
+            bool shot = PlayOneShot("MDfireB", "stock LANCER cue");
+            FireBolt(ship, ProjPrefab.proj_beam,
+                ship.m_muzzle_center,
+                ship.c_transform.localRotation, 6, shot, 0);
+            float wait = rec.Waits.Length > 0 ? rec.Waits[0]
+                : 1.5f;
+            ship.m_refire_time += wait;
+            // D3 recoil_force 1500 + zoom shake: named tuning
+            // conversion to stock shake (no force-unit map).
+            ship.c_player.PlayCameraShake(
+                CameraShakeType.FIRE_LANCER, 1.2f, 1f);
+            SyncStockAmmo(ship.c_player);
+        }
+
+        // Quad laser: 4 impulse bolts at quad-mask gunpoints,
+        // energy x quad_ammo_scalar, wait x quad_wait_scalar.
+        // Bolt visual/sound stay LaserLookSound's (upgrade
+        // tier passed for Super Laser yellow). Non-quad fire
+        // never reaches here.
+        internal static bool TryFireQuad(PlayerShip ship)
+        {
+            D3Sidecar.PlayerWeaponRecord rec =
+                Record(s_data, s_selected);
+            if (rec == null || rec.QuadMask <= 0)
+                return false;
+            if (OwnCadence(ship))
+                return true;
+            float cost = QuadCost(rec.EnergyUsage, true,
+                rec.QuadAmmoScalar);
+            float energy = (float)ship.c_player.m_energy;
+            if (!EnergyDecision(energy, cost))
+            {
+                ship.m_refire_time = 0.25f;
+                if (s_dryLogged.Add(s_selected))
+                    Debug.Log(kTag + " Quad energy dry (" +
+                        energy + "); holding identity");
+                return true;
+            }
+            s_dryLogged.Remove(s_selected);
+            ship.c_player.UseEnergy(cost);
+            Quaternion rot = ship.c_transform.localRotation;
+            WeaponUnlock upgrade = s_selected == 5
+                ? WeaponUnlock.LEVEL_1 : WeaponUnlock.LEVEL_0;
+            int slot = 0;
+            for (int gp = 0; gp < 8; gp++)
+            {
+                if ((rec.QuadMask & (1 << gp)) == 0)
+                    continue;
+                FireBolt(ship, ProjPrefab.proj_impulse,
+                    MuzzleForGunpoint(ship, gp), rot, s_selected,
+                    false, slot++, upgrade);
+            }
+            float wait = QuadCost(
+                rec.Waits.Length > 0 ? rec.Waits[0] : 0.25f,
+                true, rec.QuadWaitScalar);
+            ship.m_refire_time += wait;
+            ship.c_player.PlayCameraShake(
+                CameraShakeType.FIRE_IMPULSE, 0.8f, 0.8f);
+            return true;
+        }
+
+        private static void RestoreZoom()
+        {
+            Player player = GameManager.m_local_player;
+            if (player != null && player.c_player_ship != null &&
+                player.c_player_ship.c_viewer != null &&
+                player.c_player_ship.c_viewer.c_camera != null)
+                player.c_player_ship.c_viewer.c_camera
+                    .fieldOfView = Viewer.SCREEN_FOV;
+            s_zoomRestoreAt = 0f;
+        }
+
+        private static void StopOmega(bool releaseSound)
+        {
+            if (s_omegaFiring && releaseSound)
+                PlayOneShot("WpnOmegaRelease",
+                    "stock CRUSHER cue");
+            s_omegaFiring = false;
+            if (s_arcGo != null)
+                s_arcGo.SetActive(false);
+        }
+
+        // Tick driver for hold-shaped consumers. Trigger
+        // state from Controls (stock ProcessFiringControls
+        // input source).
+        private static void TickRestGuns()
+        {
+            Player player = GameManager.m_local_player;
+            PlayerShip ship = player == null ? null
+                : player.c_player_ship;
+            if (ship == null)
+                return;
+            bool held = Controls.IsPressed(
+                CCInput.FIRE_WEAPON);
+            D3Sidecar.PlayerWeaponRecord rec =
+                Record(s_data, s_selected);
+            if (s_zoomRestoreAt > 0f &&
+                Time.time >= s_zoomRestoreAt && s_selected != 6)
+                RestoreZoom();
+            switch (s_selected)
+            {
+                case 2:
+                    if (!held && s_holding)
+                    {
+                        s_holding = false;
+                        StopLoop();
+                        PlayOneShot("tmpMicroEndC",
+                            "stock REFLEX cue");
+                    }
+                    else if (held)
+                        BeginHold(null);
+                    break;
+                case 4:
+                    // Suppress stock ThunderCharge overcharge
+                    // self-damage: D3 Fusion has no overcharge.
+                    ship.m_thunder_power = 0f;
+                    if (held)
+                    {
+                        BeginHold(null);
+                        if (ship.m_refire_time <= 0f)
+                            PlayLoop("VCwhirl_loop",
+                                "stock THUNDERBOLT cue", 0.25f);
+                    }
+                    else if (s_holding)
+                        TryFireFusion(ship);
+                    break;
+                case 6:
+                    if (rec == null)
+                        break;
+                    if (held)
+                    {
+                        BeginHold("MDzoomtestB");
+                        float fov = ZoomFov(
+                            Time.time - s_holdStart,
+                            rec.ZoomDelayS, rec.ZoomFullS,
+                            rec.ZoomFovTarget, Viewer.SCREEN_FOV);
+                        if (ship.c_viewer != null &&
+                            ship.c_viewer.c_camera != null)
+                            ship.c_viewer.c_camera.fieldOfView =
+                                fov;
+                    }
+                    else if (s_holding)
+                    {
+                        s_holding = false;
+                        FireMassDriver(ship);
+                        // D3 zoom stay: hold target FOV 0.25 s
+                        // after a full zoom, then restore.
+                        s_zoomRestoreAt = Time.time +
+                            rec.ZoomStayS;
+                    }
+                    else if (s_zoomRestoreAt > 0f &&
+                             Time.time >= s_zoomRestoreAt)
+                        RestoreZoom();
+                    break;
+                case 8:
+                    if (held)
+                    {
+                        BeginHold(null);
+                        if (ship.m_refire_time <= 0f)
+                            TryFireVolley(ship, 8,
+                                ProjPrefab.proj_shotgun,
+                                "WpnEMDDTrigger_loop", "new22");
+                    }
+                    else if (s_holding)
+                    {
+                        s_holding = false;
+                        StopLoop();
+                        PlayOneShot("WpnEMDCRelease",
+                            "stock CRUSHER cue");
+                    }
+                    break;
+                case 9:
+                    if (held)
+                    {
+                        BeginHold(null);
+                        TickOmega(ship, rec);
+                    }
+                    else if (s_holding)
+                    {
+                        s_holding = false;
+                        StopLoop();
+                        StopOmega(true);
+                    }
+                    break;
+                default:
+                    if (s_omegaFiring)
+                        StopOmega(false);
+                    break;
+            }
+        }
+
+        // Omega electrical: no projectile. Closest robot in
+        // cone/range takes dps*dt; leech 10% to shields;
+        // energy drains per second; jagged arc line to the
+        // target (or forward range point, wall-clipped).
+        private static void TickOmega(PlayerShip ship,
+            D3Sidecar.PlayerWeaponRecord rec)
+        {
+            if (rec == null)
+                return;
+            float dt = Time.deltaTime;
+            float energy = (float)ship.c_player.m_energy;
+            if (energy <= 0f)
+            {
+                if (s_dryLogged.Add(9))
+                    Debug.Log(kTag + " Omega energy dry; " +
+                        "holding identity");
+                StopLoop();
+                StopOmega(false);
+                return;
+            }
+            s_dryLogged.Remove(9);
+            ship.c_player.UseEnergy(rec.ElecEnergyPerS * dt);
+            PlayLoop("WpnOmegaFire_loop", "stock CRUSHER cue",
+                0.25f);
+            s_omegaFiring = true;
+            Vector3 origin = ship.m_muzzle_center != null
+                ? ship.m_muzzle_center.position
+                : ship.c_transform.position;
+            Vector3 forward = ship.c_transform.forward;
+            Robot best = null;
+            float bestDist = float.MaxValue;
+            Vector3 bestPos = origin + forward * rec.ElecRangeM;
+            foreach (Robot robot in
+                     RobotManager.m_master_robot_list)
+            {
+                if (robot == null || robot.m_dying ||
+                    robot.m_is_guide_bot)
+                    continue;
+                Vector3 pos = robot.c_transform.position;
+                Vector3 to = pos - origin;
+                float dist = to.magnitude;
+                if (dist < 0.001f || dist >= bestDist)
+                    continue;
+                float dot = Vector3.Dot(forward, to / dist);
+                if (!OmegaInCone(dot, rec.ElecConeDot, dist,
+                        rec.ElecRangeM))
+                    continue;
+                best = robot;
+                bestDist = dist;
+                bestPos = pos;
+            }
+            if (best != null)
+            {
+                float damage = OmegaDamage(rec.ElecDpsGeneric,
+                    dt, rec.DamageFactor);
+                var di = new DamageInfo
+                {
+                    owner = ship.gameObject,
+                    damage = damage,
+                    stun_multiplier = 0f,
+                    push_force = 0f,
+                    push_torque = 0f,
+                    pos = bestPos,
+                    push_dir = forward,
+                    type = DamageType.GENERIC,
+                    weapon = ProjPrefab.proj_shotgun,
+                };
+                best.ApplyDamage(di);
+                ship.c_player.AddArmor(
+                    OmegaLeech(damage, rec.ElecLeechFrac),
+                    silent: true, do_pickup_flash: false);
+            }
+            else
+            {
+                RaycastHit hit;
+                if (Physics.Raycast(origin, forward, out hit,
+                        rec.ElecRangeM))
+                    bestPos = hit.point;
+            }
+            DrawArc(origin, bestPos, rec);
+        }
+
+        private static void DrawArc(Vector3 from, Vector3 to,
+            D3Sidecar.PlayerWeaponRecord rec)
+        {
+            if (s_arcGo == null)
+            {
+                s_arcGo = new GameObject("D3OmegaArc");
+                s_arc = s_arcGo.AddComponent<LineRenderer>();
+                s_arc.material = new Material(
+                    Shader.Find("Sprites/Default"));
+                s_arc.useWorldSpace = true;
+            }
+            s_arcGo.SetActive(true);
+            const int segments = 20;
+            s_arc.positionCount = segments + 1;
+            s_arc.startWidth = Math.Max(0.01f, rec.ElecArcWidthM);
+            s_arc.endWidth = s_arc.startWidth;
+            Color col = rec.LightColor;
+            col.a = 0.8f;
+            s_arc.startColor = col;
+            s_arc.endColor = col;
+            Vector3 dir = to - from;
+            float len = dir.magnitude;
+            for (int i = 0; i <= segments; i++)
+            {
+                float t = (float)i / segments;
+                Vector3 p = from + dir * t;
+                if (i > 0 && i < segments)
+                    p += UnityEngine.Random.insideUnitSphere *
+                        (0.05f * len) *
+                        Mathf.Sin(t * Mathf.PI);
+                s_arc.SetPosition(i, p);
+            }
+        }
+
+        // ---- Gunboy companion ----
+
+        // Auto-deploy on pickup/derive (D3 manual counter-
+        // measure input has no Overload equivalent -- named
+        // deviation). One active; count is inventory.
+        private static void TickGunboy()
+        {
+            D3Sidecar.GunboyRecord gb = s_data == null ? null
+                : s_data.Gunboy;
+            if (gb == null)
+                return;
+            Player player = GameManager.m_local_player;
+            PlayerShip ship = player == null ? null
+                : player.c_player_ship;
+            if (ship == null)
+                return;
+            if (s_gunboyGo == null && s_gunboyCount > 0)
+            {
+                s_gunboyCount--;
+                s_gunboyGo = new GameObject("D3Gunboy");
+                Mesh mesh;
+                Material[] mats;
+                if (s_meshes.TryGetValue("gunboy", out mesh) &&
+                    s_meshMats.TryGetValue("gunboy", out mats))
+                {
+                    MeshFilter mf =
+                        s_gunboyGo.AddComponent<MeshFilter>();
+                    mf.sharedMesh = mesh;
+                    MeshRenderer mr =
+                        s_gunboyGo.AddComponent<MeshRenderer>();
+                    mr.sharedMaterials = mats;
+                }
+                else
+                {
+                    GameObject ball = GameObject.CreatePrimitive(
+                        PrimitiveType.Sphere);
+                    ball.transform.SetParent(
+                        s_gunboyGo.transform, false);
+                    ball.transform.localScale =
+                        Vector3.one * 0.5f;
+                    Collider col = ball.GetComponent<Collider>();
+                    if (col != null)
+                        UnityEngine.Object.Destroy(col);
+                    Debug.Log(kTag + " gunboy mesh missing; " +
+                        "sphere fallback stands.");
+                }
+                s_gunboyGo.transform.position =
+                    ship.c_transform.position +
+                    ship.c_transform.right * 1.2f;
+                Debug.Log(kTag + " gunboy deployed, inventory=" +
+                    s_gunboyCount);
+            }
+            if (s_gunboyGo == null)
+                return;
+            Transform tr = s_gunboyGo.transform;
+            Vector3 want = ship.c_transform.position +
+                ship.c_transform.right * 1.2f +
+                ship.c_transform.up * 0.4f -
+                ship.c_transform.forward * 0.5f;
+            tr.position = Vector3.Lerp(tr.position, want,
+                Math.Min(1f, Time.deltaTime * 4f));
+            // Nearest robot in range with line of sight;
+            // range is named tuning (D3 robot AI range not
+            // exported).
+            Robot best = null;
+            float bestDist = 30f;
+            foreach (Robot robot in
+                     RobotManager.m_master_robot_list)
+            {
+                if (robot == null || robot.m_dying ||
+                    robot.m_is_guide_bot)
+                    continue;
+                float dist = Vector3.Distance(tr.position,
+                    robot.c_transform.position);
+                if (dist >= bestDist)
+                    continue;
+                if (Physics.Linecast(tr.position,
+                        robot.c_transform.position))
+                    continue;
+                best = robot;
+                bestDist = dist;
+            }
+            if (best != null)
+            {
+                tr.LookAt(best.c_transform.position);
+                if (Time.time >= s_gunboyFireAt)
+                {
+                    int step = gb.Waits.Length > 0
+                        ? s_gunboyStep % gb.Waits.Length : 0;
+                    s_gunboyFireAt = Time.time +
+                        (gb.Waits.Length > step
+                            ? gb.Waits[step] : 0.5f);
+                    s_gunboyStep++;
+                    s_pendingGunboy = true;
+                    try
+                    {
+                        ProjectileManager.PlayerFire(player,
+                            ProjPrefab.proj_beam, tr.position,
+                            tr.rotation, 0f,
+                            WeaponUnlock.LEVEL_0, false, 0);
+                    }
+                    finally
+                    {
+                        s_pendingGunboy = false;
+                    }
+                }
+            }
+            else
+            {
+                tr.rotation = Quaternion.Slerp(tr.rotation,
+                    ship.c_transform.rotation,
+                    Math.Min(1f, Time.deltaTime * 4f));
+            }
+        }
+
+        // ---- projectile visuals (pool-safe graft) ----
+
+        private const string kVisualName = "D3PlayerGunVisual";
+
+        private static void HideGunVisual(Projectile proj)
+        {
+            Transform child =
+                proj.transform.Find(kVisualName);
+            if (child == null)
+                return;
+            if (!child.gameObject.activeSelf)
+                return;
+            child.gameObject.SetActive(false);
+            foreach (MeshRenderer mr in
+                     proj.GetComponentsInChildren<MeshRenderer>(
+                         true))
+                if (mr.transform != child)
+                    mr.enabled = true;
+        }
+
+        private static void ApplyGunVisual(Projectile proj,
+            int identity, D3Sidecar.PlayerWeaponRecord rec)
+        {
+            try
+            {
+                if (identity == 2)
+                {
+                    ApplyRingVisual(proj, rec);
+                    return;
+                }
+                string key = MeshKeyForIdentity(identity);
+                Mesh mesh;
+                Material[] mats;
+                if (key == null ||
+                    !s_meshes.TryGetValue(key, out mesh) ||
+                    !s_meshMats.TryGetValue(key, out mats))
+                {
+                    HideGunVisual(proj);
+                    return;
+                }
+                Transform child =
+                    proj.transform.Find(kVisualName);
+                GameObject go;
+                if (child == null)
+                {
+                    go = new GameObject(kVisualName);
+                    go.transform.SetParent(proj.transform,
+                        false);
+                    go.AddComponent<MeshFilter>();
+                    go.AddComponent<MeshRenderer>();
+                }
+                else
+                    go = child.gameObject;
+                go.GetComponent<MeshFilter>().sharedMesh = mesh;
+                go.GetComponent<MeshRenderer>().sharedMaterials =
+                    mats;
+                go.transform.localPosition = Vector3.zero;
+                go.transform.localRotation = Quaternion.identity;
+                go.transform.localScale = Vector3.one;
+                go.SetActive(true);
+                foreach (MeshRenderer mr in
+                         proj.GetComponentsInChildren<
+                             MeshRenderer>(true))
+                    if (mr.gameObject != go)
+                        mr.enabled = false;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " gun visual failed (fail " +
+                    "open): " + ex.Message);
+            }
+        }
+
+        // Microwave planar ring: procedural annulus quad,
+        // diameter/alpha/color from the visual recipe,
+        // additive (saturate). Faces velocity (billboard
+        // around travel axis via projectile rotation).
+        private static void ApplyRingVisual(Projectile proj,
+            D3Sidecar.PlayerWeaponRecord rec)
+        {
+            if (s_ringMesh == null)
+            {
+                s_ringMesh = new Mesh();
+                s_ringMesh.vertices = new[]
+                {
+                    new Vector3(-0.5f, -0.5f, 0f),
+                    new Vector3(0.5f, -0.5f, 0f),
+                    new Vector3(0.5f, 0.5f, 0f),
+                    new Vector3(-0.5f, 0.5f, 0f),
+                };
+                s_ringMesh.uv = new[]
+                {
+                    new Vector2(0f, 0f), new Vector2(1f, 0f),
+                    new Vector2(1f, 1f), new Vector2(0f, 1f),
+                };
+                s_ringMesh.triangles = new[] { 0, 2, 1, 0, 3, 2 };
+                var tex = new Texture2D(64, 64);
+                for (int y = 0; y < 64; y++)
+                    for (int x = 0; x < 64; x++)
+                    {
+                        float dx = (x - 31.5f) / 32f;
+                        float dy = (y - 31.5f) / 32f;
+                        float r = Mathf.Sqrt(dx * dx + dy * dy);
+                        float a = Mathf.Clamp01(
+                            1f - Mathf.Abs(r - 0.85f) / 0.15f);
+                        tex.SetPixel(x, y,
+                            new Color(1f, 1f, 1f, a));
+                    }
+                tex.Apply();
+                s_ringMat = new Material(
+                    Shader.Find("Particles/Additive"));
+                s_ringMat.mainTexture = tex;
+            }
+            Color col = rec.VisualColor;
+            col.a = rec.VisualAlpha;
+            s_ringMat.SetColor("_TintColor", col * 0.5f);
+            Transform child = proj.transform.Find(kVisualName);
+            GameObject go;
+            if (child == null)
+            {
+                go = new GameObject(kVisualName);
+                go.transform.SetParent(proj.transform, false);
+                go.AddComponent<MeshFilter>();
+                go.AddComponent<MeshRenderer>();
+            }
+            else
+                go = child.gameObject;
+            go.GetComponent<MeshFilter>().sharedMesh = s_ringMesh;
+            go.GetComponent<MeshRenderer>().sharedMaterial =
+                s_ringMat;
+            float d = rec.VisualDiameterM > 0f
+                ? rec.VisualDiameterM : 0.48f;
+            go.transform.localPosition = Vector3.zero;
+            go.transform.localRotation = Quaternion.identity;
+            go.transform.localScale = new Vector3(d, d, 1f);
+            go.SetActive(true);
+            foreach (MeshRenderer mr in
+                     proj.GetComponentsInChildren<MeshRenderer>(
+                         true))
+                if (mr.gameObject != go)
+                    mr.enabled = false;
         }
 
         internal static string HudName()
