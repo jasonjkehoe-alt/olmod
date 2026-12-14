@@ -894,6 +894,39 @@ namespace GameMod
                 }
             }
 
+            // Afterburner records (Dec 13, 2026): same
+            // typed-then-nearest role matching as the Super
+            // Laser; the consumer is AfterburnerPickup (ship
+            // starts without boost, globe grants it). The
+            // runtime ItemType check (UPGRADE_L1) stays in
+            // the consumer.
+            public bool MatchesAfterburner(Vector3 pos,
+                float tolerance)
+            {
+                foreach (PickupRecord rec in Pickups)
+                {
+                    if (rec.Role != "afterburner")
+                        continue;
+                    if (Vector3.Distance(pos, rec.Pos) <= tolerance)
+                        return true;
+                }
+                return false;
+            }
+
+            public int AfterburnerCount
+            {
+                get
+                {
+                    int n = 0;
+                    foreach (PickupRecord rec in Pickups)
+                    {
+                        if (rec.Role == "afterburner")
+                            n++;
+                    }
+                    return n;
+                }
+            }
+
             // Relentless spawn match (contract section 3,
             // typed-then-nearest): the caller has identified the
             // candidate robot (including its always-pathfind
@@ -1112,7 +1145,8 @@ namespace GameMod
                 " (" + data.MirrorableDoorCount + " mirrorable)" +
                 ", robots " + data.Robots.Count +
                 ", pickups " + data.Pickups.Count +
-                " (" + data.SuperLaserCount + " super_laser)" +
+                " (" + data.SuperLaserCount + " super_laser, " +
+                data.AfterburnerCount + " afterburner)" +
                 ", relentless_spawns " + data.RelentlessSpawns.Count +
                 ", terrain_bounds " + (data.TerrainBounds == null
                     ? "none"
@@ -1916,13 +1950,14 @@ namespace GameMod
                     }
                     string role = GetString(rec, "role");
                     if (role != "super_laser" &&
+                        role != "afterburner" &&
                         role != "security_key" &&
                         role != "security_pass" && role != "pickup")
                     {
                         refusalReason = "pickups[" + i + "] role is " +
                             (role ?? "<missing>") +
-                            ", expected super_laser|security_key|" +
-                            "security_pass|pickup";
+                            ", expected super_laser|afterburner|" +
+                            "security_key|security_pass|pickup";
                         return null;
                     }
                     Vector3 pos;
@@ -1933,7 +1968,8 @@ namespace GameMod
                         return null;
                     }
                     int segnum;
-                    bool segOk = role == "super_laser"
+                    bool segOk = role == "super_laser" ||
+                        role == "afterburner"
                         ? GetSegnum(rec, segmentCount, out segnum)
                         : GetNullableInt(rec, "segnum", out segnum);
                     if (!segOk)
