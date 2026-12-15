@@ -203,6 +203,21 @@
         // actual material colours. Ring audited: _TintColor
         // (0.5,0.5,0.5,alpha/2) neutral grey, now logged actual.
         // Fail-open unchanged: no poc assets = tinted stock core.
+        // BOLT/RING ROUND 5 (Dec 14 2026, Jason flight after
+        // e45db49b: still flat, log neutral): offline render of
+        // the deployed poc proved the root cause rounds 1-4
+        // missed -- the bolt BODY material was Standard OPAQUE
+        // and the body prism (0.144 m) is wider than the star
+        // fins (0.107 m) and blob quad (0.112 m) inside it, so
+        // the white-hot core/sheath was depth-occluded and only
+        // the flat saturated body surface showed (blue player
+        // control has the same defect). Fix is in the poc
+        // (SetupPropAssets: all three submeshes Particles/
+        // Additive, body included -- D3 glow object); this DLL
+        // logs bodyShader= as flight proof and HideStockMesh
+        // now hides every stock Renderer type. Ring texture/
+        // material measured correct offline (black centre,
+        // additive); no ring material change.
         // clips and material caches (Phase 3 lifecycle pattern); pooled
 // projectile materials restore on the next non-bot-weapons shot
 // reusing the slot, before LaserLookSound's postfix runs
@@ -415,9 +430,9 @@ namespace GameMod
         private static readonly Dictionary<int, GameObject> s_visuals =
             new Dictionary<int, GameObject>();
         private static readonly Dictionary<int,
-            List<KeyValuePair<MeshRenderer, bool>>> s_hiddenRenderers =
+            List<KeyValuePair<Renderer, bool>>> s_hiddenRenderers =
             new Dictionary<int,
-                List<KeyValuePair<MeshRenderer, bool>>>();
+                List<KeyValuePair<Renderer, bool>>>();
         private static Mesh s_quadMesh;
         // D3 bolt mesh/materials from the poc bundle (bolt
         // visual, Dec 14, 2026), loaded lazily like the clips.
@@ -1166,22 +1181,27 @@ namespace GameMod
             if (!record.VisualHideStockMesh)
                 return;
             int instId = proj.GetInstanceID();
-            List<KeyValuePair<MeshRenderer, bool>> hidden;
+            List<KeyValuePair<Renderer, bool>> hidden;
             bool captured =
                 s_hiddenRenderers.TryGetValue(instId, out hidden);
             if (!captured)
                 hidden = new List<
-                    KeyValuePair<MeshRenderer, bool>>();
-            foreach (MeshRenderer mr in
+                    KeyValuePair<Renderer, bool>>();
+            // Round 5: hide EVERY stock Renderer type, not just
+            // MeshRenderer -- a stock sprite/particle/trail glow
+            // would paint over the D3 bolt/ring exactly like the
+            // old stock core did. (proj_beam measured: only _mesh
+            // + Light, but other carriers differ.)
+            foreach (Renderer mr in
                      proj.GetComponentsInChildren<
-                         MeshRenderer>(true))
+                         Renderer>(true))
             {
                 if (mr == null ||
                     mr.gameObject == visual)
                     continue;
                 if (!captured)
                     hidden.Add(new KeyValuePair<
-                        MeshRenderer, bool>(mr, mr.enabled));
+                        Renderer, bool>(mr, mr.enabled));
                 mr.enabled = false;
             }
             s_hiddenRenderers[instId] = hidden;
@@ -1372,6 +1392,8 @@ namespace GameMod
                     "m tint=RGBA(1.000, 1.000, 1.000, 1.000)" +
                     " recipeTint=" + tint +
                     " matColours=" + MatColoursString(mats) +
+                    " bodyShader=" + (mats.Length > 1 && mats[1] != null
+                        ? mats[1].shader.name : "none") +
                     " trueTex=d3-ogf colour=" + colour);
             }
             return true;
@@ -1444,10 +1466,10 @@ namespace GameMod
                     // ClearAll destroys it at level change.
                     visual.SetActive(false);
                 }
-                List<KeyValuePair<MeshRenderer, bool>> hidden;
+                List<KeyValuePair<Renderer, bool>> hidden;
                 if (s_hiddenRenderers.TryGetValue(instId, out hidden))
                 {
-                    foreach (KeyValuePair<MeshRenderer, bool> kv
+                    foreach (KeyValuePair<Renderer, bool> kv
                              in hidden)
                     {
                         if (kv.Key != null)
