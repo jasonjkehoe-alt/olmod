@@ -2308,14 +2308,33 @@ namespace GameMod
             {
                 s_ringMatClone = new Material(s_ringMat);
                 // Dec 13 alpha-blend restoration (ring
-                // archaeology): poc ring material is
-                // Sprites/Default, texture alpha = max(R,G,B).
-                if (s_ringMatClone.HasProperty("_Color"))
-                    s_ringMatClone.SetColor("_Color",
-                        new Color(1f, 1f, 1f, alpha));
+                // archaeology) + ring shader fix (Dec 14 eve):
+                // poc ring material is Particles/Alpha Blended
+                // embedded in the bundle (Sprites/Default bundle
+                // reference resolved to InternalErrorShader in
+                // Overload), texture alpha = max(R,G,B). The
+                // shader multiplies 2.0 * _TintColor * tex, so
+                // tint is 0.5 grey, alpha/2.
+                if (s_ringMatClone.shader == null ||
+                    s_ringMatClone.shader.name.Contains(
+                        "InternalErrorShader"))
+                {
+                    Debug.LogError(kTag +
+                        " RING SHADER UNRESOLVED: " +
+                        (s_ringMatClone.shader == null ? "null"
+                            : s_ringMatClone.shader.name) +
+                        " -- player ring visual NOT applied");
+                    s_ringMatClone = null;
+                    s_ringMat = null;
+                    HideGunVisual(proj);
+                    return;
+                }
                 if (s_ringMatClone.HasProperty("_TintColor"))
                     s_ringMatClone.SetColor("_TintColor",
-                        new Color(1f, 1f, 1f, alpha));
+                        new Color(0.5f, 0.5f, 0.5f, alpha * 0.5f));
+                Debug.Log(kTag + " ring visual shader=" +
+                    s_ringMatClone.shader.name +
+                    " alphaBlend=dec13 centre=transparent");
                 s_ringMatClone.renderQueue = 3000;
             }
             Material mat = s_ringMatClone;

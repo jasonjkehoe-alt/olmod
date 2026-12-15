@@ -1312,26 +1312,41 @@ namespace GameMod
             if (s_visualMats.TryGetValue(key, out mat) && mat != null)
                 return mat;
             // Ring archaeology (Dec 14 2026): Dec 13 flight-passed
-            // ring was Sprites/Default alpha-blend, transparent
-            // centre; round 2 eed6fa1 switched to additive and
-            // Jason's centre complaint never cleared. Poc material
-            // is alpha-blend again, true MicrowaveRing RGB with
+            // ring was alpha-blend, transparent centre; round 2
+            // eed6fa1 switched to additive and Jason's centre
+            // complaint never cleared. Poc material is
+            // alpha-blend again, true MicrowaveRing RGB with
             // texture alpha = max(R,G,B) (centre/corners 0).
-            // Clone so recipe alpha (_Color.a) can be set without
-            // mutating the poc asset. Missing poc asset fails
-            // open (null -> stock core stands, HideStockMesh
-            // never runs).
+            // Ring shader fix (Dec 14 eve): archaeology poc used
+            // Sprites/Default, the only external built-in shader
+            // reference in the bundle -- it resolved to
+            // Hidden/InternalErrorShader in Overload and the ring
+            // was invisible (Jason's long flight: missiles and
+            // lasers, no ring). Poc now uses Particles/Alpha
+            // Blended, embedded in the bundle like the
+            // fog/steam mat_poc_particle control. It multiplies
+            // 2.0 * _TintColor * tex, so tint is 0.5 grey with
+            // alpha/2. Clone so recipe alpha can be set without
+            // mutating the poc asset. Missing poc asset or an
+            // unresolved shader fails open (null -> stock core
+            // stands) but logs LOUDLY, never silently.
             LoadBoltAssets();
             if (s_ringMat == null)
                 return null;
             mat = new Material(s_ringMat);
             mat.name = "D3BotWeaponVisualMat";
-            if (mat.HasProperty("_Color"))
-                mat.SetColor("_Color", new Color(1f, 1f, 1f,
-                    record.VisualAlpha));
+            if (mat.shader == null ||
+                mat.shader.name.Contains("InternalErrorShader"))
+            {
+                Debug.LogError(kTag + " RING SHADER UNRESOLVED: " +
+                    (mat.shader == null ? "null" : mat.shader.name) +
+                    " kind=" + record.VisualKind +
+                    " -- ring visual NOT applied, stock stands");
+                return null;
+            }
             if (mat.HasProperty("_TintColor"))
-                mat.SetColor("_TintColor", new Color(1f, 1f, 1f,
-                    record.VisualAlpha));
+                mat.SetColor("_TintColor", new Color(0.5f, 0.5f,
+                    0.5f, record.VisualAlpha * 0.5f));
             mat.renderQueue = 3000;
             s_visualMats[key] = mat;
             if (!s_visualLogged)
@@ -1342,8 +1357,8 @@ namespace GameMod
                     " alphaBlend=dec13 trueTex=MicrowaveRing" +
                     " centre=transparent alpha=" +
                     record.VisualAlpha +
-                    " matColor=" + (mat.HasProperty("_Color")
-                        ? mat.GetColor("_Color").ToString()
+                    " matTint=" + (mat.HasProperty("_TintColor")
+                        ? mat.GetColor("_TintColor").ToString()
                         : "none"));
             }
             return mat;
