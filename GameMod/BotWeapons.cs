@@ -181,6 +181,28 @@
         // exactly like the blue player control. No procedural
         // bolt/ring textures remain; missing poc assets fail open
         // to the tinted stock core, loudly logged.
+        // BOLT/RING ROUND 4 (Dec 14 2026, Jason flight after
+        // d0450783: no visible change; log tint=RGBA(1,0,0) red /
+        // RGBA(1,0,1) purple). Measured on disk: the poc bolt/ring
+        // materials are ALREADY neutral (star/blob _TintColor 0.5
+        // grey, body _Color white + _EmissionColor 1.4 white, ring
+        // 0.5 grey -- field-identical to the blue player control),
+        // and ApplyBoltVisual never tinted the visual child. The
+        // surviving pure-tint multiply was the STOCK core:
+        // ApplyTint pure-tinted every stock renderer on every
+        // driven shot, and HideStockMesh early-returned on repeat
+        // pool slots (s_hiddenRenderers already captured) without
+        // re-hiding -- so a stock renderer the game re-enabled on
+        // Fire showed the flat pure-tint core over the true bolt.
+        // Fix: visual first; when the visual applied and hides the
+        // stock mesh, the stock renderers are NOT tinted at all
+        // (light colour only), HideStockMesh re-hides on EVERY
+        // shot, and the bolt materials are neutral clones with
+        // colour forced white/neutral exactly like the player
+        // control (texture carries the colour), logged with their
+        // actual material colours. Ring audited: _TintColor
+        // (0.5,0.5,0.5,alpha/2) neutral grey, now logged actual.
+        // Fail-open unchanged: no poc assets = tinted stock core.
         // clips and material caches (Phase 3 lifecycle pattern); pooled
 // projectile materials restore on the next non-bot-weapons shot
 // reusing the slot, before LaserLookSound's postfix runs
@@ -405,6 +427,12 @@ namespace GameMod
         private static readonly Dictionary<string, Material[]>
             s_boltMatSets = new Dictionary<string, Material[]>();
         private static Material s_ringMat;
+        // Neutral clones of the poc bolt sets (round 4), cached
+        // per colour; colour forced white/neutral so no tint
+        // multiply can collapse the true D3 texture.
+        private static readonly Dictionary<string, Material[]>
+            s_boltNeutralMatSets =
+                new Dictionary<string, Material[]>();
         private static readonly HashSet<string>
             s_boltLoggedColours = new HashSet<string>();
         private static bool s_boltMissingLogged;
@@ -449,6 +477,7 @@ namespace GameMod
             s_clipsLoaded = false;
             s_boltMeshes.Clear();
             s_boltMatSets.Clear();
+            s_boltNeutralMatSets.Clear();
             s_ringMat = null;
             s_boltLoggedColours.Clear();
             s_boltMissingLogged = false;
@@ -1090,7 +1119,10 @@ namespace GameMod
                 Debug.Log(kTag + " visual material shader=" +
                     mat.shader.name + " kind=" + record.VisualKind +
                     " saturate=additive trueTex=MicrowaveRing" +
-                    " centre=black alpha=" + record.VisualAlpha);
+                    " centre=black alpha=" + record.VisualAlpha +
+                    " matTint=" + (mat.HasProperty("_TintColor")
+                        ? mat.GetColor("_TintColor").ToString()
+                        : "none"));
             }
             return mat;
         }
@@ -1122,17 +1154,24 @@ namespace GameMod
 
         // Hide the stock bolt mesh renderers for a visual
         // shot, capturing enabled-states once per pool slot
-        // (RemoveVisual restores them).
+        // (RemoveVisual restores them). Round 4: re-hide on
+        // EVERY shot, not just the first on a slot -- the game
+        // can re-enable stock renderers when a pooled projectile
+        // refires, and the old early-return left the pure-tint
+        // stock core visible over the true D3 bolt.
         private static void HideStockMesh(
             Projectile proj, GameObject visual,
             D3Sidecar.BotWeaponBatteryRecord record)
         {
-            int instId = proj.GetInstanceID();
-            if (!record.VisualHideStockMesh ||
-                s_hiddenRenderers.ContainsKey(instId))
+            if (!record.VisualHideStockMesh)
                 return;
-            var hidden = new List<
-                KeyValuePair<MeshRenderer, bool>>();
+            int instId = proj.GetInstanceID();
+            List<KeyValuePair<MeshRenderer, bool>> hidden;
+            bool captured =
+                s_hiddenRenderers.TryGetValue(instId, out hidden);
+            if (!captured)
+                hidden = new List<
+                    KeyValuePair<MeshRenderer, bool>>();
             foreach (MeshRenderer mr in
                      proj.GetComponentsInChildren<
                          MeshRenderer>(true))
@@ -1140,8 +1179,9 @@ namespace GameMod
                 if (mr == null ||
                     mr.gameObject == visual)
                     continue;
-                hidden.Add(new KeyValuePair<
-                    MeshRenderer, bool>(mr, mr.enabled));
+                if (!captured)
+                    hidden.Add(new KeyValuePair<
+                        MeshRenderer, bool>(mr, mr.enabled));
                 mr.enabled = false;
             }
             s_hiddenRenderers[instId] = hidden;
@@ -1217,16 +1257,83 @@ namespace GameMod
             return complete;
         }
 
-        // Solid D3 bolt form for a driven laser shot (round 3):
-        // the true D3 bolt mesh/materials for the recipe tint's
-        // colour, used as-is like the blue player control (poc
-        // additive star/blob _TintColor 0.5 grey, body Standard
-        // white HDR emission 1.4 -- all in the poc materials).
-        // Identity local rotation: the mesh is Z-long and the
-        // projectile transform's forward is its travel axis.
-        // Scale is recipe length over the colour's authored mesh
-        // length, compensated for parent lossy scale.
-        private static void ApplyBoltVisual(Projectile proj,
+        // Neutral clones of a poc bolt material set (round 4):
+        // every colour property forced white/neutral exactly
+        // like the blue player-laser control -- additive
+        // star/blob _TintColor 0.5 grey (= 1.0x RGB in the
+        // Particles/Additive shader), body _Color white and
+        // _EmissionColor 1.4 white HDR. The true D3 texture
+        // carries the colour; no recipe tint ever multiplies
+        // it. Cloned (not the shared poc assets) so nothing
+        // else can mutate the bolt's colours under us.
+        private static Material[] NeutralBoltMats(
+            string colour, Material[] src)
+        {
+            Material[] mats;
+            if (s_boltNeutralMatSets.TryGetValue(colour, out mats)
+                && mats != null && mats.Length == src.Length)
+            {
+                bool alive = true;
+                foreach (Material m in mats)
+                    if (m == null) alive = false;
+                if (alive) return mats;
+            }
+            mats = new Material[src.Length];
+            for (int i = 0; i < src.Length; i++)
+            {
+                Material clone = new Material(src[i]);
+                clone.name = src[i].name + "_neutral";
+                if (clone.HasProperty("_TintColor"))
+                    clone.SetColor("_TintColor",
+                        new Color(0.5f, 0.5f, 0.5f, 1f));
+                if (clone.HasProperty("_Color"))
+                    clone.SetColor("_Color",
+                        new Color(1f, 1f, 1f, 1f));
+                if (clone.HasProperty("_EmissionColor"))
+                    clone.SetColor("_EmissionColor",
+                        new Color(1.4f, 1.4f, 1.4f, 1.4f));
+                if (clone.HasProperty("_CoreColor"))
+                    clone.SetColor("_CoreColor",
+                        new Color(1f, 1f, 1f, 1f));
+                mats[i] = clone;
+            }
+            s_boltNeutralMatSets[colour] = mats;
+            return mats;
+        }
+
+        // Actual colour properties of a material set, for the
+        // bolt-visual log line (round 4: the log must prove the
+        // material colour, not print the recipe tint).
+        private static string MatColoursString(Material[] mats)
+        {
+            var parts = new List<string>();
+            foreach (Material m in mats)
+            {
+                if (m == null) { parts.Add("null"); continue; }
+                string s = m.name + ":";
+                if (m.HasProperty("_TintColor"))
+                    s += "_TintColor=" +
+                        m.GetColor("_TintColor");
+                if (m.HasProperty("_Color"))
+                    s += "_Color=" + m.GetColor("_Color");
+                if (m.HasProperty("_EmissionColor"))
+                    s += "_EmissionColor=" +
+                        m.GetColor("_EmissionColor");
+                parts.Add(s);
+            }
+            return "[" + string.Join(" ", parts.ToArray()) + "]";
+        }
+
+        // Solid D3 bolt form for a driven laser shot (round 3,
+        // neutralised round 4): the true D3 bolt mesh for the
+        // recipe tint's colour with neutral-clone materials
+        // exactly like the blue player control. Identity local
+        // rotation: the mesh is Z-long and the projectile
+        // transform's forward is its travel axis. Scale is
+        // recipe length over the colour's authored mesh length,
+        // compensated for parent lossy scale. Returns false on
+        // missing assets (fail open: tinted stock core stands).
+        private static bool ApplyBoltVisual(Projectile proj,
             D3Sidecar.BotWeaponBatteryRecord record)
         {
             LoadBoltAssets();
@@ -1234,12 +1341,13 @@ namespace GameMod
                 ? record.Tint : record.VisualColor;
             string colour = BoltColourKey(tint.r, tint.g, tint.b);
             Mesh mesh;
-            Material[] mats;
+            Material[] srcMats;
             if (!s_boltMeshes.TryGetValue(colour, out mesh)
                 || mesh == null
-                || !s_boltMatSets.TryGetValue(colour, out mats)
-                || mats == null)
-                return; // fail open: tinted stock core stands
+                || !s_boltMatSets.TryGetValue(colour, out srcMats)
+                || srcMats == null)
+                return false; // fail open: tinted stock core
+            Material[] mats = NeutralBoltMats(colour, srcMats);
             GameObject visual = EnsureVisualChild(proj);
             visual.GetComponent<MeshFilter>().sharedMesh = mesh;
             visual.GetComponent<MeshRenderer>().sharedMaterials =
@@ -1261,24 +1369,28 @@ namespace GameMod
                 Debug.Log(kTag + " bolt visual: mesh=" + mesh.name +
                     " mats=" + mats.Length +
                     " length=" + record.VisualLengthM +
-                    "m tint=" + tint +
+                    "m tint=RGBA(1.000, 1.000, 1.000, 1.000)" +
+                    " recipeTint=" + tint +
+                    " matColours=" + MatColoursString(mats) +
                     " trueTex=d3-ogf colour=" + colour);
             }
+            return true;
         }
 
-        private static void ApplyVisual(Projectile proj,
+        // Returns true when the visual actually applied (round
+        // 4: the Fire postfix uses this to skip the stock tint
+        // when the visual hides the stock mesh; false = fail
+        // open, tinted stock core stands).
+        private static bool ApplyVisual(Projectile proj,
             D3Sidecar.BotWeaponBatteryRecord record)
         {
             try
             {
                 if (record.VisualKind == "bolt")
-                {
-                    ApplyBoltVisual(proj, record);
-                    return;
-                }
+                    return ApplyBoltVisual(proj, record);
                 Material mat = VisualMaterial(record, proj);
                 if (mat == null)
-                    return;
+                    return false;
                 GameObject visual = EnsureVisualChild(proj);
                 visual.GetComponent<MeshFilter>().sharedMesh =
                     QuadMesh();
@@ -1300,11 +1412,13 @@ namespace GameMod
                     d / Mathf.Max(0.0001f, Mathf.Abs(lossy.y)),
                     d / Mathf.Max(0.0001f, Mathf.Abs(lossy.z)));
                 HideStockMesh(proj, visual, record);
+                return true;
             }
             catch (Exception ex)
             {
                 Debug.Log(kTag + " ApplyVisual failed (fail open): " +
                     ex.Message);
+                return false;
             }
         }
 
@@ -1549,7 +1663,30 @@ namespace GameMod
                     s_pendingExtraShots++;
 
                     SuppressTrails(__instance);
-                    if (bat.Record.HasTint)
+                    // Round 4: visual FIRST. When the visual
+                    // applied and hides the stock mesh, the
+                    // stock renderers are not tinted at all --
+                    // the pure recipe tint multiplying the
+                    // stock core was the flat colour Jason kept
+                    // seeing over the true D3 bolt/ring. Only
+                    // the light keeps the recipe colour. Tint
+                    // still applies when there is no visual,
+                    // the visual failed open (missing poc
+                    // assets), or it does not hide the stock.
+                    bool visualApplied = bat.Record.HasVisual
+                        && ApplyVisual(__instance, bat.Record);
+                    if (!bat.Record.HasVisual)
+                        RemoveVisual(__instance);
+                    if (visualApplied &&
+                        bat.Record.VisualHideStockMesh)
+                    {
+                        RestoreOrigMats(__instance);
+                        if (bat.Record.HasTint &&
+                            __instance.c_light != null)
+                            __instance.c_light.color =
+                                bat.Record.Tint;
+                    }
+                    else if (bat.Record.HasTint)
                         ApplyTint(__instance, bat.Record.Tint);
                     else
                         // Untinted driven shot (concussion):
@@ -1559,10 +1696,6 @@ namespace GameMod
                         // previously tinted purple/plasma never
                         // becomes the Gyro "original".
                         RestoreOrigMats(__instance);
-                    if (bat.Record.HasVisual)
-                        ApplyVisual(__instance, bat.Record);
-                    else
-                        RemoveVisual(__instance);
                     // Per-shot recipe overrides. Projectile.Fire
                     // recomputes damage/speed/lifetime/homing from
                     // the prefab every shot (IL-verified), so these
