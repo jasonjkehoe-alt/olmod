@@ -167,6 +167,20 @@
         // a black-centre measured-ramp texture; Sprites/Default
         // fallback keeps the dark centre, so it stays transparent
         // either way.
+        // BOLT/RING ROUND 3 (Dec 14 2026, Jason flight after
+        // 22bd5c27 + D3 screenshots): procedural still flat -- the
+        // generated sheath was pure tint with a narrow white core
+        // and the blob a tint disc with a small white centre,
+        // where D3's true textures carry a BROAD white-hot core
+        // inside an orange/pink/mint sheath (RedBlueLaser /
+        // PurpleGreenLaser star halves, per-colour body/blob ogf).
+        // Fix: poc now carries the true D3 red/green/purple bolt
+        // sets + MicrowaveRing saturate material (converter
+        // export_bot_laser_assets.py); this consumer selects the
+        // set by recipe tint and uses the poc materials as-is,
+        // exactly like the blue player control. No procedural
+        // bolt/ring textures remain; missing poc assets fail open
+        // to the tinted stock core, loudly logged.
         // clips and material caches (Phase 3 lifecycle pattern); pooled
 // projectile materials restore on the next non-bot-weapons shot
 // reusing the slot, before LaserLookSound's postfix runs
@@ -271,68 +285,6 @@ namespace GameMod
 
         // ---- Pure visual logic (offline-verifier driven) ----
 
-        // Ring texture profile, measured off MicrowaveRing.ogf
-        // (64x64, converter decode_ogf, Dec 14 round 2 re-measure):
-        // alpha 255 everywhere inside the disc; RGB black for
-        // r<0.40 of the half-extent, mean blue rising 10/255 at
-        // r0.45-0.50, 49 at 0.55-0.60, 134 at 0.65-0.70, 173 at
-        // 0.70-0.75, rim mean ~(77,58,165) at r0.85-0.95 with
-        // jagged 255 peaks, corners black. D3 draws it saturate
-        // (additive, alpha value 0.8): contribution is RGB x alpha,
-        // so the black centre adds nothing. This profile therefore
-        // returns a brightness-shaped colour that is BLACK in the
-        // centre and an alpha that follows the same brightness --
-        // never bright RGB at low alpha (the round-1 wash disc).
-        // rNorm is radius / quad half-extent, angleRad direction
-        // around the ring. Returns alpha 0..1 before recipe alpha.
-        internal static float RingProfile(float rNorm, float angleRad,
-            out float cr, out float cg, out float cb)
-        {
-            // Deterministic angular jaggedness (the D3 rim is
-            // torn, not a smooth torus): two incommensurate
-            // harmonics shift the rim radius and brightness.
-            float jag = 0.045f * (float)Math.Sin(angleRad * 7f + 1.7f)
-                      + 0.03f * (float)Math.Sin(angleRad * 13f + 0.4f)
-                      + 0.018f * (float)Math.Sin(angleRad * 23f + 4.1f);
-            float r = rNorm - jag;
-            // Brightness ramp fitted to the measured radial means:
-            // 0 inside r0.42, ~0.15 at 0.58, ~0.55 at 0.72,
-            // 1.0 at the r0.90 rim, falling to 0 at the quad edge.
-            float b;
-            if (r < 0.42f)
-                b = 0f;
-            else if (r < 0.90f)
-            {
-                float s = (r - 0.42f) / 0.48f;
-                b = s * s * (0.35f + 0.65f * s);
-            }
-            else if (r < 1.02f)
-            {
-                float s = (r - 0.90f) / 0.12f;
-                b = 1f - s * s;
-            }
-            else
-                b = 0f;
-            float bright = 0.80f
-                + 0.20f * (float)Math.Sin(angleRad * 11f + 2.3f);
-            b *= bright;
-            if (b > 1f) b = 1f;
-            if (b < 0f) b = 0f;
-            // Deep blue inner rim -> violet-pale peak, scaled BY
-            // brightness so the centre is truly black: ogf mean
-            // (13,27,134) at r0.65-0.70, (77,58,165) at the rim,
-            // brightest pixels (198,173,255)-class pale violet.
-            float mix = b * b;
-            cr = (0.03f + 0.62f * mix) * b;
-            cg = (0.08f + 0.42f * mix) * b;
-            cb = (0.75f + 0.25f * mix) * b;
-            // Alpha follows brightness (additive contribution is
-            // RGB x alpha; both small inside = transparent centre).
-            float alpha = b * 1.35f;
-            if (alpha > 1f) alpha = 1f;
-            return alpha;
-        }
-
         // On-screen diameter in pixels for a ring of diameterM
         // at distM, vertical fovDeg, screen height px. The
         // arrow lesson: a visual under ~10 px is invisible;
@@ -348,114 +300,25 @@ namespace GameMod
             return diameterM / distM * pxPerRad;
         }
 
-        // ---- Structured bolt texture profiles (round 2) ----
-        // Pure pixel functions, offline-verifier driven, modelled
-        // on the measured poc/ogf profiles (see header): white-hot
-        // core, tint sheath, shaped alpha. Tint is baked into the
-        // generated texture; materials stay neutral like the
-        // player laser control, so the core survives any tint.
-        private static float Clamp01(float x)
+        // Bolt colour set selection (round 3, pure, offline-
+        // verifier driven): recipe tint -> poc asset suffix.
+        // D3 tints are pure: red (1,0,0) Gyro/RAS1, green (0,1,0)
+        // Swatter, purple (1,0,1) Orbot; anything else falls back
+        // to the blue player-control set.
+        internal static string BoltColourKey(float r, float g, float b)
         {
-            return x < 0f ? 0f : (x > 1f ? 1f : x);
+            if (r > 0.5f && b > 0.5f && g < 0.5f) return "purple";
+            if (r > 0.5f && r >= g && r >= b) return "red";
+            if (g > 0.5f && g >= r && g >= b) return "green";
+            return "blue";
         }
 
-        // Star fins (submesh 0, RedBlueLaser): fin UV u spans
-        // 0.5..1.0 across the fin with the core stripe at u=0.75
-        // (measured near-white (247,235,247) at u0.75 mid-length,
-        // dark blue (8,36,66) at the u0.5 edge), v along the bolt
-        // (v=1 tail, v=0 head; core white strongest v0.24-0.51,
-        // dark at both ends, alpha shaped to the fin edges/ends).
-        // Left half mirrors (core stripe u=0.25) so a flipped UV
-        // still lands on a core.
-        internal static void BoltStarPixel(float u, float v,
-            float tr, float tg, float tb,
-            out float cr, out float cg, out float cb, out float ca)
+        // Authored bolt mesh length per colour (OOF bounds at
+        // SCALE 0.20): red/purple 1.856 m, green/blue 1.871 m.
+        internal static float BoltMeshLengthM(string colour)
         {
-            float coreU = u < 0.5f ? 0.25f : 0.75f;
-            float du = Math.Abs(u - coreU) / 0.25f; // 0 core, 1 edge
-            float dv = (v - 0.38f) / 0.55f;
-            float env = 1.15f - dv * dv;
-            if (env < 0.18f) env = 0.18f;
-            if (env > 1f) env = 1f;
-            float core = (float)Math.Exp(-(du / 0.30f) * (du / 0.30f))
-                * env;
-            float sheath = (float)Math.Exp(-(du / 0.85f) * (du / 0.85f))
-                * (0.35f + 0.65f * env);
-            float white = core * core * (0.35f + 0.65f * core);
-            cr = Clamp01(tr * sheath + white);
-            cg = Clamp01(tg * sheath + white);
-            cb = Clamp01(tb * sheath + white);
-            ca = Clamp01(1.10f - du * 0.55f)
-                * Clamp01(0.35f + env);
-        }
-
-        // Head blob (submesh 2, BlueLaserBlob): radial quad, full
-        // UV. Measured: white centre (255,251,255), blue sheath
-        // (16,89,255) at r~0.75, alpha 255 inside r~0.88 and 0 at
-        // the corners/edge r=1.
-        internal static void BoltBlobPixel(float u, float v,
-            float tr, float tg, float tb,
-            out float cr, out float cg, out float cb, out float ca)
-        {
-            float dx = u * 2f - 1f;
-            float dy = v * 2f - 1f;
-            float r = (float)Math.Sqrt(dx * dx + dy * dy);
-            float core = (float)Math.Exp(-(r / 0.42f) * (r / 0.42f));
-            float sheath = (float)Math.Exp(-(r / 0.80f) * (r / 0.80f));
-            float white = core * core * (0.35f + 0.65f * core);
-            cr = Clamp01(tr * sheath * 0.95f + white);
-            cg = Clamp01(tg * sheath * 0.95f + white);
-            cb = Clamp01(tb * sheath * 0.95f + white);
-            ca = Clamp01((1.0f - r) / 0.10f);
-        }
-
-        // Body (submesh 1, bluelaserbody): opaque mottled map,
-        // measured mean (10,47,141) with no white core -- structure
-        // is luminance mottle. Tileable value noise (body v wraps
-        // -0.576..1.576, so the texture must repeat seamlessly):
-        // dark tint -> bright tint, near-white flecks at the peaks
-        // so the body is not one flat colour under the star/blob.
-        private static float BoltHash(int x, int y)
-        {
-            int h = x * 374761393 + y * 668265263;
-            h = (h ^ (h >> 13)) * 1274126177;
-            return ((h ^ (h >> 16)) & 0xFFFF) / 65535f;
-        }
-
-        private static float BoltNoise(float u, float v, int period)
-        {
-            float x = u * period;
-            float y = v * period;
-            int xi = (int)Math.Floor(x);
-            int yi = (int)Math.Floor(y);
-            float xf = x - xi;
-            float yf = y - yi;
-            float sx = xf * xf * (3f - 2f * xf);
-            float sy = yf * yf * (3f - 2f * yf);
-            int x0 = ((xi % period) + period) % period;
-            int x1 = (x0 + 1) % period;
-            int y0 = ((yi % period) + period) % period;
-            int y1 = (y0 + 1) % period;
-            float a = BoltHash(x0, y0);
-            float b = BoltHash(x1, y0);
-            float c = BoltHash(x0, y1);
-            float d = BoltHash(x1, y1);
-            return a + (b - a) * sx + (c - a) * sy
-                + (a - b - c + d) * sx * sy;
-        }
-
-        internal static void BoltBodyPixel(float u, float v,
-            float tr, float tg, float tb,
-            out float cr, out float cg, out float cb, out float ca)
-        {
-            float n = 0.65f * BoltNoise(u, v, 6)
-                + 0.35f * BoltNoise(u, v, 13);
-            float level = 0.22f + 0.82f * n;
-            float fleck = n > 0.82f ? (n - 0.82f) * 1.6f : 0f;
-            cr = Clamp01(tr * level + fleck);
-            cg = Clamp01(tg * level + fleck);
-            cb = Clamp01(tb * level + fleck);
-            ca = 1f;
+            return (colour == "red" || colour == "purple")
+                ? 1.856f : 1.871f;
         }
 
         // ---- Runtime state ----
@@ -536,15 +399,17 @@ namespace GameMod
         private static Mesh s_quadMesh;
         // D3 bolt mesh/materials from the poc bundle (bolt
         // visual, Dec 14, 2026), loaded lazily like the clips.
-        private static Mesh s_boltMesh;
-        private static Material[] s_boltMats;
-        private static bool s_boltLogged;
+        // True D3 bolt sets by colour (round 3) + ring material.
+        private static readonly Dictionary<string, Mesh>
+            s_boltMeshes = new Dictionary<string, Mesh>();
+        private static readonly Dictionary<string, Material[]>
+            s_boltMatSets = new Dictionary<string, Material[]>();
+        private static Material s_ringMat;
+        private static readonly HashSet<string>
+            s_boltLoggedColours = new HashSet<string>();
         private static bool s_boltMissingLogged;
         private static readonly Dictionary<string, Material>
             s_visualMats = new Dictionary<string, Material>();
-        // Generated structured bolt textures per (kind, tint).
-        private static readonly Dictionary<string, Texture2D>
-            s_boltTexCache = new Dictionary<string, Texture2D>();
         private static bool s_visualLogged;
 
         private static bool s_lifecycleKnown;
@@ -582,12 +447,12 @@ namespace GameMod
             s_cueCapture = null;
             s_clips.Clear();
             s_clipsLoaded = false;
-            s_boltMesh = null;
-            s_boltMats = null;
-            s_boltLogged = false;
+            s_boltMeshes.Clear();
+            s_boltMatSets.Clear();
+            s_ringMat = null;
+            s_boltLoggedColours.Clear();
             s_boltMissingLogged = false;
             s_tintCache.Clear();
-            s_boltTexCache.Clear();
             s_visualMats.Clear();
             s_visualLogged = false;
             s_origMats.Clear();
@@ -1102,126 +967,6 @@ namespace GameMod
             return clone;
         }
 
-        // Bolt material clone, round 2 (Dec 14 2026): neutral
-        // materials + generated structured textures, mirroring
-        // the player laser control field-exact (poc 2bead0a2):
-        // additive star/blob _TintColor 0.5 grey (Particles/
-        // Additive multiplies 2.0 x _TintColor x tex, so 0.5 =
-        // faithful 1.0x), body Standard _Color white,
-        // _EmissionColor white HDR 1.4, _MainTex == _EmissionMap.
-        // The tint lives in the texture (white core + tint
-        // sheath), never as a material multiplier -- round 1
-        // multiplied a pure tint into the poc textures and
-        // collapsed core+sheath to one flat colour, and emitted
-        // the body as flat tint with no map. subIndex selects the
-        // profile: 0 star fins, 1 body, 2 head blob.
-        internal const float kBoltEmissionGain = 1.4f;
-
-        private static Texture2D BoltTexture(int subIndex,
-            Color tint)
-        {
-            string kind = subIndex == 1 ? "body"
-                : (subIndex == 2 ? "blob" : "star");
-            string key = kind + ":" +
-                tint.r.ToString("0.00") + "," +
-                tint.g.ToString("0.00") + "," +
-                tint.b.ToString("0.00");
-            Texture2D tex;
-            if (s_boltTexCache.TryGetValue(key, out tex)
-                && tex != null)
-                return tex;
-            const int size = 64;
-            tex = new Texture2D(size, size,
-                TextureFormat.RGBA32, true);
-            tex.name = "D3BotBoltTex_" + kind;
-            // Body v wraps past 1 (mesh UV -0.576..1.576): repeat.
-            // Star/blob UVs stay inside 0..1: clamp the shaped edge.
-            tex.wrapMode = subIndex == 1
-                ? TextureWrapMode.Repeat : TextureWrapMode.Clamp;
-            tex.filterMode = FilterMode.Bilinear;
-            var pixels = new Color[size * size];
-            for (int y = 0; y < size; y++)
-            {
-                for (int x = 0; x < size; x++)
-                {
-                    float u = (x + 0.5f) / size;
-                    float v = (y + 0.5f) / size;
-                    float cr, cg, cb, ca;
-                    if (subIndex == 1)
-                        BoltBodyPixel(u, v, tint.r, tint.g, tint.b,
-                            out cr, out cg, out cb, out ca);
-                    else if (subIndex == 2)
-                        BoltBlobPixel(u, v, tint.r, tint.g, tint.b,
-                            out cr, out cg, out cb, out ca);
-                    else
-                        BoltStarPixel(u, v, tint.r, tint.g, tint.b,
-                            out cr, out cg, out cb, out ca);
-                    pixels[y * size + x] = new Color(cr, cg, cb, ca);
-                }
-            }
-            tex.SetPixels(pixels);
-            tex.Apply(true);
-            s_boltTexCache[key] = tex;
-            return tex;
-        }
-
-        private static Material BoltTintClone(Material src,
-            Color tint, int subIndex)
-        {
-            if (src == null) return null;
-            bool additive = src.shader != null &&
-                src.shader.name.IndexOf("Additive",
-                    System.StringComparison.OrdinalIgnoreCase)
-                    >= 0;
-            string key = "bolt2:" + src.GetInstanceID() + ":" +
-                subIndex + ":" +
-                tint.r.ToString("0.00") + "," +
-                tint.g.ToString("0.00") + "," +
-                tint.b.ToString("0.00");
-            Material clone;
-            if (s_tintCache.TryGetValue(key, out clone) &&
-                clone != null)
-                return clone;
-            clone = new Material(src);
-            Texture2D tex = BoltTexture(subIndex, tint);
-            if (additive)
-            {
-                // Structured texture carries colour; neutral 0.5
-                // grey tint = player control (1.0x faithful).
-                clone.mainTexture = tex;
-                if (clone.HasProperty("_MainTex"))
-                    clone.SetTexture("_MainTex", tex);
-                if (clone.HasProperty("_TintColor"))
-                    clone.SetColor("_TintColor",
-                        new Color(0.5f, 0.5f, 0.5f, 1f));
-                if (clone.HasProperty("_Color"))
-                    clone.SetColor("_Color",
-                        new Color(0.5f, 0.5f, 0.5f, 1f));
-            }
-            else
-            {
-                // Mottled body map as albedo AND emission, white
-                // HDR emission -- player control values exactly.
-                if (clone.HasProperty("_MainTex"))
-                    clone.SetTexture("_MainTex", tex);
-                if (clone.HasProperty("_EmissionMap"))
-                    clone.SetTexture("_EmissionMap", tex);
-                clone.EnableKeyword("_EMISSION");
-                if (clone.HasProperty("_Color"))
-                    clone.SetColor("_Color", Color.white);
-                if (clone.HasProperty("_EmissionColor"))
-                    clone.SetColor("_EmissionColor",
-                        new Color(kBoltEmissionGain,
-                            kBoltEmissionGain,
-                            kBoltEmissionGain, 1f));
-                if (clone.HasProperty("_TintColor"))
-                    clone.SetColor("_TintColor",
-                        new Color(0.5f, 0.5f, 0.5f, 1f));
-            }
-            s_tintCache[key] = clone;
-            return clone;
-        }
-
         private static void ApplyTint(Projectile proj, Color tint)
         {
             int instId = proj.GetInstanceID();
@@ -1321,81 +1066,22 @@ namespace GameMod
             Material mat = null;
             if (s_visualMats.TryGetValue(key, out mat) && mat != null)
                 return mat;
-            // Procedural ring texture from the measured ogf
-            // profile (RingProfile). 128 px, no mips needed at
-            // 0.80 m; bilinear like D3 TT_LINEAR.
-            const int size = 128;
-            var tex = new Texture2D(size, size,
-                TextureFormat.RGBA32, false);
-            tex.name = "D3BotWeaponRingTex";
-            tex.wrapMode = TextureWrapMode.Clamp;
-            tex.filterMode = FilterMode.Bilinear;
-            var pixels = new Color[size * size];
-            for (int y = 0; y < size; y++)
-            {
-                for (int x = 0; x < size; x++)
-                {
-                    float dx = (x + 0.5f) / size * 2f - 1f;
-                    float dy = (y + 0.5f) / size * 2f - 1f;
-                    float r = (float)Math.Sqrt(dx * dx + dy * dy);
-                    float ang = (float)Math.Atan2(dy, dx);
-                    float cr, cg, cb;
-                    float a = RingProfile(r, ang,
-                        out cr, out cg, out cb);
-                    // Tint the ramp toward the recipe colour
-                    // (D3 light RGB) without losing the violet
-                    // peak: blue channel follows the recipe.
-                    pixels[y * size + x] = new Color(
-                        cr, cg,
-                        cb * (0.35f + 0.65f * record.VisualColor.b),
-                        a * record.VisualAlpha);
-                }
-            }
-            tex.SetPixels(pixels);
-            tex.Apply();
-            // Round 2: D3 WF_SATURATE is additive (GL_SRC_ALPHA,
-            // GL_ONE) -- exactly Particles/Additive's blend. Clone
-            // the poc bolt additive material (shader proven in
-            // this build; Shader.Find cannot see bundle shaders)
-            // so the black-centre texture adds nothing in the
-            // middle. _TintColor 0.5 grey = 1.0x faithful, alpha
-            // factor 1 (texture alpha already carries recipe 0.8).
-            // Fallback Sprites/Default alpha-blend still reads
-            // transparent-centre because the texture centre is
-            // black with alpha 0 (round-1 bright-RGB ramp is gone).
-            if (LoadBoltAssets() && s_boltMats != null
-                && s_boltMats.Length > 0 && s_boltMats[0] != null
-                && s_boltMats[0].shader != null
-                && s_boltMats[0].shader.name.IndexOf("Additive",
-                    System.StringComparison.OrdinalIgnoreCase) >= 0)
-            {
-                mat = new Material(s_boltMats[0]);
-                if (mat.HasProperty("_TintColor"))
-                    mat.SetColor("_TintColor",
-                        new Color(0.5f, 0.5f, 0.5f, 0.5f));
-            }
-            Shader shader = mat == null
-                ? Shader.Find("Sprites/Default") : null;
-            if (mat == null && shader != null)
-            {
-                mat = new Material(shader);
-            }
-            else if (mat == null)
-            {
-                // Fallback: clone a stock projectile material so
-                // we inherit a shader the game actually ships.
-                MeshRenderer mr = proj.GetComponentInChildren<
-                    MeshRenderer>(true);
-                if (mr == null || mr.sharedMaterial == null)
-                    return null;
-                mat = new Material(mr.sharedMaterial);
-                if (mat.HasProperty("_CoreColor"))
-                    mat.SetColor("_CoreColor", Color.white);
-            }
+            // Round 3: true MicrowaveRing.ogf texture on the poc
+            // saturate material (Particles/Additive = D3
+            // GL_SRC_ALPHA/GL_ONE; black centre adds nothing).
+            // Clone so the recipe alpha can be set without
+            // mutating the poc asset: _TintColor 0.5 grey = 1.0x
+            // RGB, alpha = recipe/2 (shader multiplies 2.0x).
+            // Missing poc asset fails open (null -> stock core
+            // stands, HideStockMesh never runs).
+            LoadBoltAssets();
+            if (s_ringMat == null)
+                return null;
+            mat = new Material(s_ringMat);
             mat.name = "D3BotWeaponVisualMat";
-            mat.mainTexture = tex;
-            if (mat.HasProperty("_Color"))
-                mat.SetColor("_Color", Color.white);
+            if (mat.HasProperty("_TintColor"))
+                mat.SetColor("_TintColor", new Color(0.5f, 0.5f,
+                    0.5f, record.VisualAlpha * 0.5f));
             mat.renderQueue = 3000;
             s_visualMats[key] = mat;
             if (!s_visualLogged)
@@ -1403,7 +1089,8 @@ namespace GameMod
                 s_visualLogged = true;
                 Debug.Log(kTag + " visual material shader=" +
                     mat.shader.name + " kind=" + record.VisualKind +
-                    " saturate=additive centre=black");
+                    " saturate=additive trueTex=MicrowaveRing" +
+                    " centre=black alpha=" + record.VisualAlpha);
             }
             return mat;
         }
@@ -1470,29 +1157,40 @@ namespace GameMod
         // loudly logged once.
         private static bool LoadBoltAssets()
         {
-            if (s_boltMesh != null && s_boltMats != null)
+            if (s_boltMeshes.Count >= 4 && s_ringMat != null)
                 return true;
             try
             {
                 foreach (AssetBundle bundle in
                          AssetBundle.GetAllLoadedAssetBundles())
                 {
-                    if (s_boltMesh == null)
-                        s_boltMesh = bundle.LoadAsset<Mesh>(
-                            "mesh_laser_blue");
-                    if (s_boltMats == null)
+                    foreach (string colour in new string[]
+                        { "blue", "red", "green", "purple" })
                     {
-                        Material m0 = bundle.LoadAsset<Material>(
-                            "mat_laser_blue_0");
-                        Material m1 = bundle.LoadAsset<Material>(
-                            "mat_laser_blue_1");
-                        Material m2 = bundle.LoadAsset<Material>(
-                            "mat_laser_blue_2");
-                        if (m0 != null && m1 != null && m2 != null)
-                            s_boltMats = new Material[]
-                                { m0, m1, m2 };
+                        if (!s_boltMeshes.ContainsKey(colour))
+                        {
+                            Mesh mesh = bundle.LoadAsset<Mesh>(
+                                "mesh_laser_" + colour);
+                            if (mesh != null)
+                                s_boltMeshes[colour] = mesh;
+                        }
+                        if (!s_boltMatSets.ContainsKey(colour))
+                        {
+                            Material m0 = bundle.LoadAsset<Material>(
+                                "mat_laser_" + colour + "_0");
+                            Material m1 = bundle.LoadAsset<Material>(
+                                "mat_laser_" + colour + "_1");
+                            Material m2 = bundle.LoadAsset<Material>(
+                                "mat_laser_" + colour + "_2");
+                            if (m0 != null && m1 != null && m2 != null)
+                                s_boltMatSets[colour] =
+                                    new Material[] { m0, m1, m2 };
+                        }
                     }
-                    if (s_boltMesh != null && s_boltMats != null)
+                    if (s_ringMat == null)
+                        s_ringMat = bundle.LoadAsset<Material>(
+                            "mat_microwave_ring");
+                    if (s_boltMeshes.Count >= 4 && s_ringMat != null)
                         break;
                 }
             }
@@ -1501,70 +1199,70 @@ namespace GameMod
                 Debug.Log(kTag + " LoadBoltAssets failed " +
                     "(fail open): " + ex.Message);
             }
-            if ((s_boltMesh == null || s_boltMats == null) &&
-                !s_boltMissingLogged)
+            bool complete = s_boltMeshes.Count >= 4
+                && s_boltMatSets.Count >= 4 && s_ringMat != null;
+            if (!complete && !s_boltMissingLogged)
             {
                 s_boltMissingLogged = true;
-                Debug.Log(kTag + " bolt assets missing " +
-                    "(mesh=" + (s_boltMesh != null) + " mats=" +
-                    (s_boltMats != null) +
+                Debug.Log(kTag + " bolt assets missing (meshes=" +
+                    s_boltMeshes.Count + " matSets=" +
+                    s_boltMatSets.Count + " ring=" +
+                    (s_ringMat != null) +
                     "); driven lasers keep tinted stock core");
             }
-            if (s_boltMesh != null && s_boltMats != null)
-                Debug.Log(kTag + " bolt assets loaded mesh=" +
-                    s_boltMesh.name + " mats=" +
-                    s_boltMats.Length);
-            return s_boltMesh != null && s_boltMats != null;
+            if (complete)
+                Debug.Log(kTag + " bolt assets loaded trueTex=d3-ogf" +
+                    " colours=blue,red,green,purple ring=" +
+                    s_ringMat.name);
+            return complete;
         }
 
-        // Solid D3 bolt form for a driven laser shot (see
-        // header): poc bolt mesh (1.871 m x 0.144 m, opaque
-        // Standard body + additive star/blob) via BoltTintClone
-        // round 2: neutral materials + generated structured
-        // textures (white core, tint sheath, shaped alpha,
-        // mottled body), mirroring the player laser control.
+        // Solid D3 bolt form for a driven laser shot (round 3):
+        // the true D3 bolt mesh/materials for the recipe tint's
+        // colour, used as-is like the blue player control (poc
+        // additive star/blob _TintColor 0.5 grey, body Standard
+        // white HDR emission 1.4 -- all in the poc materials).
         // Identity local rotation: the mesh is Z-long and the
-        // projectile transform's forward is its travel axis
-        // (stock _mesh length also lies along Z). Scale is
-        // recipe length over the mesh's authored length,
-        // compensated for parent lossy scale like the ring.
-        private const float kBoltMeshLengthM = 1.871f;
-
+        // projectile transform's forward is its travel axis.
+        // Scale is recipe length over the colour's authored mesh
+        // length, compensated for parent lossy scale.
         private static void ApplyBoltVisual(Projectile proj,
             D3Sidecar.BotWeaponBatteryRecord record)
         {
-            if (!LoadBoltAssets())
-                return;
-            GameObject visual = EnsureVisualChild(proj);
-            visual.GetComponent<MeshFilter>().sharedMesh =
-                s_boltMesh;
+            LoadBoltAssets();
             Color tint = record.HasTint
                 ? record.Tint : record.VisualColor;
-            Material[] mats = new Material[s_boltMats.Length];
-            for (int i = 0; i < mats.Length; i++)
-                mats[i] = BoltTintClone(s_boltMats[i], tint, i);
+            string colour = BoltColourKey(tint.r, tint.g, tint.b);
+            Mesh mesh;
+            Material[] mats;
+            if (!s_boltMeshes.TryGetValue(colour, out mesh)
+                || mesh == null
+                || !s_boltMatSets.TryGetValue(colour, out mats)
+                || mats == null)
+                return; // fail open: tinted stock core stands
+            GameObject visual = EnsureVisualChild(proj);
+            visual.GetComponent<MeshFilter>().sharedMesh = mesh;
             visual.GetComponent<MeshRenderer>().sharedMaterials =
                 mats;
             visual.transform.localPosition = Vector3.zero;
             visual.transform.localRotation = Quaternion.identity;
             float f = record.VisualLengthM > 0f
-                ? record.VisualLengthM / kBoltMeshLengthM : 1f;
+                ? record.VisualLengthM / BoltMeshLengthM(colour)
+                : 1f;
             Vector3 lossy = proj.transform.lossyScale;
             visual.transform.localScale = new Vector3(
                 f / Mathf.Max(0.0001f, Mathf.Abs(lossy.x)),
                 f / Mathf.Max(0.0001f, Mathf.Abs(lossy.y)),
                 f / Mathf.Max(0.0001f, Mathf.Abs(lossy.z)));
             HideStockMesh(proj, visual, record);
-            if (!s_boltLogged)
+            if (!s_boltLoggedColours.Contains(colour))
             {
-                s_boltLogged = true;
-                Debug.Log(kTag + " bolt visual: mesh=" +
-                    s_boltMesh.name + " mats=" + mats.Length +
+                s_boltLoggedColours.Add(colour);
+                Debug.Log(kTag + " bolt visual: mesh=" + mesh.name +
+                    " mats=" + mats.Length +
                     " length=" + record.VisualLengthM +
                     "m tint=" + tint +
-                    " emissionGain=" + kBoltEmissionGain +
-                    " structuredTex=core+sheath" +
-                    " additiveTint=neutral");
+                    " trueTex=d3-ogf colour=" + colour);
             }
         }
 
