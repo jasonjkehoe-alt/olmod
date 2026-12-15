@@ -135,10 +135,32 @@ namespace GameMod
         // ReadPresetData postfix on a fresh load AND the Robot.Start
         // postfix, which is what covers Continue/save-load — see the
         // note on Robot_Start_SwatterAim below).
+        // Restore the stationary-turret brain fields that
+        // RobotManager.ReadPresetData clobbers with the shared
+        // GRUNTA robotdata entry (Dec 14 overnight audit):
+        // the .sp writes AI_robot_no_move=True and zero speeds,
+        // ReadPresetData overwrites them, and nothing restored
+        // them -- so Swatters never entered AIModeType.STILL
+        // and rotated/pathfound away when LOS broke. Called
+        // on every attach point and every UpdateTargetInfo,
+        // so it holds regardless of patch ordering (RobotAi
+        // may re-apply D3 speeds in its own ReadPresetData
+        // postfix) and even if the prefab head is missing.
+        public static void RestoreNoMove(Robot robot)
+        {
+            if (robot == null)
+                return;
+            robot.AI_robot_no_move = true;
+            robot.AI_max_combat_speed = 0f;
+            robot.AI_approach_max_speed = 0f;
+            robot.AI_path_move_speed = 0f;
+        }
+
         public static void TryAttach(Robot robot)
         {
             if (!IsSwatter(robot))
                 return;
+            RestoreNoMove(robot);
             if (robot.GetComponent<SwatterAim>() != null)
                 return;
             SwatterAim aim = robot.gameObject.AddComponent<SwatterAim>();
@@ -424,6 +446,9 @@ namespace GameMod
             SwatterAim aim = __instance.GetComponent<SwatterAim>();
             if (aim == null)
                 return;
+            // Keep the turret stationary even if another
+            // consumer re-applies speeds after attach.
+            SwatterAim.RestoreNoMove(__instance);
             // Stash the aim target for LateUpdate (cloak-correct —
             // this is m_target_pos, the same value the stock aim
             // code uses). Stashed even if the head is missing, so a

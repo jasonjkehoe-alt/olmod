@@ -337,7 +337,12 @@ namespace GameMod
                     float sd = float.MaxValue;
                     foreach (Robot robot in robots)
                     {
-                        if (robot == null || robot.m_is_guide_bot)
+                        // Same wrong-bot guard as RobotHp
+                        // (Dec 14 overnight): an already-latched
+                        // placed bot is not the matcen spawn.
+                        if (robot == null || robot.m_is_guide_bot ||
+                            s_latched.ContainsKey(
+                                robot.GetInstanceID()))
                             continue;
                         float d = Vector3.Distance(
                             robot.transform.position, spawn_position);

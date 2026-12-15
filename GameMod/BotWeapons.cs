@@ -370,6 +370,25 @@ namespace GameMod
             return (known && !d3Applied) ? 0 : -1;
         }
 
+        // Pure matcen-prod choice (offline-verifier driven),
+        // mirroring RobotHp.ChooseProd: both slots the same
+        // gname wins; differing slots win only when exactly
+        // one prod's enemy_type matches the spawned robot
+        // type; otherwise null (ambiguous -- stock weapons,
+        // never guess). Dec 14 overnight: L2 has 7/11 mixed
+        // two-prod matcens and the old Prod1==Prod2 gate
+        // skipped every one, reverting matcen D3bot20 /
+        // Squidnew / RAS1 spawns to stock weapons. All 7 L2
+        // pairs have distinct enemy types, so the spawned
+        // type disambiguates them exactly.
+        internal static string ChooseMatcenProd(string prod1,
+            string prod2, string prod1EnemyType,
+            string prod2EnemyType, string spawnedEnemyType)
+        {
+            return RobotHp.ChooseProd(prod1, prod2,
+                prod1EnemyType, prod2EnemyType, spawnedEnemyType);
+        }
+
         // ---- Pure visual logic (offline-verifier driven) ----
 
         // On-screen diameter in pixels for a ring of diameterM
@@ -580,11 +599,25 @@ namespace GameMod
             }
         }
 
-        private static void ClearAll(string why)
+        // Per-level-instance latch state ONLY (bots, claimed
+        // instances, pending shot, tracked visuals). Asset
+        // caches (clips, bolt/ring/model meshes+materials)
+        // deliberately survive: they are loaded poc assets
+        // that outlive the bundle unload, and clearing them
+        // on a StartLevel-only detection (bundle already
+        // unloaded) would lose the true bolt/ring visuals
+        // for the whole level. Dec 14 overnight reload fix:
+        // this clear now runs on EVERY D3 level load,
+        // including a same-level restart/reload/quickload --
+        // the old tag-unchanged skip left s_claimed full, so
+        // 0 placed armed bots re-latched and every bot fell
+        // back to stock weapons after a restart.
+        private static void ClearLatchState(string why)
         {
-            if (s_bots.Count > 0 || s_lifecycleD3Applied)
-                Debug.Log(kTag + " clearing bot weapons state (" + why +
-                    "), latched bots=" + s_bots.Count);
+            if (s_bots.Count > 0 || s_claimed.Count > 0)
+                Debug.Log(kTag + " clearing bot latch state (" +
+                    why + "), latched bots=" + s_bots.Count +
+                    " claimed=" + s_claimed.Count);
             s_bots.Clear();
             s_claimed.Clear();
             s_rejected.Clear();
@@ -592,6 +625,24 @@ namespace GameMod
             s_pendingBattery = null;
             s_pendingBot = null;
             s_cueCapture = null;
+            // Pooled projectiles die with the level; any visual
+            // child still tracked is stale. Destroy what we can
+            // still reach so a stock level never shows a ring.
+            foreach (KeyValuePair<int, GameObject> kv in s_visuals)
+            {
+                if (kv.Value != null)
+                    UnityEngine.Object.Destroy(kv.Value);
+            }
+            s_visuals.Clear();
+            s_hiddenRenderers.Clear();
+        }
+
+        private static void ClearAll(string why)
+        {
+            if (s_bots.Count > 0 || s_lifecycleD3Applied)
+                Debug.Log(kTag + " clearing bot weapons state (" + why +
+                    "), latched bots=" + s_bots.Count);
+            ClearLatchState(why);
             s_clips.Clear();
             s_clipsLoaded = false;
             s_boltMeshes.Clear();
@@ -608,16 +659,6 @@ namespace GameMod
             s_modelLogged.Clear();
             s_origLights.Clear();
             s_origMats.Clear();
-            // Pooled projectiles die with the level; any visual
-            // child still tracked is stale. Destroy what we can
-            // still reach so a stock level never shows a ring.
-            foreach (KeyValuePair<int, GameObject> kv in s_visuals)
-            {
-                if (kv.Value != null)
-                    UnityEngine.Object.Destroy(kv.Value);
-            }
-            s_visuals.Clear();
-            s_hiddenRenderers.Clear();
             s_latchedLevelTag = null;
         }
 
@@ -2152,30 +2193,19 @@ namespace GameMod
                     }
                     if (best == null || bestDist > 6f)
                         return;
-                    string prod = null;
-                    if (best.Prod1 != null && best.Prod1 == best.Prod2)
-                        prod = best.Prod1;
-                    if (prod == null)
-                        return; // ambiguous two-prod matcen: stock
-                    D3Sidecar.BotWeaponsRecord record = null;
-                    foreach (D3Sidecar.BotWeaponsRecord rec in
-                             data.BotWeapons)
-                    {
-                        if (rec.Gname == prod && rec.MatcenProd &&
-                            rec.ConsumerActive)
-                            record = rec;
-                    }
-                    if (record == null)
-                        return;
-                    // Find the spawned robot: nearest unlatched
-                    // robot to the spawn position.
+                    // Find the spawned robot FIRST: nearest
+                    // unlatched robot to the spawn position.
+                    // Its enemy type disambiguates a mixed
+                    // two-prod matcen (Dec 14 overnight; the
+                    // old Prod1==Prod2 gate skipped all 7 of
+                    // L2's mixed matcens).
                     Robot[] robots =
                         UnityEngine.Object.FindObjectsOfType<Robot>();
                     Robot spawned = null;
                     float sd = float.MaxValue;
                     foreach (Robot robot in robots)
                     {
-                        if (robot == null ||
+                        if (robot == null || robot.m_is_guide_bot ||
                             s_bots.ContainsKey(robot.GetInstanceID()))
                             continue;
                         float d = Vector3.Distance(
@@ -2188,6 +2218,52 @@ namespace GameMod
                     }
                     if (spawned == null || sd > 6f)
                         return;
+                    // Enemy types of the two prods, from the
+                    // bot_weapons records (armed prods) or the
+                    // robots records (unarmed prods such as
+                    // Tubbs, which have no bot_weapons record).
+                    string type1 = null, type2 = null;
+                    foreach (D3Sidecar.BotWeaponsRecord rec in
+                             data.BotWeapons)
+                    {
+                        if (rec.Gname == best.Prod1)
+                            type1 = rec.EnemyType;
+                        if (rec.Gname == best.Prod2)
+                            type2 = rec.EnemyType;
+                    }
+                    foreach (D3Sidecar.RobotRecord rec in data.Robots)
+                    {
+                        if (type1 == null && rec.Gname == best.Prod1)
+                            type1 = rec.EnemyType;
+                        if (type2 == null && rec.Gname == best.Prod2)
+                            type2 = rec.EnemyType;
+                    }
+                    string prod = ChooseMatcenProd(best.Prod1,
+                        best.Prod2, type1, type2,
+                        spawned.robot_type.ToString());
+                    if (prod == null)
+                    {
+                        Debug.Log(kTag + " matcen spawn not driven: " +
+                            "ambiguous prods " + best.Prod1 + "/" +
+                            best.Prod2 + " spawned type=" +
+                            spawned.robot_type);
+                        return;
+                    }
+                    D3Sidecar.BotWeaponsRecord record = null;
+                    foreach (D3Sidecar.BotWeaponsRecord rec in
+                             data.BotWeapons)
+                    {
+                        if (rec.Gname == prod && rec.MatcenProd &&
+                            rec.ConsumerActive)
+                            record = rec;
+                    }
+                    if (record == null)
+                    {
+                        Debug.Log(kTag + " matcen spawn not driven: " +
+                            prod + " has no consumer-active " +
+                            "bot_weapons record (unarmed in D3)");
+                        return;
+                    }
                     if (!RobotEligible(spawned, record))
                         return;
                     BotState state = MakeState(record, Time.time);
@@ -2229,8 +2305,17 @@ namespace GameMod
             {
                 D3Sidecar.SidecarData data = D3Sidecar.Get();
                 string tag = data != null ? data.LevelTag : null;
-                if (tag != s_latchedLevelTag)
-                    ClearAll("new D3 level " + tag);
+                // EVERY authoritative/transition D3 load is a
+                // new level instance -- including a same-level
+                // restart, reload or quickload, where the tag
+                // is unchanged. Clear the latch state
+                // unconditionally (asset caches survive; see
+                // ClearLatchState) or s_claimed stays full and
+                // no placed bot re-latches (Dec 14 overnight).
+                ClearLatchState("D3 level load " + tag +
+                    " via " + source +
+                    (tag == s_latchedLevelTag
+                        ? " (same-level reload)" : ""));
                 s_latchedLevelTag = tag;
                 LoadClips();
                 // Same bundle-still-loaded window as the clips:

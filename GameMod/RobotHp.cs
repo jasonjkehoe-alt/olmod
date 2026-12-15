@@ -330,7 +330,13 @@ namespace GameMod
                     float sd = float.MaxValue;
                     foreach (Robot robot in robots)
                     {
-                        if (robot == null || robot.m_is_guide_bot)
+                        // Dec 14 overnight heal guard: never
+                        // pick an already-latched (placed, maybe
+                        // damaged) bot as the matcen spawn --
+                        // ApplyExact on it healed it to full.
+                        if (robot == null || robot.m_is_guide_bot ||
+                            s_latched.ContainsKey(
+                                robot.GetInstanceID()))
                             continue;
                         float d = Vector3.Distance(
                             robot.transform.position, spawn_position);
@@ -357,8 +363,16 @@ namespace GameMod
                         RecordForGname(data, prod);
                     if (record == null || record.Hp <= 0)
                         return;
-                    ApplyExact(spawned, record.Hp, prod,
-                               "matcen spawn");
+                    // Belt and braces: a damaged robot is
+                    // never healed by a matcen spawn, even if
+                    // identity resolution picked wrong.
+                    if (spawned.m_hp < spawned.m_hp_starting)
+                        ApplyDecided(spawned, record.Hp, prod,
+                                     "matcen spawn (damaged, " +
+                                     "not healed)");
+                    else
+                        ApplyExact(spawned, record.Hp, prod,
+                                   "matcen spawn");
                 }
                 catch (Exception ex)
                 {
