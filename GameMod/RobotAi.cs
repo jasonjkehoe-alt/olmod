@@ -50,6 +50,15 @@ namespace GameMod
     // probability (no stock field), melee damage/latency
     // (no stock field), frustration/roaming/curiousity/
     // vision/fight_*/biased flight/avoid-friends.
+    // Movement class IS applied (Dec 15 2026): raw
+    // movement_type 3 (MC_WALKING) routes to the
+    // SurfaceWalker driver, which pins the robot to its
+    // placed surface instead of stock free flight.
+    // Goal logic IS applied for Evader 1 (Dec 15 2026,
+    // option D): raw ai_type 2 routes to EvaderDriver
+    // (move-relative + get-around at 0.55 x circle,
+    // D3 dodge-probability roll); walkers excluded so
+    // SurfaceWalker pinning always wins.
     internal static class RobotAi
     {
         private const string kTag = "[D3RobotAi]";
@@ -120,13 +129,23 @@ namespace GameMod
                 robot.AI_target_lead_scale = ai.LeadScale.Value;
             if (ai.FiringSpreadDeg.HasValue)
                 robot.m_firing_spread = ai.FiringSpreadDeg.Value;
-            if (ai.AwakenScale.HasValue)
+            // Surface walkers: hearing 0 (Scrubber) must not
+            // zero the wake radius -- D3 hearing is one
+            // awareness input, not the whole wake distance,
+            // and a pinned scrubber that never wakes never
+            // scrubs. Stock awaken stands for walkers.
+            if (ai.AwakenScale.HasValue &&
+                !SurfaceWalker.IsSurfaceBound(ai.MovementType))
                 robot.AI_awaken_dist = ScaledDist(baseline[0],
                                                   ai.AwakenScale.Value);
             if (ai.PathfindScale.HasValue)
                 robot.AI_pathfind_to_approach_dist =
                     ScaledDist(baseline[1],
                                ai.PathfindScale.Value);
+            if (SurfaceWalker.IsSurfaceBound(ai.MovementType))
+                SurfaceWalker.Attach(robot, gname);
+            else
+                EvaderDriver.Attach(robot, ai, gname);
             s_latched[id] = ai;
             Debug.Log(kTag + " " + gname + " via " + via +
                       " type=" + robot.robot_type +

@@ -582,6 +582,23 @@ namespace GameMod
             public float? FiringSpreadDeg;
             public float? AwakenScale;
             public float? PathfindScale;
+            // Dec 15 2026 surface walker: D3 raw
+            // movement_type (3 = MC_WALKING, surface-bound;
+            // SurfaceWalker driver) + subtype. Null when
+            // the sidecar carries no raw block (older
+            // sidecars) = stock flyer stands.
+            public int? MovementType;
+            public int? MovementSubtype;
+            // Dec 15 2026 Evader driver: D3 raw goal/dodge
+            // fields (EvaderDriver.cs). Null when the
+            // sidecar carries no raw block = stock brain.
+            public int? AiType;
+            public int? AiFlags;
+            public float? DodgePercent;
+            public float? CircleDistanceRaw;
+            public float? FovCos;
+            public float? LifePreservation;
+            public float? MaxDeltaVel;
         }
 
         // matcens[] record (contract section 4): pos plus the D3
@@ -5803,6 +5820,87 @@ namespace GameMod
                 refusal = where +
                     " ai.overload field malformed or out of range";
                 return false;
+            }
+            // Raw movement class (Dec 15 2026): optional,
+            // census-carried since Wave 3; when present it
+            // must be a sane D3 enum or the sidecar refuses
+            // whole (never a guessed movement class).
+            JObject raw = obj["raw"] as JObject;
+            if (raw != null)
+            {
+                // Evader goal/dodge raw fields (Dec 15
+                // 2026): optional, census-carried since
+                // Wave 3; present-but-malformed refuses
+                // the sidecar whole, same contract as
+                // movement_type below.
+                if (raw["ai_type"] != null)
+                {
+                    int at;
+                    if (!GetInt(raw, "ai_type", out at) ||
+                        at < 0 || at > 8)
+                    {
+                        refusal = where +
+                            " ai.raw.ai_type malformed";
+                        return false;
+                    }
+                    ai.AiType = at;
+                }
+                if (raw["ai_flags"] != null)
+                {
+                    int af;
+                    if (!GetInt(raw, "ai_flags", out af))
+                    {
+                        refusal = where +
+                            " ai.raw.ai_flags malformed";
+                        return false;
+                    }
+                    ai.AiFlags = af;
+                }
+                bool rawOk =
+                    GetNullableFloatInRange(raw,
+                        "dodge_percent", 0f, 2f,
+                        out ai.DodgePercent) &&
+                    GetNullableFloatInRange(raw,
+                        "circle_distance", 0f, 500f,
+                        out ai.CircleDistanceRaw) &&
+                    GetNullableFloatInRange(raw, "fov",
+                        -1f, 1f, out ai.FovCos) &&
+                    GetNullableFloatInRange(raw,
+                        "life_preservation", 0f, 2f,
+                        out ai.LifePreservation) &&
+                    GetNullableFloatInRange(raw,
+                        "max_delta_vel", 0f, 1000f,
+                        out ai.MaxDeltaVel);
+                if (!rawOk)
+                {
+                    refusal = where +
+                        " ai.raw evader field malformed" +
+                        " or out of range";
+                    return false;
+                }
+                int mt, ms;
+                if (raw["movement_type"] != null)
+                {
+                    if (!GetInt(raw, "movement_type", out mt) ||
+                        mt < 0 || mt > 4)
+                    {
+                        refusal = where +
+                            " ai.raw.movement_type malformed";
+                        return false;
+                    }
+                    ai.MovementType = mt;
+                }
+                if (raw["movement_subtype"] != null)
+                {
+                    if (!GetInt(raw, "movement_subtype",
+                                out ms) || ms < 0 || ms > 6)
+                    {
+                        refusal = where +
+                            " ai.raw.movement_subtype malformed";
+                        return false;
+                    }
+                    ai.MovementSubtype = ms;
+                }
             }
             rec = ai;
             return true;
