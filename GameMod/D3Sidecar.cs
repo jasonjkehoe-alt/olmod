@@ -341,6 +341,12 @@ namespace GameMod
             public float VisualAlpha = 1f;
             public Color VisualColor = Color.white;
             public Color LightColor = Color.white;
+            // Weapon pipeline (Dec 14): page alpha + light range
+            // from weapon_page (already in deployed sidecars;
+            // parser just never read them). LightRangeM 0 =
+            // absent, consumer keeps the carrier range.
+            public float PageAlpha = 1f;
+            public float LightRangeM;
         }
 
         // gunboy section (Wave 3 rest): countermeasure
@@ -458,6 +464,16 @@ namespace GameMod
             public bool VisualSaturate;
             public float VisualSpinDegS;
             public bool VisualHideStockMesh;
+            // Weapon pipeline (Dec 14): weapon_fields page data
+            // (already in deployed sidecars). FireImage derives
+            // the model visual when the recipe predates kind
+            // "model" (Squid plasma / concussion); LightColor /
+            // LightRangeM are gate 5 (range = light_dist*0.2).
+            public string WeaponFireImage;
+            public float WeaponAlpha = 1f;
+            public Color LightColor = Color.white;
+            public float LightRangeM;
+            public string VisualMeshKey;
         }
 
         internal class BotWeaponInstanceRecord
@@ -2723,6 +2739,34 @@ namespace GameMod
                                 FireSoundName = fsName,
                                 FireSoundFile = fsFile,
                             };
+                            // Weapon pipeline page fields
+                            // (optional; older sidecars parse
+                            // unchanged, defaults stand).
+                            JObject wf = bat["weapon_fields"]
+                                as JObject;
+                            if (wf != null)
+                            {
+                                batRecord.WeaponFireImage =
+                                    GetString(wf, "fire_image");
+                                float wfAlpha, wfLightDist;
+                                if (GetNonNegativeFloat(wf,
+                                        "alpha", out wfAlpha)
+                                    && wfAlpha <= 1f)
+                                    batRecord.WeaponAlpha =
+                                        wfAlpha;
+                                if (GetNonNegativeFloat(wf,
+                                        "light_dist",
+                                        out wfLightDist))
+                                    batRecord.LightRangeM =
+                                        wfLightDist * 0.2f;
+                                Vector3 wfLight;
+                                if (GetPosArray(wf["light_rgb"],
+                                        out wfLight))
+                                    batRecord.LightColor =
+                                        new Color(wfLight.x,
+                                            wfLight.y, wfLight.z,
+                                            1f);
+                            }
                             JToken overloadToken = bat["overload"];
                             if (overloadToken != null &&
                                 overloadToken.Type != JTokenType.Null)
@@ -2828,7 +2872,7 @@ namespace GameMod
                                     JObject vis = visualToken as JObject;
                                     string kind = vis == null
                                         ? null : GetString(vis, "kind");
-                                    float diameter, alpha, spin;
+                                    float diameter = 0f, alpha, spin;
                                     bool saturate, hideStock;
                                     Vector3 vcolor;
                                     // planar_ring carries
@@ -2842,12 +2886,19 @@ namespace GameMod
                                         kind == "bolt"
                                             ? "length_m"
                                             : "diameter_m";
+                                    bool sizedKind =
+                                        kind == "bolt" ||
+                                        kind == "planar_ring";
                                     if (vis == null ||
                                         (kind != "planar_ring" &&
-                                         kind != "bolt") ||
-                                        !GetNonNegativeFloat(vis,
+                                         kind != "bolt" &&
+                                         kind != "model" &&
+                                         kind != "bitmap") ||
+                                        (sizedKind &&
+                                         (!GetNonNegativeFloat(vis,
                                             sizeField, out diameter) ||
-                                        diameter <= 0f || diameter > 5f ||
+                                          diameter <= 0f ||
+                                          diameter > 5f)) ||
                                         !GetNonNegativeFloat(vis,
                                             "alpha", out alpha) ||
                                         alpha > 1f ||
@@ -2880,6 +2931,15 @@ namespace GameMod
                                     batRecord.VisualSpinDegS = spin;
                                     batRecord.VisualHideStockMesh =
                                         hideStock;
+                                    batRecord.VisualMeshKey =
+                                        GetString(vis, "mesh_key");
+                                    float visLightRange;
+                                    if (GetNonNegativeFloat(vis,
+                                            "light_range_m",
+                                            out visLightRange)
+                                        && visLightRange > 0f)
+                                        batRecord.LightRangeM =
+                                            visLightRange;
                                 }
                                 JToken homingToken = ov["homing"];
                                 if (homingToken != null &&
@@ -3736,6 +3796,14 @@ namespace GameMod
                             (float)(double)col[1],
                             (float)(double)col[2]);
                 }
+                float pageAlpha = 1f, lightRangeM = 0f;
+                float alphaVal, lightDistVal;
+                if (GetNonNegativeFloat(page, "alpha",
+                        out alphaVal) && alphaVal <= 1f)
+                    pageAlpha = alphaVal;
+                if (GetNonNegativeFloat(page, "light_dist",
+                        out lightDistVal))
+                    lightRangeM = lightDistVal * 0.2f;
                 JArray lightRgb = page["light_rgb"] as JArray;
                 if (lightRgb != null && lightRgb.Count == 3)
                     lightColor = new Color(
@@ -3812,6 +3880,8 @@ namespace GameMod
                     VisualAlpha = visualAlpha,
                     VisualColor = visualColor,
                     LightColor = lightColor,
+                    PageAlpha = pageAlpha,
+                    LightRangeM = lightRangeM,
                 });
             }
             data.PlayerWeapons.Sort(

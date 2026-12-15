@@ -121,6 +121,18 @@ namespace GameMod
             s_meshMats = new Dictionary<string, Material[]>();
         private static Material s_ringMat;
         private static Mesh s_ringMesh;
+        private static bool s_ringLogged;
+        private static Material s_ringMatClone;
+        // Original carrier light per pool slot (pipeline gate
+        // 5 rewrites it; pool restore hands stock back).
+        private class OrigLight
+        {
+            public Color Color;
+            public float Range;
+            public float Intensity;
+        }
+        private static readonly Dictionary<int, OrigLight>
+            s_origLights = new Dictionary<int, OrigLight>();
 
         private class BurnState
         {
@@ -487,6 +499,47 @@ namespace GameMod
                         break;
                     }
                 }
+                // Weapon pipeline: true MicrowaveRing material
+                // (player ring was a procedural annulus) + red
+                // bolt set for Gunboy shots (robot lazer page
+                // fires RedLaser.OOF).
+                foreach (AssetBundle bundle in
+                         AssetBundle.GetAllLoadedAssetBundles())
+                {
+                    if (bundle == null)
+                        continue;
+                    if (s_ringMat == null)
+                        s_ringMat = bundle.LoadAsset<Material>(
+                            "mat_microwave_ring");
+                    if (!s_meshes.ContainsKey("laser_red"))
+                    {
+                        Mesh mesh = bundle.LoadAsset<Mesh>(
+                            "mesh_laser_red");
+                        if (mesh != null)
+                        {
+                            var mats = new List<Material>();
+                            for (int i = 0;
+                                 i < mesh.subMeshCount; i++)
+                            {
+                                Material mat =
+                                    bundle.LoadAsset<Material>(
+                                        "mat_laser_red_" + i);
+                                if (mat == null)
+                                    break;
+                                mats.Add(mat);
+                            }
+                            if (mats.Count == mesh.subMeshCount)
+                            {
+                                s_meshes["laser_red"] = mesh;
+                                s_meshMats["laser_red"] =
+                                    mats.ToArray();
+                            }
+                        }
+                    }
+                }
+                Debug.Log(kTag + " preloaded ringMat=" +
+                    (s_ringMat != null) + " redBolt=" +
+                    s_meshes.ContainsKey("laser_red"));
             }
             catch (Exception ex)
             {
@@ -1418,6 +1471,44 @@ namespace GameMod
             return rot * Quaternion.AngleAxis(angle, axis);
         }
 
+
+        // Pipeline gate 5 light (Dec 14): colour = page
+        // light_rgb, range = light_dist*0.2, intensity 0.5.
+        // Carriers with no light (driller/flak/shotgun) keep
+        // none -- named approximation, no pooled Light added.
+        private static void ApplyWeaponLight(Projectile proj,
+            Color color, float rangeM)
+        {
+            if (proj.c_light == null)
+                return;
+            int instId = proj.GetInstanceID();
+            if (!s_origLights.ContainsKey(instId))
+                s_origLights[instId] = new OrigLight
+                {
+                    Color = proj.c_light.color,
+                    Range = proj.c_light.range,
+                    Intensity = proj.c_light.intensity,
+                };
+            proj.c_light.color = color;
+            if (rangeM > 0f)
+                proj.c_light.range = rangeM;
+            proj.c_light.intensity = 0.5f;
+        }
+
+        private static void RestoreOrigLight(Projectile proj)
+        {
+            OrigLight orig;
+            if (proj.c_light != null
+                && s_origLights.TryGetValue(
+                    proj.GetInstanceID(), out orig))
+            {
+                proj.c_light.color = orig.Color;
+                proj.c_light.range = orig.Range;
+                proj.c_light.intensity = orig.Intensity;
+                s_origLights.Remove(proj.GetInstanceID());
+            }
+        }
+
         internal static void ApplyShot(Projectile proj,
             GameObject owner, ProjTeam team)
         {
@@ -1430,6 +1521,7 @@ namespace GameMod
                 team != ProjTeam.PLAYER)
             {
                 HideGunVisual(proj);
+                RestoreOrigLight(proj);
                 return;
             }
             if (s_pendingGunboy)
@@ -1448,7 +1540,13 @@ namespace GameMod
                     proj.c_rigidbody.velocity =
                         proj.c_rigidbody.velocity.normalized *
                         gb.AppliedSpeedMps;
-                HideGunVisual(proj);
+                // Gunboy fires RedLaser.OOF (robot lazer
+                // page): graft the true red bolt, hide the
+                // stock beam core, red gate-5 light (dist 15
+                // = 3 m). Missing poc set fails open stock.
+                ApplyMeshVisual(proj, "laser_red");
+                ApplyWeaponLight(proj,
+                    new Color(1f, 0f, 0f, 1f), 3.0f);
                 return;
             }
             D3Sidecar.PlayerWeaponRecord rec =
@@ -1474,6 +1572,8 @@ namespace GameMod
                     0f);
             }
             ApplyGunVisual(proj, s_pendingIdentity, rec);
+            ApplyWeaponLight(proj, rec.LightColor,
+                rec.LightRangeM);
             if (rec.AppliedLifeS > 0f)
                 SetPrivateFloat(proj, "m_lifetime",
                     rec.AppliedLifeS);
@@ -1935,8 +2035,11 @@ namespace GameMod
             {
                 s_arcGo = new GameObject("D3OmegaArc");
                 s_arc = s_arcGo.AddComponent<LineRenderer>();
+                // Pipeline gate 2: glow is additive, not
+                // alpha-blended (arc shape itself remains a
+                // named approximation of D3 electrical).
                 s_arc.material = new Material(
-                    Shader.Find("Sprites/Default"));
+                    Shader.Find("Particles/Additive"));
                 s_arc.useWorldSpace = true;
             }
             s_arcGo.SetActive(true);
@@ -2090,9 +2193,8 @@ namespace GameMod
             if (!child.gameObject.activeSelf)
                 return;
             child.gameObject.SetActive(false);
-            foreach (MeshRenderer mr in
-                     proj.GetComponentsInChildren<MeshRenderer>(
-                         true))
+            foreach (Renderer mr in
+                     proj.GetComponentsInChildren<Renderer>(true))
                 if (mr.transform != child)
                     mr.enabled = true;
         }
@@ -2108,40 +2210,9 @@ namespace GameMod
                     return;
                 }
                 string key = MeshKeyForIdentity(identity);
-                Mesh mesh;
-                Material[] mats;
-                if (key == null ||
-                    !s_meshes.TryGetValue(key, out mesh) ||
-                    !s_meshMats.TryGetValue(key, out mats))
-                {
+                if (key == null
+                    || !ApplyMeshVisual(proj, key))
                     HideGunVisual(proj);
-                    return;
-                }
-                Transform child =
-                    proj.transform.Find(kVisualName);
-                GameObject go;
-                if (child == null)
-                {
-                    go = new GameObject(kVisualName);
-                    go.transform.SetParent(proj.transform,
-                        false);
-                    go.AddComponent<MeshFilter>();
-                    go.AddComponent<MeshRenderer>();
-                }
-                else
-                    go = child.gameObject;
-                go.GetComponent<MeshFilter>().sharedMesh = mesh;
-                go.GetComponent<MeshRenderer>().sharedMaterials =
-                    mats;
-                go.transform.localPosition = Vector3.zero;
-                go.transform.localRotation = Quaternion.identity;
-                go.transform.localScale = Vector3.one;
-                go.SetActive(true);
-                foreach (MeshRenderer mr in
-                         proj.GetComponentsInChildren<
-                             MeshRenderer>(true))
-                    if (mr.gameObject != go)
-                        mr.enabled = false;
             }
             catch (Exception ex)
             {
@@ -2150,13 +2221,68 @@ namespace GameMod
             }
         }
 
-        // Microwave planar ring: procedural annulus quad,
-        // diameter/alpha/color from the visual recipe,
-        // additive (saturate). Faces velocity (billboard
-        // around travel axis via projectile rotation).
+        // Graft a poc D3 model onto the carrier and hide the
+        // stock carrier whole (gate 6: every Renderer type --
+        // fusion's glow particles and the vortex mesh used to
+        // survive the MeshRenderer-only hide). Returns false
+        // when the poc set is missing (fail open, named).
+        private static bool ApplyMeshVisual(Projectile proj,
+            string key)
+        {
+            Mesh mesh;
+            Material[] mats;
+            if (!s_meshes.TryGetValue(key, out mesh)
+                || !s_meshMats.TryGetValue(key, out mats))
+                return false;
+            Transform child =
+                proj.transform.Find(kVisualName);
+            GameObject go;
+            if (child == null)
+            {
+                go = new GameObject(kVisualName);
+                go.transform.SetParent(proj.transform,
+                    false);
+                go.AddComponent<MeshFilter>();
+                go.AddComponent<MeshRenderer>();
+            }
+            else
+                go = child.gameObject;
+            go.GetComponent<MeshFilter>().sharedMesh = mesh;
+            go.GetComponent<MeshRenderer>().sharedMaterials =
+                mats;
+            go.transform.localPosition = Vector3.zero;
+            go.transform.localRotation = Quaternion.identity;
+            go.transform.localScale = Vector3.one;
+            go.SetActive(true);
+            foreach (Renderer mr in
+                     proj.GetComponentsInChildren<Renderer>(true))
+                if (mr.gameObject != go)
+                    mr.enabled = false;
+            return true;
+        }
+
+        // Microwave planar ring (weapon pipeline Dec 14):
+        // the TRUE MicrowaveRing.ogf material from poc, same
+        // as the Orbot ring -- the procedural annulus texture
+        // generated here before was exactly the fake-art class
+        // Jason banned. Diameter/alpha from the recipe
+        // (Raygun: 0.48 m, alpha 0.8); _TintColor 0.5 grey,
+        // alpha/2 (gate 3). Missing poc material fails open
+        // to the stock reflex visual, logged once.
         private static void ApplyRingVisual(Projectile proj,
             D3Sidecar.PlayerWeaponRecord rec)
         {
+            if (s_ringMat == null)
+            {
+                if (!s_ringLogged)
+                {
+                    s_ringLogged = true;
+                    Debug.Log(kTag + " ring material missing; "
+                        + "stock reflex stands (earmark)");
+                }
+                HideGunVisual(proj);
+                return;
+            }
             if (s_ringMesh == null)
             {
                 s_ringMesh = new Mesh();
@@ -2173,26 +2299,21 @@ namespace GameMod
                     new Vector2(1f, 1f), new Vector2(0f, 1f),
                 };
                 s_ringMesh.triangles = new[] { 0, 2, 1, 0, 3, 2 };
-                var tex = new Texture2D(64, 64);
-                for (int y = 0; y < 64; y++)
-                    for (int x = 0; x < 64; x++)
-                    {
-                        float dx = (x - 31.5f) / 32f;
-                        float dy = (y - 31.5f) / 32f;
-                        float r = Mathf.Sqrt(dx * dx + dy * dy);
-                        float a = Mathf.Clamp01(
-                            1f - Mathf.Abs(r - 0.85f) / 0.15f);
-                        tex.SetPixel(x, y,
-                            new Color(1f, 1f, 1f, a));
-                    }
-                tex.Apply();
-                s_ringMat = new Material(
-                    Shader.Find("Particles/Additive"));
-                s_ringMat.mainTexture = tex;
+                s_ringMesh.bounds = new Bounds(Vector3.zero,
+                    new Vector3(4f, 4f, 4f));
             }
-            Color col = rec.VisualColor;
-            col.a = rec.VisualAlpha;
-            s_ringMat.SetColor("_TintColor", col * 0.5f);
+            float alpha = rec.VisualAlpha > 0f
+                ? rec.VisualAlpha : 0.8f;
+            if (s_ringMatClone == null)
+            {
+                s_ringMatClone = new Material(s_ringMat);
+                if (s_ringMatClone.HasProperty("_TintColor"))
+                    s_ringMatClone.SetColor("_TintColor",
+                        new Color(0.5f, 0.5f, 0.5f,
+                            alpha * 0.5f));
+                s_ringMatClone.renderQueue = 3000;
+            }
+            Material mat = s_ringMatClone;
             Transform child = proj.transform.Find(kVisualName);
             GameObject go;
             if (child == null)
@@ -2205,19 +2326,24 @@ namespace GameMod
             else
                 go = child.gameObject;
             go.GetComponent<MeshFilter>().sharedMesh = s_ringMesh;
-            go.GetComponent<MeshRenderer>().sharedMaterial =
-                s_ringMat;
+            go.GetComponent<MeshRenderer>().sharedMaterial = mat;
             float d = rec.VisualDiameterM > 0f
                 ? rec.VisualDiameterM : 0.48f;
             go.transform.localPosition = Vector3.zero;
             go.transform.localRotation = Quaternion.identity;
             go.transform.localScale = new Vector3(d, d, 1f);
             go.SetActive(true);
-            foreach (MeshRenderer mr in
-                     proj.GetComponentsInChildren<MeshRenderer>(
-                         true))
+            foreach (Renderer mr in
+                     proj.GetComponentsInChildren<Renderer>(true))
                 if (mr.gameObject != go)
                     mr.enabled = false;
+            if (!s_ringLogged)
+            {
+                s_ringLogged = true;
+                Debug.Log(kTag + " ring visual trueTex="
+                    + "MicrowaveRing d=" + d + " alpha=" + alpha
+                    + " shader=" + mat.shader.name);
+            }
         }
 
         internal static string HudName()

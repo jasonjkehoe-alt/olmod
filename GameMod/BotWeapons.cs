@@ -218,6 +218,28 @@
         // now hides every stock Renderer type. Ring texture/
         // material measured correct offline (black centre,
         // additive); no ring material change.
+        // WEAPON VISUAL PIPELINE (Dec 14, 2026, Jason: lots of
+        // weapons, shouldn't hand-hold each one; do one, do
+        // them all). Audit found the same failure classes
+        // outside the bolts: Squid Robot Plasma had NO visual
+        // recipe ("tinted stock already is their look") so it
+        // fired a pure-green tinted Lancer core with the stock
+        // 8 m light wash (D3: plasma.OOF blob, alpha 0.8,
+        // light [0.25,1,0.25] dist 10 = 2 m); concussion was a
+        // stock missile_pod; every driven shot kept the stock
+        // carrier light range; the player Microwave ring was
+        // procedural. The pipeline gates (converter
+        // _visual_recipe + tools/verify_weapon_visual_pipeline.py):
+        // real D3 art only, blend from D3 flags, neutral
+        // material (alpha = page/2), Clamp+no-mip quad
+        // textures, light from the page (colour light_rgb,
+        // range light_dist*0.2, intensity 0.5), stock carrier
+        // hidden whole. This consumer derives kind "model"
+        // from weapon_fields.fire_image so deployed sidecars
+        // (visual null for plasma/concussion) work unchanged;
+        // new sidecars carry the recipe explicitly. Bolts are
+        // locked (Jason flight-proven Dec 14): mesh/material
+        // untouched, only their light range follows gate 5.
         // clips and material caches (Phase 3 lifecycle pattern); pooled
 // projectile materials restore on the next non-bot-weapons shot
 // reusing the slot, before LaserLookSound's postfix runs
@@ -454,6 +476,25 @@ namespace GameMod
         private static readonly Dictionary<string, Material>
             s_visualMats = new Dictionary<string, Material>();
         private static bool s_visualLogged;
+        // Model-kind visuals (plasma blob, concussion missile)
+        // + original carrier light per pool slot (gate 5
+        // rewrites colour/range/intensity; pool restore hands
+        // the stock light back).
+        private static readonly Dictionary<string, Mesh>
+            s_modelMeshes = new Dictionary<string, Mesh>();
+        private static readonly Dictionary<string, Material[]>
+            s_modelMatSets =
+                new Dictionary<string, Material[]>();
+        private static readonly HashSet<string>
+            s_modelLogged = new HashSet<string>();
+        private class OrigLight
+        {
+            public Color Color;
+            public float Range;
+            public float Intensity;
+        }
+        private static readonly Dictionary<int, OrigLight>
+            s_origLights = new Dictionary<int, OrigLight>();
 
         private static bool s_lifecycleKnown;
         private static bool s_lifecycleD3Applied;
@@ -499,6 +540,10 @@ namespace GameMod
             s_tintCache.Clear();
             s_visualMats.Clear();
             s_visualLogged = false;
+            s_modelMeshes.Clear();
+            s_modelMatSets.Clear();
+            s_modelLogged.Clear();
+            s_origLights.Clear();
             s_origMats.Clear();
             // Pooled projectiles die with the level; any visual
             // child still tracked is stale. Destroy what we can
@@ -978,6 +1023,91 @@ namespace GameMod
             }
         }
 
+
+        // ---- Weapon visual pipeline: effective kind + light ----
+
+        // Poc mesh key for a model-image weapon, by fire_image
+        // stem (converter POC_MODEL_MESH_KEYS is the same map).
+        internal static string ModelMeshKey(string fireImage)
+        {
+            if (string.IsNullOrEmpty(fireImage))
+                return null;
+            switch (fireImage.ToLowerInvariant())
+            {
+                case "plasma.oof": return "plasma";
+                case "concussionmissile.oof":
+                    return "concussion";
+                case "fusionblobnewj.oof": return "fusion";
+                case "vausstracer.oof": return "vauss";
+                case "massdrivertracer.oof":
+                    return "massdriver";
+                case "emdspinner.oof": return "emd";
+                default: return null;
+            }
+        }
+
+        // Effective visual kind: the sidecar recipe when it
+        // carries one, else derived from the weapon page
+        // fire_image (deployed sidecars predate kind "model";
+        // plasma/concussion carried visual null and fell back
+        // to tinted stock -- the Squid brightness bug).
+        internal static string EffectiveVisualKind(
+            D3Sidecar.BotWeaponBatteryRecord record)
+        {
+            if (record.HasVisual
+                && !string.IsNullOrEmpty(record.VisualKind))
+                return record.VisualKind;
+            string key = ModelMeshKey(record.WeaponFireImage);
+            return key != null ? "model" : null;
+        }
+
+        internal static string EffectiveMeshKey(
+            D3Sidecar.BotWeaponBatteryRecord record)
+        {
+            if (!string.IsNullOrEmpty(record.VisualMeshKey))
+                return record.VisualMeshKey;
+            return ModelMeshKey(record.WeaponFireImage);
+        }
+
+        // Gate 5 light: colour = page light_rgb, range =
+        // light_dist * 0.2, intensity 0.5 (flight-proven bot
+        // bolt value). Never the stock carrier light (proj_beam
+        // 0.5/8 m purple washed every driven shot, Squid worst:
+        // D3 range 2 m). Original captured once per pool slot
+        // and restored on non-driven reuse.
+        private static void ApplyWeaponLight(Projectile proj,
+            D3Sidecar.BotWeaponBatteryRecord record)
+        {
+            if (proj.c_light == null)
+                return;
+            int instId = proj.GetInstanceID();
+            if (!s_origLights.ContainsKey(instId))
+                s_origLights[instId] = new OrigLight
+                {
+                    Color = proj.c_light.color,
+                    Range = proj.c_light.range,
+                    Intensity = proj.c_light.intensity,
+                };
+            proj.c_light.color = record.LightColor;
+            if (record.LightRangeM > 0f)
+                proj.c_light.range = record.LightRangeM;
+            proj.c_light.intensity = 0.5f;
+        }
+
+        private static void RestoreOrigLight(Projectile proj)
+        {
+            OrigLight orig;
+            if (proj.c_light != null
+                && s_origLights.TryGetValue(
+                    proj.GetInstanceID(), out orig))
+            {
+                proj.c_light.color = orig.Color;
+                proj.c_light.range = orig.Range;
+                proj.c_light.intensity = orig.Intensity;
+                s_origLights.Remove(proj.GetInstanceID());
+            }
+        }
+
         // ---- Bolt tint (Gyro RedClone generalized) ----
 
         private static Material TintClone(Material src, Color tint)
@@ -1178,7 +1308,8 @@ namespace GameMod
             Projectile proj, GameObject visual,
             D3Sidecar.BotWeaponBatteryRecord record)
         {
-            if (!record.VisualHideStockMesh)
+            if (!record.VisualHideStockMesh
+                && EffectiveVisualKind(record) == null)
                 return;
             int instId = proj.GetInstanceID();
             List<KeyValuePair<Renderer, bool>> hidden;
@@ -1217,7 +1348,8 @@ namespace GameMod
         // loudly logged once.
         private static bool LoadBoltAssets()
         {
-            if (s_boltMeshes.Count >= 4 && s_ringMat != null)
+            if (s_boltMeshes.Count >= 4 && s_ringMat != null
+                && s_modelMeshes.Count >= 2)
                 return true;
             try
             {
@@ -1250,7 +1382,33 @@ namespace GameMod
                     if (s_ringMat == null)
                         s_ringMat = bundle.LoadAsset<Material>(
                             "mat_microwave_ring");
-                    if (s_boltMeshes.Count >= 4 && s_ringMat != null)
+                    foreach (string key in new string[]
+                        { "plasma", "concussion" })
+                    {
+                        if (s_modelMeshes.ContainsKey(key))
+                            continue;
+                        Mesh mm = bundle.LoadAsset<Mesh>(
+                            "mesh_" + key);
+                        if (mm == null)
+                            continue;
+                        var mats = new List<Material>();
+                        for (int i = 0; i < mm.subMeshCount; i++)
+                        {
+                            Material mat =
+                                bundle.LoadAsset<Material>(
+                                    "mat_" + key + "_" + i);
+                            if (mat == null)
+                                break;
+                            mats.Add(mat);
+                        }
+                        if (mats.Count == mm.subMeshCount)
+                        {
+                            s_modelMeshes[key] = mm;
+                            s_modelMatSets[key] = mats.ToArray();
+                        }
+                    }
+                    if (s_boltMeshes.Count >= 4 && s_ringMat != null
+                        && s_modelMeshes.Count >= 2)
                         break;
                 }
             }
@@ -1273,7 +1431,8 @@ namespace GameMod
             if (complete)
                 Debug.Log(kTag + " bolt assets loaded trueTex=d3-ogf" +
                     " colours=blue,red,green,purple ring=" +
-                    s_ringMat.name);
+                    s_ringMat.name + " models=" +
+                    s_modelMeshes.Count);
             return complete;
         }
 
@@ -1399,6 +1558,54 @@ namespace GameMod
             return true;
         }
 
+
+        // Model-kind visual (pipeline gate 1): the exported D3
+        // model (plasma blob quad, concussion missile) at
+        // authored scale, poc materials as-is (neutral, gate
+        // 3), stock carrier hidden whole (gate 6). Missing poc
+        // asset fails open to tinted stock, logged once --
+        // never a silent approximation.
+        private static bool ApplyModelVisual(Projectile proj,
+            D3Sidecar.BotWeaponBatteryRecord record)
+        {
+            LoadBoltAssets();
+            string key = EffectiveMeshKey(record);
+            Mesh mesh;
+            Material[] mats;
+            if (key == null
+                || !s_modelMeshes.TryGetValue(key, out mesh)
+                || mesh == null
+                || !s_modelMatSets.TryGetValue(key, out mats)
+                || mats == null)
+            {
+                if (s_modelLogged.Add("missing:" + key))
+                    Debug.Log(kTag + " model visual missing key="
+                        + (key ?? "none") + " weapon="
+                        + record.Weapon
+                        + "; tinted stock stands (earmark)");
+                return false;
+            }
+            GameObject visual = EnsureVisualChild(proj);
+            visual.GetComponent<MeshFilter>().sharedMesh = mesh;
+            visual.GetComponent<MeshRenderer>().sharedMaterials =
+                mats;
+            visual.transform.localPosition = Vector3.zero;
+            visual.transform.localRotation = Quaternion.identity;
+            Vector3 lossy = proj.transform.lossyScale;
+            visual.transform.localScale = new Vector3(
+                1f / Mathf.Max(0.0001f, Mathf.Abs(lossy.x)),
+                1f / Mathf.Max(0.0001f, Mathf.Abs(lossy.y)),
+                1f / Mathf.Max(0.0001f, Mathf.Abs(lossy.z)));
+            HideStockMesh(proj, visual, record);
+            if (s_modelLogged.Add(key))
+                Debug.Log(kTag + " model visual: mesh=" + mesh.name
+                    + " mats=" + mats.Length + " weapon="
+                    + record.Weapon + " alpha="
+                    + record.WeaponAlpha + " lightRange="
+                    + record.LightRangeM + "m trueTex=d3-ogf");
+            return true;
+        }
+
         // Returns true when the visual actually applied (round
         // 4: the Fire postfix uses this to skip the stock tint
         // when the visual hides the stock mesh; false = fail
@@ -1408,8 +1615,13 @@ namespace GameMod
         {
             try
             {
-                if (record.VisualKind == "bolt")
+                string kind = EffectiveVisualKind(record);
+                if (kind == "bolt")
                     return ApplyBoltVisual(proj, record);
+                if (kind == "model")
+                    return ApplyModelVisual(proj, record);
+                if (kind != "planar_ring")
+                    return false; // bitmap: named earmark
                 Material mat = VisualMaterial(record, proj);
                 if (mat == null)
                     return false;
@@ -1659,6 +1871,7 @@ namespace GameMod
                         // pool slot we tinted: restore originals
                         // and strip any ring visual it carried.
                         RestoreOrigMats(__instance);
+                        RestoreOrigLight(__instance);
                         RemoveVisual(__instance);
                         return;
                     }
@@ -1676,10 +1889,12 @@ namespace GameMod
                             "battery MaybeFire (" + bot.Record.Gname +
                             " " + bat.Record.Weapon + ")");
                         SuppressTrails(__instance);
-                        if (bat.Record.HasVisual)
+                        if (EffectiveVisualKind(bat.Record)
+                                != null)
                             ApplyVisual(__instance, bat.Record);
                         else
                             RemoveVisual(__instance);
+                        ApplyWeaponLight(__instance, bat.Record);
                         return;
                     }
                     s_pendingExtraShots++;
@@ -1695,18 +1910,15 @@ namespace GameMod
                     // still applies when there is no visual,
                     // the visual failed open (missing poc
                     // assets), or it does not hide the stock.
-                    bool visualApplied = bat.Record.HasVisual
+                    string effKind =
+                        EffectiveVisualKind(bat.Record);
+                    bool visualApplied = effKind != null
                         && ApplyVisual(__instance, bat.Record);
-                    if (!bat.Record.HasVisual)
+                    if (effKind == null)
                         RemoveVisual(__instance);
-                    if (visualApplied &&
-                        bat.Record.VisualHideStockMesh)
+                    if (visualApplied)
                     {
                         RestoreOrigMats(__instance);
-                        if (bat.Record.HasTint &&
-                            __instance.c_light != null)
-                            __instance.c_light.color =
-                                bat.Record.Tint;
                     }
                     else if (bat.Record.HasTint)
                         ApplyTint(__instance, bat.Record.Tint);
@@ -1718,6 +1930,9 @@ namespace GameMod
                         // previously tinted purple/plasma never
                         // becomes the Gyro "original".
                         RestoreOrigMats(__instance);
+                    // Gate 5: every driven shot's light comes
+                    // from the D3 page, whatever the visual.
+                    ApplyWeaponLight(__instance, bat.Record);
                     // Per-shot recipe overrides. Projectile.Fire
                     // recomputes damage/speed/lifetime/homing from
                     // the prefab every shot (IL-verified), so these
@@ -1771,9 +1986,11 @@ namespace GameMod
                             " (recipe " + bat.Record.SpeedMps +
                             " difficulty " + difficulty +
                             ") visual=" +
-                            (bat.Record.HasVisual
-                                ? bat.Record.VisualKind +
-                                  (bat.Record.VisualKind == "bolt"
+                            (EffectiveVisualKind(bat.Record)
+                                    != null
+                                ? EffectiveVisualKind(bat.Record) +
+                                  (EffectiveVisualKind(bat.Record)
+                                        == "bolt"
                                       ? " len=" +
                                         bat.Record.VisualLengthM
                                       : " d=" +
