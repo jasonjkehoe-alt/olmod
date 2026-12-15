@@ -121,12 +121,17 @@ namespace GameMod
                 stageCount > 0 && normalSqrMagnitude > 0f;
         }
 
-        // Scroll offset component wrapped to [0,1): slide (UV/s)
-        // * speed * seconds since the stage started. Negative
-        // slides wrap upward, matching TextureMotionManager.
+        // Scroll offset component wrapped to [0,1): slide is a
+        // RATE in UV/s (converter emits 1/period; D3 table.gam
+        // slide_u/slide_v are periods -- render.cpp offset =
+        // frac(Gametime / slide), Dec 15 2026 acid fix) times
+        // seconds since the stage started. table.gam speed is the
+        // frame-animation speed and does NOT scale sliding in D3,
+        // so it is not applied here. Negative rates wrap upward,
+        // matching TextureMotionManager.
         public static float ScrollOffset(float slide, float speed, float stageElapsed)
         {
-            float v = slide * speed * stageElapsed;
+            float v = slide * stageElapsed;
             v = v - (float)Math.Floor(v);
             return v;
         }

@@ -107,7 +107,11 @@ namespace GameMod
     // Fail-open: if the texture is unreadable or the mask build
     // fails, ApplyGlow falls back to _MainTex (today's behavior).
     //
-    // Rate: slide_v (UV/s) from table.gam, exactly as authored in D3.
+    // Rate: the texturemotion file carries UV/s RATES. D3
+    // table.gam slide_u/slide_v are PERIODS (render.cpp offset =
+    // frac(Gametime / slide)); the converter emits 1/slide
+    // (Dec 15 2026: phobosacid slide 75 = 0.0133 UV/s, not 75;
+    // pillar slide -0.2 = -5 UV/s; slide=1 textures unchanged).
     // EnergyCenter1: slide_u=0, slide_v=1.0, speed=1.0 — the panel
     // scrolls one full texture height per second. The offset is absolute
     // (rate * time-since-level-start, wrapped to [0,1)), so a restart or
@@ -121,7 +125,7 @@ namespace GameMod
     // the same embedded-resource pattern MPShips uses for meshes) and
     // swaps material.mainTexture in Update(); frame 0 stays the bundle
     // texture, so today's rendering is byte-identical when cycling is
-    // off. Pillar keeps its scroll (slide_v -0.2) AND cycles; datapani
+    // off. Pillar keeps its scroll (rate_v -5, period -0.2) AND cycles; datapani
     // has no scroll entry (slide 0,0 in table.gam) and is handled by
     // the animated-only pass in Scan(). The _EmissionMap follows the
     // frame (per-frame mask when frame 0 was masked, else the frame
