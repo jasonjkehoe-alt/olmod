@@ -207,7 +207,8 @@ namespace GameMod
             public int Script;
             public string Mode; // single | all_of
             public List<D3Sidecar.FogTrigger> TriggerSet;
-            public float[] Target; // r,g,b,depth
+            public float[] Target; // r,g,b,depth; null = state-only
+            public int EnabledTarget = -1; // aRoomFogSetState
             public float Duration;
             public RoomFogMath.FogGate Gate;
             public bool Fired;
@@ -216,6 +217,10 @@ namespace GameMod
         internal class FogGroup
         {
             public string Key;
+            public int RoomNum = -1;
+            // aRoomFogSetState (Dec 15 2026): false = fog off in
+            // this room regardless of colour/depth.
+            public bool Enabled = true;
             public List<Vector3> CarrierPositions =
                 new List<Vector3>();
             public List<Carrier> Carriers = new List<Carrier>();
@@ -264,55 +269,89 @@ namespace GameMod
                     inactive++;
                     continue;
                 }
-                string key = GroupKey(rec);
-                FogGroup group;
-                if (!byKey.TryGetValue(key, out group))
+                // Per-room groups (Dec 15 2026 universal
+                // animation): D3 fog is per room; a record's
+                // stages may target rooms differently (L2 acid
+                // wave, fog_state off list). L1 rooms 44/45 get
+                // separate groups with identical targets -- the
+                // same look, now honestly per room.
+                foreach (D3Sidecar.FogRoom room in rec.FogRooms)
                 {
-                    group = new FogGroup { Key = key };
-                    foreach (D3Sidecar.FogRoom room in rec.FogRooms)
-                        group.CarrierPositions.AddRange(
-                            room.CarrierPositions);
-                    byKey[key] = group;
-                    s_groups.Add(group);
-                }
-                float[] target = TargetOf(rec);
-                float duration = rec.FogStages[0].DurationS;
-                if (rec.TriggerMode == "level_start")
-                {
-                    group.Current = target;
-                    Debug.Log("[RoomFog] rooms " + key +
-                        " initial fog depth " + target[3] +
-                        " colour (" + target[0] + "," + target[1] +
-                        "," + target[2] + ").");
-                    continue;
-                }
-                // Deduplicate identical transitions (one record
-                // per guard-flag script, same change).
-                bool duplicate = false;
-                foreach (FogTransition existing in group.Transitions)
-                {
-                    if (SameTransition(existing, rec, target,
-                            duration))
+                    string key = room.Num.ToString();
+                    FogGroup group;
+                    if (!byKey.TryGetValue(key, out group))
                     {
-                        duplicate = true;
-                        break;
+                        group = new FogGroup
+                        {
+                            Key = key,
+                            RoomNum = room.Num,
+                        };
+                        byKey[key] = group;
+                        s_groups.Add(group);
                     }
+                    foreach (Vector3 cp in room.CarrierPositions)
+                        if (!group.CarrierPositions.Contains(cp))
+                            group.CarrierPositions.Add(cp);
+                    // This room's stages, in emitted order.
+                    float[] target = null;
+                    float duration = 0f;
+                    int enabledTarget = -1;
+                    foreach (D3Sidecar.FogStage st in rec.FogStages)
+                    {
+                        if (st.RoomNum >= 0 && st.RoomNum != room.Num)
+                            continue;
+                        if (st.FogState >= 0)
+                            enabledTarget = st.FogState;
+                        else if (st.Parsed)
+                        {
+                            target = new float[]
+                                { st.R, st.G, st.B, st.DepthD3 };
+                            duration = st.DurationS;
+                        }
+                    }
+                    if (rec.TriggerMode == "level_start")
+                    {
+                        if (target != null)
+                            group.Current = target;
+                        if (enabledTarget >= 0)
+                            group.Enabled = enabledTarget != 0;
+                        Debug.Log("[RoomFog] room " + key +
+                            " initial fog " +
+                            (group.Enabled ? "on" : "OFF") +
+                            (target != null
+                                ? " depth " + target[3] + " colour (" +
+                                  target[0] + "," + target[1] + "," +
+                                  target[2] + ")"
+                                : "") + ".");
+                        continue;
+                    }
+                    bool duplicate = false;
+                    foreach (FogTransition existing in group.Transitions)
+                    {
+                        if (SameTransition(existing, rec, target,
+                                duration, enabledTarget))
+                        {
+                            duplicate = true;
+                            break;
+                        }
+                    }
+                    if (duplicate)
+                        continue;
+                    var names = new List<string>();
+                    foreach (D3Sidecar.FogTrigger ft in rec.TriggerSet)
+                        names.Add(ft.Name ?? ("script" + ft.Script));
+                    group.Transitions.Add(new FogTransition
+                    {
+                        Script = rec.TriggerSet.Count > 0
+                            ? rec.TriggerSet[0].Script : -1,
+                        Mode = rec.TriggerMode,
+                        TriggerSet = rec.TriggerSet,
+                        Target = target,
+                        EnabledTarget = enabledTarget,
+                        Duration = duration,
+                        Gate = new RoomFogMath.FogGate(names),
+                    });
                 }
-                if (duplicate)
-                    continue;
-                var names = new List<string>();
-                foreach (D3Sidecar.FogTrigger ft in rec.TriggerSet)
-                    names.Add(ft.Name ?? ("script" + ft.Script));
-                group.Transitions.Add(new FogTransition
-                {
-                    Script = rec.TriggerSet.Count > 0
-                        ? rec.TriggerSet[0].Script : -1,
-                    Mode = rec.TriggerMode,
-                    TriggerSet = rec.TriggerSet,
-                    Target = target,
-                    Duration = duration,
-                    Gate = new RoomFogMath.FogGate(names),
-                });
             }
             if (s_groups.Count == 0)
             {
@@ -330,23 +369,29 @@ namespace GameMod
                 if (group.Current != null)
                     reference = Math.Min(reference, group.Current[3]);
                 foreach (FogTransition tr in group.Transitions)
-                    reference = Math.Min(reference, tr.Target[3]);
-                group.ReferenceDepth = reference;
+                    if (tr.Target != null)
+                        reference = Math.Min(reference, tr.Target[3]);
+                group.ReferenceDepth = reference == float.MaxValue
+                    ? 0f : reference;
                 if (group.Current == null)
                 {
-                    // No level-start set: start at the clearest
-                    // scripted state (largest depth).
+                    // No level-start colour: start at the clearest
+                    // scripted state (largest depth), or neutral
+                    // white when only fog_state stages exist.
                     float[] clearest = null;
                     foreach (FogTransition tr in group.Transitions)
-                        if (clearest == null ||
-                            tr.Target[3] > clearest[3])
+                        if (tr.Target != null &&
+                            (clearest == null ||
+                             tr.Target[3] > clearest[3]))
                             clearest = tr.Target;
-                    group.Current = clearest;
+                    group.Current = clearest ??
+                        new float[] { 1f, 1f, 1f, 0f };
                 }
                 Debug.Log("[RoomFog] rooms " + group.Key + ": " +
                     group.CarrierPositions.Count + " carrier(s), " +
                     group.Transitions.Count + " transition(s), " +
                     "initial depth " + group.Current[3] +
+                    " enabled " + group.Enabled +
                     ", reference depth " + group.ReferenceDepth + ".");
             }
             s_driver = new GameObject("RoomFogDriver");
@@ -379,14 +424,18 @@ namespace GameMod
 
         private static bool SameTransition(FogTransition existing,
             D3Sidecar.ScriptedLightingRecord rec, float[] target,
-            float duration)
+            float duration, int enabledTarget)
         {
             if (existing.Mode != rec.TriggerMode ||
-                existing.Duration != duration)
+                existing.Duration != duration ||
+                existing.EnabledTarget != enabledTarget)
                 return false;
-            for (int i = 0; i < 4; i++)
-                if (existing.Target[i] != target[i])
-                    return false;
+            if ((existing.Target == null) != (target == null))
+                return false;
+            if (target != null)
+                for (int i = 0; i < 4; i++)
+                    if (existing.Target[i] != target[i])
+                        return false;
             if (existing.TriggerSet.Count != rec.TriggerSet.Count)
                 return false;
             foreach (D3Sidecar.FogTrigger ft in rec.TriggerSet)
@@ -473,6 +522,16 @@ namespace GameMod
             FogTransition tr)
         {
             tr.Fired = true;
+            if (tr.EnabledTarget >= 0)
+                group.Enabled = tr.EnabledTarget != 0;
+            if (tr.Target == null)
+            {
+                Debug.Log("[RoomFog] room " + group.Key +
+                    ": fog " + (group.Enabled ? "ON" : "OFF") +
+                    " (aRoomFogSetState).");
+                ApplyGroup(group, true);
+                return;
+            }
             // D3 SetRoomChangeOverTime restarts from the current
             // interpolated state, even mid-transition.
             group.From = (float[])group.Current.Clone();
@@ -480,7 +539,7 @@ namespace GameMod
             group.Elapsed = 0f;
             group.Duration = tr.Duration;
             group.Transitioning = true;
-            Debug.Log("[RoomFog] rooms " + group.Key +
+            Debug.Log("[RoomFog] room " + group.Key +
                 ": fog -> depth " + tr.Target[3] + " colour (" +
                 tr.Target[0] + "," + tr.Target[1] + "," +
                 tr.Target[2] + ") over " + tr.Duration + "s.");
@@ -514,12 +573,18 @@ namespace GameMod
                         if (!allFired)
                             continue;
                         tr.Fired = true;
-                        group.Current = (float[])tr.Target.Clone();
+                        if (tr.Target != null)
+                            group.Current = (float[])tr.Target.Clone();
+                        if (tr.EnabledTarget >= 0)
+                            group.Enabled = tr.EnabledTarget != 0;
                         group.Transitioning = false;
-                        Debug.Log("[RoomFog] restore: rooms " +
+                        Debug.Log("[RoomFog] restore: room " +
                             group.Key + " transition (script " +
-                            tr.Script + ") already fired; depth " +
-                            tr.Target[3] + " applied.");
+                            tr.Script + ") already fired; " +
+                            (tr.Target != null
+                                ? "depth " + tr.Target[3]
+                                : "fog " + (group.Enabled
+                                    ? "ON" : "OFF")) + " applied.");
                     }
                 }
             }
@@ -679,8 +744,10 @@ namespace GameMod
 
         private static void ApplyGroup(FogGroup group, bool force)
         {
-            float density = RoomFogMath.Density(group.Current[3],
-                group.ReferenceDepth);
+            float density = !group.Enabled ? 0f
+                : group.ReferenceDepth <= 0f ? 1f
+                : RoomFogMath.Density(group.Current[3],
+                    group.ReferenceDepth);
             Color colour = new Color(group.Current[0],
                 group.Current[1], group.Current[2]);
             if (!force &&

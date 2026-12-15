@@ -604,6 +604,14 @@ namespace GameMod
             public float SlideU;
             public float SlideV;
             public float Speed;
+            // Dallas guard on this stage (Dec 15 2026 universal
+            // animation): conditions evaluated against the
+            // ScriptState store at apply time; unsupported guard
+            // = stage never applies (converter marks the record
+            // inactive in that case, so this is belt-and-braces).
+            public bool GuardSupported = true;
+            public List<GuardConditionRecord> GuardConditions =
+                new List<GuardConditionRecord>();
         }
 
         // room_fog record payload (Dec 13, 2026 RoomFog consumer):
@@ -617,6 +625,9 @@ namespace GameMod
             public float DepthD3;
             public float DurationS;
             public bool Parsed; // colour/depth present
+            // aRoomFogSetState payload (Dec 15 2026): 0 = fog
+            // off in the room, 1 = on; -1 when not a state stage.
+            public int FogState = -1;
         }
 
         internal class FogRoom
@@ -645,6 +656,10 @@ namespace GameMod
             public bool ConsumerActive;
             public string TriggerKind; // may be null (census kinds)
             public string TriggerName; // may be null
+            // Dallas event on the trigger object (Dec 15 2026):
+            // EVT_DESTROY / EVT_USE / EVT_LEVELSTART / ...;
+            // may be null on older sidecars (console touch).
+            public string TriggerEvent;
             public Vector3 TriggerPos;
             public bool HasTriggerPos;
             public int RoomNum; // -1 when none
@@ -957,6 +972,16 @@ namespace GameMod
                 new List<KeyframeTrackRecord>();
             public List<KeyframeInstanceRecord> Instances =
                 new List<KeyframeInstanceRecord>();
+            // Ambient cycle (Dec 15 2026 universal animation):
+            // converter-resolved loop over the track span.
+            // Source d3_cycled_anim = table.gam anim[0][0];
+            // track_loop_no_d3_cycle_range = named earmark (D3
+            // holds the pose; Jason asked for movement).
+            public bool HasCycle;
+            public int CycleFrom;
+            public int CycleTo;
+            public float CycleS;
+            public string CycleSource;
         }
 
         // script_state section (Wave 3, Dec 14, 2026 -- additive,
@@ -3294,6 +3319,8 @@ namespace GameMod
                         {
                             slRecord.TriggerKind =
                                 GetString(trig, "kind");
+                            slRecord.TriggerEvent =
+                                GetString(trig, "event");
                             string trigName;
                             if (!GetNullableString(trig, "name",
                                     out trigName))
@@ -3398,6 +3425,49 @@ namespace GameMod
                             float speed;
                             if (GetFloat(st, "speed", out speed))
                                 stage.Speed = speed;
+                            bool guardSupported;
+                            if (GetBool(st, "guard_supported",
+                                    out guardSupported))
+                                stage.GuardSupported = guardSupported;
+                            JArray guardConds =
+                                st["guard_conditions"] as JArray;
+                            if (guardConds != null)
+                            {
+                                for (int g = 0; g < guardConds.Count; g++)
+                                {
+                                    JObject cond =
+                                        guardConds[g] as JObject;
+                                    int condIndex;
+                                    float condValue;
+                                    string condKind = cond != null
+                                        ? GetString(cond, "kind") : null;
+                                    string condOp = cond != null
+                                        ? GetString(cond, "op") : null;
+                                    if (cond == null ||
+                                        condKind == null ||
+                                        condOp == null ||
+                                        !GetInt(cond, "index",
+                                            out condIndex) ||
+                                        !GetFloat(cond, "value",
+                                            out condValue))
+                                    {
+                                        refusalReason =
+                                            "scripted_lighting[" + i +
+                                            "] stages[" + sIdx +
+                                            "] guard_conditions[" + g +
+                                            "] malformed";
+                                        return null;
+                                    }
+                                    stage.GuardConditions.Add(
+                                        new GuardConditionRecord
+                                        {
+                                            Kind = condKind,
+                                            Index = condIndex,
+                                            Op = condOp,
+                                            Value = condValue,
+                                        });
+                                }
+                            }
                             if (active)
                             {
                                 if (stage.AtS < 0f ||
@@ -3415,9 +3485,10 @@ namespace GameMod
                             slRecord.Stages.Add(stage);
                         }
                         if (active &&
-                            (slRecord.TriggerKind != "object" ||
-                             string.IsNullOrEmpty(slRecord.TriggerName) ||
-                             !slRecord.HasTriggerPos ||
+                            (((slRecord.TriggerKind != "object" ||
+                               string.IsNullOrEmpty(slRecord.TriggerName) ||
+                               !slRecord.HasTriggerPos) &&
+                              slRecord.TriggerKind != "level_start") ||
                              slRecord.FaceVerts == null ||
                              slRecord.FaceVerts.Length < 3 ||
                              slRecord.FaceUvs == null ||
@@ -5255,6 +5326,13 @@ namespace GameMod
                 int stageRoom;
                 if (GetNullableInt(st, "room_num", out stageRoom))
                     fs.RoomNum = stageRoom;
+                int fogState;
+                if (GetNullableInt(st, "fog_state", out fogState) &&
+                    (fogState == 0 || fogState == 1))
+                {
+                    fs.FogState = fogState;
+                    fs.Parsed = true;
+                }
                 Vector3 colour;
                 float depth, duration;
                 if (GetPosArray(st["colour"], out colour) &&
@@ -5299,11 +5377,13 @@ namespace GameMod
             foreach (FogStage fs in slRecord.FogStages)
             {
                 if (!fs.Parsed || fs.AtS < 0f || fs.RoomNum < 0 ||
-                    fs.DepthD3 <= 0f ||
+                    (fs.FogState < 0 && (fs.DepthD3 <= 0f ||
                     fs.R < 0f || fs.R > 1f || fs.G < 0f ||
-                    fs.G > 1f || fs.B < 0f || fs.B > 1f ||
+                    fs.G > 1f || fs.B < 0f || fs.B > 1f)) ||
                     (fs.Fn != "aRoomSetFog" &&
-                     fs.Fn != "aRoomChangeFog"))
+                     fs.Fn != "aRoomChangeFog" &&
+                     !(fs.Fn == "aRoomFogSetState" &&
+                       fs.FogState >= 0)))
                 {
                     refusal = "active room_fog stage unparsed/" +
                         "out of range (fn " + fs.Fn + ")";
@@ -5403,6 +5483,27 @@ namespace GameMod
                     Playback = playback,
                     Prefab = prefab,
                 };
+                JObject cycleObj = rec["cycle_anim"] as JObject;
+                if (cycleObj != null)
+                {
+                    int cFrom, cTo;
+                    float cS;
+                    if (!GetInt(cycleObj, "from", out cFrom) ||
+                        !GetInt(cycleObj, "to", out cTo) ||
+                        !GetFloat(cycleObj, "cycle_s", out cS) ||
+                        cFrom < 0 || cTo <= cFrom || cTo > 1000 ||
+                        cS <= 0f || cS > 120f)
+                    {
+                        refusal = "keyframes[" + i
+                            + "] cycle_anim malformed";
+                        return false;
+                    }
+                    record.HasCycle = true;
+                    record.CycleFrom = cFrom;
+                    record.CycleTo = cTo;
+                    record.CycleS = cS;
+                    record.CycleSource = GetString(cycleObj, "source");
+                }
                 JArray anims = rec["anims"] as JArray;
                 JArray tracks = rec["tracks"] as JArray;
                 JArray instances = rec["instances"] as JArray;

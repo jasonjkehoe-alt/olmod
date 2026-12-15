@@ -207,6 +207,24 @@ namespace GameMod
             return true;
         }
 
+        // Guard conditions alone (Dec 15 2026 universal
+        // animation): face-swap stages carry Dallas guards
+        // evaluated against the same store (records var5/6>7).
+        public static bool ConditionsPass(Store store,
+            List<D3Sidecar.GuardConditionRecord> conditions)
+        {
+            if (conditions == null || conditions.Count == 0)
+                return true;
+            var probe = new D3Sidecar.ScriptStateActionRecord
+            {
+                GuardSupported = true,
+                GuardConditions = conditions,
+                RootScript = -1,
+                Script = -1,
+            };
+            return GuardPasses(store, probe);
+        }
+
         // Schedule every consumer_active action of one root
         // script at now + at_s (timer-chain stages included).
         // Returns how many were scheduled. ScriptFires counts
@@ -536,6 +554,17 @@ namespace GameMod
             return Time.time - s_startTime;
         }
 
+        // Face-swap stage guard evaluation against the live
+        // store (Dec 15 2026). No store (no script_state
+        // section) reads every var/flag as 0, matching D3
+        // level-start state.
+        internal static bool GuardConditionsPass(
+            List<D3Sidecar.GuardConditionRecord> conditions)
+        {
+            return ScriptStateCore.ConditionsPass(
+                s_store ?? new ScriptStateCore.Store(), conditions);
+        }
+
         internal static void StartLevel()
         {
             s_store = null;
@@ -804,6 +833,20 @@ namespace GameMod
                         if (item != null)
                         {
                             SetVisible(item.gameObject, visible);
+                            return true;
+                        }
+                        // Destroyable prop fallback (Dec 15 2026
+                        // universal animation): D3 clutter people
+                        // (MinMan/MaxMan prisoner guys) ghost
+                        // in/out by script; they are placed
+                        // destroyable props, not Robots/Items.
+                        // Robot/Item above win first, so L1 ghost
+                        // targets are unchanged.
+                        Destroyable prop = Nearest<Destroyable>(
+                            a.TargetPos, kTargetRadius);
+                        if (prop != null)
+                        {
+                            SetVisible(prop.gameObject, visible);
                             return true;
                         }
                         return false;

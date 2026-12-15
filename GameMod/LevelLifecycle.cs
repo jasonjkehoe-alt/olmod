@@ -91,6 +91,10 @@ namespace GameMod
         internal const int PrioStartLevelCircularDoor = 830;
         internal const int PrioStartLevelRobotDamage = 822;
         internal const int PrioStartLevelKeyframes = 821;
+        // Clutter ambient-cycle driver (Dec 15 2026 universal
+        // animation): binds general-playback keyframe instances
+        // with a converter cycle_anim (prisoner guys).
+        internal const int PrioStartLevelClutterAnimation = 819;
         internal const int PrioStartLevelFireDamage = 820;
         internal const int PrioStartLevelBlackSteam = 810;
         internal const int PrioStartLevelTextureMotion = 800;

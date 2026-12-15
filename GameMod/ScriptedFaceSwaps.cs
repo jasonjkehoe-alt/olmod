@@ -69,6 +69,26 @@ namespace GameMod
         }
     }
 
+    // Object-destroy schedules (Dec 15 2026 universal
+    // animation): EVT_DESTROY face swaps (L2 records nodes /
+    // data sphere -> Staticscrolling). Prefix at priority 800
+    // like RoomFog so the shot is seen before any swallow;
+    // never swallows itself. Death is judged in the consumer
+    // (HP reaches 0), not on any damage.
+    [HarmonyPatch(typeof(Destroyable), "ApplyDamage")]
+    [HarmonyPriority(800)]
+    public class Destroyable_ApplyDamage_ScriptedFaceSwaps
+    {
+        static void Prefix(Destroyable __instance)
+        {
+            try { ScriptedFaceSwaps.OnDestroyableDamage(__instance); }
+            catch (Exception ex)
+            {
+                Debug.Log("[ScriptedFaceSwaps] damage prefix failed: " + ex.ToString());
+            }
+        }
+    }
+
     // Pure schedule math (no Unity types): the verifier harness
     // drives this exact shipped code via reflection.
     public static class FaceSwapScheduleMath
@@ -158,12 +178,23 @@ namespace GameMod
             new List<ActiveSchedule>();
         private static readonly Dictionary<string, Texture2D> s_textures =
             new Dictionary<string, Texture2D>(StringComparer.OrdinalIgnoreCase);
+        // One overlay material per (room, face) (Dec 15 2026):
+        // several schedules can target the same face (L2 records
+        // nodes share faces 64/65 across 16 objects); identical
+        // coplanar overlays would z-fight. Schedules on a shared
+        // face share the material; the last stage applied wins,
+        // which matches D3 (one face, one texture).
+        private static readonly Dictionary<string, Material> s_faceMaterials =
+            new Dictionary<string, Material>();
         private static GameObject s_driver;
 
         internal static void StartLevel()
         {
             s_schedules.Clear();
             s_textures.Clear();
+            s_faceMaterials.Clear();
+            s_pendingDestroy.Clear();
+            s_pendingTarget.Clear();
             if (s_driver != null)
             {
                 UnityEngine.Object.Destroy(s_driver);
@@ -216,6 +247,22 @@ namespace GameMod
                 return;
             s_driver = new GameObject("ScriptedFaceSwapsDriver");
             s_driver.AddComponent<ScriptedFaceSwapsDriver>();
+            // Level-start schedules (Dec 15 2026: L2 dirty glass
+            // -> MeshGlass1 at 0 s) start now.
+            foreach (ActiveSchedule sched in s_schedules)
+            {
+                if (sched.Record.TriggerKind == "level_start" &&
+                    !sched.Started)
+                {
+                    sched.Started = true;
+                    sched.Elapsed = 0f;
+                    Debug.Log("[ScriptedFaceSwaps] level-start schedule: " +
+                        sched.Record.TriggerName + " room " +
+                        sched.Record.RoomNum + " face " +
+                        sched.Record.Face + ".");
+                    TickSchedule(sched, 0f);
+                }
+            }
             RestoreFiredConsoles();
         }
 
@@ -240,6 +287,25 @@ namespace GameMod
                     ", uvs " + uvCount + ", stages " + stageCount +
                     ", normalSqr " + normalSqr + ").");
                 return null;
+            }
+            string faceKey = rec.RoomNum + "|" + rec.Face;
+            Material sharedMat;
+            if (rec.RoomNum >= 0 && rec.Face >= 0 &&
+                s_faceMaterials.TryGetValue(faceKey, out sharedMat) &&
+                sharedMat != null)
+            {
+                float[] sharedAtS = new float[rec.Stages.Count];
+                for (int i = 0; i < sharedAtS.Length; i++)
+                    sharedAtS[i] = rec.Stages[i].AtS;
+                Debug.Log("[ScriptedFaceSwaps] schedule for " +
+                    rec.TriggerName + " shares overlay room " +
+                    rec.RoomNum + " face " + rec.Face + ".");
+                return new ActiveSchedule
+                {
+                    Record = rec,
+                    Material = sharedMat,
+                    AtS = sharedAtS,
+                };
             }
             Material mat = CloneInitialMaterial(rec.InitialTexture);
             if (mat == null)
@@ -288,6 +354,8 @@ namespace GameMod
                 UnityEngine.Rendering.ShadowCastingMode.Off;
             mr.receiveShadows = false;
 
+            if (rec.RoomNum >= 0 && rec.Face >= 0)
+                s_faceMaterials[faceKey] = mat;
             float[] atS = new float[rec.Stages.Count];
             for (int i = 0; i < atS.Length; i++)
                 atS[i] = rec.Stages[i].AtS;
@@ -381,8 +449,14 @@ namespace GameMod
                 {
                     if (stream == null)
                     {
-                        Debug.Log("[ScriptedFaceSwaps] stage texture resource missing: '" +
-                            resName + "' (keeping previous texture).");
+                        // External staging (Dec 15 2026): converter
+                        // writes <tag>-face-textures/face_<lower>.png
+                        // next to the sidecar; embedded resources
+                        // stay first so L1 is bit-identical.
+                        tex = LoadExternalStageTexture(texName);
+                        if (tex == null)
+                            Debug.Log("[ScriptedFaceSwaps] stage texture missing (embedded + external): '" +
+                                resName + "' (keeping previous texture).");
                     }
                     else
                     {
@@ -428,6 +502,51 @@ namespace GameMod
             return tex;
         }
 
+        private static Texture2D LoadExternalStageTexture(string texName)
+        {
+            try
+            {
+                D3Sidecar.SidecarData data = D3Sidecar.Get();
+                string tag = data != null ? data.LevelTag : null;
+                if (string.IsNullOrEmpty(tag))
+                    return null;
+                string file = "face_" + texName.ToLowerInvariant() + ".png";
+                string[] roots = new string[]
+                {
+                    @"C:\ProgramData\Revival\Overload",
+                    @"C:\Program Files (x86)\Steam\steamapps\common\Overload\DLC",
+                    Application.persistentDataPath,
+                };
+                foreach (string root in roots)
+                {
+                    string path = Path.Combine(Path.Combine(root,
+                        tag + "-face-textures"), file);
+                    if (!File.Exists(path))
+                        continue;
+                    byte[] bytes = File.ReadAllBytes(path);
+                    Texture2D tex = new Texture2D(2, 2,
+                        TextureFormat.ARGB32, false);
+                    if (!ImageConversion.LoadImage(tex, bytes))
+                    {
+                        UnityEngine.Object.Destroy(tex);
+                        continue;
+                    }
+                    tex.name = texName;
+                    tex.wrapMode = TextureWrapMode.Repeat;
+                    tex.filterMode = FilterMode.Bilinear;
+                    Debug.Log("[ScriptedFaceSwaps] stage texture '" +
+                        texName + "' loaded external: " + path);
+                    return tex;
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[ScriptedFaceSwaps] external texture load failed for '" +
+                    texName + "': " + ex.Message);
+            }
+            return null;
+        }
+
         internal static void OnTriggerPrefix(TriggerBase instance,
             Collider other, bool hasTriggered)
         {
@@ -442,6 +561,9 @@ namespace GameMod
             foreach (ActiveSchedule sched in s_schedules)
             {
                 if (sched.Started)
+                    continue;
+                if (sched.Record.TriggerKind != "object" ||
+                    sched.Record.TriggerEvent == "EVT_DESTROY")
                     continue;
                 if (Vector3.Distance(carrier.position,
                         sched.Record.TriggerPos) > kGateRadius)
@@ -486,6 +608,10 @@ namespace GameMod
                     UnityEngine.Object.FindObjectsOfType<TriggerBase>();
                 foreach (ActiveSchedule sched in s_schedules)
                 {
+                    if (sched.Started ||
+                        sched.Record.TriggerKind != "object" ||
+                        sched.Record.TriggerEvent == "EVT_DESTROY")
+                        continue;
                     foreach (TriggerBase tb in triggers)
                     {
                         if (tb == null || !tb.m_one_time)
@@ -517,8 +643,90 @@ namespace GameMod
             }
         }
 
+        // EVT_DESTROY schedules: start when the destroyable at
+        // the trigger position dies. ApplyDamage prefix runs
+        // before damage lands, so death is confirmed on the
+        // next tick via the pending list (HP <= 0 or object
+        // gone/inactive). Guarded stages (records var5/6 > 7)
+        // are re-evaluated every tick until they pass.
+        private static readonly List<ActiveSchedule> s_pendingDestroy =
+            new List<ActiveSchedule>();
+        private static readonly Dictionary<ActiveSchedule, Destroyable>
+            s_pendingTarget =
+                new Dictionary<ActiveSchedule, Destroyable>();
+
+        internal static void OnDestroyableDamage(Destroyable instance)
+        {
+            if (instance == null || s_schedules.Count == 0)
+                return;
+            Vector3 pos = instance.transform.position;
+            foreach (ActiveSchedule sched in s_schedules)
+            {
+                if (sched.Started ||
+                    sched.Record.TriggerEvent != "EVT_DESTROY" ||
+                    !sched.Record.HasTriggerPos)
+                    continue;
+                if (Vector3.Distance(pos, sched.Record.TriggerPos) >
+                        kGateRadius)
+                    continue;
+                if (!s_pendingDestroy.Contains(sched))
+                {
+                    s_pendingDestroy.Add(sched);
+                    s_pendingTarget[sched] = instance;
+                }
+            }
+        }
+
+        private static void TickPendingDestroy()
+        {
+            for (int i = s_pendingDestroy.Count - 1; i >= 0; i--)
+            {
+                ActiveSchedule sched = s_pendingDestroy[i];
+                Destroyable target;
+                s_pendingTarget.TryGetValue(sched, out target);
+                bool dead = target == null ||
+                    !target.gameObject.activeInHierarchy ||
+                    DestroyableHp(target) <= 0f;
+                if (!dead)
+                    continue;
+                s_pendingDestroy.RemoveAt(i);
+                s_pendingTarget.Remove(sched);
+                if (sched.Started)
+                    continue;
+                sched.Started = true;
+                sched.Elapsed = 0f;
+                Debug.Log("[ScriptedFaceSwaps] destroy schedule started: " +
+                    sched.Record.TriggerName + " room " +
+                    sched.Record.RoomNum + " face " + sched.Record.Face +
+                    " -> " + sched.Record.Stages[0].Texture + ".");
+                TickSchedule(sched, 0f);
+            }
+        }
+
+        // Destroyable HP field via reflection (name not in the
+        // decompile notes): m_hp / hp / m_health candidates;
+        // unknown = +infinity (death then judged by the object
+        // going inactive/destroyed, the ExplodeNow pattern).
+        private static float DestroyableHp(Destroyable d)
+        {
+            try
+            {
+                foreach (string name in new[] { "m_hp", "hp", "m_health" })
+                {
+                    FieldInfo f = typeof(Destroyable).GetField(name,
+                        BindingFlags.Public | BindingFlags.NonPublic |
+                        BindingFlags.Instance);
+                    if (f != null)
+                        return Convert.ToSingle(f.GetValue(d));
+                }
+            }
+            catch { }
+            return float.PositiveInfinity;
+        }
+
         internal static void TickAll(float dt)
         {
+            TickPendingDestroy();
             foreach (ActiveSchedule sched in s_schedules)
             {
                 if (!sched.Started || sched.Finished)
@@ -534,6 +742,15 @@ namespace GameMod
                 sched.AtS, sched.Elapsed);
             if (idx < 0)
                 return;
+            D3Sidecar.FaceSwapStage dueStage = sched.Record.Stages[idx];
+            bool guardPass = dueStage.GuardSupported &&
+                ScriptState.GuardConditionsPass(dueStage.GuardConditions);
+            if (!guardPass)
+            {
+                // Dallas guard not met yet (e.g. records var>7):
+                // hold the previous texture, keep ticking.
+                return;
+            }
             if (idx != sched.AppliedStage)
                 ApplyStage(sched, idx);
             // Scroll while a slide stage is active.
