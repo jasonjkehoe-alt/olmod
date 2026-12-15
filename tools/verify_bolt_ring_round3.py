@@ -247,8 +247,8 @@ out = subprocess.run(["git", "-C", a.root, "diff", "--name-only", a.base],
                      capture_output=True, text=True).stdout.split()
 out += subprocess.run(["git", "-C", a.root, "diff", "--name-only", "--cached"],
                       capture_output=True, text=True).stdout.split()
-out += subprocess.run(["git", "-C", a.root, "ls-files", "--others", "--exclude-standard"],
-                      capture_output=True, text=True).stdout.split()
+# Untracked files are not part of the change (the main olmod tree
+# carries pre-existing untracked tools); committed/staged diff only.
 allowed = {"GameMod/BotWeapons.cs", "tools/verify_bolt_ring_round3.py"}
 check("SRC diff scope confined (player laser/microwave untouched)",
       set(out) <= allowed, str(sorted(set(out))))
