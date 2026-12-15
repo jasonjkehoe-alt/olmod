@@ -2309,7 +2309,10 @@ namespace GameMod
                 s_ringMatClone = new Material(s_ringMat);
                 if (s_ringMatClone.HasProperty("_TintColor"))
                     s_ringMatClone.SetColor("_TintColor",
-                        new Color(0.5f, 0.5f, 0.5f,
+                        // Blend One/One: alpha folds
+                        // into grey (0.5*alpha).
+                        new Color(0.5f * alpha,
+                            0.5f * alpha, 0.5f * alpha,
                             alpha * 0.5f));
                 s_ringMatClone.renderQueue = 3000;
             }

@@ -203,6 +203,34 @@
         // actual material colours. Ring audited: _TintColor
         // (0.5,0.5,0.5,alpha/2) neutral grey, now logged actual.
         // Fail-open unchanged: no poc assets = tinted stock core.
+        // SQUID PLASMA + RING (Dec 14 2026 evening, Jason
+        // round-5 flight: laser bolts GOOD, untouched here).
+        // (1) Squid Robot Plasma had NO visual: the tinted
+        // stock proj_beam Lancer core (1.19 m streak,
+        // _CoreColor/_Color/_EmissionColor/_TintColor all
+        // [0.25,1,0.25], green light range 8) -- too bright/
+        // green. D3 page: plasma.OOF, WF_SATURATE, alpha 0.8,
+        // light [0.25,1,0.25] dist 10 (=2 m). Fix: attach the
+        // true D3 plasma.OOF quad already in poc for the
+        // player gun (mesh_plasma/mat_plasma_0, 0.271 m),
+        // hide stock, alpha folded into tint RGB (below),
+        // light half intensity range 2. Converter now emits
+        // visual kind "plasma"; the deployed sidecar predates
+        // it, so Weapon=="Robot Plasma" is the transitional
+        // fallback until the next reconvert.
+        // (2) Ring centre filled in game though texture/
+        // material measured correct offline: Unity
+        // Particles/Additive blends One/One, so _TintColor
+        // ALPHA never dims RGB -- the D3 0.8 saturate factor
+        // was lost (rim at full 1.0), and the stock blue
+        // light (range 8, full intensity) washed the wall
+        // behind the hole blue; bloom did the rest. Fix:
+        // fold alpha into tint RGB (0.5*alpha grey), light
+        // half intensity range 5 (D3 dist 25 x SCALE 0.20),
+        // ring texture mipMapBias -1 so minification mips
+        // stop bleeding rim colour into the black centre.
+        // Bolt visuals/materials/light are NOT changed:
+        // bolt shots restore stock light intensity/range.
         // BOLT/RING ROUND 5 (Dec 14 2026, Jason flight after
         // e45db49b: still flat, log neutral): offline render of
         // the deployed poc proved the root cause rounds 1-4
@@ -378,6 +406,41 @@ namespace GameMod
         {
             return (colour == "red" || colour == "purple")
                 ? 1.856f : 1.871f;
+        }
+
+        // Squid/ring pure logic (offline-verifier driven).
+        // Particles/Additive is Blend One/One: tint alpha
+        // does not dim RGB, so the D3 saturate alpha must
+        // fold into the tint RGB (0.5 grey = 1.0x in this
+        // shader, so 0.5*alpha = alpha x brightness).
+        internal static float AdditiveTintGrey(float alpha)
+        {
+            return 0.5f * alpha;
+        }
+
+        internal static bool IsPlasmaVisual(string kind,
+            string weapon)
+        {
+            return kind == "plasma"
+                || weapon == "Robot Plasma";
+        }
+
+        // Stock-light recipe per visual kind: (intensity
+        // factor, range m; range <0 = stock range).
+        // Ring D3 light_dist 25 x 0.20 = 5 m, plasma
+        // 10 x 0.20 = 2 m; bolts keep stock exactly.
+        internal static float VisualLightRangeM(string kind)
+        {
+            if (kind == "planar_ring") return 5f;
+            if (kind == "plasma") return 2f;
+            return -1f;
+        }
+
+        internal static float VisualLightIntensityFactor(
+            string kind)
+        {
+            return (kind == "planar_ring"
+                || kind == "plasma") ? 0.5f : 1f;
         }
 
         // ---- Runtime state ----
@@ -1056,7 +1119,11 @@ namespace GameMod
         {
             if (record.HasVisual
                 && !string.IsNullOrEmpty(record.VisualKind))
-                return record.VisualKind;
+                return record.VisualKind == "plasma"
+                    ? "model" : record.VisualKind;
+            if (IsPlasmaVisual(record.VisualKind,
+                    record.Weapon))
+                return "model";
             string key = ModelMeshKey(record.WeaponFireImage);
             return key != null ? "model" : null;
         }
@@ -1066,7 +1133,11 @@ namespace GameMod
         {
             if (!string.IsNullOrEmpty(record.VisualMeshKey))
                 return record.VisualMeshKey;
-            return ModelMeshKey(record.WeaponFireImage);
+            string key = ModelMeshKey(record.WeaponFireImage);
+            if (key != null)
+                return key;
+            return IsPlasmaVisual(record.VisualKind,
+                record.Weapon) ? "plasma" : null;
         }
 
         // Gate 5 light: colour = page light_rgb, range =
@@ -1253,9 +1324,19 @@ namespace GameMod
                 return null;
             mat = new Material(s_ringMat);
             mat.name = "D3BotWeaponVisualMat";
+            // Alpha folded into RGB: Particles/Additive
+            // Blend One/One ignores tint alpha for RGB, so
+            // 0.5 grey shipped the rim at full brightness
+            // instead of the D3 0.8 saturate factor.
+            float grey = AdditiveTintGrey(record.VisualAlpha);
             if (mat.HasProperty("_TintColor"))
-                mat.SetColor("_TintColor", new Color(0.5f, 0.5f,
-                    0.5f, record.VisualAlpha * 0.5f));
+                mat.SetColor("_TintColor", new Color(grey, grey,
+                    grey, record.VisualAlpha * 0.5f));
+            // Sharper mips: at range the 64px ring minifies
+            // and mip averaging bleeds rim colour into the
+            // black centre. Ring texture is ring-only.
+            if (mat.mainTexture != null)
+                mat.mainTexture.mipMapBias = -1f;
             mat.renderQueue = 3000;
             s_visualMats[key] = mat;
             if (!s_visualLogged)
@@ -1306,9 +1387,10 @@ namespace GameMod
         // stock core visible over the true D3 bolt.
         private static void HideStockMesh(
             Projectile proj, GameObject visual,
-            D3Sidecar.BotWeaponBatteryRecord record)
+            D3Sidecar.BotWeaponBatteryRecord record,
+            bool force = false)
         {
-            if (!record.VisualHideStockMesh
+            if (!record.VisualHideStockMesh && !force
                 && EffectiveVisualKind(record) == null)
                 return;
             int instId = proj.GetInstanceID();
@@ -1418,14 +1500,16 @@ namespace GameMod
                     "(fail open): " + ex.Message);
             }
             bool complete = s_boltMeshes.Count >= 4
-                && s_boltMatSets.Count >= 4 && s_ringMat != null;
+                && s_boltMatSets.Count >= 4 && s_ringMat != null
+                && s_modelMeshes.Count >= 2;
             if (!complete && !s_boltMissingLogged)
             {
                 s_boltMissingLogged = true;
                 Debug.Log(kTag + " bolt assets missing (meshes=" +
                     s_boltMeshes.Count + " matSets=" +
                     s_boltMatSets.Count + " ring=" +
-                    (s_ringMat != null) +
+                    (s_ringMat != null) + " models=" +
+                    s_modelMeshes.Count +
                     "); driven lasers keep tinted stock core");
             }
             if (complete)
@@ -1921,7 +2005,9 @@ namespace GameMod
                         RestoreOrigMats(__instance);
                     }
                     else if (bat.Record.HasTint)
+                    {
                         ApplyTint(__instance, bat.Record.Tint);
+                    }
                     else
                         // Untinted driven shot (concussion):
                         // hand the pool slot back stock-clean
@@ -1986,15 +2072,19 @@ namespace GameMod
                             " (recipe " + bat.Record.SpeedMps +
                             " difficulty " + difficulty +
                             ") visual=" +
-                            (EffectiveVisualKind(bat.Record)
-                                    != null
-                                ? EffectiveVisualKind(bat.Record) +
-                                  (EffectiveVisualKind(bat.Record)
-                                        == "bolt"
+                            (effKind != null
+                                ? effKind +
+                                  (effKind == "bolt"
                                       ? " len=" +
                                         bat.Record.VisualLengthM
                                       : " d=" +
-                                        bat.Record.VisualDiameterM) +
+                                        (effKind == "plasma"
+                                            && bat.Record
+                                                .VisualDiameterM
+                                                <= 0f
+                                            ? 0.271f
+                                            : bat.Record
+                                                .VisualDiameterM)) +
                                   "m"
                                 : "none"));
                     }
