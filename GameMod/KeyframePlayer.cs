@@ -24,15 +24,13 @@ namespace GameMod
     // aObjPlayAnim consumer calls PlayByHandle/PlayAt with the
     // Dallas (startframe, endframe, cycletime, looping) args.
     //
-    // Sampler semantics (D3 polymodel.cpp per-frame arrays):
-    // value at integer frame f is the RANI cumulative quaternion
-    // of the last key at/before f (identity if none; RANI keys
-    // are deltas, the converter emits the accumulated cum_quat)
-    // and the PANI position of the key AT f (zero if none --
-    // dataclaw sm3 returns to 0 at frames 7/15/22 because those
-    // frames carry no key). A fractional frame slerps/lerps
-    // between the neighbouring integer-frame values, exactly
-    // the hand tables' hold-pin behaviour without the pins.
+    // Sampler semantics (D3 polymodel.cpp
+    // SetModelAnglesAndPosTimed): bracket interpolation
+    // between the surrounding sparse keys -- RANI cumulative
+    // quaternion slerp, PANI position lerp; hold outside the
+    // key range. Explicit zero pins are converter-preserved
+    // (dataclaw sm3 hits (0,0,0) at frames 7/15/22 because
+    // those frames carry explicit zero keys).
     // Frame->time: anim_frame advances linearly from `from` to
     // `to` over cycletime (ai_do_animation), looping wraps.
     //
@@ -64,30 +62,67 @@ namespace GameMod
             return from + (to - from) * f;
         }
 
+        // Bracket interpolation (bot completion, Dec 15
+        // 2026): D3 polymodel.cpp SetModelAnglesAndPosTimed
+        // interpolates between the surrounding SPARSE keys
+        // (ticks_between_frames = next key time - current key
+        // time). The old sampler step-held RANI and returned
+        // Vector3.zero for PANI on non-key frames, so sparse
+        // bot tracks snapped to origin / froze then snapped.
+        // Now: before the first key hold it, after the last
+        // hold it, between keys slerp/lerp by frame fraction.
+        // Explicit zero PANI pins and zero-delta RANI hold
+        // pins are preserved by the converter, so dataclaw
+        // still hits (0,0,0) at frames 7/15/22 and dense
+        // tracks sample identically to before.
         private static Quaternion RaniAt(
-            D3Sidecar.KeyframeTrackRecord track, int frame)
+            D3Sidecar.KeyframeTrackRecord track, float frame)
         {
-            Quaternion q = Quaternion.identity;
+            if (track.Rani.Count == 0)
+                return Quaternion.identity;
+            D3Sidecar.KeyframeRaniKey prev = track.Rani[0];
+            if (frame <= prev.Frame)
+                return prev.CumQuat;
             foreach (D3Sidecar.KeyframeRaniKey key in track.Rani)
             {
-                if (key.Frame > frame)
-                    break;
-                q = key.CumQuat;
+                if (key.Frame >= frame)
+                {
+                    float span = key.Frame - prev.Frame;
+                    float t = span > 0f
+                        ? (frame - prev.Frame) / span : 0f;
+                    return SlerpManaged(prev.CumQuat,
+                                        key.CumQuat, t);
+                }
+                prev = key;
             }
-            return q;
+            return prev.CumQuat;
         }
 
         private static Vector3 PaniAt(
-            D3Sidecar.KeyframeTrackRecord track, int frame)
+            D3Sidecar.KeyframeTrackRecord track, float frame)
         {
+            if (track.Pani.Count == 0)
+                return Vector3.zero;
+            D3Sidecar.KeyframePaniKey prev = track.Pani[0];
+            if (frame <= prev.Frame)
+                return prev.PosM;
             foreach (D3Sidecar.KeyframePaniKey key in track.Pani)
             {
-                if (key.Frame == frame)
-                    return key.PosM;
-                if (key.Frame > frame)
-                    break;
+                if (key.Frame >= frame)
+                {
+                    float span = key.Frame - prev.Frame;
+                    float t = span > 0f
+                        ? (frame - prev.Frame) / span : 0f;
+                    Vector3 a = prev.PosM;
+                    Vector3 b = key.PosM;
+                    return new Vector3(
+                        a.x + (b.x - a.x) * t,
+                        a.y + (b.y - a.y) * t,
+                        a.z + (b.z - a.z) * t);
+                }
+                prev = key;
             }
-            return Vector3.zero;
+            return prev.PosM;
         }
 
         // Pose of one submodel track at a fractional frame.
@@ -95,21 +130,8 @@ namespace GameMod
             D3Sidecar.KeyframeTrackRecord track, float frame,
             out Quaternion rot, out Vector3 pos)
         {
-            int f0 = (int)Math.Floor(frame);
-            float frac = frame - f0;
-            if (frac <= 0f)
-            {
-                rot = RaniAt(track, f0);
-                pos = PaniAt(track, f0);
-                return;
-            }
-            rot = SlerpManaged(RaniAt(track, f0),
-                               RaniAt(track, f0 + 1), frac);
-            Vector3 a = PaniAt(track, f0);
-            Vector3 b = PaniAt(track, f0 + 1);
-            pos = new Vector3(a.x + (b.x - a.x) * frac,
-                              a.y + (b.y - a.y) * frac,
-                              a.z + (b.z - a.z) * frac);
+            rot = RaniAt(track, frame);
+            pos = PaniAt(track, frame);
         }
 
         // Managed slerp (Quaternion.Slerp is a Unity ECall and

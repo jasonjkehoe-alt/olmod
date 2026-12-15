@@ -216,6 +216,7 @@
     <Compile Include="RobotAi.cs" />
     <Compile Include="KeyframePlayer.cs" />
     <Compile Include="ClutterAnimation.cs" />
+    <Compile Include="KeyframePlayer.cs" /><Compile Include="BotKeyframeDriver.cs" /><Compile Include="ThiefSteal.cs" />
     <Compile Include="PickupAmounts.cs" />
     <Compile Include="LevelError.cs" />
     <Compile Include="LevelLifecycle.cs" />

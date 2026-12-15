@@ -515,6 +515,12 @@ namespace GameMod
             public string SkinPrefab; // may be null
             public bool MatcenProd;
             public bool ConsumerActive;
+            // Unarmed in D3 (bot completion, Dec 15 2026): no
+            // armed battery in table.gam; the record exists so
+            // BotWeapons latches the bot and suppresses stock
+            // MaybeFire whole (Inspectorgadget/Scrubber/etc.
+            // never shoot in D3). Batteries is empty only then.
+            public bool Unarmed;
             public List<BotWeaponInstanceRecord> Instances =
                 new List<BotWeaponInstanceRecord>();
             public List<BotWeaponBatteryRecord> Batteries =
@@ -2809,11 +2815,19 @@ namespace GameMod
                                     Source = GetString(inst, "source"),
                                 });
                         }
+                        bool unarmed;
+                        if (!GetBool(rec, "unarmed", out unarmed))
+                            unarmed = false; // older sidecars
+                        bwRecord.Unarmed = unarmed;
                         JArray batteries = rec["batteries"] as JArray;
-                        if (batteries == null || batteries.Count == 0)
+                        if (batteries == null ||
+                            (batteries.Count == 0 && !unarmed) ||
+                            (batteries.Count > 0 && unarmed))
                         {
                             refusalReason = "bot_weapons[" + i +
-                                "] batteries missing or empty";
+                                "] batteries missing/empty or " +
+                                "unarmed flag disagrees with " +
+                                "battery count";
                             return null;
                         }
                         bool allMapped = true;
@@ -3041,7 +3055,8 @@ namespace GameMod
                                             : "diameter_m";
                                     bool sizedKind =
                                         kind == "bolt" ||
-                                        kind == "planar_ring";
+                                        kind == "planar_ring" ||
+                                        kind == "bitmap";
                                     if (vis == null ||
                                         (kind != "planar_ring" &&
                                          kind != "bolt" &&
