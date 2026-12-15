@@ -578,6 +578,13 @@ namespace GameMod
             public float? FiringSpreadDeg;
             public float? AwakenScale;
             public float? PathfindScale;
+            // Dec 15 2026 surface walker: D3 raw
+            // movement_type (3 = MC_WALKING, surface-bound;
+            // SurfaceWalker driver) + subtype. Null when
+            // the sidecar carries no raw block (older
+            // sidecars) = stock flyer stands.
+            public int? MovementType;
+            public int? MovementSubtype;
         }
 
         // matcens[] record (contract section 4): pos plus the D3
@@ -5791,6 +5798,37 @@ namespace GameMod
                 refusal = where +
                     " ai.overload field malformed or out of range";
                 return false;
+            }
+            // Raw movement class (Dec 15 2026): optional,
+            // census-carried since Wave 3; when present it
+            // must be a sane D3 enum or the sidecar refuses
+            // whole (never a guessed movement class).
+            JObject raw = obj["raw"] as JObject;
+            if (raw != null)
+            {
+                int mt, ms;
+                if (raw["movement_type"] != null)
+                {
+                    if (!GetInt(raw, "movement_type", out mt) ||
+                        mt < 0 || mt > 4)
+                    {
+                        refusal = where +
+                            " ai.raw.movement_type malformed";
+                        return false;
+                    }
+                    ai.MovementType = mt;
+                }
+                if (raw["movement_subtype"] != null)
+                {
+                    if (!GetInt(raw, "movement_subtype",
+                                out ms) || ms < 0 || ms > 6)
+                    {
+                        refusal = where +
+                            " ai.raw.movement_subtype malformed";
+                        return false;
+                    }
+                    ai.MovementSubtype = ms;
+                }
             }
             rec = ai;
             return true;
