@@ -210,6 +210,7 @@
     <Compile Include="PlayerWeapons.cs" />
     <Compile Include="DoorBotSounds.cs" />
     <Compile Include="AfterburnerPickup.cs" />
+    <Compile Include="ForcefieldGates.cs" />
     <Compile Include="D3Difficulty.cs" />
     <Compile Include="RobotHp.cs" />
     <Compile Include="RobotAi.cs" />

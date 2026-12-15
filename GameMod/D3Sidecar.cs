@@ -260,6 +260,31 @@ namespace GameMod
             public int PlayerWeaponIndex;
         }
 
+
+        // forcefields[] record (Dec 15 2026, L2 flight): one per
+        // emitted PROP:FORCE_FIELD. Kind is the D3 gate the
+        // converter classified from the level .cpp (switch /
+        // destroy_count are stock-wired in the .sp; pass /
+        // trigger / initial_down are consumed by
+        // ForcefieldGates; timer/permanent stay up, drop named
+        // in the convert log). Older sidecars (L1) carry no
+        // kind -- Kind null, consumer leaves the field alone.
+        internal class ForcefieldRecord
+        {
+            public Vector3 Pos;
+            public int Segnum; // -1 when the record carries none
+            public string Kind; // may be null (older sidecar)
+            public string Room; // D3 room name, may be null
+            public string[] PassOwners; // kind=pass, else null
+            public bool InitialDown;
+            public bool HasDropTrigger;
+            public Vector3 DropTriggerCentre;
+            public float DropTriggerRadius;
+            public bool HasRaiseTrigger;
+            public Vector3 RaiseTriggerCentre;
+            public float RaiseTriggerRadius;
+        }
+
         // player_weapons[] record (Wave 3 identity core,
         // Dec 14 2026): one per D3 primary from the extra.hog
         // SHIP page. Carrier is the Overload WeaponType name
@@ -997,6 +1022,8 @@ namespace GameMod
             public List<CircularDoorRecord> CircularDoors =
                 new List<CircularDoorRecord>();
             public List<PickupRecord> Pickups = new List<PickupRecord>();
+            public List<ForcefieldRecord> Forcefields =
+                new List<ForcefieldRecord>();
             public List<PlayerWeaponRecord> PlayerWeapons =
                 new List<PlayerWeaponRecord>();
             public GunboyRecord Gunboy; // null = older sidecar
@@ -2360,6 +2387,107 @@ namespace GameMod
                         D3AmmoCount = ammoCount,
                         PlayerWeaponIndex = pwIndex,
                     });
+                }
+
+
+                // forcefields[] deep validation (Dec 15 2026
+                // consumer): role forcefield, 3 finite pos
+                // numbers; kind/spec typed when present (older
+                // sidecars carry neither). A malformed kind
+                // refuses whole rather than silently leaving a
+                // gate up or dropping it.
+                JArray forcefields = (JArray)root["forcefields"];
+                for (int i = 0; i < forcefields.Count; i++)
+                {
+                    JObject rec = forcefields[i] as JObject;
+                    if (rec == null)
+                    {
+                        refusalReason = "forcefields[" + i +
+                            "] is not an object";
+                        return null;
+                    }
+                    Vector3 pos;
+                    if (!GetPos(rec, out pos))
+                    {
+                        refusalReason = "forcefields[" + i +
+                            "] pos is not 3 finite numbers";
+                        return null;
+                    }
+                    int segnum;
+                    if (!GetNullableInt(rec, "segnum", out segnum))
+                    {
+                        refusalReason = "forcefields[" + i +
+                            "] segnum is not typed-or-null";
+                        return null;
+                    }
+                    string kind;
+                    string room;
+                    if (!GetNullableString(rec, "kind", out kind) ||
+                        !GetNullableString(rec, "room", out room))
+                    {
+                        refusalReason = "forcefields[" + i +
+                            "] kind/room is not typed-or-null";
+                        return null;
+                    }
+                    if (kind != null && kind != "switch" &&
+                        kind != "destroy_count" && kind != "pass" &&
+                        kind != "trigger" && kind != "initial_down" &&
+                        kind != "timer" && kind != "permanent")
+                    {
+                        refusalReason = "forcefields[" + i +
+                            "] kind is " + kind;
+                        return null;
+                    }
+                    var ffRec = new ForcefieldRecord
+                    {
+                        Pos = pos, Segnum = segnum, Kind = kind,
+                        Room = room,
+                    };
+                    JObject spec = rec["spec"] as JObject;
+                    if (spec != null)
+                    {
+                        JArray owners = spec["pass_owners"] as JArray;
+                        if (owners != null)
+                        {
+                            var list = new List<string>();
+                            foreach (JToken t in owners)
+                                if (t.Type == JTokenType.String)
+                                    list.Add((string)t);
+                            ffRec.PassOwners = list.ToArray();
+                        }
+                        ffRec.InitialDown =
+                            spec["initial_down"] != null &&
+                            spec["initial_down"].Type ==
+                                JTokenType.Boolean &&
+                            (bool)spec["initial_down"];
+                        JObject dt = spec["drop_trigger"] as JObject;
+                        if (dt != null)
+                        {
+                            Vector3 c;
+                            if (GetPosArray(dt["centre"], out c))
+                            {
+                                ffRec.HasDropTrigger = true;
+                                ffRec.DropTriggerCentre = c;
+                                ffRec.DropTriggerRadius =
+                                    dt["radius"] != null
+                                        ? (float)dt["radius"] : 0f;
+                            }
+                        }
+                        JObject rt = spec["raise_trigger"] as JObject;
+                        if (rt != null)
+                        {
+                            Vector3 c;
+                            if (GetPosArray(rt["centre"], out c))
+                            {
+                                ffRec.HasRaiseTrigger = true;
+                                ffRec.RaiseTriggerCentre = c;
+                                ffRec.RaiseTriggerRadius =
+                                    rt["radius"] != null
+                                        ? (float)rt["radius"] : 0f;
+                            }
+                        }
+                    }
+                    data.Forcefields.Add(ffRec);
                 }
 
                 // relentless_spawns[] deep validation (Phase 2b-6

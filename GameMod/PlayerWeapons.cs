@@ -418,7 +418,7 @@ namespace GameMod
         private static readonly string[] kMeshKeys =
         {
             "fusion", "massdriver", "emd", "vauss", "plasma",
-            "gunboy",
+            "gunboy", "quadlaser_item",
         };
 
         private static string MeshKeyForIdentity(int identity)
@@ -692,6 +692,7 @@ namespace GameMod
             s_enforceUntil = Time.time + kEnforceSeconds;
             s_driver = new GameObject("PlayerWeaponsDriver");
             s_driver.AddComponent<PlayerWeaponsDriver>();
+            ApplyQuadVisuals(data);
             Debug.Log(kTag + " active: owned=[" +
                 OwnedList() + "] selected=" + s_selected +
                 " quad=" + s_quad + " super=" + s_superLaser);
@@ -704,6 +705,99 @@ namespace GameMod
                 if (s_owned[i])
                     names.Add(i.ToString());
             return string.Join(",", names.ToArray());
+        }
+
+        // Quad Laser pickup visual (Dec 15 2026, L2 flight):
+        // the D3 QuadLaser powerup object (table.gam generic
+        // "QuadLaser", QuadLaser.OOF; poc mesh_quadlaser_item)
+        // replaces the stock IMPULSE orb the converter carrier
+        // spawns -- Jason read that orb as a power-boost /
+        // fire-rate item. Same graft as the afterburner globe
+        // swap: hide stock renderers/particles, graft the D3
+        // mesh at the item origin; trigger, light, pickup
+        // logic and item-presence derive are untouched.
+        // Fail-open: missing poc assets leave the orb, logic
+        // unaffected, logged once per StartLevel.
+        private static bool s_quadVisualMissingLogged;
+
+        private static void ApplyQuadVisuals(
+            D3Sidecar.SidecarData data)
+        {
+            s_quadVisualMissingLogged = false;
+            try
+            {
+                Mesh mesh;
+                Material[] mats;
+                if (!s_meshes.TryGetValue("quadlaser_item",
+                        out mesh) || mesh == null ||
+                    !s_meshMats.TryGetValue("quadlaser_item",
+                        out mats) || mats == null)
+                {
+                    if (!s_quadVisualMissingLogged)
+                    {
+                        s_quadVisualMissingLogged = true;
+                        Debug.Log(kTag + " quad visual assets " +
+                            "missing (mesh_quadlaser_item not " +
+                            "preloaded); stock orb stands " +
+                            "(fail open).");
+                    }
+                    return;
+                }
+                foreach (Item item in
+                         UnityEngine.Object.FindObjectsOfType<Item>())
+                {
+                    if (item == null || item.transform == null)
+                        continue;
+                    D3Sidecar.PickupRecord rec = MatchPickup(
+                        data, item.transform.position);
+                    if (rec == null || rec.Role != "quad")
+                        continue;
+                    Transform root = item.transform;
+                    if (root.Find("D3QuadLaserVisual") != null)
+                        continue;
+                    int hidden = 0;
+                    foreach (MeshRenderer mr in
+                             item.GetComponentsInChildren<
+                                 MeshRenderer>(true))
+                    {
+                        if (mr != null && mr.enabled)
+                        {
+                            mr.enabled = false;
+                            hidden++;
+                        }
+                    }
+                    foreach (ParticleSystem ps in
+                             item.GetComponentsInChildren<
+                                 ParticleSystem>(true))
+                    {
+                        if (ps != null &&
+                            ps.gameObject.activeSelf)
+                            ps.gameObject.SetActive(false);
+                    }
+                    GameObject visual =
+                        new GameObject("D3QuadLaserVisual");
+                    visual.layer = item.gameObject.layer;
+                    visual.transform.SetParent(root, false);
+                    visual.transform.localPosition = Vector3.zero;
+                    visual.transform.localRotation =
+                        Quaternion.identity;
+                    visual.transform.localScale = Vector3.one;
+                    MeshFilter filter =
+                        visual.AddComponent<MeshFilter>();
+                    filter.sharedMesh = mesh;
+                    MeshRenderer renderer =
+                        visual.AddComponent<MeshRenderer>();
+                    renderer.sharedMaterials = mats;
+                    Debug.Log(kTag + " quad visual grafted at " +
+                        item.transform.position +
+                        " (hidden renderers=" + hidden + ").");
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " ApplyQuadVisuals failed " +
+                    "(fail open): " + ex.Message);
+            }
         }
 
         private static void DeriveFromWorld(
@@ -1236,7 +1330,7 @@ namespace GameMod
                     priority: false);
             Debug.Log(kTag + " pickup " + rec.Role + " idx=" +
                 rec.PlayerWeaponIndex + " owned=[" + OwnedList() +
-                "] selected=" + s_selected);
+                "] selected=" + s_selected + " quad=" + s_quad);
             return true;
         }
 
