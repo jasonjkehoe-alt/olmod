@@ -1311,32 +1311,27 @@ namespace GameMod
             Material mat = null;
             if (s_visualMats.TryGetValue(key, out mat) && mat != null)
                 return mat;
-            // Round 3: true MicrowaveRing.ogf texture on the poc
-            // saturate material (Particles/Additive = D3
-            // GL_SRC_ALPHA/GL_ONE; black centre adds nothing).
-            // Clone so the recipe alpha can be set without
-            // mutating the poc asset: _TintColor 0.5 grey = 1.0x
-            // RGB, alpha = recipe/2 (shader multiplies 2.0x).
-            // Missing poc asset fails open (null -> stock core
-            // stands, HideStockMesh never runs).
+            // Ring archaeology (Dec 14 2026): Dec 13 flight-passed
+            // ring was Sprites/Default alpha-blend, transparent
+            // centre; round 2 eed6fa1 switched to additive and
+            // Jason's centre complaint never cleared. Poc material
+            // is alpha-blend again, true MicrowaveRing RGB with
+            // texture alpha = max(R,G,B) (centre/corners 0).
+            // Clone so recipe alpha (_Color.a) can be set without
+            // mutating the poc asset. Missing poc asset fails
+            // open (null -> stock core stands, HideStockMesh
+            // never runs).
             LoadBoltAssets();
             if (s_ringMat == null)
                 return null;
             mat = new Material(s_ringMat);
             mat.name = "D3BotWeaponVisualMat";
-            // Alpha folded into RGB: Particles/Additive
-            // Blend One/One ignores tint alpha for RGB, so
-            // 0.5 grey shipped the rim at full brightness
-            // instead of the D3 0.8 saturate factor.
-            float grey = AdditiveTintGrey(record.VisualAlpha);
+            if (mat.HasProperty("_Color"))
+                mat.SetColor("_Color", new Color(1f, 1f, 1f,
+                    record.VisualAlpha));
             if (mat.HasProperty("_TintColor"))
-                mat.SetColor("_TintColor", new Color(grey, grey,
-                    grey, record.VisualAlpha * 0.5f));
-            // Sharper mips: at range the 64px ring minifies
-            // and mip averaging bleeds rim colour into the
-            // black centre. Ring texture is ring-only.
-            if (mat.mainTexture != null)
-                mat.mainTexture.mipMapBias = -1f;
+                mat.SetColor("_TintColor", new Color(1f, 1f, 1f,
+                    record.VisualAlpha));
             mat.renderQueue = 3000;
             s_visualMats[key] = mat;
             if (!s_visualLogged)
@@ -1344,10 +1339,11 @@ namespace GameMod
                 s_visualLogged = true;
                 Debug.Log(kTag + " visual material shader=" +
                     mat.shader.name + " kind=" + record.VisualKind +
-                    " saturate=additive trueTex=MicrowaveRing" +
-                    " centre=black alpha=" + record.VisualAlpha +
-                    " matTint=" + (mat.HasProperty("_TintColor")
-                        ? mat.GetColor("_TintColor").ToString()
+                    " alphaBlend=dec13 trueTex=MicrowaveRing" +
+                    " centre=transparent alpha=" +
+                    record.VisualAlpha +
+                    " matColor=" + (mat.HasProperty("_Color")
+                        ? mat.GetColor("_Color").ToString()
                         : "none"));
             }
             return mat;
@@ -1712,8 +1708,14 @@ namespace GameMod
                 GameObject visual = EnsureVisualChild(proj);
                 visual.GetComponent<MeshFilter>().sharedMesh =
                     QuadMesh();
-                visual.GetComponent<MeshRenderer>().sharedMaterial =
-                    mat;
+                // Explicit array reset: a pool slot that last
+                // fired a bolt carries 3 bolt materials on this
+                // shared visual child; sharedMaterial alone is
+                // not trusted to drop them (ring archaeology).
+                MeshRenderer ringMr =
+                    visual.GetComponent<MeshRenderer>();
+                ringMr.sharedMaterials = new Material[] { mat };
+                ringMr.enabled = true;
                 // Orient the quad normal to travel (WF_PLANAR),
                 // centred on the projectile, diameter in metres
                 // regardless of parent scale.

@@ -2307,13 +2307,15 @@ namespace GameMod
             if (s_ringMatClone == null)
             {
                 s_ringMatClone = new Material(s_ringMat);
+                // Dec 13 alpha-blend restoration (ring
+                // archaeology): poc ring material is
+                // Sprites/Default, texture alpha = max(R,G,B).
+                if (s_ringMatClone.HasProperty("_Color"))
+                    s_ringMatClone.SetColor("_Color",
+                        new Color(1f, 1f, 1f, alpha));
                 if (s_ringMatClone.HasProperty("_TintColor"))
                     s_ringMatClone.SetColor("_TintColor",
-                        // Blend One/One: alpha folds
-                        // into grey (0.5*alpha).
-                        new Color(0.5f * alpha,
-                            0.5f * alpha, 0.5f * alpha,
-                            alpha * 0.5f));
+                        new Color(1f, 1f, 1f, alpha));
                 s_ringMatClone.renderQueue = 3000;
             }
             Material mat = s_ringMatClone;
@@ -2329,7 +2331,8 @@ namespace GameMod
             else
                 go = child.gameObject;
             go.GetComponent<MeshFilter>().sharedMesh = s_ringMesh;
-            go.GetComponent<MeshRenderer>().sharedMaterial = mat;
+            go.GetComponent<MeshRenderer>().sharedMaterials =
+                new Material[] { mat };
             float d = rec.VisualDiameterM > 0f
                 ? rec.VisualDiameterM : 0.48f;
             go.transform.localPosition = Vector3.zero;
