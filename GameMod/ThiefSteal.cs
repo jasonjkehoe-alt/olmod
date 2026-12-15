@@ -354,34 +354,32 @@ namespace GameMod
             return true;
         }
 
+        // Dec 15 2026 (L2 flight-2 defect 9): the old
+        // reflection Array.SetValue(int, slot) threw
+        // "Cannot cast from source type to destination
+        // type" on every bump (7x in the flight log)
+        // because Player.m_missile_ammo is ObscuredInt[8],
+        // not int[]. Typed access uses the implicit
+        // ObscuredInt<->int conversion. Security passes /
+        // keys are NOT in the D3 steal table and are never
+        // touched here -- the flight log proves no key was
+        // stolen (pass gates not opening was defect 10).
         private static int StealMissileAmmo(int slot)
         {
             try
             {
                 Player player = GameManager.m_local_player;
-                if (player == null)
+                if (player == null || player.m_missile_ammo == null
+                    || slot < 0
+                    || slot >= player.m_missile_ammo.Length)
                     return 0;
-                foreach (string field in new[]
-                    { "m_missile_ammo", "m_missiles",
-                      "missile_ammo" })
-                {
-                    var fi = player.GetType().GetField(field,
-                        System.Reflection.BindingFlags.Public
-                        | System.Reflection.BindingFlags.NonPublic
-                        | System.Reflection.BindingFlags.Instance);
-                    if (fi == null)
-                        continue;
-                    Array arr = fi.GetValue(player) as Array;
-                    if (arr == null || slot >= arr.Length)
-                        continue;
-                    int ammo = Convert.ToInt32(arr.GetValue(slot));
-                    int amount = SecondaryAmount(slot + 10, ammo,
-                        UnityEngine.Random.value);
-                    if (amount <= 0)
-                        return 0;
-                    arr.SetValue(ammo - amount, slot);
-                    return amount;
-                }
+                int ammo = player.m_missile_ammo[slot];
+                int amount = SecondaryAmount(slot + 10, ammo,
+                    UnityEngine.Random.value);
+                if (amount <= 0)
+                    return 0;
+                player.m_missile_ammo[slot] = ammo - amount;
+                return amount;
             }
             catch (Exception ex)
             {
@@ -396,25 +394,12 @@ namespace GameMod
             try
             {
                 Player player = GameManager.m_local_player;
-                if (player == null)
+                if (player == null || player.m_missile_ammo == null
+                    || slot < 0
+                    || slot >= player.m_missile_ammo.Length)
                     return;
-                foreach (string field in new[]
-                    { "m_missile_ammo", "m_missiles",
-                      "missile_ammo" })
-                {
-                    var fi = player.GetType().GetField(field,
-                        System.Reflection.BindingFlags.Public
-                        | System.Reflection.BindingFlags.NonPublic
-                        | System.Reflection.BindingFlags.Instance);
-                    if (fi == null)
-                        continue;
-                    Array arr = fi.GetValue(player) as Array;
-                    if (arr == null || slot >= arr.Length)
-                        continue;
-                    int ammo = Convert.ToInt32(arr.GetValue(slot));
-                    arr.SetValue(ammo + amount, slot);
-                    return;
-                }
+                player.m_missile_ammo[slot] =
+                    (int)player.m_missile_ammo[slot] + amount;
             }
             catch { }
         }

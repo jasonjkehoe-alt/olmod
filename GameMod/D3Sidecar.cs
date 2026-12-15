@@ -283,6 +283,10 @@ namespace GameMod
             public bool HasRaiseTrigger;
             public Vector3 RaiseTriggerCentre;
             public float RaiseTriggerRadius;
+            // Portal face size in metres (Dec 15 2026
+            // flight-2 defect 6); 0 = old sidecar, no scale.
+            public float WidthM;
+            public float HeightM;
         }
 
         // player_weapons[] record (Wave 3 identity core,
@@ -2474,6 +2478,14 @@ namespace GameMod
                         Pos = pos, Segnum = segnum, Kind = kind,
                         Room = room,
                     };
+                    if (rec["width_m"] != null &&
+                        (rec["width_m"].Type == JTokenType.Float ||
+                         rec["width_m"].Type == JTokenType.Integer))
+                        ffRec.WidthM = (float)rec["width_m"];
+                    if (rec["height_m"] != null &&
+                        (rec["height_m"].Type == JTokenType.Float ||
+                         rec["height_m"].Type == JTokenType.Integer))
+                        ffRec.HeightM = (float)rec["height_m"];
                     JObject spec = rec["spec"] as JObject;
                     if (spec != null)
                     {
