@@ -450,7 +450,7 @@ namespace GameMod
             // velocity. HasVisual false = tinted stock
             // projectile only (purple laser, concussion).
             public bool HasVisual;
-            public string VisualKind; // "planar_ring" | "bolt"
+            public string VisualKind; // "planar_ring" | "bolt" | "plasma"
             public float VisualDiameterM; // planar_ring
             public float VisualLengthM; // bolt (Dec 14, 2026)
             public float VisualAlpha;
@@ -2844,7 +2844,8 @@ namespace GameMod
                                             : "diameter_m";
                                     if (vis == null ||
                                         (kind != "planar_ring" &&
-                                         kind != "bolt") ||
+                                         kind != "bolt" &&
+                                         kind != "plasma") ||
                                         !GetNonNegativeFloat(vis,
                                             sizeField, out diameter) ||
                                         diameter <= 0f || diameter > 5f ||
