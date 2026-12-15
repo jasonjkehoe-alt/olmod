@@ -56,6 +56,10 @@ namespace GameMod
             { 0.20f, 0.70f, 1.00f, 1.20f, 1.40f };
         private static readonly float[] kShieldEnergyScalar =
             { 2.25f, 1.50f, 1.00f, 0.75f, 0.50f };
+        // difficulty.cpp Diff_ai_dodge_percent, D3
+        // levels 0..4 (AImain.cpp:3784 init scaling).
+        private static readonly float[] kAiDodgePercent =
+            { 0.04f, 0.10f, 1.00f, 1.00f, 1.50f };
         // difficulty.cpp Diff_robot_damage, D3 levels 0..4.
         private static readonly float[] kRobotDamage =
             { 2.75f, 1.50f, 1.00f, 0.80f, 0.60f };
@@ -80,6 +84,13 @@ namespace GameMod
         internal static float AiWeaponSpeed(int overloadDifficulty)
         {
             return kAiWeaponSpeed[MapLevel(overloadDifficulty)];
+        }
+
+        internal static float AiDodgePercent(
+            int overloadDifficulty)
+        {
+            return kAiDodgePercent[
+                MapLevel(overloadDifficulty)];
         }
 
         internal static float HomingStrength(int overloadDifficulty)

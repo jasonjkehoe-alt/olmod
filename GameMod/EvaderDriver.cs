@@ -1,0 +1,728 @@
+using System;
+using System.Collections.Generic;
+using System.Reflection;
+using HarmonyLib;
+using Overload;
+using UnityEngine;
+
+namespace GameMod
+{
+    // Full Evader goal driver (Dec 15 2026, Jason option D
+    // from the bot-brains audit): D3 Evader 1 bots get D3
+    // goal logic instead of stock Overload mode selection,
+    // plus the D3 dodge-probability consumer.
+    //
+    // D3 source ground truth (Descent3-src):
+    //   - AIT_EVADER1 = 2 (aistruct_external.h:76).
+    //   - GoalInitTypeGoals Evader 1 (AIGoal.cpp:1339-1358):
+    //     AIG_MOVE_RELATIVE_OBJ at attack speed (enablers:
+    //     awareness > AWARE_BARELY, last-see <= 25 s) plus,
+    //     when circle_distance > 0, AIG_GET_AROUND_OBJ blend
+    //     goal (influence 3.0) enabled near and circling at
+    //     0.55 x circle_distance.
+    //   - MOVE_RELATIVE (AImain.cpp:4934-5059): inside
+    //     0.7 x circle_distance move away from the target at
+    //     flee speed; inside circle distance strafe in 2 s
+    //     axis blocks (+right, -right, +up, -up, phase by
+    //     (Gametime + OBJNUM) % 8); outside circle distance
+    //     move toward the last-seen target position.
+    //   - GET_AROUND (AImain.cpp:4629-4659 + AiGoalAvoid
+    //     4075-4120): avoid direction blended with scale
+    //     influence x (radius - dist) / radius inside the
+    //     0.55 x circle radius.
+    //   - Dodge (AImain.cpp:3043-3064): on the player
+    //     firing, awareness + FOV check, then
+    //     rand < dodge_percent (difficulty-scaled at init,
+    //     AImain.cpp:3784, difficulty.cpp
+    //     Diff_ai_dodge_percent) adds AIG_DODGE_OBJ at dodge
+    //     speed. compute_dodge_dir (1870-1929) only dodges
+    //     a shot whose closest approach is within
+    //     max(2 x bot size + shot size, 5 D3 units), for
+    //     1 + rand x 3 x life_preservation seconds.
+    //   - Acceleration (AIMoveTowardsDir, AImain.cpp:
+    //     1707-1733): velocity moves toward goal velocity
+    //     capped at Frametime x max_delta_velocity, so
+    //     max_delta_velocity IS D3 units/s^2 and scales by
+    //     the level scale like every other velocity. This
+    //     driver steers with that cap. Turn rate is NOT
+    //     applied: max_turn_rate feeds AITurnTowardsDir's
+    //     angle arithmetic whose angle unit is not proven
+    //     from source, and stock aim rotation stands
+    //     (named not-done).
+    //
+    // Universal, data-driven: keyed ONLY by sidecar
+    // robots[].ai.raw fields (ai_type, movement_type,
+    // dodge_percent, ai_flags, circle_distance, fov,
+    // life_preservation, max_delta_vel) plus the derived
+    // ai.overload speeds/distances RobotAi already latches.
+    // Never gname or level. No converter change: the raw
+    // block has carried these fields since Wave 3.
+    //
+    // Scope guards:
+    //   - Goal driver only for ai_type 2 (Evader 1).
+    //     Non-Evader bots keep stock mode selection whole
+    //     (control). Evader 2 / Stalker / AIS / Melee keep
+    //     stock goals too -- named not-done, Jason chose
+    //     the Evader 1 driver.
+    //   - movement_type 3 (MC_WALKING) never attaches:
+    //     SurfaceWalker owns those bots and they stay
+    //     pinned (Scrubber is ai_type 2 in D3 data and
+    //     must not be unpinned by this driver).
+    //   - AI_robot_no_move bots are never driven.
+    //   - Outside circle distance the stock APPROACH /
+    //     PATHFIND navigation stands (D3's move-toward
+    //     last-seen through its own path system; stock
+    //     pathfinding is the Overload equivalent and
+    //     wedging straight-line velocity into walls would
+    //     be worse, not more D3). Inside circle distance
+    //     this driver owns movement and the stock combat
+    //     modes (CIRCLE/ZIGZAG/CHARGER/GETBEHIND/ZOOM/
+    //     CLAW/BACKOFF) are illegal + redirected.
+    //   - Dodge probability applies to any latched bot
+    //     whose D3 data says it dodges (AIF_DODGE flag +
+    //     dodge_percent > 0), as in D3; stock dodge
+    //     trigger is disabled on those bots so the D3
+    //     roll is the only trigger. Bots without the flag
+    //     or with percent 0 keep stock behaviour.
+    //   - Firing, aiming, wake, death, matcen spawn and
+    //     GuideBot are untouched. FOV narrowing is not
+    //     changed (Jason's open call); the raw D3 FOV cos
+    //     is used only for the dodge check, as in D3.
+    //   - Fail-open: missing fields, missing reflection
+    //     target or any exception leaves stock behaviour
+    //     and logs once per bot.
+    internal static class EvaderDriver
+    {
+        internal const string kTag = "[D3Evader]";
+        // aistruct_external.h AIT_EVADER1.
+        internal const int kAiTypeEvader1 = 2;
+        // aistruct_external.h AIF_DODGE.
+        internal const int kAifDodge = 0x00000080;
+        // AIGoal.cpp Evader 1 get-around radius factor.
+        internal const float kGetAroundFactor = 0.55f;
+        // AIGoal.cpp get-around goal influence.
+        internal const float kGetAroundInfluence = 3.0f;
+        // AImain.cpp MOVE_RELATIVE flee band factor.
+        internal const float kFleeBandFactor = 0.7f;
+        // AImain.cpp MIN_DODGE_DIST, D3 units.
+        internal const float kMinDodgeDistD3 = 5.0f;
+        // AImain.cpp NO_DODGE_SIZE_MULTIPLIER.
+        internal const float kDodgeSizeMultiplier = 2.0f;
+
+        // Pure decisions (offline-verifier driven).
+        internal static bool IsEvaderGoal(
+            D3Sidecar.RobotAiRecord ai)
+        {
+            return ai != null && ai.AiType.HasValue &&
+                   ai.AiType.Value == kAiTypeEvader1 &&
+                   !SurfaceWalker.IsSurfaceBound(
+                       ai.MovementType);
+        }
+
+        internal static bool IsDodgeEligible(
+            D3Sidecar.RobotAiRecord ai)
+        {
+            return ai != null &&
+                   ai.DodgePercent.HasValue &&
+                   ai.DodgePercent.Value > 0f &&
+                   ai.AiFlags.HasValue &&
+                   (ai.AiFlags.Value & kAifDodge) != 0 &&
+                   ai.DodgeSpeed.HasValue &&
+                   ai.DodgeSpeed.Value > 0f &&
+                   !SurfaceWalker.IsSurfaceBound(
+                       ai.MovementType);
+        }
+
+        // Circle distance in metres: ai.overload
+        // backoff_dist IS circle_distance x level scale
+        // (converter derivation, RobotAi), so it is the
+        // scaled circle distance directly. Null when the
+        // D3 circle distance is 0/absent (no get-around
+        // goal in D3 either).
+        internal static float? CircleDistM(
+            D3Sidecar.RobotAiRecord ai)
+        {
+            if (ai == null || !ai.BackoffDist.HasValue ||
+                ai.BackoffDist.Value <= 0f)
+                return null;
+            return ai.BackoffDist.Value;
+        }
+
+        internal static float GetAroundRadiusM(float circleM)
+        {
+            return kGetAroundFactor * circleM;
+        }
+
+        // Level scale recovered per record as
+        // backoff_dist / circle_distance (both
+        // sidecar-carried), never a hardcoded constant.
+        internal static float? RecordScale(
+            D3Sidecar.RobotAiRecord ai)
+        {
+            if (ai == null ||
+                !ai.CircleDistanceRaw.HasValue ||
+                ai.CircleDistanceRaw.Value <= 0f ||
+                !ai.BackoffDist.HasValue ||
+                ai.BackoffDist.Value <= 0f)
+                return null;
+            return ai.BackoffDist.Value /
+                   ai.CircleDistanceRaw.Value;
+        }
+
+        // Acceleration cap m/s^2: raw max_delta_vel is
+        // D3 units/s^2; level scale is recovered per
+        // record as backoff_dist / circle_distance (both
+        // sidecar-carried), never a hardcoded 0.20.
+        internal static float? AccelMps2(
+            D3Sidecar.RobotAiRecord ai)
+        {
+            if (ai == null || !ai.MaxDeltaVel.HasValue ||
+                ai.MaxDeltaVel.Value <= 0f ||
+                !ai.CircleDistanceRaw.HasValue ||
+                ai.CircleDistanceRaw.Value <= 0f ||
+                !ai.BackoffDist.HasValue ||
+                ai.BackoffDist.Value <= 0f)
+                return null;
+            float? scale = RecordScale(ai);
+            if (!scale.HasValue)
+                return null;
+            return ai.MaxDeltaVel.Value * scale.Value;
+        }
+
+        // Effective dodge probability at a difficulty:
+        // raw percent x Diff_ai_dodge_percent, clamped.
+        internal static float DodgeProbability(
+            float rawPercent, int overloadDifficulty)
+        {
+            float p = rawPercent *
+                D3Difficulty.AiDodgePercent(
+                    overloadDifficulty);
+            if (p < 0f) return 0f;
+            if (p > 1f) return 1f;
+            return p;
+        }
+
+        // MOVE_RELATIVE strafe axis block (AImain.cpp
+        // 4970-4999): 2 s blocks, phase offset per bot
+        // (D3 OBJNUM). Returns 0=+right 1=-right 2=+up
+        // 3=-up. Pure.
+        internal static int StrafeAxis(float time,
+                                       int phaseOffset)
+        {
+            int gtime = (int)time + phaseOffset;
+            int block = ((gtime % 8) + 8) % 8;
+            return block / 2;
+        }
+
+        internal static void Attach(Robot robot,
+            D3Sidecar.RobotAiRecord ai, string gname)
+        {
+            if (robot == null || robot.m_is_guide_bot ||
+                ai == null)
+                return;
+            bool goal = IsEvaderGoal(ai);
+            bool dodge = IsDodgeEligible(ai);
+            if (!goal && !dodge)
+                return;
+            if (goal && !CircleDistM(ai).HasValue)
+            {
+                // D3 Evader with circle_distance 0 gets
+                // move-relative only; without a scaled
+                // circle distance we cannot place the
+                // bands, so stock stands (loud, once per
+                // attach) unless dodge alone applies.
+                Debug.Log(kTag + " " + gname +
+                    " Evader with no circle distance;" +
+                    " goal driver off (stock stands)" +
+                    (dodge ? ", dodge on" : ""));
+                goal = false;
+                if (!dodge)
+                    return;
+            }
+            if (goal && !AccelMps2(ai).HasValue)
+            {
+                Debug.Log(kTag + " " + gname +
+                    " Evader with no proven accel cap;" +
+                    " goal driver off (stock stands)" +
+                    (dodge ? ", dodge on" : ""));
+                goal = false;
+                if (!dodge)
+                    return;
+            }
+            EvaderMotion motion =
+                robot.GetComponent<EvaderMotion>();
+            if (motion == null)
+            {
+                motion = robot.gameObject
+                    .AddComponent<EvaderMotion>();
+                motion.Init(robot, gname);
+            }
+            motion.Configure(ai, goal, dodge);
+        }
+    }
+
+    internal class EvaderMotion : MonoBehaviour
+    {
+        private static readonly List<EvaderMotion> s_all =
+            new List<EvaderMotion>();
+        // Private Robot.m_has_seen_player (RelentlessGoblin
+        // precedent): D3 awareness > AWARE_BARELY proxy.
+        private static readonly FieldInfo s_hasSeenField =
+            AccessTools.Field(typeof(Robot),
+                              "m_has_seen_player");
+        private static bool s_loggedNoSeenField;
+        private static bool s_loggedNoDodgeField;
+
+        private Robot m_robot;
+        private string m_gname;
+        private bool m_goal;
+        private bool m_dodge;
+        private float m_circleM;
+        private float m_combatSpeed;
+        private float m_fleeSpeed;
+        private float m_accel;
+        private float m_dodgePercent;
+        private float m_dodgeSpeed;
+        private float m_fovCos;
+        private float m_lifePreservation;
+        private float m_scale;
+        private int m_phaseOffset;
+        private Vector3 m_targetPos;
+        private float m_targetTime = -100f;
+        private bool m_hasTarget;
+        private Vector3 m_dodgeDir;
+        private float m_dodgeTill = -100f;
+        private bool m_loggedFail;
+        private bool m_loggedDrive;
+
+        internal void Init(Robot robot, string gname)
+        {
+            m_robot = robot;
+            m_gname = gname;
+            m_phaseOffset =
+                Math.Abs(robot.GetInstanceID()) % 8;
+            if (!s_all.Contains(this))
+                s_all.Add(this);
+        }
+
+        internal void Configure(D3Sidecar.RobotAiRecord ai,
+                                bool goal, bool dodge)
+        {
+            m_goal = goal;
+            m_dodge = dodge;
+            float? scale = EvaderDriver.RecordScale(ai);
+            m_scale = scale.HasValue ? scale.Value : 0f;
+            float? accel = EvaderDriver.AccelMps2(ai);
+            if (accel.HasValue)
+                m_accel = accel.Value;
+            if (goal)
+            {
+                m_circleM =
+                    EvaderDriver.CircleDistM(ai).Value;
+                m_combatSpeed = ai.CombatSpeed.HasValue
+                    ? ai.CombatSpeed.Value
+                    : m_robot.AI_max_combat_speed;
+                m_fleeSpeed = ai.BackoffSpeed.HasValue
+                    ? Math.Abs(ai.BackoffSpeed.Value)
+                    : m_combatSpeed;
+                m_accel = EvaderDriver.AccelMps2(ai).Value;
+                EnforceLegality();
+            }
+            if (dodge)
+            {
+                m_dodgePercent = ai.DodgePercent.Value;
+                m_dodgeSpeed = ai.DodgeSpeed.Value;
+                m_fovCos = ai.FovCos.HasValue
+                    ? ai.FovCos.Value : -1f;
+                m_lifePreservation =
+                    ai.LifePreservation.HasValue
+                        ? ai.LifePreservation.Value : 0f;
+                // D3 roll replaces the stock dodge
+                // trigger on this bot when the stock
+                // field exists (AI_dodge_enabled is in
+                // the Assembly-CSharp metadata but is
+                // not a public Robot field -- compile-
+                // proven; reflection or stock stands).
+                FieldInfo dodgeField = AccessTools.Field(
+                    typeof(Robot), "AI_dodge_enabled");
+                if (dodgeField != null)
+                    dodgeField.SetValue(m_robot, false);
+                else if (!s_loggedNoDodgeField)
+                {
+                    s_loggedNoDodgeField = true;
+                    Debug.Log(EvaderDriver.kTag +
+                        " AI_dodge_enabled not on Robot;" +
+                        " stock dodge trigger stands" +
+                        " alongside the D3 roll");
+                }
+            }
+            Debug.Log(EvaderDriver.kTag + " " + m_gname +
+                " attached goal=" + m_goal +
+                " dodge=" + m_dodge +
+                " circle_m=" + m_circleM +
+                " getaround_m=" +
+                EvaderDriver.GetAroundRadiusM(m_circleM) +
+                " combat=" + m_combatSpeed +
+                " accel=" + m_accel +
+                " dodge_pct=" + m_dodgePercent +
+                " dodge_speed=" + m_dodgeSpeed);
+        }
+
+        // Stock combat modes that contradict Evader goals
+        // become illegal; APPROACH/PATHFIND/SEARCHING and
+        // the life-preservation RUNAWAY legality RobotAi
+        // set stand.
+        private void EnforceLegality()
+        {
+            m_robot.AI_legal_CIRCLE = false;
+            m_robot.AI_legal_ZIGZAG = false;
+            m_robot.AI_legal_CHARGER = false;
+            m_robot.AI_legal_GETBEHIND = false;
+            m_robot.AI_legal_ZOOM = false;
+            m_robot.AI_legal_CLAW = false;
+            m_robot.AI_legal_BACKOFF = false;
+        }
+
+        internal bool GoalDriven { get { return m_goal; } }
+
+        internal void SetTargetPos(Vector3 pos)
+        {
+            m_targetPos = pos;
+            m_targetTime = Time.time;
+            m_hasTarget = true;
+        }
+
+        private bool Awake_()
+        {
+            if (m_robot == null || m_robot.m_dying ||
+                m_robot.m_hp <= 0f ||
+                m_robot.AI_robot_no_move ||
+                m_robot.m_is_guide_bot)
+                return false;
+            if (m_robot.AI_mode == AIModeType.ASLEEP ||
+                m_robot.AI_mode == AIModeType.DYING)
+                return false;
+            if (s_hasSeenField == null)
+            {
+                if (!s_loggedNoSeenField)
+                {
+                    s_loggedNoSeenField = true;
+                    Debug.Log(EvaderDriver.kTag +
+                        " m_has_seen_player not found;" +
+                        " driver off (fail open, stock" +
+                        " stands)");
+                }
+                return false;
+            }
+            object v = s_hasSeenField.GetValue(m_robot);
+            return v is bool && (bool)v;
+        }
+
+        private void FixedUpdate()
+        {
+            try { FixedUpdateInner(); }
+            catch (Exception ex)
+            {
+                if (!m_loggedFail)
+                {
+                    m_loggedFail = true;
+                    Debug.Log(EvaderDriver.kTag + " " +
+                        m_gname + " FixedUpdate failed" +
+                        " (fail open, stock stands): " +
+                        ex.Message);
+                }
+                enabled = false;
+            }
+        }
+
+        private void FixedUpdateInner()
+        {
+            if (!Awake_())
+                return;
+            Rigidbody rb = m_robot.c_rigidbody;
+            if (rb == null)
+                return;
+
+            Vector3 desired;
+            float speed;
+            if (Time.time < m_dodgeTill)
+            {
+                desired = m_dodgeDir;
+                speed = m_dodgeSpeed;
+            }
+            else if (m_goal && m_hasTarget &&
+                     Time.time - m_targetTime <= 0.5f)
+            {
+                Vector3 pos = transform.position;
+                Vector3 toTarget = m_targetPos - pos;
+                float dist = toTarget.magnitude;
+                if (dist > m_circleM || dist < 0.01f)
+                    return; // stock approach/pathfind
+                Vector3 dir;
+                if (dist < EvaderDriver.kFleeBandFactor *
+                           m_circleM)
+                {
+                    // MOVE_RELATIVE flee band.
+                    dir = -toTarget / dist;
+                    speed = m_fleeSpeed;
+                }
+                else
+                {
+                    int axis = EvaderDriver.StrafeAxis(
+                        Time.time, m_phaseOffset);
+                    if (axis == 0)
+                        dir = transform.right;
+                    else if (axis == 1)
+                        dir = -transform.right;
+                    else if (axis == 2)
+                        dir = transform.up;
+                    else
+                        dir = -transform.up;
+                    speed = m_combatSpeed;
+                }
+                // GET_AROUND blend inside 0.55 x circle.
+                float radius =
+                    EvaderDriver.GetAroundRadiusM(m_circleM);
+                if (dist < radius)
+                {
+                    Vector3 avoid = AvoidDir(pos, rb);
+                    if (avoid != Vector3.zero)
+                    {
+                        float scale =
+                            EvaderDriver.kGetAroundInfluence *
+                            (radius - dist) / radius;
+                        dir = dir + avoid * scale;
+                    }
+                }
+                if (dir.sqrMagnitude < 0.0001f)
+                    return;
+                desired = dir.normalized;
+            }
+            else
+            {
+                return;
+            }
+
+            if (!m_loggedDrive)
+            {
+                m_loggedDrive = true;
+                Debug.Log(EvaderDriver.kTag + " " + m_gname +
+                    " driving (first goal/dodge steer)");
+            }
+            // AIMoveTowardsDir: velocity toward goal
+            // velocity, delta capped by accel x frametime.
+            Vector3 goalVel = desired * speed;
+            rb.velocity = Vector3.MoveTowards(
+                rb.velocity, goalVel,
+                m_accel > 0f
+                    ? m_accel * Time.fixedDeltaTime
+                    : float.MaxValue);
+        }
+
+        // AiGoalAvoid (AImain.cpp:4075-4120) against the
+        // target, relative velocity bot - player.
+        private Vector3 AvoidDir(Vector3 pos, Rigidbody rb)
+        {
+            Vector3 toAvoid = m_targetPos - pos;
+            Vector3 playerVel = Vector3.zero;
+            PlayerShip ship = GameManager.m_player_ship;
+            if (ship != null && ship.c_rigidbody != null)
+                playerVel = ship.c_rigidbody.velocity;
+            Vector3 mdir = rb.velocity - playerVel;
+            if (Mathf.Abs(mdir.x) < 0.1f &&
+                Mathf.Abs(mdir.y) < 0.1f &&
+                Mathf.Abs(mdir.z) < 0.1f)
+                return -toAvoid.normalized;
+            mdir = mdir.normalized;
+            float temp = Vector3.Dot(mdir, toAvoid);
+            if (temp <= 0f)
+                return -toAvoid.normalized;
+            Vector3 vtemp = -(toAvoid - temp * mdir);
+            float radius =
+                EvaderDriver.GetAroundRadiusM(m_circleM);
+            // D3 quirk kept: vtemp is not normalized here.
+            Vector3 apnt = m_targetPos + radius * vtemp;
+            Vector3 adir = apnt - pos;
+            if (adir.sqrMagnitude < 0.0001f)
+                return Vector3.zero;
+            return adir.normalized;
+        }
+
+        // Player fired a projectile: D3 dodge roll for
+        // every eligible bot (AImain.cpp:3043-3064).
+        internal static void OnPlayerFired(Vector3 projPos,
+                                           Vector3 projVel)
+        {
+            s_all.RemoveAll(m => m == null);
+            foreach (EvaderMotion m in s_all)
+            {
+                try { m.TryDodge(projPos, projVel); }
+                catch (Exception ex)
+                {
+                    if (!m.m_loggedFail)
+                    {
+                        m.m_loggedFail = true;
+                        Debug.Log(EvaderDriver.kTag + " " +
+                            m.m_gname + " dodge failed" +
+                            " (fail open): " + ex.Message);
+                    }
+                }
+            }
+        }
+
+        private void TryDodge(Vector3 projPos,
+                              Vector3 projVel)
+        {
+            if (!m_dodge || Time.time < m_dodgeTill ||
+                !Awake_())
+                return;
+            float p = EvaderDriver.DodgeProbability(
+                m_dodgePercent,
+                D3Difficulty.CurrentDifficulty());
+            if (UnityEngine.Random.value >= p)
+                return;
+            Vector3 pos = transform.position;
+            // D3 FOV check: vec to target vs facing.
+            Vector3 toPlayer = projPos - pos;
+            if (toPlayer.sqrMagnitude > 0.0001f &&
+                Vector3.Dot(toPlayer.normalized,
+                            transform.forward) < m_fovCos)
+                return;
+            // compute_dodge_dir (AImain.cpp:1870-1929),
+            // distances in metres (D3 units x scale via
+            // the bot's own circle scale when goal-driven;
+            // dodge-only bots use the same 5-unit floor
+            // at the record scale stored in m_circleM,
+            // else the unscaled floor is skipped and the
+            // size term governs when scale is unknown).
+            Vector3 vecToObj = pos - projPos;
+            if (projVel.sqrMagnitude < 0.0001f)
+                return;
+            Vector3 motion = projVel.normalized;
+            float proj = Vector3.Dot(motion, vecToObj);
+            if (proj <= 0f)
+                return;
+            Vector3 dpoint = projPos + proj * motion;
+            Vector3 dodgeVec = pos - dpoint;
+            float closest = dodgeVec.magnitude;
+            float botRadius = 0f;
+            Collider col = GetComponent<Collider>();
+            if (col != null)
+                botRadius = col.bounds.extents.magnitude;
+            float maxDist = Math.Max(
+                EvaderDriver.kDodgeSizeMultiplier * botRadius,
+                EvaderDriver.kMinDodgeDistD3 * m_scale);
+            if (closest > maxDist)
+                return;
+            m_dodgeDir = closest > 0.0001f
+                ? dodgeVec / closest
+                : transform.right;
+            m_dodgeTill = Time.time + 1.0f +
+                UnityEngine.Random.value *
+                3.0f * m_lifePreservation;
+            Debug.Log(EvaderDriver.kTag + " " + m_gname +
+                " dodge roll passed p=" + p +
+                " closest=" + closest +
+                " till=+" + (m_dodgeTill - Time.time) + "s");
+        }
+
+        private void OnDestroy()
+        {
+            s_all.Remove(this);
+        }
+    }
+
+    // Target carrier: m_target_pos is private; the
+    // UpdateTargetInfo postfix is the carrier
+    // (SwatterAim precedent). No-op without a component.
+    [HarmonyPatch(typeof(Robot), "UpdateTargetInfo")]
+    internal static class EvaderUpdateTargetInfoPatch
+    {
+        private static void Postfix(Robot __instance,
+                                    Vector3 ___m_target_pos)
+        {
+            try
+            {
+                if (__instance == null)
+                    return;
+                EvaderMotion m =
+                    __instance.GetComponent<EvaderMotion>();
+                if (m != null)
+                    m.SetTargetPos(___m_target_pos);
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(EvaderDriver.kTag +
+                    " UpdateTargetInfo postfix failed" +
+                    " (fail open): " + ex.Message);
+            }
+        }
+    }
+
+    // Mode-selection replacement: a goal-driven Evader
+    // never enters the stock combat modes its D3 goals
+    // replace; redirect to APPROACH (stock navigation
+    // closes to circle distance, then the driver owns
+    // movement). CHARGER has a legality flag but no
+    // AIModeType member (compile-proven), so legality
+    // alone covers it. All other transitions pass.
+    [HarmonyPatch(typeof(Robot), "set_AI_mode")]
+    internal static class EvaderSetAiModePatch
+    {
+        private static void Prefix(Robot __instance,
+                                   ref AIModeType mode)
+        {
+            try
+            {
+                if (__instance == null ||
+                    __instance.m_dying)
+                    return;
+                EvaderMotion m =
+                    __instance.GetComponent<EvaderMotion>();
+                if (m == null || !m.GoalDriven)
+                    return;
+                if (mode == AIModeType.CIRCLE ||
+                    mode == AIModeType.ZIGZAG ||
+                    mode == AIModeType.GETBEHIND ||
+                    mode == AIModeType.ZOOM ||
+                    mode == AIModeType.CLAW ||
+                    mode == AIModeType.BACKOFF)
+                    mode = AIModeType.APPROACH;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(EvaderDriver.kTag +
+                    " set_AI_mode prefix failed" +
+                    " (fail open): " + ex.Message);
+            }
+        }
+    }
+
+    // Player projectile fired: D3 dodge notify.
+    [HarmonyPatch(typeof(Projectile), "Fire")]
+    internal static class EvaderProjectileFirePatch
+    {
+        private static void Postfix(Projectile __instance,
+                                    GameObject owner,
+                                    ProjTeam team)
+        {
+            try
+            {
+                if (__instance == null ||
+                    team != ProjTeam.PLAYER)
+                    return;
+                Vector3 vel = __instance.c_rigidbody != null
+                    ? __instance.c_rigidbody.velocity
+                    : Vector3.zero;
+                EvaderMotion.OnPlayerFired(
+                    __instance.transform.position, vel);
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(EvaderDriver.kTag +
+                    " Projectile.Fire postfix failed" +
+                    " (fail open): " + ex.Message);
+            }
+        }
+    }
+}

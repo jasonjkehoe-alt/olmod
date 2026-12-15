@@ -54,6 +54,11 @@ namespace GameMod
     // movement_type 3 (MC_WALKING) routes to the
     // SurfaceWalker driver, which pins the robot to its
     // placed surface instead of stock free flight.
+    // Goal logic IS applied for Evader 1 (Dec 15 2026,
+    // option D): raw ai_type 2 routes to EvaderDriver
+    // (move-relative + get-around at 0.55 x circle,
+    // D3 dodge-probability roll); walkers excluded so
+    // SurfaceWalker pinning always wins.
     internal static class RobotAi
     {
         private const string kTag = "[D3RobotAi]";
@@ -139,6 +144,8 @@ namespace GameMod
                                ai.PathfindScale.Value);
             if (SurfaceWalker.IsSurfaceBound(ai.MovementType))
                 SurfaceWalker.Attach(robot, gname);
+            else
+                EvaderDriver.Attach(robot, ai, gname);
             s_latched[id] = ai;
             Debug.Log(kTag + " " + gname + " via " + via +
                       " type=" + robot.robot_type +

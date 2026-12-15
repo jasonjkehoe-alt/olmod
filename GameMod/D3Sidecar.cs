@@ -585,6 +585,16 @@ namespace GameMod
             // sidecars) = stock flyer stands.
             public int? MovementType;
             public int? MovementSubtype;
+            // Dec 15 2026 Evader driver: D3 raw goal/dodge
+            // fields (EvaderDriver.cs). Null when the
+            // sidecar carries no raw block = stock brain.
+            public int? AiType;
+            public int? AiFlags;
+            public float? DodgePercent;
+            public float? CircleDistanceRaw;
+            public float? FovCos;
+            public float? LifePreservation;
+            public float? MaxDeltaVel;
         }
 
         // matcens[] record (contract section 4): pos plus the D3
@@ -5806,6 +5816,56 @@ namespace GameMod
             JObject raw = obj["raw"] as JObject;
             if (raw != null)
             {
+                // Evader goal/dodge raw fields (Dec 15
+                // 2026): optional, census-carried since
+                // Wave 3; present-but-malformed refuses
+                // the sidecar whole, same contract as
+                // movement_type below.
+                if (raw["ai_type"] != null)
+                {
+                    int at;
+                    if (!GetInt(raw, "ai_type", out at) ||
+                        at < 0 || at > 8)
+                    {
+                        refusal = where +
+                            " ai.raw.ai_type malformed";
+                        return false;
+                    }
+                    ai.AiType = at;
+                }
+                if (raw["ai_flags"] != null)
+                {
+                    int af;
+                    if (!GetInt(raw, "ai_flags", out af))
+                    {
+                        refusal = where +
+                            " ai.raw.ai_flags malformed";
+                        return false;
+                    }
+                    ai.AiFlags = af;
+                }
+                bool rawOk =
+                    GetNullableFloatInRange(raw,
+                        "dodge_percent", 0f, 2f,
+                        out ai.DodgePercent) &&
+                    GetNullableFloatInRange(raw,
+                        "circle_distance", 0f, 500f,
+                        out ai.CircleDistanceRaw) &&
+                    GetNullableFloatInRange(raw, "fov",
+                        -1f, 1f, out ai.FovCos) &&
+                    GetNullableFloatInRange(raw,
+                        "life_preservation", 0f, 2f,
+                        out ai.LifePreservation) &&
+                    GetNullableFloatInRange(raw,
+                        "max_delta_vel", 0f, 1000f,
+                        out ai.MaxDeltaVel);
+                if (!rawOk)
+                {
+                    refusal = where +
+                        " ai.raw evader field malformed" +
+                        " or out of range";
+                    return false;
+                }
                 int mt, ms;
                 if (raw["movement_type"] != null)
                 {

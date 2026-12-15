@@ -215,6 +215,7 @@
     <Compile Include="RobotHp.cs" />
     <Compile Include="RobotAi.cs" />
     <Compile Include="SurfaceWalker.cs" />
+    <Compile Include="EvaderDriver.cs" />
     <Compile Include="KeyframePlayer.cs" />
     <Compile Include="ClutterAnimation.cs" />
     <Compile Include="KeyframePlayer.cs" /><Compile Include="BotKeyframeDriver.cs" /><Compile Include="ThiefSteal.cs" />
