@@ -1034,8 +1034,15 @@ namespace GameMod
             if (!s_active || s_applyingBurn || target == null ||
                 di.damage <= 0f ||
                 di.weapon != ProjPrefab.proj_flak_cannon ||
-                di.owner == null ||
-                di.owner.tag != "PlayerShip")
+                di.owner == null)
+                return;
+            // Player napalm burns robots/destroyables; bot
+            // napalm (FlameRAS, Dec 15 2026) burns the player
+            // ship at dps_player. Anything else is not ours.
+            bool playerShot = di.owner.tag == "PlayerShip";
+            bool botShotOnPlayer = target is PlayerShip
+                && di.owner.GetComponent<Robot>() != null;
+            if (!playerShot && !botShotOnPlayer)
                 return;
             D3Sidecar.PlayerWeaponRecord rec = Record(s_data, 7);
             if (rec == null || rec.BurnSecondsPerHit <= 0f)
@@ -1103,7 +1110,10 @@ namespace GameMod
                     {
                         owner = owner,
                         damage = BurnTickDamage(
-                            rec.BurnDpsGeneric, rec.BurnTickS,
+                            target is PlayerShip
+                                ? rec.BurnDpsPlayer
+                                : rec.BurnDpsGeneric,
+                            rec.BurnTickS,
                             rec.DamageFactor),
                         stun_multiplier = 0f,
                         push_force = 0f,
@@ -1120,6 +1130,8 @@ namespace GameMod
                             robot.ApplyDamage(di);
                         else if (dest != null)
                             dest.ApplyDamage(di);
+                        else if (target is PlayerShip)
+                            ((PlayerShip)target).ApplyDamage(di);
                     }
                     finally
                     {
@@ -1131,6 +1143,86 @@ namespace GameMod
             }
             foreach (int id in done)
                 s_burn.Remove(id);
+        }
+
+
+        // ---- Thief inventory API (bot completion, Dec 15
+        // 2026) ---- ThiefSteal drives these; D3 rules live
+        // there. Primaries are D3 indices 0-9; StealPrimary
+        // refuses index 0 (Laser) and the last owned primary
+        // (soft-lock guard, named deviation from D3).
+        internal static bool ThiefActive
+        { get { return s_active; } }
+
+        internal static bool ThiefOwnsPrimary(int index)
+        {
+            return s_active && index >= 0 && index <= 9
+                && s_owned[index];
+        }
+
+        internal static int ThiefPrimaryAmmo(int index)
+        {
+            return index >= 0 && index <= 9 ? s_ammo[index] : 0;
+        }
+
+        internal static bool ThiefStealPrimary(int index,
+            out int ammoTaken)
+        {
+            ammoTaken = 0;
+            if (!ThiefOwnsPrimary(index) || index == 0)
+                return false;
+            int owned = 0;
+            for (int i = 0; i < 10; i++)
+                if (s_owned[i]) owned++;
+            if (owned <= 1)
+                return false;
+            ammoTaken = s_ammo[index];
+            s_owned[index] = false;
+            s_ammo[index] = 0;
+            if (index == 5)
+                s_superLaser = false;
+            if (s_selected == index)
+                SelectIdentity(0, "thief stole selected");
+            Debug.Log(kTag + " thief stole primary " + index
+                + " ammo=" + ammoTaken);
+            return true;
+        }
+
+        internal static void ThiefReturnPrimary(int index,
+            int ammo)
+        {
+            if (index < 0 || index > 9)
+                return;
+            s_owned[index] = true;
+            s_ammo[index] = Math.Max(s_ammo[index], ammo);
+            if (index == 5)
+                s_superLaser = true;
+            Debug.Log(kTag + " thief returned primary " + index);
+        }
+
+        internal static bool ThiefHasQuad
+        { get { return s_quad; } }
+
+        internal static bool ThiefStealQuad()
+        {
+            if (!s_active || !s_quad)
+                return false;
+            s_quad = false;
+            Debug.Log(kTag + " thief stole quad");
+            return true;
+        }
+
+        internal static void ThiefReturnQuad()
+        {
+            s_quad = true;
+        }
+
+        internal static string ThiefPrimaryName(int index)
+        {
+            D3Sidecar.PlayerWeaponRecord rec =
+                Record(s_data, index);
+            return rec != null && rec.Name != null
+                ? rec.Name : "primary " + index;
         }
 
         internal static void SelectIdentity(int index, string why)
@@ -2649,6 +2741,20 @@ namespace GameMod
             catch (Exception ex)
             {
                 Debug.Log("[D3PlayerWeapons] burn robot hook " +
+                    "failed (fail open): " + ex.Message);
+            }
+        }
+    }
+
+    [HarmonyPatch(typeof(PlayerShip), "ApplyDamage")]
+    public class PlayerWeapons_PlayerShip_ApplyDamage
+    {
+        static void Postfix(PlayerShip __instance, DamageInfo di)
+        {
+            try { PlayerWeapons.NoteNapalmHit(__instance, di); }
+            catch (Exception ex)
+            {
+                Debug.Log("[D3PlayerWeapons] burn player hook " +
                     "failed (fail open): " + ex.Message);
             }
         }

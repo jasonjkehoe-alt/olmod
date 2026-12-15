@@ -546,6 +546,10 @@ namespace GameMod
         private static readonly Dictionary<string, Material[]>
             s_boltMatSets = new Dictionary<string, Material[]>();
         private static Material s_ringMat;
+        // Napalm blob frame materials (Dec 15 2026):
+        // mat_napalm_blob_0..12, NapalmGunBlob.oaf frames.
+        private static readonly List<Material> s_napalmMats =
+            new List<Material>();
         // Neutral clones of the poc bolt sets (round 4), cached
         // per colour; colour forced white/neutral so no tint
         // multiply can collapse the true D3 texture.
@@ -635,6 +639,8 @@ namespace GameMod
             }
             s_visuals.Clear();
             s_hiddenRenderers.Clear();
+            BotKeyframeDriver.ClearAll(why);
+            ThiefSteal.ClearAll(why);
         }
 
         private static void ClearAll(string why)
@@ -656,6 +662,7 @@ namespace GameMod
             s_visualLogged = false;
             s_modelMeshes.Clear();
             s_modelMatSets.Clear();
+            s_napalmMats.Clear();
             s_modelLogged.Clear();
             s_origLights.Clear();
             s_origMats.Clear();
@@ -772,7 +779,11 @@ namespace GameMod
                 bestRecord.Instances[bestIndex].Source + ") type=" +
                 robot.robot_type + " dist=" +
                 bestDist.ToString("0.00") + " batteries=" +
-                state.Batteries.Count);
+                state.Batteries.Count
+                + (bestRecord.Unarmed ? " UNARMED (stock fire "
+                   + "suppressed)" : ""));
+            BotKeyframeDriver.OnLatched(robot, bestRecord.Gname);
+            ThiefSteal.OnLatched(robot, bestRecord.Gname);
             return true;
         }
 
@@ -1516,6 +1527,18 @@ namespace GameMod
                     if (s_ringMat == null)
                         s_ringMat = bundle.LoadAsset<Material>(
                             "mat_microwave_ring");
+                    if (s_napalmMats.Count == 0)
+                    {
+                        for (int i = 0; i < 13; i++)
+                        {
+                            Material nm =
+                                bundle.LoadAsset<Material>(
+                                    "mat_napalm_blob_" + i);
+                            if (nm == null)
+                                break;
+                            s_napalmMats.Add(nm);
+                        }
+                    }
                     foreach (string key in new string[]
                         { "plasma", "concussion" })
                     {
@@ -1742,6 +1765,58 @@ namespace GameMod
             return true;
         }
 
+        // Bitmap visual (FlameRAS Napalm, Dec 15 2026): D3
+        // WF_IMAGE_VCLIP|WF_SPRAY|WF_INVISIBLE -- the
+        // projectile itself is invisible, the sprayed
+        // NapalmGunBlob.oaf frames are the visual. Camera-
+        // facing quad at the page diameter (2*custom_size
+        // x 0.2 = 0.8 m), frames cycled at the .oaf
+        // frametime 0.07 s by NapalmBlobAnimator, stock
+        // carrier hidden whole, page light via
+        // ApplyWeaponLight. Missing poc frames fail open to
+        // tinted stock, logged once.
+        private static bool ApplyBitmapVisual(Projectile proj,
+            D3Sidecar.BotWeaponBatteryRecord record)
+        {
+            LoadBoltAssets();
+            if (s_napalmMats.Count == 0)
+            {
+                if (s_modelLogged.Add("missing:napalm"))
+                    Debug.Log(kTag + " napalm blob materials "
+                        + "missing; tinted stock stands (earmark)");
+                return false;
+            }
+            GameObject visual = EnsureVisualChild(proj);
+            visual.GetComponent<MeshFilter>().sharedMesh =
+                QuadMesh();
+            MeshRenderer mr =
+                visual.GetComponent<MeshRenderer>();
+            mr.sharedMaterials = new Material[]
+                { s_napalmMats[0] };
+            mr.enabled = true;
+            visual.transform.localPosition = Vector3.zero;
+            Vector3 lossy = proj.transform.lossyScale;
+            float d = record.VisualDiameterM > 0f
+                ? record.VisualDiameterM : 0.8f;
+            visual.transform.localScale = new Vector3(
+                d / Mathf.Max(0.0001f, Mathf.Abs(lossy.x)),
+                d / Mathf.Max(0.0001f, Mathf.Abs(lossy.y)),
+                d / Mathf.Max(0.0001f, Mathf.Abs(lossy.z)));
+            NapalmBlobAnimator anim =
+                visual.GetComponent<NapalmBlobAnimator>();
+            if (anim == null)
+                anim = visual.AddComponent<NapalmBlobAnimator>();
+            anim.Begin(s_napalmMats.ToArray(), 0.07f);
+            HideStockMesh(proj, visual, record, true);
+            if (s_modelLogged.Add("napalm"))
+                Debug.Log(kTag + " napalm visual: frames="
+                    + s_napalmMats.Count + " diameter=" + d
+                    + "m alpha=" + record.VisualAlpha
+                    + " lightRange=" + record.LightRangeM
+                    + "m trueTex=NapalmGunBlob.oaf");
+            return true;
+        }
+
         // Returns true when the visual actually applied (round
         // 4: the Fire postfix uses this to skip the stock tint
         // when the visual hides the stock mesh; false = fail
@@ -1756,8 +1831,10 @@ namespace GameMod
                     return ApplyBoltVisual(proj, record);
                 if (kind == "model")
                     return ApplyModelVisual(proj, record);
+                if (kind == "bitmap")
+                    return ApplyBitmapVisual(proj, record);
                 if (kind != "planar_ring")
-                    return false; // bitmap: named earmark
+                    return false;
                 Material mat = VisualMaterial(record, proj);
                 if (mat == null)
                     return false;
@@ -2272,6 +2349,8 @@ namespace GameMod
                     s_bots[spawned.GetInstanceID()] = state;
                     Debug.Log(kTag + " latched matcen spawn " + prod +
                         " type=" + spawned.robot_type);
+                    BotKeyframeDriver.OnLatched(spawned, prod);
+                    ThiefSteal.OnLatched(spawned, prod);
                 }
                 catch (Exception ex)
                 {
@@ -2367,6 +2446,41 @@ namespace GameMod
                     Debug.Log(kTag + " StartLevel postfix failed " +
                         "(fail open): " + ex.Message);
                 }
+            }
+        }
+    }
+
+    // Napalm blob frame cycler + billboard (Dec 15 2026).
+    public class NapalmBlobAnimator : MonoBehaviour
+    {
+        private Material[] m_frames;
+        private float m_frametime = 0.07f;
+        private float m_started;
+        private MeshRenderer m_mr;
+
+        internal void Begin(Material[] frames, float frametime)
+        {
+            m_frames = frames;
+            m_frametime = frametime;
+            m_started = Time.time;
+            m_mr = GetComponent<MeshRenderer>();
+        }
+
+        private void LateUpdate()
+        {
+            if (m_frames == null || m_frames.Length == 0)
+                return;
+            Camera cam = Camera.main;
+            if (cam != null)
+                transform.rotation = cam.transform.rotation;
+            if (m_mr != null && m_frametime > 0f)
+            {
+                int idx = (int)((Time.time - m_started)
+                    / m_frametime) % m_frames.Length;
+                Material[] cur = m_mr.sharedMaterials;
+                if (cur.Length != 1 || cur[0] != m_frames[idx])
+                    m_mr.sharedMaterials =
+                        new Material[] { m_frames[idx] };
             }
         }
     }
