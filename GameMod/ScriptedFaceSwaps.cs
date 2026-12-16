@@ -155,6 +155,40 @@ namespace GameMod
             v = v - (float)Math.Floor(v);
             return v;
         }
+
+        // Guard semantics (Dec 16 2026 flight): a stage guard is
+        // the Dallas ENTRY condition for applying that stage, not
+        // a continuing condition for showing/scrolling it. L1's
+        // console stage 0 is DataScroll guarded by
+        // qUserFlag(n)==false; the same console script sets that
+        // flag true immediately after the touch, so re-checking
+        // the guard every tick froze DataScroll at offset 0 for
+        // its whole 6 s window (black/red screen, no scrolling)
+        // on all three consoles. Apply only on entry when the
+        // guard passes; once applied, the stage scrolls until
+        // the next stage replaces it. A due stage whose guard
+        // has not passed yet (L2 records var>7) holds the
+        // previous stage, which keeps scrolling meanwhile.
+        public static bool ShouldApplyStage(int appliedStage,
+            int dueStage, bool guardPass)
+        {
+            return dueStage >= 0 && dueStage != appliedStage &&
+                guardPass;
+        }
+
+        // Index of the stage whose slide offsets tick this
+        // frame: the due stage when it is already applied or
+        // about to apply, otherwise the held previous stage
+        // (-1 before any stage has applied).
+        public static int ScrollStageIndex(int appliedStage,
+            int dueStage, bool guardPass)
+        {
+            if (dueStage < 0)
+                return -1;
+            if (dueStage == appliedStage || guardPass)
+                return dueStage;
+            return appliedStage;
+        }
     }
 
     public static class ScriptedFaceSwaps
@@ -172,6 +206,7 @@ namespace GameMod
             public bool Finished;
             public float Elapsed;
             public int AppliedStage = -1;
+            public int HeldStage = -1;
         }
 
         private static readonly List<ActiveSchedule> s_schedules =
@@ -745,31 +780,51 @@ namespace GameMod
             D3Sidecar.FaceSwapStage dueStage = sched.Record.Stages[idx];
             bool guardPass = dueStage.GuardSupported &&
                 ScriptState.GuardConditionsPass(dueStage.GuardConditions);
-            if (!guardPass)
+            if (FaceSwapScheduleMath.ShouldApplyStage(
+                    sched.AppliedStage, idx, guardPass))
             {
-                // Dallas guard not met yet (e.g. records var>7):
-                // hold the previous texture, keep ticking.
-                return;
-            }
-            if (idx != sched.AppliedStage)
                 ApplyStage(sched, idx);
-            // Scroll while a slide stage is active.
-            D3Sidecar.FaceSwapStage stage = sched.Record.Stages[idx];
-            if (stage.SlideU != 0f || stage.SlideV != 0f)
-            {
-                float stageElapsed = sched.Elapsed - stage.AtS;
-                Vector2 offset = new Vector2(
-                    FaceSwapScheduleMath.ScrollOffset(
-                        stage.SlideU, stage.Speed, stageElapsed),
-                    FaceSwapScheduleMath.ScrollOffset(
-                        stage.SlideV, stage.Speed, stageElapsed));
-                sched.Material.mainTextureOffset = offset;
-                if (sched.Material.HasProperty("_EmissionMap"))
-                    sched.Material.SetTextureOffset("_EmissionMap", offset);
+                sched.HeldStage = -1;
             }
-            if (idx == sched.AtS.Length - 1 &&
-                stage.SlideU == 0f && stage.SlideV == 0f)
-                sched.Finished = true;
+            else if (idx != sched.AppliedStage &&
+                sched.HeldStage != idx)
+            {
+                // Due stage's Dallas guard not met yet: hold the
+                // previous texture (it keeps scrolling below).
+                sched.HeldStage = idx;
+                Debug.Log("[ScriptedFaceSwaps] " +
+                    sched.Record.TriggerName + " stage " +
+                    dueStage.AtS + "s:" + dueStage.Texture +
+                    " held by guard; previous stage stands.");
+            }
+            // Scroll the applied stage. The guard is NOT
+            // re-checked here: it gated entry only, and the
+            // console scripts flip their own flag right after
+            // entry (Dec 16 frozen-DataScroll flight).
+            int scrollIdx = FaceSwapScheduleMath.ScrollStageIndex(
+                sched.AppliedStage, idx, guardPass);
+            if (scrollIdx >= 0)
+            {
+                D3Sidecar.FaceSwapStage stage =
+                    sched.Record.Stages[scrollIdx];
+                if (stage.SlideU != 0f || stage.SlideV != 0f)
+                {
+                    float stageElapsed = sched.Elapsed - stage.AtS;
+                    Vector2 offset = new Vector2(
+                        FaceSwapScheduleMath.ScrollOffset(
+                            stage.SlideU, stage.Speed, stageElapsed),
+                        FaceSwapScheduleMath.ScrollOffset(
+                            stage.SlideV, stage.Speed, stageElapsed));
+                    sched.Material.mainTextureOffset = offset;
+                    if (sched.Material.HasProperty("_EmissionMap"))
+                        sched.Material.SetTextureOffset(
+                            "_EmissionMap", offset);
+                }
+                if (scrollIdx == sched.AtS.Length - 1 &&
+                    sched.AppliedStage == scrollIdx &&
+                    stage.SlideU == 0f && stage.SlideV == 0f)
+                    sched.Finished = true;
+            }
         }
 
         private static void ApplyStage(ActiveSchedule sched, int idx)
@@ -793,7 +848,11 @@ namespace GameMod
                 sched.Material.EnableKeyword("_EMISSION");
             }
             Debug.Log("[ScriptedFaceSwaps] " + sched.Record.TriggerName +
-                " face -> " + stage.Texture + " at " + stage.AtS + "s.");
+                " face -> " + stage.Texture + " at " + stage.AtS + "s" +
+                ((stage.SlideU != 0f || stage.SlideV != 0f)
+                    ? " (slide " + stage.SlideU + "," + stage.SlideV +
+                      " scrolling)"
+                    : "") + ".");
         }
     }
 
