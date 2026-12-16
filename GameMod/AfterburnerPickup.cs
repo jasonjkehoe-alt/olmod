@@ -118,7 +118,10 @@ namespace GameMod
         // twin-tube renders at 2x its previous size. Spin,
         // light, trigger and pickup logic are unchanged; only
         // the visual child's localScale moves.
-        internal const float kVisualScale = 2.0f;
+        // Normalized to the one universal pickup scale
+        // (Dec 16 2026 evening): already 2x, never 4x.
+        internal const float kVisualScale =
+            PickupVisualScale.kScale;
 
         // Pure spin-rate decision (offline-verifier driven):
         // $rotate seconds/rev -> Item.m_rotate_speed deg/s.

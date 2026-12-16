@@ -69,6 +69,19 @@ namespace GameMod
     // (Dec 16 2026: Evader move-relative toward the
     // last-seen player position at attack speed, idle
     // scrub in place) instead of stock free flight.
+    // Awareness range IS applied for turret-class bots
+    // (Dec 16 2026 evening): ai_type 4 / movement_type 0
+    // (data-driven, Swatter today) get D3 sight/track --
+    // AI_awaken_dist = sight x Diff_ai_vis_dist, AI_fire_dist
+    // = min(track x vis, weapon speed x life). Player fire
+    // raises LOS turrets inside track range to the track
+    // awaken tier for ~25 s (4 Hz scan). Mobile bots keep
+    // stock ranges this stage: 100 m sight + 360 FOV floor
+    // indoors is too alert to ship unflown -- all-bots
+    // extension is a named not-done pending Jason's flight.
+    // Hearing no longer scales awaken (converter emits
+    // awaken_scale null; the guard below also refuses a
+    // zero scale from an older sidecar).
     // Goal logic IS applied for Evader 1 (Dec 15 2026,
     // option D): raw ai_type 2 routes to EvaderDriver
     // (move-relative + get-around at 0.55 x circle,
@@ -85,6 +98,32 @@ namespace GameMod
         private static readonly Dictionary<int, float[]>
             s_baseline = new Dictionary<int, float[]>();
         private static string s_latchedLevelTag;
+        // Turret-class range state (Dec 16 2026 evening):
+        // latched turrets by instance id, alert expiry per
+        // robot, last player-fire time/pos for the 4 Hz scan.
+        private static readonly Dictionary<int, Robot>
+            s_turrets = new Dictionary<int, Robot>();
+        private static readonly Dictionary<int, float>
+            s_alertUntil = new Dictionary<int, float>();
+        private static float s_lastPlayerFireAt = -100f;
+        private static Vector3 s_lastPlayerFirePos;
+        private static GameObject s_driver;
+        internal const float kAlertDecayS = 25f;
+        internal const float kAlertScanHz = 4f;
+        // Stock LOS mask (Robot.VisibilityRaycast): Level,
+        // Door, Lava. The cage chunk is re-layered off Level
+        // by CageCollision, so this raycast sees through it.
+        private const int kLosMask = 67256320;
+
+        // Pure decision (offline-verifier driven): turret
+        // class is D3 data, never a gname literal.
+        internal static bool IsTurretClass(int? aiType,
+            int? movementType)
+        {
+            return (aiType.HasValue && aiType.Value == 4) ||
+                   (movementType.HasValue &&
+                    movementType.Value == 0);
+        }
 
         // Pure decisions (offline-verifier driven).
         internal static float FovFloor(float current, float d3Deg)
@@ -163,7 +202,27 @@ namespace GameMod
             // awareness input, not the whole wake distance,
             // and a pinned scrubber that never wakes never
             // scrubs. Stock awaken stands for walkers.
-            if (ai.AwakenScale.HasValue &&
+            bool turret = IsTurretClass(ai.AiType,
+                                        ai.MovementType);
+            if (turret && ai.SightM.HasValue &&
+                ai.TrackM.HasValue)
+            {
+                bool alerted;
+                float until;
+                alerted = s_alertUntil.TryGetValue(id,
+                    out until) && Time.time < until;
+                robot.AI_awaken_dist =
+                    D3Difficulty.AwakenDist(ai.SightM.Value,
+                        ai.TrackM.Value, alerted,
+                        difficulty);
+                robot.AI_fire_dist =
+                    D3Difficulty.FireDist(ai.TrackM.Value,
+                        ai.WeaponRangeM, difficulty);
+                s_turrets[id] = robot;
+                EnsureDriver();
+            }
+            else if (ai.AwakenScale.HasValue &&
+                ai.AwakenScale.Value > 0f &&
                 !SurfaceWalker.IsSurfaceBound(ai.MovementType))
                 robot.AI_awaken_dist = ScaledDist(baseline[0],
                                                   ai.AwakenScale.Value);
@@ -183,6 +242,8 @@ namespace GameMod
                       " dodge=" + robot.m_dodge_speed +
                       " lead=" + robot.AI_target_lead_scale +
                       " awaken=" + robot.AI_awaken_dist +
+                      " fire=" + robot.AI_fire_dist +
+                      " turret=" + turret +
                       " diff=" + difficulty);
         }
 
@@ -234,6 +295,8 @@ namespace GameMod
             {
                 s_latched.Clear();
                 s_baseline.Clear();
+                s_turrets.Clear();
+                s_alertUntil.Clear();
                 s_latchedLevelTag = data.LevelTag;
             }
             Robot[] robots =
@@ -277,6 +340,110 @@ namespace GameMod
                 Debug.Log(kTag + " patched " + patched +
                           " robot(s) via " + via + " on " +
                           data.LevelTag);
+        }
+
+        private static void EnsureDriver()
+        {
+            if (s_driver != null)
+                return;
+            s_driver = new GameObject("D3RobotAiAlertDriver");
+            UnityEngine.Object.DontDestroyOnLoad(s_driver);
+            s_driver.AddComponent<RobotAiAlertDriver>();
+        }
+
+        // Player fire note (Projectile.Fire postfix below):
+        // stamp only; the 4 Hz scan does the LOS work so a
+        // held trigger never raycasts per bolt.
+        internal static void NotePlayerFire(Vector3 pos)
+        {
+            if (s_turrets.Count == 0)
+                return;
+            s_lastPlayerFireAt = Time.time;
+            s_lastPlayerFirePos = pos;
+        }
+
+        internal static void AlertScan()
+        {
+            if (s_turrets.Count == 0)
+                return;
+            int difficulty =
+                D3Difficulty.CurrentDifficulty();
+            float vis = D3Difficulty.AiVisDist(difficulty);
+            var dead = new List<int>();
+            foreach (KeyValuePair<int, Robot> kv in s_turrets)
+            {
+                Robot robot = kv.Value;
+                D3Sidecar.RobotAiRecord ai;
+                if (robot == null || robot.transform == null ||
+                    !s_latched.TryGetValue(kv.Key, out ai) ||
+                    !ai.SightM.HasValue || !ai.TrackM.HasValue)
+                {
+                    dead.Add(kv.Key);
+                    continue;
+                }
+                float track = ai.TrackM.Value * vis;
+                bool alerted = false;
+                float until;
+                if (s_alertUntil.TryGetValue(kv.Key, out until)
+                    && Time.time < until)
+                    alerted = true;
+                // Raise: recent player fire, inside track
+                // range, LOS clear. Decay: expiry restores
+                // the sight tier on the next scan.
+                if (!alerted &&
+                    Time.time - s_lastPlayerFireAt <=
+                        1f / kAlertScanHz + 0.05f)
+                {
+                    Vector3 rp = robot.transform.position;
+                    float d = Vector3.Distance(rp,
+                        s_lastPlayerFirePos);
+                    if (d <= track &&
+                        !Physics.Linecast(rp,
+                            s_lastPlayerFirePos, kLosMask))
+                    {
+                        s_alertUntil[kv.Key] =
+                            Time.time + kAlertDecayS;
+                        alerted = true;
+                        Debug.Log(kTag + " alert raise turret" +
+                            " dist=" + d.ToString("F1") +
+                            " awaken=" + track.ToString("F1") +
+                            " decayS=" + kAlertDecayS);
+                    }
+                }
+                float want = D3Difficulty.AwakenDist(
+                    ai.SightM.Value, ai.TrackM.Value,
+                    alerted, difficulty);
+                if (Math.Abs(robot.AI_awaken_dist - want) >
+                    0.01f)
+                    robot.AI_awaken_dist = want;
+            }
+            foreach (int id in dead)
+            {
+                s_turrets.Remove(id);
+                s_alertUntil.Remove(id);
+            }
+        }
+
+        [HarmonyPatch(typeof(Projectile), "Fire")]
+        internal static class PlayerFirePatch
+        {
+            private static void Postfix(Projectile __instance,
+                ProjTeam team)
+            {
+                try
+                {
+                    if (team == ProjTeam.PLAYER &&
+                        __instance != null &&
+                        __instance.transform != null)
+                        NotePlayerFire(
+                            __instance.transform.position);
+                }
+                catch (Exception ex)
+                {
+                    Debug.Log(kTag + " player-fire note " +
+                        "failed (fail open): " + ex.Message);
+                }
+            }
         }
 
         [HarmonyPatch(typeof(RobotManager), "ReadPresetData")]
@@ -427,6 +594,23 @@ namespace GameMod
                               "postfix failed (fail open): " +
                               ex.Message);
                 }
+            }
+        }
+    }
+
+    public class RobotAiAlertDriver : MonoBehaviour
+    {
+        private float m_next;
+        private void Update()
+        {
+            if (Time.time < m_next)
+                return;
+            m_next = Time.time + 1f / RobotAi.kAlertScanHz;
+            try { RobotAi.AlertScan(); }
+            catch (Exception ex)
+            {
+                Debug.Log("[D3RobotAi] alert scan failed " +
+                    "(fail open): " + ex.Message);
             }
         }
     }

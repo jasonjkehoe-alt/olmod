@@ -514,6 +514,19 @@ namespace GameMod
             public int TerrainCubeCount;
         }
 
+        // cage header record (Dec 16 2026 evening): the
+        // ceiling-boundary containment chunk's world bounds
+        // fingerprint, or null when the level has no cage.
+        // CageCollision finds the matching MeshCollider and
+        // re-layers it ship-solid / projectile-transparent.
+        internal class CageRecord
+        {
+            public int ChunkNum;
+            public int CollisionTris;
+            public Vector3 BoundsMin;
+            public Vector3 BoundsMax;
+        }
+
         // bot_weapons[] records (contract section 4, added Dec 13
         // 2026 -- additive section, schema stays 1; absent in older
         // sidecars, which parse as an empty list). One record per D3
@@ -653,6 +666,12 @@ namespace GameMod
             public float? FiringSpreadDeg;
             public float? AwakenScale;
             public float? PathfindScale;
+            // Dec 16 2026 evening D3 awareness distances:
+            // sight/track metres + weapon range (speed x
+            // life). Null on older sidecars = stock ranges.
+            public float? SightM;
+            public float? TrackM;
+            public float? WeaponRangeM;
             // Dec 15 2026 surface walker: D3 raw
             // movement_type (3 = MC_WALKING, surface-bound;
             // SurfaceWalker driver) + subtype. Null when
@@ -1188,6 +1207,7 @@ namespace GameMod
                 new List<KeyframeRecord>();
             public AlarmRecord Alarm; // null = level has no alarm
             public TerrainBoundsRecord TerrainBounds; // null = no terrain
+            public CageRecord Cage; // null = no cage / older sidecar
 
             // Inclusive containment in terrain_bounds; false when
             // the level carries no terrain_bounds at all.
@@ -1892,6 +1912,45 @@ namespace GameMod
                         Min = boundsMin,
                         Max = boundsMax,
                         TerrainCubeCount = terrainCubeCount,
+                    };
+                }
+
+                // cage deep validation (Dec 16 2026 evening):
+                // additive header, absent on older sidecars
+                // (parses null, cage stays stock-layered).
+                // Present must be null or {chunk_num,
+                // collision_tris, bounds_min, bounds_max}
+                // with min <= max; malformed refuses whole,
+                // never a guessed cage.
+                JToken cageToken = root["cage"];
+                if (cageToken != null &&
+                    cageToken.Type != JTokenType.Null)
+                {
+                    JObject cage = cageToken as JObject;
+                    Vector3 cageMin, cageMax;
+                    int cageChunk, cageTris;
+                    if (cage == null ||
+                        !GetInt(cage, "chunk_num", out cageChunk) ||
+                        cageChunk < 0 ||
+                        !GetInt(cage, "collision_tris",
+                            out cageTris) || cageTris <= 0 ||
+                        !GetPosArray(cage["bounds_min"],
+                            out cageMin) ||
+                        !GetPosArray(cage["bounds_max"],
+                            out cageMax) ||
+                        cageMin.x > cageMax.x ||
+                        cageMin.y > cageMax.y ||
+                        cageMin.z > cageMax.z)
+                    {
+                        refusalReason = "cage record malformed";
+                        return null;
+                    }
+                    data.Cage = new CageRecord
+                    {
+                        ChunkNum = cageChunk,
+                        CollisionTris = cageTris,
+                        BoundsMin = cageMin,
+                        BoundsMax = cageMax,
                     };
                 }
 
@@ -6206,7 +6265,13 @@ namespace GameMod
                 GetNullableFloatInRange(ov, "awaken_scale", 0f,
                     1f, out ai.AwakenScale) &&
                 GetNullableFloatInRange(ov, "pathfind_scale",
-                    0.5f, 1.5f, out ai.PathfindScale);
+                    0.5f, 1.5f, out ai.PathfindScale) &&
+                GetNullableFloatInRange(ov, "sight_m", 0f,
+                    1000f, out ai.SightM) &&
+                GetNullableFloatInRange(ov, "track_m", 0f,
+                    1000f, out ai.TrackM) &&
+                GetNullableFloatInRange(ov, "weapon_range_m",
+                    0f, 2000f, out ai.WeaponRangeM);
             if (!ok)
             {
                 refusal = where +

@@ -106,19 +106,16 @@ namespace GameMod
         {
             GameObject root = matcen.gameObject;
 
-            // Stock invulnerability first (destroyable + main
-            // collider), then hide the shield it switches on.
-            matcen.m_invulnerable = true;
-            matcen.SetInvulnerabilityEffect();
-            if (matcen.m_shield != null)
-                matcen.m_shield.SetActive(false);
-            if (matcen.m_destroyable != null)
-                matcen.m_destroyable.m_invulnerable = true;
-            if (matcen.m_active_light != null)
-                matcen.m_active_light.SetActive(false);
-            if (matcen.m_flare != null)
-                matcen.m_flare.enabled = false;
-
+            // Hide FIRST (Dec 16 2026 evening): GhostAll runs
+            // at PostLoadCleanup, before RobotMatcen.Start
+            // wires m_destroyable. The old order called
+            // SetInvulnerabilityEffect() first, which turned
+            // the shield ON and then NRE'd on the null
+            // m_destroyable -- hiding never ran, 0/11 ghosted,
+            // glowing indestructible globe in flight. Every
+            // step below is null-guarded and independent, so
+            // a pre-Start matcen ghosts exactly like a
+            // started one.
             int renderers = 0, colliders = 0, lights = 0;
             Renderer[] rs = root.GetComponentsInChildren<Renderer>(true);
             for (int i = 0; i < rs.Length; i++)
@@ -132,6 +129,26 @@ namespace GameMod
             for (int i = 0; i < ls.Length; i++)
                 if (ls[i] != null && ls[i].enabled)
                 { ls[i].enabled = false; lights++; }
+            if (matcen.m_shield != null)
+                matcen.m_shield.SetActive(false);
+            if (matcen.m_active_light != null)
+                matcen.m_active_light.SetActive(false);
+            if (matcen.m_flare != null)
+                matcen.m_flare.enabled = false;
+
+            // Invulnerability last, without
+            // SetInvulnerabilityEffect (it switches the
+            // shield on and dereferences m_destroyable).
+            // The colliders are already disabled above, so
+            // nothing can hit it; the flags cover any stock
+            // path that re-enables a collider.
+            matcen.m_invulnerable = true;
+            Destroyable destroyable = matcen.m_destroyable;
+            if (destroyable == null)
+                destroyable =
+                    root.GetComponentInChildren<Destroyable>(true);
+            if (destroyable != null)
+                destroyable.m_invulnerable = true;
 
             Vector3 p = matcen.transform.position;
             return "ghosted matcen at (" +
@@ -177,7 +194,7 @@ namespace GameMod
                     catch (Exception ex)
                     {
                         Debug.Log(kTag + " matcen " + i +
-                            " ghost skipped (fail open): " + ex.Message);
+                            " ghost skipped (fail open): " + ex.ToString());
                     }
                 }
                 Debug.Log(kTag + " " + when + ": ghosted " + ghosted +
@@ -187,7 +204,7 @@ namespace GameMod
             catch (Exception ex)
             {
                 Debug.Log(kTag + " ghost scan failed (fail open): " +
-                    ex.Message);
+                    ex.ToString());
             }
             return ghosted;
         }
@@ -213,6 +230,39 @@ namespace GameMod
         // cheap, idempotent, and covers any stock path that
         // re-enables a component (e.g. SetInvulnerabilityEffect
         // toggling c_collider / shield from elsewhere).
+        // Start re-ghost (Dec 16 2026 evening): Start wires
+        // m_destroyable / shield / effects after the
+        // PostLoadCleanup ghost; re-assert idempotently so
+        // nothing Start switches on stays visible.
+        [HarmonyPatch(typeof(RobotMatcen), "Start")]
+        public static class GhostOnStartPatch
+        {
+            private static void Postfix(RobotMatcen __instance)
+            {
+                try
+                {
+                    if (__instance == null ||
+                        __instance.transform == null)
+                        return;
+                    D3Sidecar.SidecarData data = D3Sidecar.Get();
+                    if (data == null || data.Matcens == null)
+                        return;
+                    float d = NearestRecordDist(
+                        __instance.transform.position,
+                        data.Matcens);
+                    if (!ShouldGhost(d))
+                        return;
+                    Debug.Log(kTag + " start: " +
+                        Ghost(__instance));
+                }
+                catch (Exception ex)
+                {
+                    Debug.Log(kTag + " start ghost failed " +
+                        "(fail open): " + ex.ToString());
+                }
+            }
+        }
+
         [HarmonyPatch(typeof(RobotMatcen), "ActivateMatcen")]
         public static class GhostOnActivatePatch
         {
@@ -234,7 +284,7 @@ namespace GameMod
                 catch (Exception ex)
                 {
                     Debug.Log(kTag + " activate ghost failed (fail open): " +
-                        ex.Message);
+                        ex.ToString());
                 }
             }
         }

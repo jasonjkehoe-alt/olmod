@@ -73,11 +73,36 @@ namespace GameMod
                         p.y.ToString("F0") + "," +
                         p.z.ToString("F0") + ")";
                 }
+                // NaN + chunk counts (Dec 16 2026 evening):
+                // pin the Supply Hangar flip mechanism --
+                // if avgMs steps up with nanItems>0 the
+                // guard is losing; if it steps up with
+                // chunks jumping and NaN at 0, chunk
+                // activation itself is the cost.
+                int chunksActive = -1, chunksTotal = -1;
+                LevelData ld = GameManager.m_level_data;
+                if (ld != null && ld.ChunkObjects != null)
+                {
+                    chunksTotal = ld.ChunkObjects.Length;
+                    chunksActive = 0;
+                    foreach (GameObject co in
+                             ld.ChunkObjects)
+                        if (co != null &&
+                            co.activeInHierarchy)
+                            chunksActive++;
+                }
                 Debug.Log("[D3Fps] frames=" + m_frames +
                     " avgMs=" + (m_totalMs / m_frames).ToString("F1") +
                     " worstMs=" + m_worstMs.ToString("F1") +
                     " frameCount=" + Time.frameCount +
-                    " player=" + pos);
+                    " player=" + pos +
+                    " nanItems=" + ItemNanGuard.s_nanItems +
+                    " nanMoving=" +
+                    ItemNanGuard.s_nanMoving +
+                    " neutralized=" +
+                    ItemNanGuard.s_neutralized +
+                    " chunks=" + chunksActive + "/" +
+                    chunksTotal);
             }
             catch (Exception ex)
             {

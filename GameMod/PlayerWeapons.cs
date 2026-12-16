@@ -35,7 +35,14 @@ namespace GameMod
     // zoom-release, EMD homing volley, Omega electrical arc,
     // quad laser pattern, Gunboy countermeasure companion.
     // All 10 primaries are fire_built; Laser/Super Laser
-    // non-quad fire stays LaserLookSound's. Input shapes are
+    // non-quad fire stays LaserLookSound's for visual/sound,
+    // but its DAMAGE is patched here (Dec 16 2026 evening):
+    // stock IMPULSE dealt 13/bolt vs D3 Laser 7.5 / Super
+    // 9.0, so every bot died at 1.73x the D3 rate. The
+    // Projectile.Fire postfix sets m_damage from the sidecar
+    // record for proj_impulse player shots with no pending
+    // identity; bolt visual, cadence, speed and life stay
+    // stock/LaserLookSound exactly as flight-proven. Input shapes are
     // carrier-driven (ProcessFiringControls): THUNDERBOLT
     // fires on release (Fusion fits), LANCER/CRUSHER are
     // semi-auto JustPressed (MassDriver release and EMD/Omega
@@ -98,6 +105,7 @@ namespace GameMod
         private static float s_loopStopAt;
         private static bool s_plasmaDryLogged;
         private static bool s_applyingBurn;
+        private static bool s_laserDamageLogged;
         // Rest-guns state (Dec 14): per-identity mask step,
         // charge/zoom hold tracking, Omega arc, Gunboy.
         private static readonly int[] s_step = new int[10];
@@ -749,7 +757,8 @@ namespace GameMod
                     if (item == null || item.transform == null)
                         continue;
                     D3Sidecar.PickupRecord rec = MatchPickup(
-                        data, item.transform.position);
+                        data, item.transform.position,
+                        item.m_type);
                     if (rec == null || rec.Role != "quad")
                         continue;
                     Transform root = item.transform;
@@ -781,7 +790,9 @@ namespace GameMod
                     visual.transform.localPosition = Vector3.zero;
                     visual.transform.localRotation =
                         Quaternion.identity;
-                    visual.transform.localScale = Vector3.one;
+                    visual.transform.localScale =
+                        Vector3.one *
+                        PickupVisualScale.kScale;
                     MeshFilter filter =
                         visual.AddComponent<MeshFilter>();
                     filter.sharedMesh = mesh;
@@ -827,7 +838,7 @@ namespace GameMod
                 if (item == null || item.transform == null)
                     continue;
                 D3Sidecar.PickupRecord rec = MatchPickup(data,
-                    item.transform.position);
+                    item.transform.position, item.m_type);
                 if (rec == null)
                     continue;
                 if (rec.Role == "quad")
@@ -927,8 +938,23 @@ namespace GameMod
             return false;
         }
 
+        // Carrier-typed match (Dec 16 2026 evening): the
+        // stock item type must equal the record's carrier
+        // item_type, so proximity alone can never skin or
+        // grant from a neighbouring Energy/Vauss item.
+        // Records with no item_type (older sidecar) match
+        // on proximity as before.
+        internal static bool CarrierMatches(
+            D3Sidecar.PickupRecord rec, ItemType itemType)
+        {
+            return rec == null ||
+                   string.IsNullOrEmpty(rec.ItemType) ||
+                   rec.ItemType == itemType.ToString();
+        }
+
         internal static D3Sidecar.PickupRecord MatchPickup(
-            D3Sidecar.SidecarData data, Vector3 pos)
+            D3Sidecar.SidecarData data, Vector3 pos,
+            ItemType itemType)
         {
             D3Sidecar.PickupRecord best = null;
             float bestDist = float.MaxValue;
@@ -939,6 +965,8 @@ namespace GameMod
                     rec.Role != "quad" &&
                     rec.Role != "gunboy" &&
                     rec.Role != "super_laser")
+                    continue;
+                if (!CarrierMatches(rec, itemType))
                     continue;
                 float d = Vector3.Distance(pos, rec.Pos);
                 if (d < bestDist)
@@ -1317,7 +1345,7 @@ namespace GameMod
             if (!s_active || item == null)
                 return false;
             D3Sidecar.PickupRecord rec = MatchPickup(s_data,
-                item.transform.position);
+                item.transform.position, item.m_type);
             if (rec == null || rec.Role == "super_laser")
                 return false; // LaserPickupUpgrade owns super
             if (other == null || other.attachedRigidbody == null)
@@ -1708,6 +1736,40 @@ namespace GameMod
             {
                 HideGunVisual(proj);
                 RestoreOrigLight(proj);
+                // Non-quad Laser/Super Laser damage (Dec 16
+                // 2026 evening): stock fire never reaches
+                // the identity path, so m_damage stayed the
+                // stock IMPULSE 13. Patch damage ONLY --
+                // visual/sound/cadence/speed/life untouched.
+                // proj_impulse + laser identity selected +
+                // bound D3 level is the exact gate; missile
+                // submunitions are other prefabs, and the
+                // secondaries postfix (priority 500, runs
+                // after this 510) overwrites m_damage for
+                // real missile shots regardless.
+                if (s_active && team == ProjTeam.PLAYER &&
+                    (s_selected == 0 || s_selected == 5) &&
+                    proj.m_type == ProjPrefab.proj_impulse)
+                {
+                    D3Sidecar.PlayerWeaponRecord laser =
+                        Record(s_data, s_selected);
+                    if (laser != null)
+                    {
+                        SetPrivateFloat(proj, "m_damage",
+                            laser.GenericDamage *
+                            laser.DamageFactor);
+                        if (!s_laserDamageLogged)
+                        {
+                            s_laserDamageLogged = true;
+                            Debug.Log(kTag +
+                                " non-quad laser damage " +
+                                "patched raw_damage=" +
+                                (laser.GenericDamage *
+                                 laser.DamageFactor) +
+                                " identity=" + s_selected);
+                        }
+                    }
+                }
                 return;
             }
             if (s_pendingGunboy)

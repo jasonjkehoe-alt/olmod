@@ -391,7 +391,7 @@ namespace GameMod
                 if (item == null || item.transform == null)
                     continue;
                 D3Sidecar.PickupRecord rec = MatchPickup(data,
-                    item.transform.position);
+                    item.transform.position, item.m_type);
                 if (rec != null)
                     present[rec.PlayerSecondaryIndex]++;
             }
@@ -469,8 +469,13 @@ namespace GameMod
             return false;
         }
 
+        // Carrier-typed match (Dec 16 2026 evening): stock
+        // item type must equal the record carrier, so a
+        // neighbouring Vauss/Energy item can never wear a
+        // missile graft or grant missile ammo by proximity.
         internal static D3Sidecar.PickupRecord MatchPickup(
-            D3Sidecar.SidecarData data, Vector3 pos)
+            D3Sidecar.SidecarData data, Vector3 pos,
+            ItemType itemType)
         {
             D3Sidecar.PickupRecord best = null;
             float bestDist = float.MaxValue;
@@ -478,6 +483,9 @@ namespace GameMod
             {
                 if (rec.Role != "player_secondary" ||
                     rec.PlayerSecondaryIndex < 0)
+                    continue;
+                if (!PlayerWeapons.CarrierMatches(rec,
+                        itemType))
                     continue;
                 float d = Vector3.Distance(pos, rec.Pos);
                 if (d < bestDist)
@@ -495,13 +503,17 @@ namespace GameMod
         private static void ApplyPickupVisuals(
             D3Sidecar.SidecarData data)
         {
+            int grafted = 0, secondaries = 0;
+            foreach (D3Sidecar.PickupRecord r in data.Pickups)
+                if (r.Role == "player_secondary")
+                    secondaries++;
             foreach (Item item in
                      UnityEngine.Object.FindObjectsOfType<Item>())
             {
                 if (item == null || item.transform == null)
                     continue;
                 D3Sidecar.PickupRecord rec = MatchPickup(data,
-                    item.transform.position);
+                    item.transform.position, item.m_type);
                 if (rec == null)
                     continue;
                 D3Sidecar.PlayerSecondaryRecord sec =
@@ -533,12 +545,18 @@ namespace GameMod
                     ps.Stop();
                 var go = new GameObject(kVisualName);
                 go.transform.SetParent(item.transform, false);
+                go.transform.localScale = Vector3.one *
+                    PickupVisualScale.kScale;
                 go.AddComponent<MeshFilter>().sharedMesh = mesh;
                 go.AddComponent<MeshRenderer>().sharedMaterials =
                     mats;
+                grafted++;
                 Debug.Log(kTag + " pickup visual grafted " + key +
                     " at " + item.transform.position);
             }
+            Debug.Log(kTag + " pickup visuals grafted " +
+                grafted + " of " + secondaries +
+                " secondaries");
         }
 
         // Pin carrier unlocks/ammo to identity ownership:
@@ -744,7 +762,7 @@ namespace GameMod
             if (!s_active || item == null)
                 return false;
             D3Sidecar.PickupRecord rec = MatchPickup(s_data,
-                item.transform.position);
+                item.transform.position, item.m_type);
             if (rec == null)
                 return false;
             if (other == null || other.attachedRigidbody == null)

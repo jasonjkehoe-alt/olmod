@@ -98,6 +98,12 @@ namespace GameMod
             { 0.20f, 0.30f, 1.00f, 1.25f, 1.50f };
         private static readonly float[] kAiCircleDist =
             { 1.10f, 1.00f, 1.00f, 1.00f, 1.00f };
+        // difficulty.cpp Diff_ai_vis_dist, D3 levels 0..4
+        // (Dec 16 2026 evening): scales the D3 sight/track
+        // awareness distances (500/800 D3 units = 100/160 m
+        // at converter SCALE, sidecar ai.overload).
+        private static readonly float[] kAiVisDist =
+            { 0.80f, 0.90f, 1.00f, 1.10f, 1.20f };
         // Stock dl_* speed scales, Overload levels 0..5,
         // read from the real Assembly-CSharp.dll by
         // reflection (Dec 16, 2026) -- not the decompile.
@@ -336,6 +342,38 @@ namespace GameMod
         {
             return fieldSpeed * kStockCombatSpeed[
                 StockIndex(overloadDifficulty)];
+        }
+
+        // D3 Diff_ai_vis_dist at this difficulty. Pure.
+        internal static float AiVisDist(int overloadDifficulty)
+        {
+            return kAiVisDist[MapLevel(overloadDifficulty)];
+        }
+
+        // Turret-class awaken distance: sight x vis, or
+        // track x vis while alerted by player fire. Pure.
+        internal static float AwakenDist(float sightM,
+            float trackM, bool alerted,
+            int overloadDifficulty)
+        {
+            return (alerted ? trackM : sightM) *
+                   AiVisDist(overloadDifficulty);
+        }
+
+        // Turret-class fire distance: track x vis capped by
+        // the weapon's own range (speed x life); a missing
+        // weapon range (unarmed/older sidecar) leaves the
+        // track tier uncapped. Pure.
+        internal static float FireDist(float trackM,
+            float? weaponRangeM, int overloadDifficulty)
+        {
+            float track = trackM *
+                AiVisDist(overloadDifficulty);
+            if (weaponRangeM.HasValue &&
+                weaponRangeM.Value > 0f &&
+                weaponRangeM.Value < track)
+                return weaponRangeM.Value;
+            return track;
         }
 
         internal static int CurrentDifficulty()
