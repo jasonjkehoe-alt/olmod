@@ -1,0 +1,1225 @@
+using System;
+using System.Collections.Generic;
+using System.Reflection;
+using HarmonyLib;
+using Overload;
+using UnityEngine;
+
+namespace GameMod
+{
+    // D3 player secondaries identity core (Dec 16, 2026).
+    // Jason: "all the missiles are still overload missiles.
+    // I guess we need to convert those over to Descent 3 and
+    // their images as well."
+    //
+    // 10 D3 secondaries (weapon.h MAX_SECONDARY_WEAPONS 10,
+    // ship weapons 10-19) on 8 Overload MissileType carriers,
+    // mirroring the primaries identity layer: Homing/Guided
+    // share HUNTER, Impact Mortar/Napalm Rocket share
+    // TIMEBOMB; cycling walks D3 identities so a shared
+    // carrier toggles. Carrier map is sidecar data
+    // (player_secondaries[]), behaviour numbers are the D3
+    // weapon page; this file carries no D3 constants.
+    //
+    // Fire path: stock MaybeFireMissile fires the carrier
+    // (its blast/spawn/vortex/mine behaviour is the carrier
+    // class the identity was mapped to), then the
+    // Projectile.Fire postfix grafts the real D3 flight
+    // model (stock carrier hidden whole, gate 6), page
+    // light (gate 5), D3 damage/speed/life/homing, and
+    // submunition count/type (Smart homers, Frag particles,
+    // Napalm blobs). Guided missiles steer at the player's
+    // aim in Tick (D3 PF_GUIDED). Pickup items wear the D3
+    // pickup model; HUD name carries D3 name + exact ammo;
+    // HUD/icon textures preload from poc (tex_<key>_hud /
+    // tex_<key>_icon) for the cockpit HUD consumer.
+    //
+    // Named approximations (earmarks, flight-tunable):
+    // blast radius is the carrier's (no radius field on
+    // Projectile; D3 explode_size_m rides the sidecar for
+    // the record), explosion/trail/smoke art is the
+    // carrier's (D3 explode_image/smoke named in sidecar),
+    // homing strength is the primaries named tuning, mines
+    // (ProxMine/Betty/Seeker) are countermeasures, not
+    // secondary identities -- Gunboy covers that slot.
+    //
+    // Gate: SP addon level with player_secondaries[].
+    // Absent/refused/older sidecar = stock missiles whole.
+    // MP untouched. Poc assets preload in PostLoadCleanup
+    // Prefix (Dec 14 lesson); missing assets log loud and
+    // fail open to the stock visual, never silent.
+    internal static class PlayerSecondaries
+    {
+        private const string kTag = "[D3Missiles]";
+        private const string kVisualName = "D3MissileVisual";
+        internal const float kGateRadius = 2.0f;
+        private const float kEnforceSeconds = 10f;
+
+        private static bool s_active;
+        private static D3Sidecar.SidecarData s_data;
+        private static readonly bool[] s_owned = new bool[10];
+        private static readonly int[] s_ammo = new int[10];
+        private static readonly int[] s_step = new int[10];
+        private static int s_selected = -1;
+        private static int s_pendingIdentity = -1;
+        private static int s_firedIdentity = -1;
+        private static float s_enforceUntil;
+        private static GameObject s_driver;
+        private static AudioSource s_oneShotSource;
+        private static readonly Dictionary<string, Mesh>
+            s_meshes = new Dictionary<string, Mesh>();
+        private static readonly Dictionary<string, Material[]>
+            s_meshMats = new Dictionary<string, Material[]>();
+        private static readonly Dictionary<string, Texture2D>
+            s_art = new Dictionary<string, Texture2D>();
+        private static readonly Dictionary<string, AudioClip>
+            s_clips = new Dictionary<string, AudioClip>();
+        private static readonly HashSet<string> s_missLogged =
+            new HashSet<string>();
+        private static readonly List<Projectile> s_guided =
+            new List<Projectile>();
+
+        private class OrigLight
+        {
+            public Color Color;
+            public float Range;
+            public float Intensity;
+        }
+        private static readonly Dictionary<int, OrigLight>
+            s_origLights = new Dictionary<int, OrigLight>();
+
+        // ---- pure decisions (offline-verifier driven) ----
+
+        // D3 pickup grant: pool after grant; accepted=false
+        // when already owned and pool full (item stays).
+        internal static int GrantDecision(bool owned, int pool,
+            int maxAmmo, int ammoCount, out bool accepted)
+        {
+            int grant = Math.Max(0, ammoCount);
+            int capped = maxAmmo > 0
+                ? Math.Min(maxAmmo, pool + grant)
+                : pool + grant;
+            accepted = !owned || capped > pool;
+            return capped;
+        }
+
+        // Identity cycle: next owned identity with ammo,
+        // D3 index order (shared carrier toggles naturally).
+        internal static int CycleNext(bool[] owned, int[] ammo,
+            int current, bool prev)
+        {
+            for (int step = 1; step <= 10; step++)
+            {
+                int idx = ((current + (prev ? -step : step))
+                    % 10 + 10) % 10;
+                if (owned[idx] && ammo[idx] > 0)
+                    return idx;
+            }
+            return current;
+        }
+
+        // Save/death re-derivation (primaries rule): owned
+        // when a placed pickup is absent (collected), or no
+        // pickup placed but carrier unlocked in the save.
+        internal static bool DeriveOwned(int placed, int present,
+            bool carrierUnlockedInSave)
+        {
+            if (placed > 0)
+                return present < placed;
+            return carrierUnlockedInSave;
+        }
+
+        internal static bool TryCarrier(string name,
+            out MissileType carrier)
+        {
+            switch (name)
+            {
+                case "FALCON": carrier = MissileType.FALCON; return true;
+                case "MISSILE_POD": carrier = MissileType.MISSILE_POD; return true;
+                case "HUNTER": carrier = MissileType.HUNTER; return true;
+                case "CREEPER": carrier = MissileType.CREEPER; return true;
+                case "NOVA": carrier = MissileType.NOVA; return true;
+                case "DEVASTATOR": carrier = MissileType.DEVASTATOR; return true;
+                case "TIMEBOMB": carrier = MissileType.TIMEBOMB; return true;
+                case "VORTEX": carrier = MissileType.VORTEX; return true;
+                default: carrier = MissileType.FALCON; return false;
+            }
+        }
+
+        internal static D3Sidecar.PlayerSecondaryRecord Record(
+            D3Sidecar.SidecarData data, int index)
+        {
+            if (data == null)
+                return null;
+            foreach (D3Sidecar.PlayerSecondaryRecord rec
+                     in data.PlayerSecondaries)
+                if (rec.Index == index)
+                    return rec;
+            return null;
+        }
+
+        // ---- lifecycle ----
+
+        internal static void PreloadAssets()
+        {
+            // PostLoadCleanup Prefix: bundle still loaded.
+            string[] keys = {
+                "concussion", "homing", "impactmortar", "smart",
+                "mega", "frag", "guided", "napalmrocket",
+                "cyclone", "blackshark" };
+            try
+            {
+                foreach (string key in keys)
+                {
+                    LoadMeshSet(key);
+                    LoadMeshSet(key + "_item");
+                    LoadArt("tex_" + key + "_hud");
+                    LoadArt("tex_" + key + "_icon");
+                }
+                LoadClip("Missile1");
+                LoadClip("Missile3");
+                Debug.Log(kTag + " preloaded meshes=" +
+                    s_meshes.Count + " art=" + s_art.Count +
+                    " clips=" + s_clips.Count);
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " preload failed (fail open): " +
+                    ex.Message);
+            }
+        }
+
+        private static void LoadMeshSet(string key)
+        {
+            if (s_meshes.ContainsKey(key))
+                return;
+            foreach (AssetBundle bundle in
+                     AssetBundle.GetAllLoadedAssetBundles())
+            {
+                if (bundle == null)
+                    continue;
+                Mesh mesh = bundle.LoadAsset<Mesh>("mesh_" + key);
+                if (mesh == null)
+                    continue;
+                var mats = new List<Material>();
+                for (int i = 0; i < mesh.subMeshCount; i++)
+                {
+                    Material mat = bundle.LoadAsset<Material>(
+                        "mat_" + key + "_" + i);
+                    if (mat == null)
+                        break;
+                    mats.Add(mat);
+                }
+                if (mats.Count == mesh.subMeshCount)
+                {
+                    s_meshes[key] = mesh;
+                    s_meshMats[key] = mats.ToArray();
+                }
+                else if (s_missLogged.Add("mesh:" + key))
+                    Debug.Log(kTag + " mesh " + key + " mats " +
+                        mats.Count + "/" + mesh.subMeshCount +
+                        "; stock visual stands (earmark).");
+                break;
+            }
+            if (!s_meshes.ContainsKey(key) &&
+                s_missLogged.Add("mesh:" + key))
+                Debug.Log(kTag + " mesh_" + key +
+                    " not in poc; stock visual stands (earmark).");
+        }
+
+        private static void LoadArt(string name)
+        {
+            if (s_art.ContainsKey(name))
+                return;
+            foreach (AssetBundle bundle in
+                     AssetBundle.GetAllLoadedAssetBundles())
+            {
+                if (bundle == null)
+                    continue;
+                Texture2D tex =
+                    bundle.LoadAsset<Texture2D>(name);
+                if (tex != null)
+                {
+                    s_art[name] = tex;
+                    return;
+                }
+            }
+            if (s_missLogged.Add("art:" + name))
+                Debug.Log(kTag + " " + name +
+                    " not in poc (earmark).");
+        }
+
+        private static void LoadClip(string name)
+        {
+            if (s_clips.ContainsKey(name))
+                return;
+            foreach (AssetBundle bundle in
+                     AssetBundle.GetAllLoadedAssetBundles())
+            {
+                if (bundle == null)
+                    continue;
+                AudioClip clip =
+                    bundle.LoadAsset<AudioClip>(name);
+                if (clip != null)
+                {
+                    s_clips[name] = clip;
+                    return;
+                }
+            }
+            if (s_missLogged.Add("clip:" + name))
+                Debug.Log(kTag + " clip " + name +
+                    " not in poc; stock cue stands (earmark).");
+        }
+
+        // HUD/icon art for the cockpit HUD consumer.
+        internal static Texture2D HudArt(int index)
+        {
+            D3Sidecar.PlayerSecondaryRecord rec =
+                Record(s_data, index);
+            Texture2D tex;
+            if (rec != null && s_art.TryGetValue(
+                    "tex_" + rec.MeshKey + "_hud", out tex))
+                return tex;
+            return null;
+        }
+
+        internal static Texture2D IconArt(int index)
+        {
+            D3Sidecar.PlayerSecondaryRecord rec =
+                Record(s_data, index);
+            Texture2D tex;
+            if (rec != null && s_art.TryGetValue(
+                    "tex_" + rec.MeshKey + "_icon", out tex))
+                return tex;
+            return null;
+        }
+
+        internal static void StartLevel()
+        {
+            s_active = false;
+            s_data = null;
+            s_selected = -1;
+            s_pendingIdentity = -1;
+            s_guided.Clear();
+            s_origLights.Clear();
+            for (int i = 0; i < 10; i++)
+            {
+                s_owned[i] = false;
+                s_ammo[i] = 0;
+                s_step[i] = 0;
+            }
+            if (s_driver != null)
+            {
+                UnityEngine.Object.Destroy(s_driver);
+                s_driver = null;
+                s_oneShotSource = null;
+            }
+            if (GameplayManager.IsMultiplayer)
+                return;
+            if (GameplayManager.Level == null ||
+                !GameplayManager.Level.IsAddOn)
+                return;
+            D3Sidecar.SidecarData data = D3Sidecar.Get();
+            if (data == null ||
+                data.PlayerSecondaries.Count != 10)
+            {
+                Debug.Log(kTag + " no player_secondaries " +
+                    "section; stock missiles stand.");
+                return;
+            }
+            s_data = data;
+            s_active = true;
+            DeriveFromWorld(data);
+            ApplyCarrierState("StartLevel");
+            s_enforceUntil = Time.time + kEnforceSeconds;
+            s_driver = new GameObject("PlayerSecondariesDriver");
+            s_driver.AddComponent<PlayerSecondariesDriver>();
+            ApplyPickupVisuals(data);
+            Debug.Log(kTag + " active: owned=[" + OwnedList() +
+                "] selected=" + s_selected);
+        }
+
+        private static string OwnedList()
+        {
+            var names = new List<string>();
+            for (int i = 0; i < 10; i++)
+                if (s_owned[i])
+                    names.Add(i + ":" + s_ammo[i]);
+            return string.Join(",", names.ToArray());
+        }
+
+        private static void DeriveFromWorld(
+            D3Sidecar.SidecarData data)
+        {
+            Player player = GameManager.m_local_player;
+            int[] placed = new int[10];
+            int[] present = new int[10];
+            foreach (D3Sidecar.PickupRecord rec in data.Pickups)
+                if (rec.Role == "player_secondary" &&
+                    rec.PlayerSecondaryIndex >= 0)
+                    placed[rec.PlayerSecondaryIndex]++;
+            foreach (Item item in
+                     UnityEngine.Object.FindObjectsOfType<Item>())
+            {
+                if (item == null || item.transform == null)
+                    continue;
+                D3Sidecar.PickupRecord rec = MatchPickup(data,
+                    item.transform.position);
+                if (rec != null)
+                    present[rec.PlayerSecondaryIndex]++;
+            }
+            for (int i = 0; i < 10; i++)
+            {
+                D3Sidecar.PlayerSecondaryRecord rec =
+                    Record(data, i);
+                bool carrierUnlocked = false;
+                if (player != null && rec != null)
+                {
+                    MissileType carrier;
+                    if (TryCarrier(rec.Carrier, out carrier))
+                        carrierUnlocked =
+                            player.m_missile_level[(int)carrier] !=
+                            WeaponUnlock.LOCKED;
+                }
+                // Shared carrier unlock alone cannot prove
+                // which identity was owned; only derive from
+                // it when no pickup of either shared identity
+                // is placed (named rule).
+                if (rec != null && rec.SharedCarrier)
+                {
+                    int sharedPlaced = 0;
+                    foreach (D3Sidecar.PlayerSecondaryRecord r2
+                             in data.PlayerSecondaries)
+                        if (r2.Carrier == rec.Carrier)
+                            sharedPlaced += placed[r2.Index];
+                    if (sharedPlaced > 0)
+                        carrierUnlocked = false;
+                }
+                s_owned[i] = DeriveOwned(placed[i], present[i],
+                    carrierUnlocked);
+                if (s_owned[i] && rec != null)
+                {
+                    int collectedAmmo = 0;
+                    foreach (D3Sidecar.PickupRecord p
+                             in data.Pickups)
+                        if (p.Role == "player_secondary" &&
+                            p.PlayerSecondaryIndex == i &&
+                            p.D3AmmoCount > 0 &&
+                            !ItemPresentAt(data, p.Pos))
+                            collectedAmmo += p.D3AmmoCount;
+                    s_ammo[i] = Math.Min(rec.MaxAmmo,
+                        collectedAmmo);
+                }
+            }
+            s_selected = -1;
+            for (int i = 0; i < 10; i++)
+                if (s_owned[i] && s_ammo[i] > 0)
+                {
+                    s_selected = i;
+                    break;
+                }
+            if (s_selected < 0)
+                for (int i = 0; i < 10; i++)
+                    if (s_owned[i])
+                    {
+                        s_selected = i;
+                        break;
+                    }
+        }
+
+        private static bool ItemPresentAt(
+            D3Sidecar.SidecarData data, Vector3 pos)
+        {
+            foreach (Item item in
+                     UnityEngine.Object.FindObjectsOfType<Item>())
+            {
+                if (item == null || item.transform == null)
+                    continue;
+                if (Vector3.Distance(item.transform.position,
+                        pos) <= kGateRadius)
+                    return true;
+            }
+            return false;
+        }
+
+        internal static D3Sidecar.PickupRecord MatchPickup(
+            D3Sidecar.SidecarData data, Vector3 pos)
+        {
+            D3Sidecar.PickupRecord best = null;
+            float bestDist = float.MaxValue;
+            foreach (D3Sidecar.PickupRecord rec in data.Pickups)
+            {
+                if (rec.Role != "player_secondary" ||
+                    rec.PlayerSecondaryIndex < 0)
+                    continue;
+                float d = Vector3.Distance(pos, rec.Pos);
+                if (d < bestDist)
+                {
+                    bestDist = d;
+                    best = rec;
+                }
+            }
+            return bestDist <= kGateRadius ? best : null;
+        }
+
+        // Pickup items wear the D3 pickup model (quad-laser
+        // graft precedent): hide stock renderers/particles,
+        // graft mesh_<key>_item at the item origin.
+        private static void ApplyPickupVisuals(
+            D3Sidecar.SidecarData data)
+        {
+            foreach (Item item in
+                     UnityEngine.Object.FindObjectsOfType<Item>())
+            {
+                if (item == null || item.transform == null)
+                    continue;
+                D3Sidecar.PickupRecord rec = MatchPickup(data,
+                    item.transform.position);
+                if (rec == null)
+                    continue;
+                D3Sidecar.PlayerSecondaryRecord sec =
+                    Record(data, rec.PlayerSecondaryIndex);
+                if (sec == null)
+                    continue;
+                string key = sec.MeshKey + "_item";
+                Mesh mesh;
+                Material[] mats;
+                if (!s_meshes.TryGetValue(key, out mesh) ||
+                    !s_meshMats.TryGetValue(key, out mats))
+                {
+                    if (s_missLogged.Add("item:" + key))
+                        Debug.Log(kTag + " pickup visual " + key +
+                            " missing; stock item stands " +
+                            "(earmark).");
+                    continue;
+                }
+                if (item.transform.Find(kVisualName) != null)
+                    continue;
+                foreach (Renderer mr in
+                         item.GetComponentsInChildren<Renderer>(
+                             true))
+                    mr.enabled = false;
+                foreach (ParticleSystem ps in
+                         item.GetComponentsInChildren<
+                             ParticleSystem>(true))
+                    ps.Stop();
+                var go = new GameObject(kVisualName);
+                go.transform.SetParent(item.transform, false);
+                go.AddComponent<MeshFilter>().sharedMesh = mesh;
+                go.AddComponent<MeshRenderer>().sharedMaterials =
+                    mats;
+                Debug.Log(kTag + " pickup visual grafted " + key +
+                    " at " + item.transform.position);
+            }
+        }
+
+        // Pin carrier unlocks/ammo to identity ownership:
+        // owned carriers LEVEL_0 with the selected identity's
+        // pool mirrored (stock HUD/fire read it), unowned
+        // carriers LOCKED so stock cycling cannot surface a
+        // missile D3 has not granted.
+        private static void ApplyCarrierState(string why)
+        {
+            Player player = GameManager.m_local_player;
+            if (player == null || s_data == null)
+                return;
+            var carrierOwned = new Dictionary<MissileType, bool>();
+            for (int i = 0; i < 10; i++)
+            {
+                D3Sidecar.PlayerSecondaryRecord rec =
+                    Record(s_data, i);
+                MissileType carrier;
+                if (rec == null ||
+                    !TryCarrier(rec.Carrier, out carrier))
+                    continue;
+                bool cur;
+                carrierOwned.TryGetValue(carrier, out cur);
+                carrierOwned[carrier] = cur || s_owned[i];
+            }
+            foreach (KeyValuePair<MissileType, bool> kv
+                     in carrierOwned)
+            {
+                player.m_missile_level[(int)kv.Key] = kv.Value
+                    ? WeaponUnlock.LEVEL_0
+                    : WeaponUnlock.LOCKED;
+                if (!kv.Value)
+                    player.m_missile_ammo[(int)kv.Key] = 0;
+            }
+            if (s_selected >= 0)
+            {
+                D3Sidecar.PlayerSecondaryRecord sel =
+                    Record(s_data, s_selected);
+                MissileType selCarrier;
+                if (sel != null &&
+                    TryCarrier(sel.Carrier, out selCarrier))
+                {
+                    player.Networkm_missile_type = selCarrier;
+                    player.m_missile_ammo[(int)selCarrier] =
+                        s_ammo[s_selected];
+                }
+            }
+            player.UpdateCurrentMissileName();
+        }
+
+        internal static void Tick()
+        {
+            if (!s_active)
+                return;
+            if (Time.time <= s_enforceUntil)
+                ApplyCarrierState("ticker");
+            // Guided steering: velocity bends toward the
+            // player's aim point at D3 speed (PF_GUIDED).
+            if (s_guided.Count > 0)
+            {
+                Player player = GameManager.m_local_player;
+                Camera cam = Camera.main;
+                for (int i = s_guided.Count - 1; i >= 0; i--)
+                {
+                    Projectile proj = s_guided[i];
+                    if (proj == null || !proj.m_alive ||
+                        proj.c_rigidbody == null)
+                    {
+                        s_guided.RemoveAt(i);
+                        continue;
+                    }
+                    if (cam == null)
+                        continue;
+                    Vector3 aim = cam.transform.position +
+                        cam.transform.forward * 60f;
+                    Vector3 toAim = aim -
+                        proj.transform.position;
+                    float speed =
+                        proj.c_rigidbody.velocity.magnitude;
+                    if (toAim.sqrMagnitude < 0.01f ||
+                        speed < 0.01f)
+                        continue;
+                    Vector3 want = toAim.normalized * speed;
+                    proj.c_rigidbody.velocity = Vector3.Slerp(
+                        proj.c_rigidbody.velocity, want,
+                        Mathf.Clamp01(Time.deltaTime * 2.5f));
+                }
+            }
+        }
+
+        internal static string HudName()
+        {
+            if (!s_active || s_selected < 0)
+                return null;
+            D3Sidecar.PlayerSecondaryRecord rec =
+                Record(s_data, s_selected);
+            if (rec == null)
+                return null;
+            return rec.Name.ToUpperInvariant() + " " +
+                s_ammo[s_selected];
+        }
+
+        internal static bool IsActive
+        {
+            get { return s_active; }
+        }
+
+        internal static int Selected
+        {
+            get { return s_selected; }
+        }
+
+        internal static bool Cycle(bool prev)
+        {
+            if (!s_active)
+                return false;
+            int current = s_selected < 0 ? 0 : s_selected;
+            int next = CycleNext(s_owned, s_ammo, current, prev);
+            if (next != s_selected && s_owned[next])
+                SelectIdentity(next, prev ? "cycle prev"
+                    : "cycle next");
+            return true; // identity layer owns cycling here
+        }
+
+        internal static void SelectIdentity(int index, string why)
+        {
+            if (!s_active || index < 0 || index > 9 ||
+                !s_owned[index])
+                return;
+            s_selected = index;
+            Player player = GameManager.m_local_player;
+            ApplyCarrierState(why);
+            if (player != null && player.c_player_ship != null)
+            {
+                player.c_player_ship.MissileSelectFX();
+                player.c_player_ship
+                    .SetRefireDelayAfterMissileSwitch();
+            }
+            D3Sidecar.PlayerSecondaryRecord rec =
+                Record(s_data, index);
+            Debug.Log(kTag + " selected " + index + " " +
+                (rec != null ? rec.Name : "?") + " (" + why +
+                ") ammo=" + s_ammo[index]);
+        }
+
+        // Dev grant for flight proof: uConsole
+        // "d3missile <index|name|all>". Gated to an active
+        // D3 identity level; never MP.
+        internal static void DevGrantCommand()
+        {
+            try
+            {
+                if (!s_active)
+                {
+                    Debug.Log(kTag + " d3missile: identity core " +
+                        "not active on this level.");
+                    return;
+                }
+                string arg = uConsole.GetNumParameters() > 0
+                    ? uConsole.GetString() : "all";
+                for (int i = 0; i < 10; i++)
+                {
+                    D3Sidecar.PlayerSecondaryRecord rec =
+                        Record(s_data, i);
+                    if (rec == null)
+                        continue;
+                    if (arg != "all" && arg != i.ToString() &&
+                        !string.Equals(arg, rec.Name,
+                            StringComparison.OrdinalIgnoreCase) &&
+                        !string.Equals(arg, rec.MeshKey,
+                            StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    s_owned[i] = true;
+                    s_ammo[i] = rec.MaxAmmo;
+                    Debug.Log(kTag + " dev grant " + i + " " +
+                        rec.Name + " ammo=" + s_ammo[i]);
+                    if (arg != "all")
+                        SelectIdentity(i, "dev grant");
+                }
+                if (s_selected < 0)
+                    SelectIdentity(0, "dev grant");
+                ApplyCarrierState("dev grant");
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " d3missile failed: " +
+                    ex.Message);
+            }
+        }
+
+        // ---- pickup grant ----
+
+        private static readonly MethodInfo s_itemIsReachable =
+            typeof(Item).GetMethod("ItemIsReachable",
+                BindingFlags.NonPublic | BindingFlags.Instance);
+        private static readonly MethodInfo s_playItemPickupFX =
+            typeof(Item).GetMethod("PlayItemPickupFX",
+                BindingFlags.NonPublic | BindingFlags.Instance);
+
+        internal static bool TryGrantPickup(Item item,
+            Collider other)
+        {
+            if (!s_active || item == null)
+                return false;
+            D3Sidecar.PickupRecord rec = MatchPickup(s_data,
+                item.transform.position);
+            if (rec == null)
+                return false;
+            if (other == null || other.attachedRigidbody == null)
+                return false;
+            PlayerShip ship =
+                other.attachedRigidbody.GetComponent<PlayerShip>();
+            if (ship == null || ship.c_player == null)
+                return false;
+            bool reachable = (bool)s_itemIsReachable.Invoke(item,
+                new object[] { other });
+            if (!reachable || ship.m_dying)
+                return false;
+            int idx = rec.PlayerSecondaryIndex;
+            D3Sidecar.PlayerSecondaryRecord sec =
+                Record(s_data, idx);
+            if (sec == null)
+                return false;
+            bool wasOwned = s_owned[idx];
+            bool accepted;
+            int pool = GrantDecision(wasOwned, s_ammo[idx],
+                sec.MaxAmmo, Math.Max(0, rec.D3AmmoCount),
+                out accepted);
+            if (!accepted)
+                return true; // full: leave item, skip stock
+            s_ammo[idx] = pool;
+            s_owned[idx] = true;
+            Player player = ship.c_player;
+            if (s_selected < 0 || s_ammo[s_selected] <= 0)
+                SelectIdentity(idx, "pickup auto-select");
+            // Stock pickup tail (primaries template).
+            if (Robot.m_guidebot_powerup_goal == ItemType.NUM ||
+                item.m_type == Robot.m_guidebot_powerup_goal)
+                Robot.m_player_picked_up_guidebot_powerup = true;
+            player.AddXP(1);
+            if (item.m_secret)
+                player.AddXP(2);
+            GameplayManager.AddStatsPowerup(item.m_type,
+                item.m_secret);
+            s_playItemPickupFX.Invoke(item,
+                new object[] { player });
+            foreach (ScriptBase script in item.triggered_on_pickup)
+                script.SendMessage("ActivateScriptLink", null,
+                    SendMessageOptions.DontRequireReceiver);
+            if (item.m_spawn_point > -1 &&
+                item.m_spawn_point < Item.HasLiveItem.Length)
+                Item.HasLiveItem[item.m_spawn_point] = false;
+            RobotManager.RemoveItemFromList(item);
+            UnityEngine.Object.Destroy(item.c_go);
+            ApplyCarrierState("pickup");
+            player.CallTargetAddHUDMessage(
+                player.connectionToClient,
+                sec.Name.ToUpperInvariant() +
+                (wasOwned ? " AMMO " + pool : " ACQUIRED"),
+                -1, priority: false);
+            Debug.Log(kTag + " pickup idx=" + idx + " " +
+                sec.Name + " pool=" + pool + " owned=[" +
+                OwnedList() + "] selected=" + s_selected);
+            return true;
+        }
+
+        // ---- fire ----
+
+        // MaybeFireMissile prefix: arm the pending identity
+        // so the Projectile.Fire postfix knows which D3
+        // missile the carrier shot is; stock firing, refire
+        // and ammo decrement proceed, then we re-mirror.
+        internal static void BeforeFireMissile(PlayerShip ship)
+        {
+            s_pendingIdentity = -1;
+            s_firedIdentity = -1;
+            if (!s_active || ship == null ||
+                ship.c_player == null || s_selected < 0)
+                return;
+            if (ship.c_player != GameManager.m_local_player)
+                return;
+            D3Sidecar.PlayerSecondaryRecord rec =
+                Record(s_data, s_selected);
+            MissileType carrier;
+            if (rec == null ||
+                !TryCarrier(rec.Carrier, out carrier) ||
+                ship.c_player.m_missile_type != carrier ||
+                s_ammo[s_selected] <= 0)
+                return;
+            s_pendingIdentity = s_selected;
+        }
+
+        internal static void AfterFireMissile(PlayerShip ship)
+        {
+            // Only a shot that actually fired (Projectile.Fire
+            // ran) decrements; a refire-blocked press does not.
+            if (s_firedIdentity < 0)
+            {
+                s_pendingIdentity = -1;
+                return;
+            }
+            int idx = s_firedIdentity;
+            s_firedIdentity = -1;
+            // Stock decremented the mirrored carrier pool;
+            // identity pool follows (one missile per shot;
+            // Cyclone pack is one pack, D3 ammo_usage 1).
+            if (s_ammo[idx] > 0)
+                s_ammo[idx]--;
+            s_step[idx]++;
+            D3Sidecar.PlayerSecondaryRecord rec =
+                Record(s_data, idx);
+            if (rec != null && rec.Waits.Length > 0 &&
+                ship != null)
+            {
+                float wait = rec.Waits[
+                    s_step[idx] % rec.Waits.Length];
+                SetPrivateFloat(ship, "m_refire_missile_time",
+                    wait);
+            }
+            PlayFireSound(rec);
+            ApplyCarrierState("fired");
+            Debug.Log(kTag + " fired " + idx + " " +
+                (rec != null ? rec.Name : "?") + " ammo left=" +
+                s_ammo[idx]);
+            s_pendingIdentity = -1;
+            if (s_ammo[idx] <= 0)
+            {
+                int next = CycleNext(s_owned, s_ammo, idx,
+                    false);
+                if (next != idx && s_ammo[next] > 0)
+                    SelectIdentity(next, "ammo dry");
+            }
+        }
+
+        private static void PlayFireSound(
+            D3Sidecar.PlayerSecondaryRecord rec)
+        {
+            if (rec == null ||
+                string.IsNullOrEmpty(rec.FireSoundFile))
+                return; // D3 page silent: carrier cue stands
+            string stem = rec.FireSoundFile;
+            int dot = stem.LastIndexOf('.');
+            if (dot > 0)
+                stem = stem.Substring(0, dot);
+            AudioClip clip;
+            if (!s_clips.TryGetValue(stem, out clip))
+            {
+                if (s_missLogged.Add("clip:" + stem))
+                    Debug.Log(kTag + " fire clip " + stem +
+                        " missing; stock cue stands (earmark).");
+                return;
+            }
+            if (s_driver == null)
+                return;
+            if (s_oneShotSource == null)
+            {
+                s_oneShotSource =
+                    s_driver.AddComponent<AudioSource>();
+                s_oneShotSource.playOnAwake = false;
+                s_oneShotSource.spatialBlend = 0f;
+            }
+            s_oneShotSource.PlayOneShot(clip);
+        }
+
+        // Projectile.Fire postfix: graft D3 identity onto
+        // the carrier shot; pool restore for every other
+        // shot reusing the slot.
+        internal static void ApplyShot(Projectile proj,
+            GameObject owner, ProjTeam team)
+        {
+            if (proj == null)
+                return;
+            if (!s_active || s_pendingIdentity < 0 ||
+                team != ProjTeam.PLAYER)
+            {
+                HideVisual(proj);
+                RestoreOrigLight(proj);
+                return;
+            }
+            D3Sidecar.PlayerSecondaryRecord rec =
+                Record(s_data, s_pendingIdentity);
+            if (rec == null)
+                return;
+            float factor = rec.DamageFactor;
+            SetPrivateFloat(proj, "m_damage",
+                rec.GenericDamage * factor);
+            proj.m_damage_robot = rec.GenericDamage * factor;
+            proj.m_damage_player = rec.PlayerDamage * factor;
+            if (rec.LifeS > 0f)
+                SetPrivateFloat(proj, "m_lifetime", rec.LifeS);
+            if (rec.SpeedMps > 0f && proj.c_rigidbody != null)
+            {
+                Vector3 vel = proj.c_rigidbody.velocity;
+                if (vel.sqrMagnitude > 0.0001f)
+                    proj.c_rigidbody.velocity =
+                        vel.normalized * rec.SpeedMps;
+            }
+            if (rec.HasHoming)
+            {
+                proj.m_homing_strength = rec.HomingStrength;
+                SetPrivateFloat(proj, "m_homing_cur_strength",
+                    rec.HomingStrength);
+                proj.m_homing_min_dot = rec.HomingFovDot;
+                proj.m_homing_max_dist = rec.HomingMaxDistM;
+                proj.m_lockon_sound = !rec.Guided;
+            }
+            else if (rec.Kind == "dumbfire" ||
+                     rec.Kind == "mortar" ||
+                     rec.Kind == "mega" ||
+                     rec.Kind == "frag" ||
+                     rec.Kind == "napalm_rocket" ||
+                     rec.Kind == "blackshark")
+            {
+                proj.m_homing_strength = 0f;
+                SetPrivateFloat(proj, "m_homing_cur_strength",
+                    0f);
+            }
+            // Submunitions (D3 spawn page): Smart homers,
+            // Frag particles, Napalm blobs ride the carrier
+            // spawn pattern with D3 count/type.
+            if (rec.SpawnCount > 0)
+            {
+                if (rec.Kind == "smart")
+                {
+                    proj.m_spawn_proj_count = rec.SpawnCount;
+                    proj.m_spawn_proj_type =
+                        ProjPrefab.missile_smart_mini;
+                }
+                else if (rec.Kind == "frag" ||
+                         rec.Kind == "napalm_rocket")
+                {
+                    proj.m_spawn_proj_count = rec.SpawnCount;
+                    proj.m_spawn_proj_type =
+                        ProjPrefab.proj_flak_cannon;
+                }
+                // Cyclone/Mega/Impact spawn is the carrier's
+                // own swarm/blast class; count stands.
+            }
+            if (rec.Guided && !s_guided.Contains(proj))
+                s_guided.Add(proj);
+            // First shot consumes the pending identity:
+            // spawn submunitions firing later in the same
+            // MaybeFireMissile call are not the main missile.
+            s_firedIdentity = s_pendingIdentity;
+            s_pendingIdentity = -1;
+            ApplyMeshVisual(proj, rec.MeshKey);
+            ApplyWeaponLight(proj, rec.LightColor,
+                rec.LightRangeM);
+            Debug.Log(kTag + " shot grafted " + rec.Name +
+                " mesh=" + rec.MeshKey + " dmg=" +
+                rec.GenericDamage + " speed=" + rec.SpeedMps +
+                " life=" + rec.LifeS);
+        }
+
+        private static void ApplyWeaponLight(Projectile proj,
+            Color color, float rangeM)
+        {
+            if (proj.c_light == null)
+                return;
+            int instId = proj.GetInstanceID();
+            if (!s_origLights.ContainsKey(instId))
+                s_origLights[instId] = new OrigLight
+                {
+                    Color = proj.c_light.color,
+                    Range = proj.c_light.range,
+                    Intensity = proj.c_light.intensity,
+                };
+            proj.c_light.color = color;
+            if (rangeM > 0f)
+                proj.c_light.range = rangeM;
+            proj.c_light.intensity = 0.5f;
+        }
+
+        private static void RestoreOrigLight(Projectile proj)
+        {
+            OrigLight orig;
+            if (proj.c_light != null &&
+                s_origLights.TryGetValue(
+                    proj.GetInstanceID(), out orig))
+            {
+                proj.c_light.color = orig.Color;
+                proj.c_light.range = orig.Range;
+                proj.c_light.intensity = orig.Intensity;
+                s_origLights.Remove(proj.GetInstanceID());
+            }
+        }
+
+        private static void HideVisual(Projectile proj)
+        {
+            Transform child = proj.transform.Find(kVisualName);
+            if (child == null || !child.gameObject.activeSelf)
+                return;
+            child.gameObject.SetActive(false);
+            foreach (Renderer mr in
+                     proj.GetComponentsInChildren<Renderer>(true))
+                if (mr.transform != child)
+                    mr.enabled = true;
+        }
+
+        private static bool ApplyMeshVisual(Projectile proj,
+            string key)
+        {
+            Mesh mesh;
+            Material[] mats;
+            if (!s_meshes.TryGetValue(key, out mesh) ||
+                !s_meshMats.TryGetValue(key, out mats))
+            {
+                if (s_missLogged.Add("shot:" + key))
+                    Debug.Log(kTag + " shot mesh " + key +
+                        " missing; stock carrier stands " +
+                        "(earmark).");
+                HideVisual(proj);
+                return false;
+            }
+            Transform child = proj.transform.Find(kVisualName);
+            GameObject go;
+            if (child == null)
+            {
+                go = new GameObject(kVisualName);
+                go.transform.SetParent(proj.transform, false);
+                go.AddComponent<MeshFilter>();
+                go.AddComponent<MeshRenderer>();
+            }
+            else
+                go = child.gameObject;
+            go.GetComponent<MeshFilter>().sharedMesh = mesh;
+            go.GetComponent<MeshRenderer>().sharedMaterials =
+                mats;
+            go.transform.localPosition = Vector3.zero;
+            go.transform.localRotation = Quaternion.identity;
+            go.transform.localScale = Vector3.one;
+            go.SetActive(true);
+            foreach (Renderer mr in
+                     proj.GetComponentsInChildren<Renderer>(true))
+                if (mr.gameObject != go)
+                    mr.enabled = false;
+            return true;
+        }
+
+        private static readonly Dictionary<string, FieldInfo>
+            s_fieldCache = new Dictionary<string, FieldInfo>();
+
+        private static void SetPrivateFloat(object obj,
+            string name, float value)
+        {
+            try
+            {
+                FieldInfo f;
+                if (!s_fieldCache.TryGetValue(name, out f))
+                {
+                    f = obj.GetType().GetField(name,
+                        BindingFlags.NonPublic |
+                        BindingFlags.Public |
+                        BindingFlags.Instance);
+                    s_fieldCache[name] = f;
+                }
+                if (f != null)
+                    f.SetValue(obj, value);
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " SetPrivateFloat " + name +
+                    " failed (fail open): " + ex.Message);
+            }
+        }
+    }
+
+    public class PlayerSecondariesDriver : MonoBehaviour
+    {
+        private void Update()
+        {
+            PlayerSecondaries.Tick();
+        }
+    }
+
+    [HarmonyPatch(typeof(UserLevelLoader), "PostLoadCleanup")]
+    public class PlayerSecondaries_PostLoadCleanup
+    {
+        [HarmonyPriority(460)]
+        static void Prefix()
+        {
+            try { PlayerSecondaries.PreloadAssets(); }
+            catch (Exception ex)
+            {
+                Debug.Log("[D3Missiles] PostLoadCleanup " +
+                    "prefix failed (fail open): " + ex.Message);
+            }
+        }
+    }
+
+    [HarmonyPatch(typeof(GameplayManager), "StartLevel")]
+    public class GameplayManager_StartLevel_PlayerSecondaries
+    {
+        [HarmonyPriority(460)]
+        static void Postfix()
+        {
+            try { PlayerSecondaries.StartLevel(); }
+            catch (Exception ex)
+            {
+                Debug.Log("[D3Missiles] StartLevel postfix " +
+                    "failed (fail open): " + ex.Message);
+            }
+        }
+    }
+
+    [HarmonyPatch(typeof(Item), "OnTriggerEnter")]
+    public class PlayerSecondaries_Item_OnTriggerEnter
+    {
+        [HarmonyPriority(440)]
+        static bool Prefix(Item __instance, Collider other)
+        {
+            try
+            {
+                return !PlayerSecondaries.TryGrantPickup(
+                    __instance, other);
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[D3Missiles] pickup prefix failed " +
+                    "(fail open): " + ex.Message);
+                return true;
+            }
+        }
+    }
+
+    [HarmonyPatch(typeof(Player), "SwitchToNextMissileWithAmmo")]
+    public class PlayerSecondaries_SwitchToNextMissile
+    {
+        static bool Prefix(bool prev)
+        {
+            try { return !PlayerSecondaries.Cycle(prev); }
+            catch (Exception ex)
+            {
+                Debug.Log("[D3Missiles] cycle prefix failed " +
+                    "(fail open): " + ex.Message);
+                return true;
+            }
+        }
+    }
+
+    [HarmonyPatch(typeof(Player), "UpdateCurrentMissileName")]
+    public class PlayerSecondaries_UpdateCurrentMissileName
+    {
+        static void Postfix(Player __instance)
+        {
+            try
+            {
+                string hud = PlayerSecondaries.HudName();
+                if (hud != null && __instance != null &&
+                    __instance == GameManager.m_local_player)
+                    __instance.CurrentMissileName = hud;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[D3Missiles] HUD postfix failed " +
+                    "(fail open): " + ex.Message);
+            }
+        }
+    }
+
+    [HarmonyPatch(typeof(PlayerShip), "MaybeFireMissile")]
+    public class PlayerSecondaries_MaybeFireMissile
+    {
+        [HarmonyPriority(510)]
+        static void Prefix(PlayerShip __instance)
+        {
+            try
+            {
+                PlayerSecondaries.BeforeFireMissile(__instance);
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[D3Missiles] MaybeFireMissile " +
+                    "prefix failed (fail open): " + ex.Message);
+            }
+        }
+
+        [HarmonyPriority(510)]
+        static void Postfix(PlayerShip __instance)
+        {
+            try
+            {
+                PlayerSecondaries.AfterFireMissile(__instance);
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[D3Missiles] MaybeFireMissile " +
+                    "postfix failed (fail open): " + ex.Message);
+            }
+        }
+    }
+
+    [HarmonyPatch(typeof(Projectile), "Fire")]
+    public class PlayerSecondaries_ProjectileFire
+    {
+        [HarmonyPriority(500)]
+        static void Postfix(Projectile __instance,
+            GameObject owner, ProjTeam team)
+        {
+            try
+            {
+                PlayerSecondaries.ApplyShot(__instance, owner,
+                    team);
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[D3Missiles] Projectile.Fire " +
+                    "postfix failed (fail open): " + ex.Message);
+            }
+        }
+    }
+}

@@ -208,6 +208,7 @@
     <Compile Include="LaserLookSound.cs" />
     <Compile Include="BotWeapons.cs" />
     <Compile Include="PlayerWeapons.cs" />
+    <Compile Include="PlayerSecondaries.cs" />
     <Compile Include="DoorBotSounds.cs" />
     <Compile Include="AfterburnerPickup.cs" />
     <Compile Include="ForcefieldGates.cs" />

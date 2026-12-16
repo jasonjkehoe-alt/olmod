@@ -258,6 +258,9 @@ namespace GameMod
             // role player_gun/player_ammo (and super_laser=5);
             // -1 when the pickup is not a primary identity.
             public int PlayerWeaponIndex;
+            // D3 secondaries (Dec 16, 2026): missile index
+            // 0-9 for role player_secondary; -1 otherwise.
+            public int PlayerSecondaryIndex;
         }
 
 
@@ -376,6 +379,65 @@ namespace GameMod
             // absent, consumer keeps the carrier range.
             public float PageAlpha = 1f;
             public float LightRangeM;
+        }
+
+
+        // player_secondaries[] record (Dec 16, 2026): one per
+        // D3 missile from the extra.hog SHIP page (ship
+        // weapons 10-19). Carrier is the Overload MissileType
+        // name the identity rides; Homing/Guided share HUNTER,
+        // Impact Mortar/Napalm Rocket share TIMEBOMB.
+        internal class PlayerSecondaryRecord
+        {
+            public int Index;
+            public string Name;
+            public string Carrier;
+            public bool SharedCarrier;
+            public string Kind;
+            public string MeshKey;
+            public int MaxAmmo;
+            public float[] Waits;
+            public string WeaponPageName;
+            public string FireImage;
+            public string HudImage;
+            public string IconName;
+            public float PlayerDamage;
+            public float GenericDamage;
+            public float ImpactPlayerDamage;
+            public float ImpactGenericDamage;
+            public float DamageFactor = 1f;
+            public float SpeedMps;
+            public float LifeS;
+            public float ExplodeSizeM;
+            public float ImpactSizeM;
+            public float PageAlpha = 1f;
+            public Color LightColor = Color.white;
+            public float LightRangeM;
+            public string Smoke;
+            public string FireSoundName;
+            public string FireSoundFile;
+            public string PickupGeneric;
+            public int PickupAmmoCount; // -1 = none carried
+            public string PickupModel;
+            // Homing block (null in sidecar = all zero/false).
+            public bool HasHoming;
+            public bool Guided;
+            public float HomingFovDot;
+            public float HomingMaxDistM;
+            public float HomingStrength;
+            // Spawn/submunition block (null = none).
+            public string SpawnName;
+            public int SpawnCount;
+            public float SpawnGenericDamage;
+            public float SpawnImpactGenericDamage;
+            public float SpawnSpeedMps;
+            public float SpawnLifeS;
+            // Burn block (Napalm Rocket; null = all zero).
+            public float BurnSecondsPerHit;
+            public float BurnCapS;
+            public float BurnTickS;
+            public float BurnDpsGeneric;
+            public float BurnDpsPlayer;
         }
 
         // gunboy section (Wave 3 rest): countermeasure
@@ -1078,6 +1140,9 @@ namespace GameMod
                 new List<ForcefieldRecord>();
             public List<PlayerWeaponRecord> PlayerWeapons =
                 new List<PlayerWeaponRecord>();
+            public List<PlayerSecondaryRecord>
+                PlayerSecondaries =
+                new List<PlayerSecondaryRecord>();
             public GunboyRecord Gunboy; // null = older sidecar
             public List<RelentlessSpawnRecord> RelentlessSpawns =
                 new List<RelentlessSpawnRecord>();
@@ -2422,6 +2487,24 @@ namespace GameMod
                             "0-9 or null";
                         return null;
                     }
+                    int psIndex;
+                    if (!GetNullableInt(rec,
+                            "player_secondary_index",
+                            out psIndex) ||
+                        psIndex < -1 || psIndex > 9)
+                    {
+                        refusalReason = "pickups[" + i +
+                            "] player_secondary_index is not " +
+                            "0-9 or null";
+                        return null;
+                    }
+                    if (role == "player_secondary" && psIndex < 0)
+                    {
+                        refusalReason = "pickups[" + i +
+                            "] role player_secondary without " +
+                            "player_secondary_index";
+                        return null;
+                    }
                     if ((role == "player_gun" ||
                          role == "player_ammo") && pwIndex < 0)
                     {
@@ -2438,6 +2521,7 @@ namespace GameMod
                         D3Name = d3Name,
                         D3AmmoCount = ammoCount,
                         PlayerWeaponIndex = pwIndex,
+                        PlayerSecondaryIndex = psIndex,
                     });
                 }
 
@@ -3681,6 +3765,8 @@ namespace GameMod
                         out wave2aRefusal) ||
                     !ParsePlayerWeapons(root, data,
                         out wave2aRefusal) ||
+                    !ParsePlayerSecondaries(root, data,
+                        out wave2aRefusal) ||
                     !ParseKeyframes(root, data,
                         out wave2aRefusal) ||
                     !ParseGunboy(root, data,
@@ -4130,6 +4216,266 @@ namespace GameMod
             }
             data.PlayerWeapons.Sort(
                 (a, b) => a.Index.CompareTo(b.Index));
+            return true;
+        }
+
+
+        // player_secondaries[] validation (Dec 16, 2026):
+        // additive section; absent = empty (older sidecar,
+        // stock missiles stand). Present-but-malformed
+        // degrades THIS section to empty with a loud log --
+        // never refuses the whole sidecar (Dec 15 rotating-
+        // light lesson: one bad record must not kill every
+        // D3 system in the level).
+        private static bool ParsePlayerSecondaries(JObject root,
+            SidecarData data, out string refusal)
+        {
+            refusal = null;
+            JToken token = root["player_secondaries"];
+            if (token == null || token.Type == JTokenType.Null)
+                return true;
+            try
+            {
+                JArray array = token as JArray;
+                if (array == null || array.Count != 10)
+                    throw new Exception(
+                        "not a 10-record array");
+                var carriers = new HashSet<string> {
+                    "FALCON", "MISSILE_POD", "HUNTER", "CREEPER",
+                    "NOVA", "DEVASTATOR", "TIMEBOMB", "VORTEX" };
+                var kinds = new HashSet<string> {
+                    "dumbfire", "homing", "mortar", "smart",
+                    "mega", "frag", "guided", "napalm_rocket",
+                    "cyclone", "blackshark" };
+                var seen = new HashSet<int>();
+                var parsed = new List<PlayerSecondaryRecord>();
+                for (int i = 0; i < array.Count; i++)
+                {
+                    JObject rec = array[i] as JObject;
+                    JObject battery = rec == null ? null
+                        : rec["battery"] as JObject;
+                    JObject page = rec == null ? null
+                        : rec["weapon_page"] as JObject;
+                    JObject pickup = rec == null ? null
+                        : rec["pickup"] as JObject;
+                    if (rec == null || battery == null ||
+                        page == null || pickup == null)
+                        throw new Exception("[" + i +
+                            "] missing battery/weapon_page/" +
+                            "pickup object");
+                    int index, maxAmmo, pickupAmmo;
+                    bool shared;
+                    float pDmg, gDmg, ipDmg, igDmg, factor,
+                        speed, life, explodeM, impactM;
+                    string carrier = GetString(rec, "carrier");
+                    string kind = GetString(rec, "kind");
+                    string name = GetString(rec, "name");
+                    string meshKey = GetString(rec, "mesh_key");
+                    if (GetString(rec, "role") !=
+                            "player_secondary" ||
+                        !GetInt(rec, "index", out index) ||
+                        index < 0 || index > 9 ||
+                        !seen.Add(index) ||
+                        string.IsNullOrEmpty(name) ||
+                        string.IsNullOrEmpty(meshKey) ||
+                        carrier == null ||
+                        !carriers.Contains(carrier) ||
+                        kind == null || !kinds.Contains(kind) ||
+                        !GetBool(rec, "shared_carrier",
+                            out shared) ||
+                        !GetInt(rec, "max_ammo", out maxAmmo) ||
+                        maxAmmo <= 0 ||
+                        !GetNonNegativeFloat(page,
+                            "player_damage", out pDmg) ||
+                        !GetNonNegativeFloat(page,
+                            "generic_damage", out gDmg) ||
+                        !GetNonNegativeFloat(page,
+                            "impact_player_damage", out ipDmg) ||
+                        !GetNonNegativeFloat(page,
+                            "impact_generic_damage", out igDmg) ||
+                        !GetNonNegativeFloat(page,
+                            "damage_factor", out factor) ||
+                        !GetNonNegativeFloat(page, "speed_mps",
+                            out speed) || speed <= 0f ||
+                        !GetNonNegativeFloat(page, "life_s",
+                            out life) || life <= 0f ||
+                        !GetNonNegativeFloat(page,
+                            "explode_size_m", out explodeM) ||
+                        !GetNonNegativeFloat(page,
+                            "impact_size_m", out impactM) ||
+                        !GetNullableInt(pickup, "ammo_count",
+                            out pickupAmmo) || pickupAmmo < -1)
+                        throw new Exception("[" + i +
+                            "] scalar fields malformed");
+                    JArray waitsArr = battery["waits"] as JArray;
+                    if (waitsArr == null || waitsArr.Count == 0 ||
+                        waitsArr.Count > 8)
+                        throw new Exception("[" + i +
+                            "] waits malformed");
+                    float[] waits = new float[waitsArr.Count];
+                    for (int k = 0; k < waitsArr.Count; k++)
+                    {
+                        JToken wt = waitsArr[k];
+                        if (wt.Type != JTokenType.Integer &&
+                            wt.Type != JTokenType.Float)
+                            throw new Exception("[" + i +
+                                "] wait " + k + " not numeric");
+                        waits[k] = (float)(double)wt;
+                        if (waits[k] <= 0f)
+                            throw new Exception("[" + i +
+                                "] wait " + k + " not positive");
+                    }
+                    float pageAlpha = 1f;
+                    float alphaVal;
+                    if (GetNonNegativeFloat(page, "alpha",
+                            out alphaVal))
+                        pageAlpha = alphaVal;
+                    float lightDist = 0f, lightRangeM = 0f;
+                    if (GetNonNegativeFloat(page, "light_dist",
+                            out lightDist))
+                        lightRangeM = lightDist * 0.2f;
+                    Color lightColor = Color.white;
+                    JArray lightRgb = page["light_rgb"] as JArray;
+                    if (lightRgb != null && lightRgb.Count == 3)
+                        lightColor = new Color(
+                            (float)(double)lightRgb[0],
+                            (float)(double)lightRgb[1],
+                            (float)(double)lightRgb[2]);
+                    string fireSound = null;
+                    string fireSoundFile = null;
+                    JArray sndNames =
+                        page["sound_names"] as JArray;
+                    if (sndNames != null && sndNames.Count > 0 &&
+                        sndNames[0].Type == JTokenType.String)
+                        fireSound = (string)sndNames[0];
+                    JArray snds = page["sounds"] as JArray;
+                    if (snds != null && snds.Count > 0)
+                    {
+                        JObject s0 = snds[0] as JObject;
+                        if (s0 != null)
+                            fireSoundFile =
+                                GetString(s0, "file");
+                    }
+                    var outRec = new PlayerSecondaryRecord
+                    {
+                        Index = index,
+                        Name = name,
+                        Carrier = carrier,
+                        SharedCarrier = shared,
+                        Kind = kind,
+                        MeshKey = meshKey,
+                        MaxAmmo = maxAmmo,
+                        Waits = waits,
+                        WeaponPageName =
+                            GetString(page, "name"),
+                        FireImage = GetString(page,
+                            "fire_image"),
+                        HudImage = GetString(page, "hud_image"),
+                        IconName = GetString(page, "icon_name"),
+                        PlayerDamage = pDmg,
+                        GenericDamage = gDmg,
+                        ImpactPlayerDamage = ipDmg,
+                        ImpactGenericDamage = igDmg,
+                        DamageFactor = factor,
+                        SpeedMps = speed,
+                        LifeS = life,
+                        ExplodeSizeM = explodeM,
+                        ImpactSizeM = impactM,
+                        PageAlpha = pageAlpha,
+                        LightColor = lightColor,
+                        LightRangeM = lightRangeM,
+                        Smoke = GetString(page, "smoke"),
+                        FireSoundName = fireSound,
+                        FireSoundFile = fireSoundFile,
+                        PickupGeneric =
+                            GetString(pickup, "generic"),
+                        PickupAmmoCount = pickupAmmo,
+                        PickupModel =
+                            GetString(pickup, "model"),
+                    };
+                    JObject homing = rec["homing"] as JObject;
+                    if (homing != null)
+                    {
+                        float fov, dist, strength;
+                        bool guided;
+                        if (GetNonNegativeFloat(homing,
+                                "fov_dot", out fov) &&
+                            GetNonNegativeFloat(homing,
+                                "max_dist_m", out dist) &&
+                            GetNonNegativeFloat(homing,
+                                "strength", out strength) &&
+                            GetBool(homing, "guided",
+                                out guided))
+                        {
+                            outRec.HasHoming = true;
+                            outRec.Guided = guided;
+                            outRec.HomingFovDot = fov;
+                            outRec.HomingMaxDistM = dist;
+                            outRec.HomingStrength = strength;
+                        }
+                    }
+                    JObject spawn = rec["spawn"] as JObject;
+                    if (spawn != null)
+                    {
+                        int count;
+                        float sg, sig, ss, sl;
+                        if (GetInt(spawn, "count", out count) &&
+                            count > 0 &&
+                            GetNonNegativeFloat(spawn,
+                                "generic_damage", out sg) &&
+                            GetNonNegativeFloat(spawn,
+                                "impact_generic_damage",
+                                out sig) &&
+                            GetNonNegativeFloat(spawn,
+                                "speed_mps", out ss) &&
+                            GetNonNegativeFloat(spawn, "life_s",
+                                out sl))
+                        {
+                            outRec.SpawnName =
+                                GetString(spawn, "name");
+                            outRec.SpawnCount = count;
+                            outRec.SpawnGenericDamage = sg;
+                            outRec.SpawnImpactGenericDamage =
+                                sig;
+                            outRec.SpawnSpeedMps = ss;
+                            outRec.SpawnLifeS = sl;
+                        }
+                    }
+                    JObject burn = rec["burn"] as JObject;
+                    if (burn != null)
+                    {
+                        float per, cap, tick, dpsG, dpsP;
+                        if (GetNonNegativeFloat(burn,
+                                "seconds_per_hit", out per) &&
+                            GetNonNegativeFloat(burn, "cap_s",
+                                out cap) &&
+                            GetNonNegativeFloat(burn, "tick_s",
+                                out tick) &&
+                            GetNonNegativeFloat(burn,
+                                "dps_generic", out dpsG) &&
+                            GetNonNegativeFloat(burn,
+                                "dps_player", out dpsP))
+                        {
+                            outRec.BurnSecondsPerHit = per;
+                            outRec.BurnCapS = cap;
+                            outRec.BurnTickS = tick;
+                            outRec.BurnDpsGeneric = dpsG;
+                            outRec.BurnDpsPlayer = dpsP;
+                        }
+                    }
+                    parsed.Add(outRec);
+                }
+                parsed.Sort(
+                    (a, b) => a.Index.CompareTo(b.Index));
+                data.PlayerSecondaries = parsed;
+            }
+            catch (Exception ex)
+            {
+                data.PlayerSecondaries =
+                    new List<PlayerSecondaryRecord>();
+                Log("[D3Sidecar] player_secondaries degraded " +
+                    "to stock missiles: " + ex.Message);
+            }
             return true;
         }
 
