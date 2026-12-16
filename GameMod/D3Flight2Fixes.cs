@@ -112,6 +112,15 @@ namespace GameMod
         private readonly Dictionary<DoorAnimating, float>
             m_openSince =
                 new Dictionary<DoorAnimating, float>();
+        // Track D (Dec 16 2026): cache the door list. The
+        // watchdog ticked every 0.5 s and re-ran
+        // FindObjectsOfType<DoorAnimating>() -- a full-scene
+        // scan in a 63k-object level -- to re-find the same
+        // 16 doors. Doors are placed at load and never spawn;
+        // the driver is recreated per StartLevel, so the
+        // cache cannot outlive its level. A cache that comes
+        // back all-null (scene torn down) re-scans.
+        private DoorAnimating[] m_doors;
 
         private void Update()
         {
@@ -133,9 +142,10 @@ namespace GameMod
                 return;
             Vector3 ppos =
                 player.c_player_ship.transform.position;
-            foreach (DoorAnimating door in
-                     UnityEngine.Object
-                         .FindObjectsOfType<DoorAnimating>())
+            if (m_doors == null || m_doors.Length == 0)
+                m_doors = UnityEngine.Object
+                    .FindObjectsOfType<DoorAnimating>();
+            foreach (DoorAnimating door in m_doors)
             {
                 if (door == null || door.transform == null)
                     continue;
