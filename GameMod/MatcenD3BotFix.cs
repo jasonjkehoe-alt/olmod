@@ -103,6 +103,27 @@ namespace GameMod
     //      m_materials (the per-frame damage-flash writes would then
     //      mutate materials shared with every placed squid).
     //
+    // Dec 16 2026 flight (invisible, unhittable matcen Squids
+    // shooting green plasma): the poc prefabs are no longer a
+    // single body mesh. Bot-completion rigs split every enemy
+    // into body (SphereCollider, no renderer) -> moving_smN
+    // mesh parts (renderers, no colliders) -- census of the
+    // deployed poc ab539b34: 19/20 entity_enemy_* prefabs have
+    // exactly that shape (Swatter excepted). The old graft took
+    // the FIRST MeshFilter (moving_sm0), found no SphereCollider
+    // on it, and failed -- but only AFTER HideStockVisuals had
+    // deactivated the stock body, and failure never restored
+    // it. Result: no visible mesh, part colliders inactive,
+    // only the Enemy_Level collider left (never collides with
+    // Player_Proj), robot logic/weapons unaffected. The graft
+    // now (a) validates the poc body subtree BEFORE touching
+    // the stock robot, (b) clones the whole body subtree
+    // (rig + collider, so BotKeyframeDriver can bind the
+    // moving_smN tracks exactly as on placed bots), and
+    // (c) restores every hidden stock GO on any failure after
+    // hiding. Fail-open means the v1 skin stands VISIBLE and
+    // hittable, never invisible.
+    //
     // Scope: m_special_props == NONE only (same as v1). SUPER/VARIANT
     // spawns are left stock. Fail-open everywhere: no prefab snapshot /
     // no sidecar match / graft validation failure -> the v1 skin stands
@@ -113,7 +134,8 @@ namespace GameMod
     {
         public const string kTag = "[MatcenD3Bot]";
         private const float kMatchToleranceM = 0.05f; // same as MatcenSkinFix
-        private const string kGraftChildName = "D3SquidBody";
+        private const string kGraftChildName = "D3MatcenBody";
+        private const string kLegacyGraftChildName = "D3SquidBody";
 
         // Snapshot of the poc prefabs (GameObject assets by name, case-
         // insensitive), taken by the Prefix on PostLoadCleanup BEFORE the
@@ -172,6 +194,41 @@ namespace GameMod
                     return false;
             }
             return true;
+        }
+
+        // Poc body subtree identification (Dec 16 rig shape):
+        // the direct child named "body" carries the solid
+        // collider; its moving_smN descendants carry the
+        // renderers and the keyframe tracks.
+        internal static bool IsPocBodyName(string name)
+        {
+            return string.Equals(name, "body",
+                StringComparison.OrdinalIgnoreCase);
+        }
+
+        internal static bool IsTrackChildName(string name)
+        {
+            return !string.IsNullOrEmpty(name) &&
+                name.StartsWith("moving_sm", StringComparison.Ordinal);
+        }
+
+        internal static bool IsGraftChildName(string name)
+        {
+            return name == kGraftChildName ||
+                name == kLegacyGraftChildName;
+        }
+
+        // Graft plan gate, evaluated BEFORE the stock robot is
+        // touched: a body subtree with at least one renderer,
+        // every renderer mesh/material-matched, and a solid
+        // (non-trigger) collider on the body root. Anything
+        // less leaves the v1 skin standing, visible/hittable.
+        internal static bool GraftPlanValid(bool bodyFound,
+            int rendererCount, int badRendererCount,
+            bool hasSolidCollider)
+        {
+            return bodyFound && rendererCount > 0 &&
+                badRendererCount == 0 && hasSolidCollider;
         }
 
         // ---- Runtime: prefab snapshot ----
@@ -244,31 +301,46 @@ namespace GameMod
         {
             public int hiddenBody;
             public int hiddenFx;
+            public int renderers;
+            public int tracks;
             public int subMeshes;
             public int materials;
             public int colliderLayer;
             public float colliderRadius;
+            public string colliderKind;
         }
 
-        // Hide the stock visual set by GameObject deactivation (see the
-        // header: renderer.enabled would be undone by UnhideMesh 2 frames
-        // later). The graft child must be created AFTER this runs (its
-        // name does not start with fx_ and it HAS a MeshRenderer, so this
-        // pass would deactivate it). Returns counts for the log line.
-        // Every GO is guarded individually -- one bad GO never aborts the
-        // rest.
-        internal static GraftCounts HideStockVisuals(Robot robot)
+        // Collect the stock visual GOs the graft would hide
+        // (body pass + fx pass, see header). Collected BEFORE
+        // the graft clone is parented so the clone's own
+        // moving_smN renderers can never enter the list, and
+        // kept so any later failure can restore every GO --
+        // the Dec 16 invisible-Squid bug was hiding first and
+        // validating after, with no restore.
+        internal static List<GameObject> CollectStockVisuals(
+            Robot robot, out GraftCounts counts)
         {
-            GraftCounts c = new GraftCounts();
+            counts = new GraftCounts();
+            List<GameObject> hide = new List<GameObject>();
             if (robot == null || robot.transform == null)
-                return c;
+                return hide;
             Transform[] all = robot.GetComponentsInChildren<Transform>(true);
             if (all == null)
-                return c;
+                return hide;
             for (int i = 0; i < all.Length; i++)
             {
                 Transform t = all[i];
                 if (t == null || t == robot.transform)
+                    continue;
+                // Never collect a previous graft's subtree
+                // (pooled robot reuse): walk ancestors.
+                bool inGraft = false;
+                for (Transform a = t; a != null && a != robot.transform;
+                     a = a.parent)
+                {
+                    if (IsGraftChildName(a.name)) { inGraft = true; break; }
+                }
+                if (inGraft)
                     continue;
                 GameObject go = t.gameObject;
                 if (go == null)
@@ -277,129 +349,275 @@ namespace GameMod
                 bool hasLight = false;
                 try { hasRenderer = go.GetComponent<MeshRenderer>() != null; } catch { }
                 try { hasLight = go.GetComponent<Light>() != null; } catch { }
-                bool hide = false;
                 if (ShouldHideBody(go.name, hasRenderer))
-                    hide = true;
+                {
+                    hide.Add(go);
+                    counts.hiddenBody++;
+                }
                 else if (ShouldHideFx(go.name, hasRenderer, hasLight))
-                    hide = true;
-                if (!hide)
-                    continue;
+                {
+                    hide.Add(go);
+                    counts.hiddenFx++;
+                }
+            }
+            return hide;
+        }
+
+        private static void SetStockVisualsActive(
+            List<GameObject> visuals, bool active)
+        {
+            if (visuals == null)
+                return;
+            for (int i = 0; i < visuals.Count; i++)
+            {
                 try
                 {
-                    go.SetActive(false);
-                    if (ShouldHideBody(go.name, hasRenderer))
-                        c.hiddenBody++;
-                    else
-                        c.hiddenFx++;
+                    if (visuals[i] != null)
+                        visuals[i].SetActive(active);
                 }
                 catch (Exception)
                 {
-                    // One GO failing to deactivate never aborts the rest.
+                    // One GO failing never aborts the rest.
                 }
             }
-            return c;
         }
 
-        // Graft the poc squid visuals onto the spawned stock robot.
-        // Returns null on any validation failure (caller keeps the v1 skin).
-        // On success returns the graft details for the log line.
-        internal static GraftCounts? GraftSquidBody(Robot robot, GameObject pocPrefab)
+        // Resolve the poc body subtree: direct child named
+        // "body" (the rig shape), else any descendant so named.
+        private static Transform ResolvePocBody(GameObject pocPrefab)
         {
-            if (robot == null || robot.transform == null || pocPrefab == null)
+            if (pocPrefab == null || pocPrefab.transform == null)
                 return null;
-            MeshFilter pocFilter = null;
-            MeshFilter[] filters = pocPrefab.GetComponentsInChildren<MeshFilter>(true);
-            if (filters != null)
+            Transform root = pocPrefab.transform;
+            for (int i = 0; i < root.childCount; i++)
             {
-                for (int i = 0; i < filters.Length; i++)
+                Transform child = root.GetChild(i);
+                if (child != null && IsPocBodyName(child.name))
+                    return child;
+            }
+            Transform[] all =
+                pocPrefab.GetComponentsInChildren<Transform>(true);
+            if (all != null)
+            {
+                for (int i = 0; i < all.Length; i++)
                 {
-                    if (filters[i] != null && filters[i].sharedMesh != null)
-                    {
-                        pocFilter = filters[i];
-                        break;
-                    }
+                    if (all[i] != null && all[i] != root &&
+                        IsPocBodyName(all[i].name))
+                        return all[i];
                 }
             }
-            if (pocFilter == null || pocFilter.sharedMesh == null)
+            return null;
+        }
+
+        // Validate a poc body subtree and count what the graft
+        // would carry. Pure read: touches nothing.
+        private static bool ValidatePocBody(Transform body,
+            out GraftCounts counts, out string reason)
+        {
+            counts = new GraftCounts();
+            reason = null;
+            if (body == null)
+            {
+                reason = "no poc body";
+                return false;
+            }
+            MeshRenderer[] renderers =
+                body.GetComponentsInChildren<MeshRenderer>(true);
+            int bad = 0;
+            if (renderers != null)
+            {
+                for (int i = 0; i < renderers.Length; i++)
+                {
+                    MeshRenderer r = renderers[i];
+                    MeshFilter mf = r == null
+                        ? null : r.GetComponent<MeshFilter>();
+                    if (r == null || mf == null || mf.sharedMesh == null ||
+                        !MaterialsMatchMesh(mf.sharedMesh.subMeshCount,
+                            r.sharedMaterials))
+                    {
+                        bad++;
+                        continue;
+                    }
+                    counts.renderers++;
+                    counts.subMeshes += mf.sharedMesh.subMeshCount;
+                    counts.materials += r.sharedMaterials.Length;
+                }
+            }
+            Transform[] all =
+                body.GetComponentsInChildren<Transform>(true);
+            if (all != null)
+            {
+                for (int i = 0; i < all.Length; i++)
+                {
+                    if (all[i] != null && IsTrackChildName(all[i].name))
+                        counts.tracks++;
+                }
+            }
+            Collider col = body.GetComponent<Collider>();
+            bool solid = col != null && col.enabled && !col.isTrigger;
+            if (solid)
+            {
+                counts.colliderKind = col.GetType().Name;
+                SphereCollider sphere = col as SphereCollider;
+                CapsuleCollider capsule = col as CapsuleCollider;
+                BoxCollider box = col as BoxCollider;
+                if (sphere != null)
+                    counts.colliderRadius = sphere.radius;
+                else if (capsule != null)
+                    counts.colliderRadius = capsule.radius;
+                else if (box != null)
+                    counts.colliderRadius = box.size.magnitude * 0.5f;
+            }
+            int rendererTotal = renderers == null ? 0 : renderers.Length;
+            if (!GraftPlanValid(true, rendererTotal, bad, solid))
+            {
+                reason = !solid
+                    ? "no poc body collider"
+                    : "poc body renderer mismatch " + bad + "/" +
+                      rendererTotal;
+                return false;
+            }
+            return true;
+        }
+
+        // Strip anything non-visual from the clone defensively
+        // (census of the deployed poc: body subtrees carry no
+        // MonoBehaviour/Rigidbody/Light today; a future poc
+        // must not smuggle a second Robot/AI/light in).
+        private static void StripNonVisual(GameObject clone)
+        {
+            Component[] comps =
+                clone.GetComponentsInChildren<Component>(true);
+            if (comps == null)
+                return;
+            for (int i = 0; i < comps.Length; i++)
+            {
+                Component c = comps[i];
+                if (c == null || c is Transform || c is MeshFilter ||
+                    c is MeshRenderer || c is Collider)
+                    continue;
+                try { UnityEngine.Object.DestroyImmediate(c); }
+                catch (Exception) { }
+            }
+        }
+
+        private static void SetLayerRecursive(GameObject go, int layer)
+        {
+            Transform[] all = go.GetComponentsInChildren<Transform>(true);
+            if (all == null)
+                return;
+            for (int i = 0; i < all.Length; i++)
+            {
+                if (all[i] != null && all[i].gameObject != null)
+                    all[i].gameObject.layer = layer;
+            }
+        }
+
+        // Graft the poc D3 body subtree onto the spawned stock
+        // robot. Validation and clone build happen BEFORE the
+        // stock visuals are hidden; any failure restores them
+        // and returns null (v1 skin stands, visible/hittable).
+        internal static GraftCounts? GraftD3Body(Robot robot,
+            GameObject pocPrefab, out string failReason)
+        {
+            failReason = null;
+            if (robot == null || robot.transform == null ||
+                pocPrefab == null)
+            {
+                failReason = "no robot/prefab";
                 return null;
-            MeshRenderer pocRenderer = pocFilter.GetComponent<MeshRenderer>();
-            if (pocRenderer == null)
+            }
+            Transform pocBody = ResolvePocBody(pocPrefab);
+            GraftCounts c;
+            string reason;
+            if (!ValidatePocBody(pocBody, out c, out reason))
+            {
+                failReason = reason;
                 return null;
-            Material[] pocMats = pocRenderer.sharedMaterials;
-            Mesh squidMesh = pocFilter.sharedMesh;
-            if (!MaterialsMatchMesh(squidMesh.subMeshCount, pocMats))
-                return null;
-            GraftCounts c = HideStockVisuals(robot);
-            c.subMeshes = squidMesh.subMeshCount;
-            c.materials = pocMats.Length;
-            GameObject body = new GameObject(kGraftChildName);
+            }
+            // Pooled reuse: drop any previous graft first so
+            // spawns never stack bodies/colliders.
+            for (int i = robot.transform.childCount - 1; i >= 0; i--)
+            {
+                Transform child = robot.transform.GetChild(i);
+                if (child != null && IsGraftChildName(child.name))
+                {
+                    try
+                    {
+                        UnityEngine.Object.DestroyImmediate(
+                            child.gameObject);
+                    }
+                    catch (Exception) { }
+                }
+            }
+            GraftCounts hideCounts;
+            List<GameObject> stockVisuals =
+                CollectStockVisuals(robot, out hideCounts);
+            GameObject clone = null;
+            bool stockHidden = false;
             try
             {
-                body.transform.SetParent(robot.transform, false);
-                body.transform.localPosition = Vector3.zero;
-                body.transform.localRotation = Quaternion.identity;
-                body.transform.localScale = Vector3.one;
-                MeshFilter mf = body.AddComponent<MeshFilter>();
-                mf.sharedMesh = squidMesh;
-                MeshRenderer mr = body.AddComponent<MeshRenderer>();
-                mr.sharedMaterials = pocMats;
-                // shadowCastingMode (not the obsolete castShadows) --
-                // same value as the poc body renderer.
-                mr.shadowCastingMode = pocRenderer.shadowCastingMode;
-                mr.receiveShadows = pocRenderer.receiveShadows;
-                mr.lightProbeUsage = pocRenderer.lightProbeUsage;
-                mr.reflectionProbeUsage = pocRenderer.reflectionProbeUsage;
-                // Hitbox (Dec 3 collider fix): copy the poc body's own
-                // SphereCollider onto the graft child. The poc body GO
-                // is layer Enemy_Mesh (11) and its collider is the one
-                // primaries hit on placed squids. Two things MUST both
-                // happen: (a) a solid collider on the graft, and (b)
-                // the child's layer set to the robot root's layer -- a
-                // fresh GameObject is Default (0), which the shipped
-                // matrix also never collides with Player_Proj (12).
-                // No poc body collider -> fail the graft (v1 skin
-                // stands, its part colliders still work) rather than
-                // grafting an unhittable squid.
-                SphereCollider pocCollider = pocRenderer.GetComponent<SphereCollider>();
-                if (pocCollider == null)
+                clone = UnityEngine.Object.Instantiate(
+                    pocBody.gameObject);
+                clone.SetActive(false);
+                clone.name = kGraftChildName;
+                StripNonVisual(clone);
+                Collider col = clone.GetComponent<Collider>();
+                if (col == null || col.isTrigger)
                 {
-                    Debug.Log(kTag + " graft failed (no poc body collider) -- v1 skin stands");
-                    try { UnityEngine.Object.Destroy(body); } catch { }
+                    failReason = "no poc body collider";
+                    UnityEngine.Object.DestroyImmediate(clone);
                     return null;
                 }
-                body.layer = robot.transform.gameObject.layer;
-                SphereCollider sc = body.AddComponent<SphereCollider>();
-                sc.center = pocCollider.center;
-                sc.radius = pocCollider.radius;
-                sc.isTrigger = pocCollider.isTrigger;
-                c.colliderLayer = body.layer;
-                c.colliderRadius = sc.radius;
+                clone.transform.SetParent(robot.transform, false);
+                clone.transform.localPosition =
+                    pocBody.localPosition;
+                clone.transform.localRotation =
+                    pocBody.localRotation;
+                clone.transform.localScale = pocBody.localScale;
+                // Hitbox layer: robot root layer (Enemy_Mesh 11).
+                // A fresh clone subtree keeps poc layers (also
+                // 11 today); force the robot's so primaries
+                // (Player_Proj 12) collide on every type.
+                SetLayerRecursive(clone,
+                    robot.transform.gameObject.layer);
+                col.enabled = true;
+                c.colliderLayer = clone.layer;
+                if (hideCounts.hiddenBody == 0)
+                {
+                    // Nothing to hide means the stock visual set
+                    // was not found; grafting would double-render.
+                    failReason = "no stock visuals to hide";
+                    UnityEngine.Object.DestroyImmediate(clone);
+                    return null;
+                }
+                SetStockVisualsActive(stockVisuals, false);
+                stockHidden = true;
+                clone.SetActive(true);
             }
             catch (Exception ex)
             {
-                Debug.Log(kTag + " graft child build failed (fail open): " + ex.Message);
-                try { UnityEngine.Object.Destroy(body); } catch { }
+                failReason = "graft build failed: " + ex.Message;
+                if (stockHidden)
+                    SetStockVisualsActive(stockVisuals, true);
+                if (clone != null)
+                {
+                    try
+                    {
+                        UnityEngine.Object.DestroyImmediate(clone);
+                    }
+                    catch (Exception) { }
+                }
                 return null;
             }
-            // fire_pos = [root, root] (placed-bot parity -- see header).
-            // The stock 4 gun-tip positions sit ~1.7 m ahead of the
-            // squid's nose; placed poc bots fire from the root Transform
-            // (converter Cmd 10) and fire cleanly with it.
+            c.hiddenBody = hideCounts.hiddenBody;
+            c.hiddenFx = hideCounts.hiddenFx;
+            // fire_pos = [root, root] (placed-bot parity -- see
+            // header), index reset with the shrink.
             try
             {
-                robot.fire_pos = new Transform[] { robot.transform, robot.transform };
-                // Reset fire_pos_index to 0 with the array: the index
-                // may be 2 from InitFirePosIndex's num=4 draw
-                // (Random.Range(0,2)*2) during spawn, when the array
-                // was still the stock length 4 (Robot.Start runs
-                // synchronously inside SpawnRobotFromMatcen via the
-                // virtual-dispatch callvirt SaveLoadBase.Start, before
-                // this graft runs). The array is now length 2, so a
-                // stale 2 is out of range and MaybeFire's bare read
-                // would throw every frame. Defence in depth for the
-                // shrink path; the MaybeFire Prefix is the primary
-                // fix (see MaybeFireIndexFix.cs). Fail-open: the
-                // reset returns false if the field is unreadable.
+                robot.fire_pos = new Transform[]
+                    { robot.transform, robot.transform };
                 MaybeFireIndexFix.ResetFirePosIndex(robot);
             }
             catch (Exception ex)
@@ -458,19 +676,38 @@ namespace GameMod
                         Debug.Log(kTag + " skipped (no poc prefab " + PrefabNameFor(robot.robot_type) + ") matcen=" + mpos + " type=" + robot.robot_type + " d3=" + prod + " -- v1 skin stands");
                         return;
                     }
-                    GraftCounts? graft = GraftSquidBody(robot, pocPrefab);
+                    string failReason;
+                    GraftCounts? graft = GraftD3Body(robot, pocPrefab,
+                        out failReason);
                     if (graft == null)
                     {
-                        Debug.Log(kTag + " graft failed (validation) matcen=" + mpos + " type=" + robot.robot_type + " d3=" + prod + " -- v1 skin stands");
+                        Debug.Log(kTag + " graft failed (" + failReason
+                            + ") matcen=" + mpos + " type="
+                            + robot.robot_type + " d3=" + prod
+                            + " -- v1 skin stands (stock untouched)");
                         return;
                     }
                     GraftCounts g = graft.Value;
                     Debug.Log(kTag + " matcen=" + mpos + " type=" + robot.robot_type + " d3=" + prod
-                        + " slot=" + (slot + 1) + " d3mesh=1 mesh=mesh_enemy_squid"
+                        + " slot=" + (slot + 1) + " d3body=1"
+                        + " renderers=" + g.renderers
+                        + " tracks=" + g.tracks
                         + " submeshes=" + g.subMeshes + " materials=" + g.materials
                         + " hidden_body=" + g.hiddenBody + " hidden_fx=" + g.hiddenFx
-                        + " collider=sphere r=" + g.colliderRadius + " layer=" + g.colliderLayer
+                        + " collider=" + g.colliderKind + " r=" + g.colliderRadius + " layer=" + g.colliderLayer
                         + " fire_pos=root");
+                    // Bind D3 keyframes to the cloned rig now.
+                    // BotWeapons' matcen latch also calls this,
+                    // but postfix order between the two hooks is
+                    // not guaranteed, and an unarmed prod (Tubbs)
+                    // never reaches that latch at all. Re-bind
+                    // in the same spawn call is identity-pose
+                    // safe (no Update has run yet).
+                    try { BotKeyframeDriver.OnLatched(robot, prod); }
+                    catch (Exception ex)
+                    {
+                        Debug.Log(kTag + " keyframe latch failed (fail open): " + ex.Message);
+                    }
                 }
                 catch (Exception ex)
                 {
