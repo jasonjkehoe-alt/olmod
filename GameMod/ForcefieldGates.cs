@@ -157,6 +157,7 @@ namespace GameMod
             // too; only pass/trigger/initial_down become
             // gates below.
             ScaleAllFields(data);
+            RefreshSegments();
             MatchGates(data);
             foreach (Gate gate in s_gates)
             {
@@ -268,7 +269,7 @@ namespace GameMod
                 try
                 {
                     ScaleField(best, rec.WidthM, rec.HeightM,
-                        rec.Room);
+                        rec.Room, rec.Pos);
                 }
                 catch (Exception ex)
                 {
@@ -278,39 +279,128 @@ namespace GameMod
             }
         }
 
-        private static void ScaleField(GameObject go,
-            float targetW, float targetH, string room)
+        // Projected in-plane extents of the field's renderers
+        // on its own right/up axes, from each renderer's LOCAL
+        // mesh bounds corners transformed to world (Dec 16
+        // 2026 Track C). The old measure projected the world
+        // AABB corners: for a field whose plane is rotated off
+        // the world axes the AABB is fatter than the plane, so
+        // curW/curH read large and the field under-scaled --
+        // a rectangle short of the portal edges. Mesh bounds
+        // are exact for the plane whatever its rotation.
+        // Falls back to world-bounds corners for a renderer
+        // with no MeshFilter (old behaviour for that part).
+        private static bool MeasureField(GameObject go,
+            Vector3 right, Vector3 up,
+            out float minW, out float maxW,
+            out float minH, out float maxH)
         {
+            minW = minH = float.MaxValue;
+            maxW = maxH = float.MinValue;
             Renderer[] rends =
                 go.GetComponentsInChildren<Renderer>(true);
-            if (rends.Length == 0)
-                return;
-            Bounds b = rends[0].bounds;
-            for (int i = 1; i < rends.Length; i++)
-                b.Encapsulate(rends[i].bounds);
+            bool any = false;
+            foreach (Renderer rend in rends)
+            {
+                if (rend == null)
+                    continue;
+                MeshFilter mf =
+                    rend.GetComponent<MeshFilter>();
+                for (int i = 0; i < 8; i++)
+                {
+                    Vector3 corner;
+                    if (mf != null && mf.sharedMesh != null)
+                    {
+                        Bounds lb = mf.sharedMesh.bounds;
+                        corner = rend.transform.TransformPoint(
+                            lb.center + new Vector3(
+                                (i & 1) == 0 ? -lb.extents.x
+                                             : lb.extents.x,
+                                (i & 2) == 0 ? -lb.extents.y
+                                             : lb.extents.y,
+                                (i & 4) == 0 ? -lb.extents.z
+                                             : lb.extents.z));
+                    }
+                    else
+                    {
+                        Bounds b = rend.bounds;
+                        corner = b.center + new Vector3(
+                            (i & 1) == 0 ? -b.extents.x
+                                         : b.extents.x,
+                            (i & 2) == 0 ? -b.extents.y
+                                         : b.extents.y,
+                            (i & 4) == 0 ? -b.extents.z
+                                         : b.extents.z);
+                    }
+                    float w = Vector3.Dot(corner, right);
+                    float h = Vector3.Dot(corner, up);
+                    if (w < minW) minW = w;
+                    if (w > maxW) maxW = w;
+                    if (h < minH) minH = h;
+                    if (h > maxH) maxH = h;
+                    any = true;
+                }
+            }
+            return any;
+        }
+
+        private static void ScaleField(GameObject go,
+            float targetW, float targetH, string room,
+            Vector3 targetCentre)
+        {
             Vector3 right = go.transform.right;
             Vector3 up = go.transform.up;
-            // Project AABB extents on the field axes.
-            float curW = 0f, curH = 0f;
-            for (int i = 0; i < 8; i++)
-            {
-                Vector3 corner = b.center + new Vector3(
-                    (i & 1) == 0 ? -b.extents.x : b.extents.x,
-                    (i & 2) == 0 ? -b.extents.y : b.extents.y,
-                    (i & 4) == 0 ? -b.extents.z : b.extents.z);
-                Vector3 rel = corner - go.transform.position;
-                curW = Math.Max(curW,
-                    Math.Abs(Vector3.Dot(rel, right)) * 2f);
-                curH = Math.Max(curH,
-                    Math.Abs(Vector3.Dot(rel, up)) * 2f);
-            }
+            float minW, maxW, minH, maxH;
+            if (!MeasureField(go, right, up,
+                    out minW, out maxW, out minH, out maxH))
+                return;
+            float curW = maxW - minW;
+            float curH = maxH - minH;
             if (curW < 0.05f || curH < 0.05f)
                 return;
-            float sx = Mathf.Clamp(targetW / curW, 0.2f, 8f);
-            float sy = Mathf.Clamp(targetH / curH, 0.2f, 8f);
+            float rawSx = targetW / curW;
+            float rawSy = targetH / curH;
+            float sx = Mathf.Clamp(rawSx, 0.2f, 8f);
+            float sy = Mathf.Clamp(rawSy, 0.2f, 8f);
+            if (sx != rawSx || sy != rawSy)
+                Debug.Log(kTag + " WARNING: scale clamp at " +
+                    go.transform.position + " (" +
+                    (room ?? "?") + "): wanted x" +
+                    rawSx.ToString("0.00") + "/x" +
+                    rawSy.ToString("0.00") + " clamped to x" +
+                    sx.ToString("0.00") + "/x" +
+                    sy.ToString("0.00") +
+                    " -- field will NOT cover the portal.");
             Vector3 ls = go.transform.localScale;
             go.transform.localScale = new Vector3(
                 ls.x * sx, ls.y * sy, ls.z);
+            // Recentre on the portal (Dec 16 2026 Track C):
+            // scaling about the prop origin leaves the plane
+            // shifted whenever the renderer centre is offset
+            // from the origin, opening a gap on one side.
+            // Shift in-plane so the measured bounds centre
+            // lands on the sidecar portal centre; depth along
+            // the normal is untouched.
+            float fMinW, fMaxW, fMinH, fMaxH;
+            string finalNote = "";
+            if (MeasureField(go, right, up,
+                    out fMinW, out fMaxW, out fMinH, out fMaxH))
+            {
+                float shiftW = Vector3.Dot(targetCentre, right)
+                    - (fMinW + fMaxW) * 0.5f;
+                float shiftH = Vector3.Dot(targetCentre, up)
+                    - (fMinH + fMaxH) * 0.5f;
+                if (Math.Abs(shiftW) > 0.001f ||
+                    Math.Abs(shiftH) > 0.001f)
+                    go.transform.position +=
+                        right * shiftW + up * shiftH;
+                finalNote = " final " +
+                    (fMaxW - fMinW).ToString("0.00") + "x" +
+                    (fMaxH - fMinH).ToString("0.00") +
+                    " m centreShift " +
+                    shiftW.ToString("+0.00;-0.00") + "/" +
+                    shiftH.ToString("+0.00;-0.00") + " m";
+            }
             Debug.Log(kTag + " scaled field " + (room ?? "?") +
                 " at " + go.transform.position + ": " +
                 curW.ToString("0.0") + "x" +
@@ -318,7 +408,7 @@ namespace GameMod
                 targetW.ToString("0.0") + "x" +
                 targetH.ToString("0.0") + " m (x" +
                 sx.ToString("0.00") + "/x" +
-                sy.ToString("0.00") + ")");
+                sy.ToString("0.00") + ")" + finalNote);
         }
 
         private static void MatchGates(
