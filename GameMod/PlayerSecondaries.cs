@@ -129,6 +129,27 @@ namespace GameMod
             return carrierUnlockedInSave;
         }
 
+        // Pickup visual key (Dec 16, 2026 missile packs):
+        // a placed pickup whose D3 name is the identity's
+        // pack generic (4packConc etc, sidecar pickup_pack)
+        // wears the pack model; anything else the single.
+        // Pure decision, offline-verifier driven.
+        internal static string PickupVisualKey(
+            D3Sidecar.PlayerSecondaryRecord sec, string d3Name)
+        {
+            if (sec == null)
+                return null;
+            if (!string.IsNullOrEmpty(
+                    sec.PickupPackGeneric) &&
+                !string.IsNullOrEmpty(
+                    sec.PickupPackItemMeshKey) &&
+                string.Equals(d3Name,
+                    sec.PickupPackGeneric,
+                    StringComparison.OrdinalIgnoreCase))
+                return sec.PickupPackItemMeshKey;
+            return sec.MeshKey + "_item";
+        }
+
         internal static bool TryCarrier(string name,
             out MissileType carrier)
         {
@@ -173,6 +194,12 @@ namespace GameMod
                 {
                     LoadMeshSet(key);
                     LoadMeshSet(key + "_item");
+                    // Only these four identities have a
+                    // D3 pack generic/model.
+                    if (key == "concussion" ||
+                        key == "homing" || key == "frag" ||
+                        key == "guided")
+                        LoadMeshSet(key + "_pack_item");
                     LoadArt("tex_" + key + "_hud");
                     LoadArt("tex_" + key + "_icon");
                 }
@@ -481,7 +508,8 @@ namespace GameMod
                     Record(data, rec.PlayerSecondaryIndex);
                 if (sec == null)
                     continue;
-                string key = sec.MeshKey + "_item";
+                string key = PickupVisualKey(sec,
+                    rec.D3Name);
                 Mesh mesh;
                 Material[] mats;
                 if (!s_meshes.TryGetValue(key, out mesh) ||

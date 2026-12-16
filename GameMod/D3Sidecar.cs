@@ -419,6 +419,15 @@ namespace GameMod
             public string PickupGeneric;
             public int PickupAmmoCount; // -1 = none carried
             public string PickupModel;
+            // 4-pack pickup variant (Dec 16, 2026 missile
+            // packs): D3 pack generic name (4packConc etc),
+            // its ammo_count and pack item mesh key; all
+            // null/-1 when the identity has no pack generic
+            // or the sidecar predates pickup_pack.
+            public string PickupPackGeneric;
+            public int PickupPackAmmoCount = -1;
+            public string PickupPackModel;
+            public string PickupPackItemMeshKey;
             // Homing block (null in sidecar = all zero/false).
             public bool HasHoming;
             public bool Guided;
@@ -4404,6 +4413,22 @@ namespace GameMod
                         PickupModel =
                             GetString(pickup, "model"),
                     };
+                    JObject pack = rec["pickup_pack"]
+                        as JObject;
+                    if (pack != null)
+                    {
+                        int packAmmo;
+                        outRec.PickupPackGeneric =
+                            GetString(pack, "generic");
+                        if (GetNullableInt(pack,
+                                "ammo_count", out packAmmo))
+                            outRec.PickupPackAmmoCount =
+                                packAmmo;
+                        outRec.PickupPackModel =
+                            GetString(pack, "model");
+                        outRec.PickupPackItemMeshKey =
+                            GetString(pack, "item_mesh_key");
+                    }
                     JObject homing = rec["homing"] as JObject;
                     if (homing != null)
                     {
