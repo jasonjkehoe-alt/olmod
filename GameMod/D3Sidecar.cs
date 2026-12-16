@@ -5536,17 +5536,27 @@ namespace GameMod
                         !GetInt(cycleObj, "to", out cTo) ||
                         !GetFloat(cycleObj, "cycle_s", out cS) ||
                         cFrom < 0 || cTo <= cFrom || cTo > 1000 ||
-                        cS <= 0f || cS > 120f)
+                        cS <= 0f || cS > 3600f)
                     {
-                        refusal = "keyframes[" + i
-                            + "] cycle_anim malformed";
-                        return false;
+                        // Dec 15 2026 L1 flight: Rotatinglight
+                        // cycle_s=192 tripped the old 120 cap and
+                        // refused the WHOLE sidecar, stock weapons
+                        // level-wide. One bad cycle degrades that
+                        // record only, loudly; sidecar stands.
+                        Log("[D3Sidecar] keyframes[" + i + "] ("
+                            + gname + ") cycle_anim malformed -- "
+                            + "cycle OFF for this record only, "
+                            + "sidecar stands.");
                     }
-                    record.HasCycle = true;
-                    record.CycleFrom = cFrom;
-                    record.CycleTo = cTo;
-                    record.CycleS = cS;
-                    record.CycleSource = GetString(cycleObj, "source");
+                    else
+                    {
+                        record.HasCycle = true;
+                        record.CycleFrom = cFrom;
+                        record.CycleTo = cTo;
+                        record.CycleS = cS;
+                        record.CycleSource =
+                            GetString(cycleObj, "source");
+                    }
                 }
                 JArray anims = rec["anims"] as JArray;
                 JArray tracks = rec["tracks"] as JArray;
