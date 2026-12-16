@@ -146,20 +146,12 @@ namespace GameMod
     [HarmonyPatch(typeof(UnityAudio), "PlaySound")]
     internal class MPSoundOcclusion_UnityAudio_PlaySound
     {
-        static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> codes)
-        {
-            foreach (var code in codes)
-            {
-                if (code.opcode == OpCodes.Call && code.operand == AccessTools.Method(typeof(AudioSource), "Play"))
-                {
-                    yield return new CodeInstruction(OpCodes.Nop);
-                }
-                else
-                {
-                    yield return code;
-                }
-            }
-        }
+        // Dec 15 2026 (Pyro/luponix fix, MIT): transpiler
+        // matched OpCodes.Call but stock Play() is callvirt,
+        // so NOP never fired and postfix Play() double-started
+        // every sound. Transpiler + postfix Play removed;
+        // stock start is the single start, filter/boost below
+        // still applied in same call stack.
 
         static void Postfix(int __result, Vector3 pos3d)
         {
@@ -229,7 +221,6 @@ namespace GameMod
                         MPSoundExt.m_a_filter[__result].enabled = false;
                     }
                 }
-                MPSoundExt.m_a_source[__result].Play();  // Nop'd out in the transpiler
             }
         }
     }
