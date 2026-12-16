@@ -78,6 +78,27 @@ namespace GameMod
     //     this driver owns movement and the stock combat
     //     modes (CIRCLE/ZIGZAG/CHARGER/GETBEHIND/ZOOM/
     //     CLAW/BACKOFF) are illegal + redirected.
+    //     Track A (Dec 16 2026, Jason L1 Trainee: bots
+    //     slow, easy to hit, not evading vs D3): the Dec
+    //     16 log shows only 10/42 RAS ever drove -- combat
+    //     happens outside the 5 m circle, where the banned
+    //     stock combat modes left straight APPROACH whose
+    //     force tapers as min(dist/2, approach x
+    //     dl_combat 0.6) and drag bleeds what is left.
+    //     D3 MOVE_RELATIVE outside circle moves toward
+    //     the target at attack speed with the accel cap,
+    //     no taper, and circle status has hysteresis
+    //     (AIStatusCircleFrame: enter <= circle, exit
+    //     > 1.5 x circle). This driver now does both:
+    //     hysteresis bands, and outside the band with the
+    //     target VISIBLE it drives the approach at D3
+    //     attack speed (visible = straight line is clear;
+    //     not visible = stock pathfind stands, no
+    //     wall-wedging). Goal/dodge/circle values are
+    //     difficulty-scaled per AImain.cpp:3784-3788
+    //     (D3Difficulty); before this they were raw
+    //     Hotshot values at every difficulty while stock
+    //     dl_* scales stacked underneath the approach.
     //   - Dodge probability applies to any latched bot
     //     whose D3 data says it dodges (AIF_DODGE flag +
     //     dodge_percent > 0), as in D3; stock dodge
@@ -202,6 +223,19 @@ namespace GameMod
             return p;
         }
 
+        // AIStatusCircleFrame hysteresis (AImain.cpp:
+        // 4028-4048): enter at dist <= circle, exit only
+        // at dist > 1.5 x circle. Pure.
+        internal static bool NextInCircle(bool inCircle,
+            float dist, float circleM)
+        {
+            if (circleM <= 0f)
+                return false;
+            if (inCircle)
+                return dist <= 1.5f * circleM;
+            return dist <= circleM;
+        }
+
         // MOVE_RELATIVE strafe axis block (AImain.cpp
         // 4970-4999): 2 s blocks, phase offset per bot
         // (D3 OBJNUM). Returns 0=+right 1=-right 2=+up
@@ -292,6 +326,7 @@ namespace GameMod
         private bool m_hasTarget;
         private Vector3 m_dodgeDir;
         private float m_dodgeTill = -100f;
+        private bool m_inCircle;
         private bool m_loggedFail;
         private bool m_loggedDrive;
 
@@ -315,15 +350,28 @@ namespace GameMod
             float? accel = EvaderDriver.AccelMps2(ai);
             if (accel.HasValue)
                 m_accel = accel.Value;
+            int difficulty =
+                D3Difficulty.CurrentDifficulty();
             if (goal)
             {
-                m_circleM =
-                    EvaderDriver.CircleDistM(ai).Value;
+                m_circleM = D3Difficulty.CircleDist(
+                    EvaderDriver.CircleDistM(ai).Value,
+                    difficulty);
+                // Velocity is set directly here, so the
+                // D3 scalar applies alone (no stock dl_*
+                // in this path). Fallback: RobotAi already
+                // difficulty-netted the field; convert it
+                // back to the D3 goal velocity.
                 m_combatSpeed = ai.CombatSpeed.HasValue
-                    ? ai.CombatSpeed.Value
-                    : m_robot.AI_max_combat_speed;
+                    ? D3Difficulty.EvaderGoalSpeed(
+                          ai.CombatSpeed.Value, difficulty)
+                    : D3Difficulty.CombatGoalFromField(
+                          m_robot.AI_max_combat_speed,
+                          difficulty);
                 m_fleeSpeed = ai.BackoffSpeed.HasValue
-                    ? Math.Abs(ai.BackoffSpeed.Value)
+                    ? D3Difficulty.EvaderGoalSpeed(
+                          Math.Abs(ai.BackoffSpeed.Value),
+                          difficulty)
                     : m_combatSpeed;
                 m_accel = EvaderDriver.AccelMps2(ai).Value;
                 EnforceLegality();
@@ -331,7 +379,8 @@ namespace GameMod
             if (dodge)
             {
                 m_dodgePercent = ai.DodgePercent.Value;
-                m_dodgeSpeed = ai.DodgeSpeed.Value;
+                m_dodgeSpeed = D3Difficulty.DodgeGoalSpeed(
+                    ai.DodgeSpeed.Value, difficulty);
                 m_fovCos = ai.FovCos.HasValue
                     ? ai.FovCos.Value : -1f;
                 m_lifePreservation =
@@ -365,7 +414,8 @@ namespace GameMod
                 " combat=" + m_combatSpeed +
                 " accel=" + m_accel +
                 " dodge_pct=" + m_dodgePercent +
-                " dodge_speed=" + m_dodgeSpeed);
+                " dodge_speed=" + m_dodgeSpeed +
+                " diff=" + difficulty);
         }
 
         // Stock combat modes that contradict Evader goals
@@ -456,8 +506,23 @@ namespace GameMod
                 Vector3 pos = transform.position;
                 Vector3 toTarget = m_targetPos - pos;
                 float dist = toTarget.magnitude;
-                if (dist > m_circleM || dist < 0.01f)
-                    return; // stock approach/pathfind
+                if (dist < 0.01f)
+                    return;
+                m_inCircle = EvaderDriver.NextInCircle(
+                    m_inCircle, dist, m_circleM);
+                if (!m_inCircle)
+                {
+                    // MOVE_RELATIVE outside circle: toward
+                    // the target at attack speed. Visible
+                    // only -- not visible, stock pathfind
+                    // stands (no straight-line wall wedge).
+                    if (!m_robot.TargetVisible())
+                        return;
+                    desired = toTarget / dist;
+                    speed = m_combatSpeed;
+                    Steer(rb, desired, speed);
+                    return;
+                }
                 Vector3 dir;
                 if (dist < EvaderDriver.kFleeBandFactor *
                            m_circleM)
@@ -503,6 +568,12 @@ namespace GameMod
                 return;
             }
 
+            Steer(rb, desired, speed);
+        }
+
+        private void Steer(Rigidbody rb, Vector3 desired,
+                           float speed)
+        {
             if (!m_loggedDrive)
             {
                 m_loggedDrive = true;
@@ -511,6 +582,10 @@ namespace GameMod
             }
             // AIMoveTowardsDir: velocity toward goal
             // velocity, delta capped by accel x frametime.
+            // Stock Robot.FixedUpdate AddForce + rigidbody
+            // drag act on the same body; they do not
+            // overwrite this velocity (verified in the
+            // decompile, Dec 16 2026).
             Vector3 goalVel = desired * speed;
             rb.velocity = Vector3.MoveTowards(
                 rb.velocity, goalVel,

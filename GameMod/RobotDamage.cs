@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using HarmonyLib;
 using Overload;
 using UnityEngine;
@@ -23,6 +24,21 @@ namespace GameMod
     // analogue and is not scaled. The GuideBot is excluded
     // (friendly; RobotHp excludes it too). Multiplayer and
     // stock levels: stock scaling stands.
+    //
+    // Track A (Dec 16 2026, Jason L1 Trainee: everything
+    // one-shot, slow/easy bots): the net damage scalar is
+    // D3-exact (laser 7.5 x 2.75 = 20.6/bolt at Trainee;
+    // RAS 55 = 3 bolts, Swatter 500 = 25 bolts -- not a
+    // literal one-shot), but the correction inflated
+    // di.damage before stock ApplyDamage computed stun
+    // from it (di.damage x stun_multiplier x
+    // dl_robot_stun Trainee 1.3), so Trainee hits stun-
+    // locked bots far beyond stock -- D3 has no such
+    // freeze. stun_multiplier is divided by the same
+    // correction so stun sees the raw weapon damage.
+    // First hit per robot is logged (hp before, raw and
+    // net damage) so the next flight log proves
+    // shots-to-kill instead of relying on feel.
     [HarmonyPatch(typeof(GameplayManager), "StartLevel")]
     [HarmonyPriority(LevelLifecycle.PrioStartLevelRobotDamage)]
     public class GameplayManager_StartLevel_RobotDamage
@@ -56,11 +72,15 @@ namespace GameMod
     {
         private static bool s_active;
         private static float s_correction = 1.0f;
+        private static int s_difficulty;
+        private static readonly HashSet<int> s_firstHitLogged =
+            new HashSet<int>();
 
         internal static void StartLevel()
         {
             s_active = false;
             s_correction = 1.0f;
+            s_firstHitLogged.Clear();
             try
             {
                 if (GameplayManager.IsMultiplayer ||
@@ -70,6 +90,7 @@ namespace GameMod
                     return;
                 int difficulty =
                     D3Difficulty.CurrentDifficulty();
+                s_difficulty = difficulty;
                 s_correction =
                     D3Difficulty.RobotDamageCorrection(difficulty);
                 s_active = true;
@@ -93,8 +114,23 @@ namespace GameMod
             if (!s_active || robot == null ||
                 robot.m_is_guide_bot || di.force_death)
                 return;
+            if (s_firstHitLogged.Add(robot.GetInstanceID()))
+                Debug.Log("[D3RobotDamage] first hit " +
+                    robot.robot_type + " hp_before=" +
+                    robot.m_hp + "/" + robot.m_hp_starting +
+                    " raw_damage=" + di.damage +
+                    " net_damage=" + (di.damage *
+                        D3Difficulty.RobotDamageScalar(
+                            s_difficulty)) +
+                    " difficulty=" + s_difficulty);
             if (s_correction != 1.0f)
+            {
                 di.damage *= s_correction;
+                // Stock stun is computed from di.damage;
+                // de-inflate so the correction does not
+                // stun-lock bots at low difficulty.
+                di.stun_multiplier /= s_correction;
+            }
         }
     }
 }

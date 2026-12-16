@@ -24,15 +24,28 @@ namespace GameMod
     //                       narrowed by this slice.
     //   AI_max_combat_speed / AI_approach_max_speed /
     //   AI_path_move_speed  D3 max_vel x SCALE (x attack %
-    //                       for combat), capped 12.
+    //                       for combat), capped 12, then
+    //                       difficulty-netted (Track A,
+    //                       Dec 16 2026): field = raw x
+    //                       Diff_ai_speed / stock dl_*
+    //                       scale, so the NET speed stock
+    //                       movement applies is exactly
+    //                       D3 (D3Difficulty). Before this,
+    //                       stock dl_combat Trainee 0.6
+    //                       stacked alone under D3 speeds.
     //   m_dodge_speed       0 when D3 dodge_percent is 0
     //                       (never-dodge proven), else
-    //                       dodge_vel% x max_vel x SCALE.
+    //                       dodge_vel% x max_vel x SCALE
+    //                       netted the same way (stock
+    //                       dodge impulse x dl_dodge).
     //   AI_legal_BACKOFF / AI_legal_RUNAWAY
     //                       false when life_preservation 0
     //                       (never-flee proven), else true.
-    //   AI_backoff_speed    -flee_vel% x max_vel x SCALE.
-    //   AI_max_backoff_dist circle_distance x SCALE.
+    //   AI_backoff_speed    -flee_vel% x max_vel x SCALE
+    //                       x Diff_ai_speed (stock backoff
+    //                       has no dl scale of its own).
+    //   AI_max_backoff_dist circle_distance x SCALE x
+    //                       Diff_ai_circle_dist.
     //   AI_target_lead_scale lead_accuracy direct.
     //   m_firing_spread     fire_spread radians -> degrees.
     //   AI_awaken_dist      stock x hearing (relative).
@@ -108,19 +121,33 @@ namespace GameMod
             if (ai.FovDeg.HasValue)
                 robot.AI_fov = FovFloor(robot.AI_fov,
                                         ai.FovDeg.Value);
+            int difficulty =
+                D3Difficulty.CurrentDifficulty();
             if (ai.CombatSpeed.HasValue)
-                robot.AI_max_combat_speed = ai.CombatSpeed.Value;
+                robot.AI_max_combat_speed =
+                    D3Difficulty.CombatFieldSpeed(
+                        ai.CombatSpeed.Value, difficulty);
             if (ai.ApproachSpeed.HasValue)
                 robot.AI_approach_max_speed =
-                    ai.ApproachSpeed.Value;
+                    D3Difficulty.ApproachFieldSpeed(
+                        ai.ApproachSpeed.Value, difficulty,
+                        robot.m_is_melee);
             if (ai.PathSpeed.HasValue)
-                robot.AI_path_move_speed = ai.PathSpeed.Value;
+                robot.AI_path_move_speed =
+                    D3Difficulty.PathFieldSpeed(
+                        ai.PathSpeed.Value, difficulty);
             if (ai.DodgeSpeed.HasValue)
-                robot.m_dodge_speed = ai.DodgeSpeed.Value;
+                robot.m_dodge_speed =
+                    D3Difficulty.DodgeFieldSpeed(
+                        ai.DodgeSpeed.Value, difficulty);
             if (ai.BackoffSpeed.HasValue)
-                robot.AI_backoff_speed = ai.BackoffSpeed.Value;
+                robot.AI_backoff_speed =
+                    D3Difficulty.BackoffFieldSpeed(
+                        ai.BackoffSpeed.Value, difficulty);
             if (ai.BackoffDist.HasValue)
-                robot.AI_max_backoff_dist = ai.BackoffDist.Value;
+                robot.AI_max_backoff_dist =
+                    D3Difficulty.CircleDist(
+                        ai.BackoffDist.Value, difficulty);
             if (ai.LegalBackoff.HasValue)
                 robot.AI_legal_BACKOFF = ai.LegalBackoff.Value;
             if (ai.LegalRunaway.HasValue)
@@ -153,7 +180,8 @@ namespace GameMod
                       " combat=" + robot.AI_max_combat_speed +
                       " dodge=" + robot.m_dodge_speed +
                       " lead=" + robot.AI_target_lead_scale +
-                      " awaken=" + robot.AI_awaken_dist);
+                      " awaken=" + robot.AI_awaken_dist +
+                      " diff=" + difficulty);
         }
 
         private static D3Sidecar.RobotRecord MatchRobot(
