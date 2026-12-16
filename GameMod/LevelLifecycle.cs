@@ -68,6 +68,8 @@ namespace GameMod
         internal const int PrioPostLoadPostfixReflectionProbeFix = 560;
         internal const int PrioPostLoadPostfixDoorSkin = 550;
         internal const int PrioPostLoadPostfixMatcenSkin = 540;
+        // Track F matcen ghost: after skin/light settle.
+        internal const int PrioPostLoadPostfixMatcenGhost = 535;
         internal const int PrioPostLoadPostfixMatcenD3Bot = 530;
         // StartLevel postfixes: laser lifecycle first, then D3
         // consumers, sky, nav/beams; GuideBot default 400 untouched;

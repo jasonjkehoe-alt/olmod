@@ -661,6 +661,15 @@ namespace GameMod
             public float? FovCos;
             public float? LifePreservation;
             public float? MaxDeltaVel;
+            // Dec 16 2026 surface-walker crawl: D3 raw
+            // goal fields (SurfaceWalker.cs). Null when
+            // the sidecar carries no raw block = pin only.
+            public float? MaxVelRaw;
+            public float? AttackVelPercent;
+            public float? FleeVelPercent;
+            public float? Aggression;
+            public float? Roaming;
+            public float? Curiousity;
         }
 
         // matcens[] record (contract section 4): pos plus the D3
@@ -6226,7 +6235,25 @@ namespace GameMod
                         out ai.LifePreservation) &&
                     GetNullableFloatInRange(raw,
                         "max_delta_vel", 0f, 1000f,
-                        out ai.MaxDeltaVel);
+                        out ai.MaxDeltaVel) &&
+                    GetNullableFloatInRange(raw,
+                        "max_vel", 0f, 500f,
+                        out ai.MaxVelRaw) &&
+                    GetNullableFloatInRange(raw,
+                        "attack_vel_percent", 0f, 4f,
+                        out ai.AttackVelPercent) &&
+                    GetNullableFloatInRange(raw,
+                        "flee_vel_percent", 0f, 4f,
+                        out ai.FleeVelPercent) &&
+                    GetNullableFloatInRange(raw,
+                        "aggression", 0f, 2f,
+                        out ai.Aggression) &&
+                    GetNullableFloatInRange(raw,
+                        "roaming", 0f, 2f,
+                        out ai.Roaming) &&
+                    GetNullableFloatInRange(raw,
+                        "curiousity", 0f, 2f,
+                        out ai.Curiousity);
                 if (!rawOk)
                 {
                     refusal = where +

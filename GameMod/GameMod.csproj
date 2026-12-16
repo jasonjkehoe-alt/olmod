@@ -149,6 +149,7 @@
     <Compile Include="DoorPropMirror.cs" />
     <Compile Include="MatcenSkinFix.cs" />
     <Compile Include="MatcenD3BotFix.cs" />
+    <Compile Include="MatcenGhostFix.cs" />
     <Compile Include="DisableTimeCheat.cs" />
     <Compile Include="ExtendedConfig.cs" />
     <Compile Include="FastLoad.cs" />
@@ -222,6 +223,8 @@
     <Compile Include="KeyframePlayer.cs" />
     <Compile Include="ClutterAnimation.cs" />
     <Compile Include="ItemNanGuard.cs" />
+    <Compile Include="D3FpsProbe.cs" />
+    <Compile Include="DestroyableNullMaterialFix.cs" />
     <Compile Include="KeyframePlayer.cs" /><Compile Include="BotKeyframeDriver.cs" /><Compile Include="ThiefSteal.cs" />
     <Compile Include="PickupAmounts.cs" />
     <Compile Include="LevelError.cs" />

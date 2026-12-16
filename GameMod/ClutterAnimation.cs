@@ -181,6 +181,12 @@ namespace GameMod
             {
                 if (bound.Motion == null)
                     continue;
+                // Track D (Dec 16 2026): guys in inactive
+                // chunks do not need pose writes every frame;
+                // transform writes dirty physics/culling for
+                // nothing visible.
+                if (!bound.Motion.gameObject.activeInHierarchy)
+                    continue;
                 float frame = KeyframePlayer.FrameAt(
                     bound.Record.CycleFrom, bound.Record.CycleTo,
                     bound.Record.CycleS, elapsed + bound.PhaseS,
@@ -192,8 +198,16 @@ namespace GameMod
 
     public class ClutterAnimationDriver : MonoBehaviour
     {
+        // Track D: cap pose application at 30 Hz. The guy
+        // cycle is 6 s; per-frame application at high fps
+        // bought nothing visible.
+        private float m_nextTick;
+
         private void Update()
         {
+            if (Time.time < m_nextTick)
+                return;
+            m_nextTick = Time.time + 1f / 30f;
             try { ClutterAnimation.TickAll(); }
             catch (Exception ex)
             {

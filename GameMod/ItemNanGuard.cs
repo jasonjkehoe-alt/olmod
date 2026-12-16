@@ -28,8 +28,16 @@ namespace GameMod
 
         internal static void Scan()
         {
-            Item[] items = Object.FindObjectsOfType<Item>();
-            if (items == null) return;
+            // Track D (Dec 16 2026): stock Item.m_ItemList is
+            // the live item registry (Item.Awake adds, destroy
+            // removes). Iterating it replaces a 1/s
+            // FindObjectsOfType<Item> full-scene scan in a
+            // 63k-object level, and also covers items in
+            // inactive chunks before they activate. Snapshot
+            // first: repairing colliders must never mutate the
+            // list mid-iteration.
+            if (Item.m_ItemList == null) return;
+            Item[] items = Item.m_ItemList.ToArray();
             foreach (Item item in items)
             {
                 if (item == null) continue;

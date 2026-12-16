@@ -65,13 +65,15 @@ namespace GameMod
     // vision/fight_*/biased flight/avoid-friends.
     // Movement class IS applied (Dec 15 2026): raw
     // movement_type 3 (MC_WALKING) routes to the
-    // SurfaceWalker driver, which pins the robot to its
-    // placed surface instead of stock free flight.
+    // SurfaceWalker driver -- tangent surface crawl
+    // (Dec 16 2026: Evader move-relative toward the
+    // last-seen player position at attack speed, idle
+    // scrub in place) instead of stock free flight.
     // Goal logic IS applied for Evader 1 (Dec 15 2026,
     // option D): raw ai_type 2 routes to EvaderDriver
     // (move-relative + get-around at 0.55 x circle,
     // D3 dodge-probability roll); walkers excluded so
-    // SurfaceWalker pinning always wins.
+    // SurfaceWalker always owns them.
     internal static class RobotAi
     {
         private const string kTag = "[D3RobotAi]";
@@ -170,7 +172,7 @@ namespace GameMod
                     ScaledDist(baseline[1],
                                ai.PathfindScale.Value);
             if (SurfaceWalker.IsSurfaceBound(ai.MovementType))
-                SurfaceWalker.Attach(robot, gname);
+                SurfaceWalker.Attach(robot, ai, gname);
             else
                 EvaderDriver.Attach(robot, ai, gname);
             s_latched[id] = ai;
