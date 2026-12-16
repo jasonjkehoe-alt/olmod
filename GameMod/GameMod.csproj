@@ -149,6 +149,7 @@
     <Compile Include="DoorPropMirror.cs" />
     <Compile Include="MatcenSkinFix.cs" />
     <Compile Include="MatcenD3BotFix.cs" />
+    <Compile Include="MatcenGhostFix.cs" />
     <Compile Include="DisableTimeCheat.cs" />
     <Compile Include="ExtendedConfig.cs" />
     <Compile Include="FastLoad.cs" />
