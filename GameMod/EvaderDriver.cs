@@ -105,6 +105,17 @@ namespace GameMod
     //     trigger is disabled on those bots so the D3
     //     roll is the only trigger. Bots without the flag
     //     or with percent 0 keep stock behaviour.
+    //     Suppression is per-bot (MaybeDodge prefix below):
+    //     the stock gate RobotManager.AI_dodge_enabled is
+    //     a STATIC global (Cecil gate, Dec 16 2026 -- the
+    //     old probe looked for it on Robot, where it does
+    //     not exist, so stock dodge coexisted with the D3
+    //     roll). Setting the static false would disable
+    //     stock dodge for EVERY robot -- including
+    //     non-dodge D3 bots and, persisting in-session,
+    //     stock/MP levels loaded afterwards -- so it is
+    //     never touched; the prefix skips MaybeDodge only
+    //     on bots this driver dodge-drives.
     //   - Firing, aiming, wake, death, matcen spawn and
     //     GuideBot are untouched. FOV narrowing is not
     //     changed (Jason's open call); the raw D3 FOV cos
@@ -293,6 +304,34 @@ namespace GameMod
             }
             motion.Configure(ai, goal, dodge);
         }
+
+        // Stock dodge trigger suppression, per bot (see
+        // header): Robot.MaybeDodge is the stock trigger
+        // and its only global gate is the static
+        // RobotManager.AI_dodge_enabled, which must stay
+        // true for every non-D3-dodge robot. Skip the
+        // stock trigger only where the D3 dodge roll
+        // replaces it; fail open to stock on any error.
+        [HarmonyPatch(typeof(Robot), "MaybeDodge")]
+        internal static class MaybeDodgePatch
+        {
+            private static bool Prefix(Robot __instance)
+            {
+                try
+                {
+                    if (__instance == null)
+                        return true;
+                    EvaderMotion motion = __instance
+                        .GetComponent<EvaderMotion>();
+                    return motion == null ||
+                           !motion.DodgeDriven;
+                }
+                catch
+                {
+                    return true;
+                }
+            }
+        }
     }
 
     internal class EvaderMotion : MonoBehaviour
@@ -305,7 +344,6 @@ namespace GameMod
             AccessTools.Field(typeof(Robot),
                               "m_has_seen_player");
         private static bool s_loggedNoSeenField;
-        private static bool s_loggedNoDodgeField;
 
         private Robot m_robot;
         private string m_gname;
@@ -386,24 +424,10 @@ namespace GameMod
                 m_lifePreservation =
                     ai.LifePreservation.HasValue
                         ? ai.LifePreservation.Value : 0f;
-                // D3 roll replaces the stock dodge
-                // trigger on this bot when the stock
-                // field exists (AI_dodge_enabled is in
-                // the Assembly-CSharp metadata but is
-                // not a public Robot field -- compile-
-                // proven; reflection or stock stands).
-                FieldInfo dodgeField = AccessTools.Field(
-                    typeof(Robot), "AI_dodge_enabled");
-                if (dodgeField != null)
-                    dodgeField.SetValue(m_robot, false);
-                else if (!s_loggedNoDodgeField)
-                {
-                    s_loggedNoDodgeField = true;
-                    Debug.Log(EvaderDriver.kTag +
-                        " AI_dodge_enabled not on Robot;" +
-                        " stock dodge trigger stands" +
-                        " alongside the D3 roll");
-                }
+                // Stock dodge trigger is suppressed for
+                // this bot by MaybeDodgePatch (per-bot);
+                // RobotManager.AI_dodge_enabled is a
+                // static global and is never touched.
             }
             Debug.Log(EvaderDriver.kTag + " " + m_gname +
                 " attached goal=" + m_goal +
@@ -434,6 +458,8 @@ namespace GameMod
         }
 
         internal bool GoalDriven { get { return m_goal; } }
+
+        internal bool DodgeDriven { get { return m_dodge; } }
 
         internal void SetTargetPos(Vector3 pos)
         {
