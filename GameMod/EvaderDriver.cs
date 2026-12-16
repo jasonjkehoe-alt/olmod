@@ -65,9 +65,9 @@ namespace GameMod
     //     stock goals too -- named not-done, Jason chose
     //     the Evader 1 driver.
     //   - movement_type 3 (MC_WALKING) never attaches:
-    //     SurfaceWalker owns those bots and they stay
-    //     pinned (Scrubber is ai_type 2 in D3 data and
-    //     must not be unpinned by this driver).
+    //     SurfaceWalker owns those bots (tangent crawl,
+    //     Dec 16 2026; Scrubber is ai_type 2 in D3 data
+    //     and must not be flown by this driver).
     //   - AI_robot_no_move bots are never driven.
     //   - Outside circle distance the stock APPROACH /
     //     PATHFIND navigation stands (D3's move-toward
