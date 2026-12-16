@@ -2439,13 +2439,15 @@ namespace GameMod
                         role != "security_pass" && role != "pickup" &&
                         role != "player_gun" &&
                         role != "player_ammo" && role != "quad" &&
-                        role != "gunboy")
+                        role != "gunboy" &&
+                        role != "player_secondary")
                     {
                         refusalReason = "pickups[" + i + "] role is " +
                             (role ?? "<missing>") +
                             ", expected super_laser|afterburner|" +
                             "security_key|security_pass|pickup|" +
-                            "player_gun|player_ammo|quad|gunboy";
+                            "player_gun|player_ammo|quad|gunboy|" +
+                            "player_secondary";
                         return null;
                     }
                     Vector3 pos;
