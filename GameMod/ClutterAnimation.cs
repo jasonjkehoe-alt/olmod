@@ -152,9 +152,15 @@ namespace GameMod
             {
                 if (t == null || t.name != childName)
                     continue;
+                // KeyframePlayer pattern: climb while parent
+                // IS moving_sm, carrier = parent of topmost
+                // moving_sm. Old inverted climb ran to scene
+                // container root -> bound 0/37 Dec 15 2026.
                 Transform root = t;
                 while (root.parent != null &&
-                       !root.parent.name.StartsWith("moving_sm"))
+                       root.parent.name.StartsWith("moving_sm"))
+                    root = root.parent;
+                if (root.parent != null)
                     root = root.parent;
                 if (usedRoots.Contains(root.GetInstanceID()))
                     continue;
