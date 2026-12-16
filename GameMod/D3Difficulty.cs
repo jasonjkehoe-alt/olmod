@@ -37,6 +37,28 @@ namespace GameMod
     //     flight-proven baseline) is 1.0 under both models,
     //     so nothing changes there. Insane+ clamps to D3
     //     Insane (0.6) against stock 0.9.
+    //   - AI movement speed: AImain.cpp:3784-3788 init
+    //     scaling -- dodge_percent x Diff_ai_dodge_percent,
+    //     dodge_vel_percent x Diff_ai_dodge_speed,
+    //     max_velocity x Diff_ai_speed (walkers exempt),
+    //     max_turn_rate x Diff_ai_rotspeed, circle_distance
+    //     x Diff_ai_circle_dist. Track A (Dec 16 2026,
+    //     Jason L1 Trainee flight): these were NOT applied,
+    //     so stock Overload dl_* speed scales stacked alone
+    //     under D3-true speeds -- dl_combat_speed_scale
+    //     Trainee 0.6 (Hotshot 1.1) vs D3 Diff_ai_speed
+    //     Trainee 0.7 (Hotshot 1.0), dl_path 0.85,
+    //     dl_dodge_speed 0.45 vs D3 dodge goal velocity
+    //     0.2 x 0.7 = 0.14 of raw. Netting rule, same as
+    //     RobotDamage: field values are corrected by
+    //     D3/stock so the NET speed is exactly D3 at every
+    //     difficulty. Hotshot net combat speed drops 1.1 ->
+    //     1.0 of raw (D3-true; named in track-a report).
+    //     EvaderDriver sets velocity directly (no stock
+    //     scale in that path), so it applies the D3 scalar
+    //     alone. Turn rate is NOT netted: stock dl_turn
+    //     Trainee 0.85 vs D3 rotspeed 0.7 means ours aims
+    //     faster than D3, not slower -- named not-done.
     //   - Damage TO the player: Diff_player_damage
     //     {0.3,0.6,1,1.5,2} is defined but never used in the
     //     D3 source (ApplyDamageToPlayer applies armor scalars
@@ -68,6 +90,26 @@ namespace GameMod
         // initializer (Dec 14, 2026) -- not the decompile.
         private static readonly float[] kStockHpScale =
             { 1.45f, 1.20f, 1.00f, 0.95f, 0.90f, 0.90f };
+        // difficulty.cpp AI movement tables, D3 levels 0..4
+        // (AImain.cpp:3784-3788).
+        private static readonly float[] kAiSpeed =
+            { 0.70f, 0.80f, 1.00f, 1.10f, 1.20f };
+        private static readonly float[] kAiDodgeSpeed =
+            { 0.20f, 0.30f, 1.00f, 1.25f, 1.50f };
+        private static readonly float[] kAiCircleDist =
+            { 1.10f, 1.00f, 1.00f, 1.00f, 1.00f };
+        // Stock dl_* speed scales, Overload levels 0..5,
+        // read from the real Assembly-CSharp.dll by
+        // reflection (Dec 16, 2026) -- not the decompile.
+        private static readonly float[] kStockCombatSpeed =
+            { 0.60f, 0.85f, 1.10f, 1.25f, 1.35f, 1.35f };
+        private static readonly float[] kStockPathSpeed =
+            { 0.85f, 0.95f, 1.05f, 1.10f, 1.15f, 1.15f };
+        private static readonly float[] kStockDodgeSpeed =
+            { 0.45f, 0.75f, 0.90f, 1.00f, 1.05f, 1.05f };
+        private static readonly float[]
+            kStockChargerApproachSpeed =
+            { 0.70f, 0.90f, 1.10f, 1.30f, 1.40f, 1.40f };
 
         // multisafe.cpp SHIELD_BONUS / ENERGY_BONUS.
         internal const float kShieldEnergyBonus = 12f;
@@ -154,6 +196,146 @@ namespace GameMod
             if (stock > 5) stock = 5;
             return RobotDamageScalar(overloadDifficulty) /
                    kStockHpScale[stock];
+        }
+
+        private static int StockIndex(int overloadDifficulty)
+        {
+            if (overloadDifficulty < 0) return 0;
+            if (overloadDifficulty > 5) return 5;
+            return overloadDifficulty;
+        }
+
+        // D3 Diff_ai_speed at this difficulty. Pure.
+        internal static float AiSpeed(int overloadDifficulty)
+        {
+            return kAiSpeed[MapLevel(overloadDifficulty)];
+        }
+
+        // D3 Diff_ai_dodge_speed at this difficulty. Pure.
+        internal static float AiDodgeSpeed(
+            int overloadDifficulty)
+        {
+            return kAiDodgeSpeed[
+                MapLevel(overloadDifficulty)];
+        }
+
+        // D3 Diff_ai_circle_dist at this difficulty. Pure.
+        internal static float AiCircleDist(
+            int overloadDifficulty)
+        {
+            return kAiCircleDist[
+                MapLevel(overloadDifficulty)];
+        }
+
+        // Evader goal speeds (combat/flee) are set as
+        // velocity directly, no stock scale in that path:
+        // net = raw x Diff_ai_speed. Pure.
+        internal static float EvaderGoalSpeed(float rawSpeed,
+            int overloadDifficulty)
+        {
+            return rawSpeed * AiSpeed(overloadDifficulty);
+        }
+
+        // D3 dodge goal velocity: dodge_vel_percent scaled
+        // by Diff_ai_dodge_speed AND max_velocity scaled by
+        // Diff_ai_speed (AImain.cpp:3785-3786), so the
+        // scalar on the raw dodge speed is the product.
+        // Trainee 0.14, Hotshot 1.0, Insane 1.8. Pure.
+        internal static float DodgeGoalScalar(
+            int overloadDifficulty)
+        {
+            return AiDodgeSpeed(overloadDifficulty) *
+                   AiSpeed(overloadDifficulty);
+        }
+
+        internal static float DodgeGoalSpeed(float rawSpeed,
+            int overloadDifficulty)
+        {
+            return rawSpeed *
+                   DodgeGoalScalar(overloadDifficulty);
+        }
+
+        // RobotAi field corrections: stock movement
+        // multiplies the field by its dl_* scale hit-side
+        // (DoModeApproach/Circle/Zigzag use
+        // CombatSpeedScale, DoPathFollow dl_path, stock
+        // Dodge impulse dl_dodge_speed), so the field is
+        // set to raw x D3/stock and the net is exactly D3.
+        // Pure.
+        internal static float CombatFieldSpeed(float rawSpeed,
+            int overloadDifficulty)
+        {
+            return rawSpeed * AiSpeed(overloadDifficulty) /
+                   kStockCombatSpeed[
+                       StockIndex(overloadDifficulty)];
+        }
+
+        // Approach uses CombatSpeedScale for non-melee and
+        // dl_charger_approach_speed_scale for melee
+        // (DoModeApproach). Pure.
+        internal static float ApproachFieldSpeed(
+            float rawSpeed, int overloadDifficulty,
+            bool melee)
+        {
+            float stock = melee
+                ? kStockChargerApproachSpeed[
+                      StockIndex(overloadDifficulty)]
+                : kStockCombatSpeed[
+                      StockIndex(overloadDifficulty)];
+            return rawSpeed * AiSpeed(overloadDifficulty) /
+                   stock;
+        }
+
+        internal static float PathFieldSpeed(float rawSpeed,
+            int overloadDifficulty)
+        {
+            return rawSpeed * AiSpeed(overloadDifficulty) /
+                   kStockPathSpeed[
+                       StockIndex(overloadDifficulty)];
+        }
+
+        // Stock dodge impulse = m_dodge_speed x
+        // dl_dodge_speed_scale; net impulse = D3 dodge
+        // goal velocity. A raw 0 (never-dodge) stays 0.
+        // Pure.
+        internal static float DodgeFieldSpeed(float rawSpeed,
+            int overloadDifficulty)
+        {
+            if (rawSpeed <= 0f)
+                return 0f;
+            return rawSpeed *
+                   DodgeGoalScalar(overloadDifficulty) /
+                   kStockDodgeSpeed[
+                       StockIndex(overloadDifficulty)];
+        }
+
+        // AI_backoff_speed is used with NO stock dl scale
+        // (DoModeBackoff MoveTowardsTarget2 direct), so
+        // the field itself carries the D3 scalar. Pure.
+        internal static float BackoffFieldSpeed(
+            float rawSpeed, int overloadDifficulty)
+        {
+            return rawSpeed * AiSpeed(overloadDifficulty);
+        }
+
+        // AI_max_backoff_dist / Evader circle distance:
+        // raw x Diff_ai_circle_dist. Pure.
+        internal static float CircleDist(float rawDist,
+            int overloadDifficulty)
+        {
+            return rawDist *
+                   AiCircleDist(overloadDifficulty);
+        }
+
+        // Inverse of CombatFieldSpeed: recover the D3
+        // goal velocity from a difficulty-netted field
+        // value (Evader fallback when the sidecar carries
+        // no combat speed). Pure.
+        internal static float CombatGoalFromField(
+            float fieldSpeed, int overloadDifficulty)
+        {
+            return fieldSpeed * kStockCombatSpeed[
+                StockIndex(overloadDifficulty)];
         }
 
         internal static int CurrentDifficulty()
