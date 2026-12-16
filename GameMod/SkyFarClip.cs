@@ -173,9 +173,37 @@ namespace GameMod
         // (floor when no sky / no camera yet -- the ticker
         // re-scans every 5 s, so a null camera at load only
         // delays the derivation, never loses it).
+        // Track D (Dec 16 2026): cache the sky bounds found at
+        // level load. The 5 s ticker used to re-run
+        // Resources.FindObjectsOfTypeAll<MeshRenderer>() over
+        // the whole 63k-object level just to recompute camera
+        // distance to the same dome. Ticker now measures
+        // distance to cached bounds; a full scan runs only
+        // when the cache is empty (sky in a late chunk).
+        private static readonly System.Collections.Generic.List<Bounds>
+            s_skyBounds = new System.Collections.Generic.List<Bounds>();
+
+        internal static void ClearSkyBoundsCache()
+        {
+            s_skyBounds.Clear();
+        }
+
         private static bool ScanSkyBounds(Camera cam, out float requiredFar)
         {
             requiredFar = kFarClipFloor;
+            if (s_skyBounds.Count > 0)
+            {
+                foreach (Bounds b in s_skyBounds)
+                {
+                    float dist = (cam != null)
+                        ? Vector3.Distance(cam.transform.position, b.center)
+                        : b.size.magnitude;
+                    float need = RequiredFarClip(dist, b.extents.magnitude);
+                    if (need > requiredFar)
+                        requiredFar = need;
+                }
+                return true;
+            }
             MeshRenderer[] all = null;
             try { all = Resources.FindObjectsOfTypeAll<MeshRenderer>(); }
             catch (Exception ex)
@@ -201,6 +229,7 @@ namespace GameMod
                     if (b.size.magnitude <= kBigBoundsMagnitude)
                         continue;
                     found = true;
+                    s_skyBounds.Add(b);
                     float dist = (cam != null)
                         ? Vector3.Distance(cam.transform.position, b.center)
                         : b.size.magnitude;
@@ -243,6 +272,7 @@ namespace GameMod
 
         private static void OnLevelLoaded()
         {
+            ClearSkyBoundsCache();
             bool skyPresentAtLoad = EnsureFarClip();
             // Fog Mode Off (runtime guard): only when a D3 sky is
             // present, and only if fog is actually on. Measured off

@@ -234,6 +234,7 @@ namespace GameMod
 
         private static readonly Dictionary<int, BotState> s_bots =
             new Dictionary<int, BotState>();
+        private static int s_lastLatchLogCount = -1;
         private static readonly HashSet<string> s_claimed =
             new HashSet<string>();
         private static readonly HashSet<int> s_rejected =
@@ -276,6 +277,7 @@ namespace GameMod
             foreach (BotState state in s_bots.Values)
                 StopAmbient(state);
             s_bots.Clear();
+            s_lastLatchLogCount = -1;
             s_claimed.Clear();
             s_rejected.Clear();
             s_cueStack.Clear();
@@ -641,6 +643,17 @@ namespace GameMod
                 {
                     if (robot == null || robot.m_is_guide_bot)
                         continue;
+                    // Track D (Dec 16 2026): the 2 s rescan
+                    // recomputed nearest-instance pairs for
+                    // every already-latched bot (97 x instances
+                    // distance checks) only for TryLatch to
+                    // early-out. Skip known bots; only new
+                    // robots (container release / save-load)
+                    // need matching.
+                    int knownId = robot.GetInstanceID();
+                    if (s_bots.ContainsKey(knownId) ||
+                        s_rejected.Contains(knownId))
+                        continue;
                     float best = float.MaxValue;
                     foreach (D3Sidecar.RobotRecord rec in
                              data.Robots)
@@ -666,8 +679,16 @@ namespace GameMod
                 pairs.Sort((a, b) => a.Key.CompareTo(b.Key));
                 foreach (KeyValuePair<float, Robot> pair in pairs)
                     TryLatch(pair.Value, kRobotMatchToleranceM);
-                Debug.Log(kTag + " level latch: " + s_bots.Count +
-                    " bot(s) sounding on " + data.LevelTag);
+                // Track D: log on change only. The Dec 16 L2
+                // log carried 215 identical-cadence latch
+                // lines (one per 2 s rescan); Debug.Log file
+                // I/O on the main thread is not free.
+                if (s_bots.Count != s_lastLatchLogCount)
+                {
+                    s_lastLatchLogCount = s_bots.Count;
+                    Debug.Log(kTag + " level latch: " + s_bots.Count +
+                        " bot(s) sounding on " + data.LevelTag);
+                }
             }
             catch (Exception ex)
             {
