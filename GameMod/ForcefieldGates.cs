@@ -503,6 +503,37 @@ namespace GameMod
             }
         }
 
+        // External actor observation (Dec 17 2026 Child C):
+        // drop/raise trigger gates evaluated at the capsule
+        // position, not the player's.
+        internal static void ObserveExternal(Vector3 pos)
+        {
+            if (!s_active)
+                return;
+            foreach (Gate gate in s_gates)
+            {
+                if (gate.Done)
+                    continue;
+                var rec = gate.Rec;
+                if (rec.Kind == "trigger" && rec.HasDropTrigger &&
+                    Vector3.Distance(pos, rec.DropTriggerCentre) <=
+                        Math.Max(rec.DropTriggerRadius, 1.0f))
+                {
+                    SetField(gate, false, "external drop trigger");
+                    gate.Done = true;
+                }
+                else if (rec.Kind == "initial_down" &&
+                         rec.HasRaiseTrigger &&
+                         Vector3.Distance(pos,
+                             rec.RaiseTriggerCentre) <=
+                             Math.Max(rec.RaiseTriggerRadius, 1.0f))
+                {
+                    SetField(gate, true, "external raise trigger");
+                    gate.Done = true;
+                }
+            }
+        }
+
         internal static void Tick()
         {
             if (!s_active)

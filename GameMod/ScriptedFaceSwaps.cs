@@ -841,6 +841,51 @@ namespace GameMod
             }
             sched.Material.mainTexture = tex;
             sched.Material.mainTextureOffset = Vector2.zero;
+            // See-through glass (Dec 17 2026 Child C): a stage
+            // texture with D3 page alpha < 1 (MeshGlass1 0.21,
+            // Dirty glass 0.12) renders transparent at that
+            // alpha; the cloned initial material was opaque, so
+            // the Chemical Control window read as a solid wall.
+            // Opaque stages restore the opaque mode so a later
+            // monitor/screen swap never stays ghosted.
+            if (stage.Alpha >= 0f && stage.Alpha < 0.999f)
+            {
+                Material m = sched.Material;
+                m.SetFloat("_Mode", 3f);
+                m.SetInt("_SrcBlend", (int)
+                    UnityEngine.Rendering.BlendMode.SrcAlpha);
+                m.SetInt("_DstBlend", (int)
+                    UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
+                m.SetInt("_ZWrite", 0);
+                m.DisableKeyword("_ALPHATEST_ON");
+                m.EnableKeyword("_ALPHABLEND_ON");
+                m.DisableKeyword("_ALPHAPREMULTIPLY_ON");
+                m.renderQueue = 3000;
+                if (m.HasProperty("_Color"))
+                {
+                    Color c = m.color;
+                    c.a = stage.Alpha;
+                    m.color = c;
+                }
+            }
+            else if (stage.Alpha >= 0.999f)
+            {
+                Material m = sched.Material;
+                m.SetFloat("_Mode", 0f);
+                m.SetInt("_SrcBlend", (int)
+                    UnityEngine.Rendering.BlendMode.One);
+                m.SetInt("_DstBlend", (int)
+                    UnityEngine.Rendering.BlendMode.Zero);
+                m.SetInt("_ZWrite", 1);
+                m.DisableKeyword("_ALPHABLEND_ON");
+                m.renderQueue = -1;
+                if (m.HasProperty("_Color"))
+                {
+                    Color c = m.color;
+                    c.a = 1f;
+                    m.color = c;
+                }
+            }
             if (sched.Material.HasProperty("_EmissionMap"))
             {
                 sched.Material.SetTexture("_EmissionMap", tex);

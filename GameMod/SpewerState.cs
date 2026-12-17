@@ -232,6 +232,14 @@ namespace GameMod
             }
         }
 
+        // External actor observation (Dec 17 2026 Child C):
+        // the vat capsule, not the player, enters the trigger.
+        internal static void ObserveExternal(Vector3 pos)
+        {
+            Observe(pos, "trigger_proximity", kProximityRadius);
+            Observe(pos, "trigger", kTriggerRadius);
+        }
+
         internal static void OnTriggerPrefix(
             TriggerBase instance, Collider other,
             bool hasTriggered)

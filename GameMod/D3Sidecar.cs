@@ -753,6 +753,10 @@ namespace GameMod
             public float SlideU;
             public float SlideV;
             public float Speed;
+            // table.gam page alpha (Dec 17 2026 Child C):
+            // MeshGlass1 0.21 -- see-through glass overlays
+            // render at D3 alpha. -1 = absent/older sidecar.
+            public float Alpha = -1f;
             // Dallas guard on this stage (Dec 15 2026 universal
             // animation): conditions evaluated against the
             // ScriptState store at apply time; unsupported guard
@@ -3740,6 +3744,10 @@ namespace GameMod
                             float speed;
                             if (GetFloat(st, "speed", out speed))
                                 stage.Speed = speed;
+                            float alpha;
+                            if (GetFloat(st, "alpha", out alpha) &&
+                                alpha >= 0f && alpha <= 1f)
+                                stage.Alpha = alpha;
                             bool guardSupported;
                             if (GetBool(st, "guard_supported",
                                     out guardSupported))
