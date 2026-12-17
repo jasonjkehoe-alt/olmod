@@ -717,6 +717,13 @@ namespace GameMod
             ApplyDue();
         }
 
+        internal static bool GetFlagExternal(int index)
+        {
+            bool v;
+            return s_store != null &&
+                s_store.Flags.TryGetValue(index, out v) && v;
+        }
+
         internal static void SetFlagExternal(int index, float value)
         {
             if (s_store == null)

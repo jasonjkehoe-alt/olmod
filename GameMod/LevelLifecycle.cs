@@ -73,6 +73,7 @@ namespace GameMod
         // at StartLevel found no bundle (actor + levers invisible,
         // stock carriers hidden anyway) -- Jason's vat flight.
         internal const int PrioPostLoadPrefixVatChain = 911;
+        internal const int PrioPostLoadPrefixRescueChain = 910;
         // PostLoadCleanup postfixes (act on activated scene).
         internal const int PrioPostLoadPostfixReflectionProbeFix = 560;
         internal const int PrioPostLoadPostfixDoorSkin = 550;
@@ -122,6 +123,7 @@ namespace GameMod
         // pending-alpha store in GlassGuard makes this belt and
         // braces, not the only ordering guarantee.
         internal const int PrioStartLevelVatChain = 816;
+        internal const int PrioStartLevelRescueChain = 813;
         internal const int PrioStartLevelFireDamage = 820;
         internal const int PrioStartLevelBlackSteam = 810;
         internal const int PrioStartLevelTextureMotion = 800;

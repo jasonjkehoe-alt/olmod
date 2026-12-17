@@ -458,6 +458,62 @@ namespace GameMod
             }
         }
 
+        // External actor completion/enable by goal title
+        // (Dec 17 2026 L2 rescue chain): the scripted actor
+        // is the Dallas event source (found-prisoner interval
+        // check, loading timer), which no proximity route can
+        // observe. Converter marks these goals
+        // consumer_active with rescue_chain_route.
+        internal static bool CompleteExternal(string title)
+        {
+            if (s_tracker == null || title == null)
+                return false;
+            foreach (D3Sidecar.GoalRecord goal in s_goals)
+                if (goal.Title == title)
+                {
+                    if (s_tracker.FireEvent(goal.Index,
+                            "external"))
+                    {
+                        OnGoalCompleted(goal);
+                        return true;
+                    }
+                    return false;
+                }
+            Debug.Log("[LevelGoals] external complete: no " +
+                "goal titled " + title);
+            return false;
+        }
+
+        internal static bool EnableExternal(string title)
+        {
+            if (s_tracker == null || title == null)
+                return false;
+            foreach (D3Sidecar.GoalRecord goal in s_goals)
+                if (goal.Title == title)
+                {
+                    if (s_tracker.SetEnabled(goal.Index, true))
+                    {
+                        Debug.Log("[LevelGoals] goal " +
+                            goal.Index + " ENABLED (external): " +
+                            goal.Title);
+                        AnnounceCurrent(false);
+                        return true;
+                    }
+                    return false;
+                }
+            return false;
+        }
+
+        internal static bool IsCompletedExternal(string title)
+        {
+            if (s_tracker == null || title == null)
+                return false;
+            foreach (GoalTracker.GoalState g in s_tracker.Goals)
+                if (g.Title == title)
+                    return g.Completed;
+            return false;
+        }
+
         // External actor observation (Dec 17 2026 Child C).
         internal static void ObserveExternal(Vector3 pos)
         {
