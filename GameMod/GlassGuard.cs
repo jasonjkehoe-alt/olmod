@@ -845,6 +845,11 @@ namespace GameMod
                     continue;
                 }
                 best.Broken = true;
+                // Glass remainder merge: VatChain scripted
+                // breaks get the same BreakingGlass sound +
+                // D3 shards as weapon/script-state breaks.
+                PlayBreakEffects(best, PaneNormal(best),
+                    "scripted-vat");
                 GameObject go = best.Prop == null
                     ? null : best.Prop.gameObject;
                 if (go != null)
