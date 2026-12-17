@@ -1135,10 +1135,14 @@ namespace GameMod
         // sidecar (the goals/soundsources pattern).
         internal class GuardConditionRecord
         {
-            public string Kind; // flag|var|script_counter|event_is_player
+            // flag|var|script_counter|event_is_player|event_in_room
+            public string Kind;
             public int Index;
             public string Op;
             public float Value;
+            // event_in_room only: Dallas room AABB in Overload
+            // coords [minx,miny,minz,maxx,maxy,maxz], null else.
+            public float[] Bounds;
         }
 
         internal class ScriptStateActionRecord
@@ -3755,6 +3759,7 @@ namespace GameMod
                                             Index = condIndex,
                                             Op = condOp,
                                             Value = condValue,
+                                            Bounds = GetGuardBounds(cond),
                                         });
                                 }
                             }
@@ -5297,6 +5302,7 @@ namespace GameMod
                             Index = condIndex,
                             Op = condOp,
                             Value = condValue,
+                            Bounds = GetGuardBounds(cond),
                         });
                 }
                 // Re-derive consumer_active / physical_active
@@ -6266,6 +6272,28 @@ namespace GameMod
                 data.Keyframes.Add(record);
             }
             return true;
+        }
+
+        // Optional guard-condition room AABB (event_in_room,
+        // Dec 16 2026 tree-sitter wiring): exactly 6 finite
+        // numbers or null. A malformed bounds reads null and
+        // the core fails that guard closed, never open.
+        private static float[] GetGuardBounds(JObject cond)
+        {
+            JArray arr = cond != null
+                ? cond["bounds"] as JArray : null;
+            if (arr == null || arr.Count != 6)
+                return null;
+            float[] bounds = new float[6];
+            for (int i = 0; i < 6; i++)
+            {
+                try { bounds[i] = arr[i].Value<float>(); }
+                catch { return null; }
+                if (float.IsNaN(bounds[i]) ||
+                    float.IsInfinity(bounds[i]))
+                    return null;
+            }
+            return bounds;
         }
 
         private static string GetString(JObject obj, string field)

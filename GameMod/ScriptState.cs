@@ -130,6 +130,11 @@ namespace GameMod
                 new Dictionary<string, bool>();
             public int Applied;
             public int SkippedGuard;
+            // Player position (Overload coords) for event_in_room
+            // guard evaluation; set by the Unity consumer before
+            // every guard evaluation. Absent = fail closed.
+            public float[] PlayerPos;
+            public bool HasPlayerPos;
         }
 
         public static string TargetKey(
@@ -196,6 +201,27 @@ namespace GameMod
                 {
                     // Every observation route is player-driven.
                     lhs = 1f;
+                }
+                else if (c.Kind == "event_in_room")
+                {
+                    // qObjRoom(it_handle)==Room_indexes[N]: the
+                    // player is inside the Dallas room AABB the
+                    // converter attached (security-pass checkpoint
+                    // dispatch). No bounds / no player pos fails
+                    // closed -- never true-by-construction, which
+                    // would fire every checkpoint branch at once.
+                    lhs = 0f;
+                    if (store.HasPlayerPos &&
+                        store.PlayerPos != null &&
+                        store.PlayerPos.Length == 3 &&
+                        c.Bounds != null && c.Bounds.Length == 6 &&
+                        store.PlayerPos[0] >= c.Bounds[0] &&
+                        store.PlayerPos[1] >= c.Bounds[1] &&
+                        store.PlayerPos[2] >= c.Bounds[2] &&
+                        store.PlayerPos[0] <= c.Bounds[3] &&
+                        store.PlayerPos[1] <= c.Bounds[4] &&
+                        store.PlayerPos[2] <= c.Bounds[5])
+                        lhs = 1f;
                 }
                 else
                 {
@@ -561,8 +587,32 @@ namespace GameMod
         internal static bool GuardConditionsPass(
             List<D3Sidecar.GuardConditionRecord> conditions)
         {
+            UpdatePlayerPos();
             return ScriptStateCore.ConditionsPass(
                 s_store ?? new ScriptStateCore.Store(), conditions);
+        }
+
+        // Feed the core the live player position for
+        // event_in_room guards. Fail-open: no ship yet leaves
+        // HasPlayerPos false and those guards fail closed.
+        private static void UpdatePlayerPos()
+        {
+            if (s_store == null)
+                return;
+            try
+            {
+                PlayerShip ship = GameManager.m_player_ship;
+                if (ship == null)
+                    return;
+                Vector3 pos = ship.transform.position;
+                s_store.PlayerPos =
+                    new float[] { pos.x, pos.y, pos.z };
+                s_store.HasPlayerPos = true;
+            }
+            catch (Exception)
+            {
+                // Player pos unavailable this tick; keep last.
+            }
         }
 
         internal static void StartLevel()
@@ -635,6 +685,7 @@ namespace GameMod
         {
             if (s_store == null)
                 return;
+            UpdatePlayerPos();
             foreach (ScriptStateCore.Pending pending in
                      ScriptStateCore.Tick(s_store, Now()))
             {
