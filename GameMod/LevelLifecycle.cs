@@ -63,6 +63,8 @@ namespace GameMod
         // graft itself runs at StartLevel, priority 823 below).
         internal const int PrioPostLoadPrefixAfterburner = 915;
         internal const int PrioPostLoadPrefixGlobes = 914;
+        // Rapidfire clip preload (bundle still loaded).
+        internal const int PrioPostLoadPrefixRapidfire = 913;
         // Player-weapons poc preload (Vauss clip; bundle loaded).
         internal const int PrioPostLoadPrefixPlayerWeapons = 912;
         // PostLoadCleanup postfixes (act on activated scene).
@@ -104,6 +106,7 @@ namespace GameMod
         // after clutter/NaN guards settle, before texture
         // motion; re-asserts pane visibility/collider state.
         internal const int PrioStartLevelGlassGuard = 817;
+        internal const int PrioStartLevelRapidfire = 815;
         internal const int PrioStartLevelFireDamage = 820;
         internal const int PrioStartLevelBlackSteam = 810;
         internal const int PrioStartLevelTextureMotion = 800;

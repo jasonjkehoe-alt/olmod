@@ -17,6 +17,12 @@ namespace GameMod
     //   Vauss clip     vaussclip.OOF     $rotate=2
     //   MassDriverAmmo MassDriverAmmo.OOF $rotate=2
     //   NapalmTank     NapalmTank.OOF    $rotate=2
+    //   Rapidfire      rapidfiret3.OOF   3 submodels; centre
+    //                    box $rotate=2, barrels parented to it
+    //                    in the OOF, so all three spin at 2
+    //                    s/rev as one rigid assembly (Dec 17
+    //                    2026: L2 hangar-ceiling pickup; carrier
+    //                    TEMP_RAPID, behaviour D3Rapidfire)
     // (table.gam generics type 7, models[0]; exported per-submodel
     // by converter tools/export_globe_items.py, built into the poc
     // by SetupPropAssets.BuildGlobeItems as mesh_<key>_item_sub<i>
@@ -63,6 +69,10 @@ namespace GameMod
                 RotateSecondsPerRev = new float[] { 2.0f } },
             new GlobeSpec { Key = "napalmtank", D3Name = "NapalmTank",
                 RotateSecondsPerRev = new float[] { 2.0f } },
+            new GlobeSpec { Key = "rapidfire",
+                D3Name = "Rapidfire",
+                RotateSecondsPerRev =
+                    new float[] { 2.0f, 2.0f, 2.0f } },
         };
 
         private class LoadedSpec
@@ -296,7 +306,8 @@ namespace GameMod
                     string type = item.m_type.ToString();
                     if (type != "POWERUP_SHIELD" &&
                         type != "POWERUP_ENERGY" &&
-                        type != "POWERUP_AMMO")
+                        type != "POWERUP_AMMO" &&
+                        type != "TEMP_RAPID")
                         continue;
                     if (item.transform.Find(kVisualChildName) != null)
                         continue;

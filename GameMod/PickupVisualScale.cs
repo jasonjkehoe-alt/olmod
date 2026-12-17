@@ -8,11 +8,25 @@ namespace GameMod
 {
     // Universal D3 pickup visual scale (Dec 16 2026
     // evening, Jason: "2x on all D3 pickups", one universal
-    // scale value). Guns, missiles, packs, keys/passes,
-    // energy/shield/ammo, quad, afterburner, secret orbs --
-    // every placed Item in a bound D3 level renders its
-    // visual at kScale. NOT bot/player projectiles, NOT
-    // held/view weapons (those never pass through here).
+    // scale value; Dec 17 2026 class table below). NOT
+    // bot/player projectiles, NOT held/view weapons (those
+    // never pass through here).
+    //
+    // Scale table by class (Dec 17 2026, Jason: keys way too
+    // big at 2x, keys back to original 1x; other D3 pickups
+    // stay 2x; nothing Overload twice as big, only D3
+    // assets). DecideScale is the one table:
+    //   KEY_SECURITY (keys/passes)      1x, always
+    //   D3 graft child present          graft 2x (afterburner,
+    //                                   quad, missile, globe
+    //                                   incl. Rapidfire)
+    //   ungrafted graft-class carrier   stock 1x (MISSILE_*,
+    //     (stock Overload model)        POWERUP_SHIELD/ENERGY/
+    //                                   AMMO, TEMP_* temp
+    //                                   powerups)
+    //   everything else (D3 guns,       2x, unchanged
+    //     super laser, upgrade/secret
+    //     globes)
     //
     // Visual-only, trigger untouched (named choice): stock
     // item prefabs keep the mesh on a direct child separate
@@ -109,11 +123,39 @@ namespace GameMod
             }
         }
 
-        // Fail-open size guard (Dec 16 2026 crash flight):
-        // a missile item whose D3 graft is missing keeps
-        // its stock vessel at stock size. Scaling the
-        // ungrafted stock Falcon/Hunter carrier x2 is what
-        // made the packs huge when grafting failed. Pure.
+        // THE universal pickup scale table by class (Dec 17
+        // 2026; see header). Pure decision, verifier-driven.
+        // Returns the visual scale for an item: kScale (2x)
+        // or 1f. A graft child, when present, is normalized
+        // to the returned scale by ScaleItem.
+        internal static float DecideScale(string stockItemType,
+            bool hasGraftChild)
+        {
+            // Keys/passes: original size, graft or not (the
+            // D3 keycard graft, when it lands, also rides 1x).
+            if (stockItemType == "KEY_SECURITY")
+                return 1f;
+            if (hasGraftChild)
+                return kScale;
+            // Ungrafted stock Overload carriers of graft
+            // classes never render 2x (Dec 16 crash flight:
+            // ungrafted Falcon/Hunter packs huge; Dec 17
+            // globe rule: fallback identities like Cloak/
+            // Invulnerability/buddy items on POWERUP_* globes
+            // and stock TEMP_* powerups like Overdrive stay
+            // 1x until their D3 model grafts).
+            if (stockItemType != null &&
+                (stockItemType.StartsWith("MISSILE_") ||
+                 stockItemType.StartsWith("TEMP_") ||
+                 stockItemType == "POWERUP_SHIELD" ||
+                 stockItemType == "POWERUP_ENERGY" ||
+                 stockItemType == "POWERUP_AMMO"))
+                return 1f;
+            return kScale;
+        }
+
+        // Back-compat wrappers (globes verifier): ungrafted
+        // missile/globe carriers are the 1x rows above.
         internal static bool SkipUngraftedMissile(
             string stockItemType, bool hasGraftChild)
         {
@@ -122,12 +164,6 @@ namespace GameMod
                    stockItemType.StartsWith("MISSILE_");
         }
 
-        // Jason Dec 17 2026: nothing Overload should be 2x,
-        // only D3 assets. Shield/energy/ammo items whose D3
-        // model grafted (D3GlobePickups) scale via the graft
-        // child; ungrafted ones (fallback identities like
-        // Cloak/Invulnerability/buddy items, or a missing poc)
-        // keep the stock globe at 1x, never 2x. Pure.
         internal static bool SkipUngraftedGlobe(
             string stockItemType, bool hasGraftChild)
         {
@@ -137,18 +173,26 @@ namespace GameMod
                     stockItemType == "POWERUP_AMMO");
         }
 
+        private static bool HasGraftChild(Transform root)
+        {
+            for (int i = 0; i < root.childCount; i++)
+                if (IsGraftChild(root.GetChild(i).name))
+                    return true;
+            return false;
+        }
+
         private static bool ScaleItem(Item item)
         {
-            if (SkipUngraftedMissile(item.m_type.ToString(),
-                    item.transform.Find(
-                        "D3MissileVisual") != null))
-                return false;
-            if (SkipUngraftedGlobe(item.m_type.ToString(),
-                    item.transform.Find(
-                        "D3GlobeVisual") != null))
-                return false;
-            bool any = false;
             Transform root = item.transform;
+            bool hasGraft = HasGraftChild(root);
+            float scale = DecideScale(item.m_type.ToString(),
+                hasGraft);
+            if (scale == 1f && !hasGraft)
+                return false;
+            // scale 1x with a graft (keys): fall through so
+            // the graft child is normalized to 1x, stock
+            // children multiply by 1 (no-op).
+            bool any = false;
             for (int i = 0; i < root.childCount; i++)
             {
                 Transform child = root.GetChild(i);
@@ -158,7 +202,7 @@ namespace GameMod
                 if (IsGraftChild(child.name))
                 {
                     child.localScale =
-                        Vector3.one * kScale;
+                        Vector3.one * scale;
                     any = true;
                     continue;
                 }
@@ -168,7 +212,7 @@ namespace GameMod
                 if (child.GetComponentInChildren<Renderer>(
                         true) == null)
                     continue;
-                child.localScale = child.localScale * kScale;
+                child.localScale = child.localScale * scale;
                 any = true;
             }
             return any;
