@@ -1057,6 +1057,11 @@ namespace GameMod
             public int Segnum; // -1 when the record carries none
             public string D3Type; // may be null
             public DoorSoundsRecord Sounds; // may be null
+            // Portal-plane normal (kinematics.normal, Dec 17
+            // 2026 tower slab). HasNormal false on older
+            // sidecars = legacy carrier-rotation orientation.
+            public bool HasNormal;
+            public Vector3 Normal;
         }
 
         // keyframes[] records (Wave 3 keyframes, Dec 14 2026):
@@ -2266,12 +2271,30 @@ namespace GameMod
                             "circular_doors[" + i + "]",
                             out cdSounds, out refusalReason))
                         return null;
+                    // Optional portal normal: lenient parse --
+                    // a malformed/absent normal degrades to the
+                    // legacy orientation, never refuses the
+                    // whole sidecar for an orientation hint.
+                    bool hasNormal = false;
+                    Vector3 normal = Vector3.up;
+                    JObject kin = rec["kinematics"] as JObject;
+                    Vector3 n;
+                    if (kin != null &&
+                        GetPosArray(kin["normal"], out n) &&
+                        n.sqrMagnitude > 0.25f &&
+                        n.sqrMagnitude < 4.0f)
+                    {
+                        normal = n.normalized;
+                        hasNormal = true;
+                    }
                     data.CircularDoors.Add(new CircularDoorRecord
                     {
                         Pos = pos,
                         Segnum = segnum,
                         D3Type = d3Type,
                         Sounds = cdSounds,
+                        HasNormal = hasNormal,
+                        Normal = normal,
                     });
                 }
 

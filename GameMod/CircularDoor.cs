@@ -144,14 +144,71 @@ namespace GameMod
                 if (r != null) { r.enabled = false; hidden++; }
             }
 
+            // Sidecar record (identity by position) carries the
+            // portal-plane normal + door sounds. Match BEFORE
+            // building: orientation depends on it.
+            D3Sidecar.CircularDoorRecord best = null;
+            try
+            {
+                D3Sidecar.SidecarData data = D3Sidecar.Get();
+                if (data != null)
+                {
+                    float bestDist = float.MaxValue;
+                    foreach (D3Sidecar.CircularDoorRecord rec in
+                             data.CircularDoors)
+                    {
+                        float d = Vector3.Distance(
+                            marker.transform.position, rec.Pos);
+                        if (d < bestDist)
+                        {
+                            bestDist = d;
+                            best = rec;
+                        }
+                    }
+                    if (bestDist > 3.0f) best = null;
+                }
+            }
+            catch (System.Exception ex)
+            {
+                Debug.Log("[CircularDoor] sidecar record match " +
+                    "failed (fail open): " + ex.Message);
+                best = null;
+            }
+
             // Build the disc top-level (NOT a child of the carrier: the
             // carrier's localScale is (d, d, d) and would pollute a child).
             // Cylinder primitive: height 2 along local Y, radius 0.5.
             GameObject slab = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
             slab.name = "CircularDoorSlab";
             slab.transform.position = marker.transform.position;
-            // Cylinder Y (height) -> carrier Z (the opening normal).
-            slab.transform.rotation = marker.transform.rotation * Quaternion.Euler(90f, 0f, 0f);
+            // Disc axis (cylinder Y) along the PORTAL NORMAL from
+            // the sidecar. Legacy fallback (no normal): carrier Z
+            // was assumed to be the opening normal -- true for a
+            // vertical door, FALSE for a floor hatch, whose
+            // identity-rotation carrier built a 15.5 m vertical
+            // wall in the L2 tower shaft (Jason, Dec 17 2026).
+            Vector3 slideDir;
+            if (best != null && best.HasNormal)
+            {
+                Vector3 n = best.Normal.normalized;
+                slab.transform.rotation =
+                    Quaternion.FromToRotation(Vector3.up, n);
+                // Slide IN the portal plane: world-up projected
+                // into the plane (vertical door slides up, as
+                // before); a horizontal hatch slides sideways
+                // into the floor structure instead of lifting
+                // a 15 m disc up the shaft.
+                slideDir = Vector3.up -
+                    n * Vector3.Dot(Vector3.up, n);
+                if (slideDir.sqrMagnitude < 0.01f)
+                    slideDir = Vector3.Cross(n, Vector3.forward);
+                slideDir = slideDir.normalized;
+            }
+            else
+            {
+                slab.transform.rotation = marker.transform.rotation * Quaternion.Euler(90f, 0f, 0f);
+                slideDir = Vector3.up;
+            }
             slab.transform.localScale = new Vector3(diameter, kThickness * 0.5f, diameter);
             if (carrierMat != null)
                 slab.GetComponent<MeshRenderer>().sharedMaterial = carrierMat;
@@ -165,38 +222,9 @@ namespace GameMod
             bc.center = Vector3.zero;
 
             CircularDoorController ctl = marker.gameObject.AddComponent<CircularDoorController>();
-            ctl.Init(slab, diameter);
-            // Wave 2B: nearest circular_doors[] record's door
-            // sounds (sidecar identity by position; the carrier
-            // sits at the emitted prop position). No record /
-            // no sidecar = silent slab, as before.
-            try
-            {
-                D3Sidecar.SidecarData data = D3Sidecar.Get();
-                if (data != null)
-                {
-                    D3Sidecar.CircularDoorRecord best = null;
-                    float bestDist = float.MaxValue;
-                    foreach (D3Sidecar.CircularDoorRecord rec in
-                             data.CircularDoors)
-                    {
-                        float d = Vector3.Distance(
-                            marker.transform.position, rec.Pos);
-                        if (d < bestDist)
-                        {
-                            bestDist = d;
-                            best = rec;
-                        }
-                    }
-                    if (best != null && bestDist <= 3.0f)
-                        ctl.Sounds = best.Sounds;
-                }
-            }
-            catch (System.Exception ex)
-            {
-                Debug.Log("[CircularDoor] sound record match " +
-                    "failed (fail open): " + ex.Message);
-            }
+            ctl.Init(slab, diameter, slideDir);
+            if (best != null)
+                ctl.Sounds = best.Sounds;
             Debug.Log("[CircularDoor] Built slab at " + marker.transform.position
                 + " diameter " + diameter.ToString("F2") + " m (opening " + opening.ToString("F2")
                 + " m), hid " + hidden + " carrier renderer(s).");
@@ -228,13 +256,19 @@ namespace GameMod
 
         public Vector3 ClosedPosition { get { return m_closedPos; } }
 
-        public void Init(GameObject slab, float diameter)
+        private Vector3 m_slideDir = Vector3.up;
+
+        public void Init(GameObject slab, float diameter,
+                         Vector3 slideDir)
         {
             m_slab = slab;
             m_closedPos = slab.transform.position;
-            // Slide up until the disc's bottom edge clears the opening's
-            // top edge by kOpenClearance: centre must rise diameter + 0.2.
-            m_openPos = m_closedPos + Vector3.up * (diameter + CircularDoorPatch.kOpenClearance);
+            m_slideDir = slideDir.sqrMagnitude > 0.01f
+                ? slideDir.normalized : Vector3.up;
+            // Slide in-plane until the disc clears the opening
+            // by kOpenClearance: centre moves diameter + 0.2.
+            m_openPos = m_closedPos +
+                m_slideDir * (diameter + CircularDoorPatch.kOpenClearance);
             m_state = 0;
             m_animT = 0f;
             m_farTimer = 0f;
@@ -266,7 +300,7 @@ namespace GameMod
             float f = 0f;
             if (travel > 0.001f)
             {
-                f = Mathf.Clamp01(Vector3.Dot(m_slab.transform.position - m_closedPos, Vector3.up) / travel);
+                f = Mathf.Clamp01(Vector3.Dot(m_slab.transform.position - m_closedPos, m_slideDir) / travel);
             }
             if (f <= 0.001f)
             {
