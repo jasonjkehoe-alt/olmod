@@ -252,14 +252,15 @@ namespace GameMod
         // identical stack shape (instance + 2 ints -> int).
         internal static IEnumerable<CodeInstruction>
             RewriteIndexerCalls(
-                IEnumerable<CodeInstruction> instructions)
+                IEnumerable<CodeInstruction> instructions,
+                MethodInfo anchor)
         {
             foreach (CodeInstruction ins in instructions)
             {
                 if ((ins.opcode == OpCodes.Call ||
                      ins.opcode == OpCodes.Callvirt) &&
                     ins.operand is MethodInfo &&
-                    (MethodInfo)ins.operand == s_getItem)
+                    (MethodInfo)ins.operand == anchor)
                 {
                     yield return new CodeInstruction(
                         OpCodes.Call, s_oracle);
@@ -396,7 +397,10 @@ namespace GameMod
         static IEnumerable<CodeInstruction> Transpiler(
             IEnumerable<CodeInstruction> i)
         { return SparseSegmentVisibility
-              .RewriteIndexerCalls(i); }
+              .RewriteIndexerCalls(i,
+                  AccessTools.Method(
+                      typeof(LevelData.IndexAs2D),
+                      "get_Item")); }
     }
 
     [HarmonyPatch(typeof(RobotManager),
@@ -406,7 +410,10 @@ namespace GameMod
         static IEnumerable<CodeInstruction> Transpiler(
             IEnumerable<CodeInstruction> i)
         { return SparseSegmentVisibility
-              .RewriteIndexerCalls(i); }
+              .RewriteIndexerCalls(i,
+                  AccessTools.Method(
+                      typeof(LevelData.IndexAs2D),
+                      "get_Item")); }
     }
 
     [HarmonyPatch(typeof(RobotManager),
@@ -416,7 +423,10 @@ namespace GameMod
         static IEnumerable<CodeInstruction> Transpiler(
             IEnumerable<CodeInstruction> i)
         { return SparseSegmentVisibility
-              .RewriteIndexerCalls(i); }
+              .RewriteIndexerCalls(i,
+                  AccessTools.Method(
+                      typeof(LevelData.IndexAs2D),
+                      "get_Item")); }
     }
 
     [HarmonyPatch(typeof(RobotManager),
@@ -426,7 +436,10 @@ namespace GameMod
         static IEnumerable<CodeInstruction> Transpiler(
             IEnumerable<CodeInstruction> i)
         { return SparseSegmentVisibility
-              .RewriteIndexerCalls(i); }
+              .RewriteIndexerCalls(i,
+                  AccessTools.Method(
+                      typeof(LevelData.IndexAs2D),
+                      "get_Item")); }
     }
 
     [HarmonyPatch(typeof(RobotManager),
@@ -436,7 +449,10 @@ namespace GameMod
         static IEnumerable<CodeInstruction> Transpiler(
             IEnumerable<CodeInstruction> i)
         { return SparseSegmentVisibility
-              .RewriteIndexerCalls(i); }
+              .RewriteIndexerCalls(i,
+                  AccessTools.Method(
+                      typeof(LevelData.IndexAs2D),
+                      "get_Item")); }
     }
 
     [HarmonyPatch(typeof(ChunkManager), "ActivateChunks")]
@@ -445,7 +461,10 @@ namespace GameMod
         static IEnumerable<CodeInstruction> Transpiler(
             IEnumerable<CodeInstruction> i)
         { return SparseSegmentVisibility
-              .RewriteIndexerCalls(i); }
+              .RewriteIndexerCalls(i,
+                  AccessTools.Method(
+                      typeof(LevelData.IndexAs2D),
+                      "get_Item")); }
     }
 
     [HarmonyPatch(typeof(ChunkManager),
@@ -455,7 +474,10 @@ namespace GameMod
         static IEnumerable<CodeInstruction> Transpiler(
             IEnumerable<CodeInstruction> i)
         { return SparseSegmentVisibility
-              .RewriteIndexerCalls(i); }
+              .RewriteIndexerCalls(i,
+                  AccessTools.Method(
+                      typeof(LevelData.IndexAs2D),
+                      "get_Item")); }
     }
 
     [HarmonyPatch(typeof(ChunkManager), "DisableLights")]
@@ -464,7 +486,10 @@ namespace GameMod
         static IEnumerable<CodeInstruction> Transpiler(
             IEnumerable<CodeInstruction> i)
         { return SparseSegmentVisibility
-              .RewriteIndexerCalls(i); }
+              .RewriteIndexerCalls(i,
+                  AccessTools.Method(
+                      typeof(LevelData.IndexAs2D),
+                      "get_Item")); }
     }
 
     [HarmonyPatch(typeof(Automap), "MarkChunksAsVisible")]
@@ -473,7 +498,10 @@ namespace GameMod
         static IEnumerable<CodeInstruction> Transpiler(
             IEnumerable<CodeInstruction> i)
         { return SparseSegmentVisibility
-              .RewriteIndexerCalls(i); }
+              .RewriteIndexerCalls(i,
+                  AccessTools.Method(
+                      typeof(LevelData.IndexAs2D),
+                      "get_Item")); }
     }
 
     [HarmonyPatch(typeof(ChallengeManager),
@@ -483,7 +511,10 @@ namespace GameMod
         static IEnumerable<CodeInstruction> Transpiler(
             IEnumerable<CodeInstruction> i)
         { return SparseSegmentVisibility
-              .RewriteIndexerCalls(i); }
+              .RewriteIndexerCalls(i,
+                  AccessTools.Method(
+                      typeof(LevelData.IndexAs2D),
+                      "get_Item")); }
     }
 
     [HarmonyPatch(typeof(Robot), "FindRandomNearbySegment")]
@@ -492,7 +523,10 @@ namespace GameMod
         static IEnumerable<CodeInstruction> Transpiler(
             IEnumerable<CodeInstruction> i)
         { return SparseSegmentVisibility
-              .RewriteIndexerCalls(i); }
+              .RewriteIndexerCalls(i,
+                  AccessTools.Method(
+                      typeof(LevelData.IndexAs2D),
+                      "get_Item")); }
     }
 
     // Build sparse rows (and log [SparseVis]) on the
