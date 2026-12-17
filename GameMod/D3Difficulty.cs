@@ -9,13 +9,15 @@ namespace GameMod
     // ladder plus Insane+ at 5 (NUM_DIFFICULTY_LEVELS=6 in
     // the real Assembly-CSharp.dll, ILSpy Dec 17 2026).
     //
-    // BOT TUNING SHIFT (Jason, Dec 17 2026 07:23 CT:
-    // "Hotshot feel on Trainee", bots one-two shots, increase
-    // not crazy): the BOT-side mapping is shifted +2 tiers --
-    // Overload Trainee(0) plays D3 Hotshot(2) bot values,
-    // Rookie(1)->Ace(3), Hotshot(2)/Ace(3)/Insane(4)/
-    // Insane+(5)->Insane(4) capped, no invented
-    // beyond-Insane values. Monotonic non-decreasing. This
+    // BOT TUNING SHIFT (Jason, Dec 17 2026: 07:23 CT
+    // "Hotshot feel on Trainee" +2 tiers, flight-judged too
+    // hard; 11:02 CT revised to +1 tier "Rookie feel"):
+    // the BOT-side mapping is shifted +1 tier --
+    // Overload Trainee(0) plays D3 Rookie(1) bot values,
+    // Rookie(1)->Hotshot(2), Hotshot(2)->Ace(3),
+    // Ace(3)/Insane(4)/Insane+(5)->Insane(4) capped, no
+    // invented beyond-Insane values. Monotonic
+    // non-decreasing. This
     // covers damage-to-robots (effective HP), AI speed/
     // dodge/circle/vis, bot weapon speed and homing -- every
     // consumer of MapLevel below. Shield/energy PICKUP
@@ -139,14 +141,14 @@ namespace GameMod
         internal const float kShieldEnergyBonus = 12f;
 
         // Overload difficulty (0..5) -> D3 BOT difficulty
-        // (0..4), shifted +2 tiers and capped at Insane
-        // (Jason Dec 17 2026, header note): 0->2 Hotshot,
-        // 1->3 Ace, 2..5->4 Insane. Pure, offline-verifier
-        // driven.
+        // (0..4), shifted +1 tier and capped at Insane
+        // (Jason Dec 17 2026 11:02 CT, header note):
+        // 0->1 Rookie, 1->2 Hotshot, 2->3 Ace,
+        // 3..5->4 Insane. Pure, offline-verifier driven.
         internal static int MapLevel(int overloadDifficulty)
         {
-            int d3 = overloadDifficulty + 2;
-            if (d3 < 2) return 2;
+            int d3 = overloadDifficulty + 1;
+            if (d3 < 1) return 1;
             if (d3 > 4) return 4;
             return d3;
         }
@@ -225,9 +227,10 @@ namespace GameMod
         // Multiplier applied to incoming robot damage so the
         // net scaling (stock dl_hp_scale hit-side x this)
         // equals the shifted D3 Diff_robot_damage table
-        // (MapLevel +2, Dec 17 2026). Pure. Overload
-        // Trainee net 1.0 (correction 1.0/1.45), Rookie net
-        // 0.8 (0.8/1.2), Hotshot and up net 0.6 capped.
+        // (MapLevel +1, Dec 17 2026). Pure. Overload
+        // Trainee net 1.5 (correction 1.5/1.45), Rookie net
+        // 1.0 (1.0/1.2), Hotshot net 0.8, Ace and up net
+        // 0.6 capped.
         internal static float RobotDamageCorrection(
             int overloadDifficulty)
         {
@@ -280,9 +283,9 @@ namespace GameMod
         // by Diff_ai_dodge_speed AND max_velocity scaled by
         // Diff_ai_speed (AImain.cpp:3785-3786), so the
         // scalar on the raw dodge speed is the product.
-        // D3 Trainee 0.14, Hotshot 1.0, Insane 1.8; under
-        // the Dec 17 +2 shift Overload Trainee gets the
-        // Hotshot 1.0. Pure.
+        // D3 Trainee 0.14, Rookie 0.24, Hotshot 1.0,
+        // Insane 1.8; under the Dec 17 +1 shift Overload
+        // Trainee gets the Rookie 0.24. Pure.
         internal static float DodgeGoalScalar(
             int overloadDifficulty)
         {
