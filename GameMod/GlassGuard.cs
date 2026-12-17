@@ -524,6 +524,121 @@ namespace GameMod
             s_driver.AddComponent<GlassGuardDriver>();
         }
 
+        // Scripted glass break (Dec 17 2026 Child C, D3
+        // aPortalBreakGlass): break the pane nearest each
+        // position regardless of its breakable flag -- the
+        // Chemical Control MeshGlass1 window is unbreakable by
+        // weapons and breaks only on contamination. Renderer +
+        // colliders off so the player can fly through; Broken
+        // latches so AssertPane never resurrects it.
+        internal static int ScriptedBreak(
+            List<Vector3> positions)
+        {
+            int broken = 0;
+            if (positions == null)
+                return 0;
+            foreach (Vector3 pos in positions)
+            {
+                Pane best = null;
+                float bestDist = 2.0f;
+                foreach (Pane pane in s_panes)
+                {
+                    if (pane.Broken)
+                        continue;
+                    float d = Vector3.Distance(
+                        pane.Record.Pos, pos);
+                    if (d < bestDist)
+                    {
+                        bestDist = d;
+                        best = pane;
+                    }
+                }
+                if (best == null)
+                {
+                    Debug.Log(kTag + " scripted break: no pane " +
+                        "within 2 m of " + Pos(pos));
+                    continue;
+                }
+                best.Broken = true;
+                GameObject go = best.Prop == null
+                    ? null : best.Prop.gameObject;
+                if (go != null)
+                {
+                    foreach (Renderer r in
+                             go.GetComponentsInChildren<Renderer>(
+                                 true))
+                        if (r != null)
+                            r.enabled = false;
+                    foreach (Collider c in
+                             go.GetComponentsInChildren<Collider>(
+                                 true))
+                        if (c != null)
+                            c.enabled = false;
+                }
+                broken++;
+                Debug.Log(kTag + " scripted break at " +
+                    Pos(best.Record.Pos) + " room " +
+                    best.Record.Room + "->" + best.Record.CRoom +
+                    " (aPortalBreakGlass; fly-through open)");
+            }
+            return broken;
+        }
+
+        // See-through pane alpha (Dec 17 2026 Child C): clone
+        // the pane material at the D3 page alpha (MeshGlass1
+        // 0.21) for the panes nearest each position. Shared
+        // pane materials are never mutated in place.
+        internal static void SetPaneAlpha(
+            List<Vector3> positions, float alpha)
+        {
+            if (positions == null)
+                return;
+            foreach (Vector3 pos in positions)
+            {
+                Pane best = null;
+                float bestDist = 2.0f;
+                foreach (Pane pane in s_panes)
+                {
+                    float d = Vector3.Distance(
+                        pane.Record.Pos, pos);
+                    if (d < bestDist)
+                    {
+                        bestDist = d;
+                        best = pane;
+                    }
+                }
+                if (best == null || best.Prop == null)
+                    continue;
+                foreach (Renderer r in
+                         best.Prop.gameObject
+                             .GetComponentsInChildren<Renderer>(
+                                 true))
+                {
+                    if (r == null)
+                        continue;
+                    Material[] mats = r.sharedMaterials;
+                    for (int i = 0; i < mats.Length; i++)
+                    {
+                        if (mats[i] == null)
+                            continue;
+                        Material clone = new Material(mats[i]);
+                        clone.name = mats[i].name + "_seethrough";
+                        if (clone.HasProperty("_Color"))
+                        {
+                            Color c = clone.color;
+                            c.a = alpha;
+                            clone.color = c;
+                        }
+                        mats[i] = clone;
+                    }
+                    r.sharedMaterials = mats;
+                }
+                Debug.Log(kTag + " pane alpha " + alpha +
+                    " at " + Pos(best.Record.Pos) + " room " +
+                    best.Record.Room + "->" + best.Record.CRoom);
+            }
+        }
+
         internal static void Tick()
         {
             foreach (Pane pane in s_panes)
