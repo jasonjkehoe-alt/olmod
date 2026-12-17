@@ -611,6 +611,18 @@ namespace GameMod
                                                m_up);
             if (heading != Vector3.zero)
                 m_heading = heading;
+            // Dec 17 2026 L2 flight: 31,571 "Look rotation
+            // viewing vector is zero" lines from one frame
+            // onward. A zero m_heading (convex-edge Step can
+            // set it when dir is parallel to the new normal)
+            // makes LookRotation warn every frame and the
+            // walker dumb. Never orient on a zero heading:
+            // keep the current rotation instead.
+            if (m_heading == Vector3.zero)
+            {
+                transform.position = m_pos;
+                return;
+            }
             Quaternion targetRot = Quaternion.LookRotation(
                 m_heading, m_up);
             transform.position = m_pos;
