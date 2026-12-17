@@ -710,6 +710,19 @@ namespace GameMod
             public int Segnum; // -1 when the record carries none
             public string Prod1; // D3 gname, may be null
             public string Prod2; // D3 gname, may be null
+            // Full MTCN consumer fields (Dec 17 2026 matcen
+            // caps/push consumer). All optional in the
+            // sidecar: absent/malformed degrades that field
+            // to its fail-open default, never refuses the
+            // record or the sidecar.
+            public string Name; // D3 matcen name, may be null
+            public int MaxProd = -1; // total-ever cap, -1 = none
+            public float PreprodTime; // s, 0 = absent
+            public float PostprodTime; // s, 0 = absent
+            public float Prod1Time; // s per production
+            public int Prod1Max = -1; // per-type cap
+            public float Prod2Time;
+            public int Prod2Max = -1;
         }
 
         // glass[] record (Dec 15, 2026 breakable glass; consumer
@@ -754,6 +767,10 @@ namespace GameMod
             public float SlideU;
             public float SlideV;
             public float Speed;
+            // table.gam page alpha (Dec 17 2026 Child C):
+            // MeshGlass1 0.21 -- see-through glass overlays
+            // render at D3 alpha. -1 = absent/older sidecar.
+            public float Alpha = -1f;
             // Dallas guard on this stage (Dec 15 2026 universal
             // animation): conditions evaluated against the
             // ScriptState store at apply time; unsupported guard
@@ -1058,6 +1075,25 @@ namespace GameMod
             public int Segnum; // -1 when the record carries none
             public string D3Type; // may be null
             public DoorSoundsRecord Sounds; // may be null
+            // Portal-plane normal (kinematics.normal, Dec 17
+            // 2026 tower slab). HasNormal false on older
+            // sidecars = legacy carrier-rotation orientation.
+            public bool HasNormal;
+            public Vector3 Normal;
+            // Iris basis + D3 state (Dec 17 2026 tower):
+            // right/up are the in-plane door axes from the
+            // D3 door rotation; timings are the door page
+            // open/close/stay; InitialLocked is DF_LOCKED
+            // from the doorway flags. All lenient: absent =
+            // legacy single-slab slide, unlocked, 1 s.
+            public bool HasBasis;
+            public Vector3 Right;
+            public Vector3 Up;
+            public float OpenS = 1f;
+            public float CloseS = 1f;
+            public float StayS = 2f;
+            public bool InitialLocked;
+            public bool GbIgnoreLocked = true;
         }
 
         // keyframes[] records (Wave 3 keyframes, Dec 14 2026):
@@ -2279,12 +2315,74 @@ namespace GameMod
                             "circular_doors[" + i + "]",
                             out cdSounds, out refusalReason))
                         return null;
+                    // Optional portal normal: lenient parse --
+                    // a malformed/absent normal degrades to the
+                    // legacy orientation, never refuses the
+                    // whole sidecar for an orientation hint.
+                    bool hasNormal = false;
+                    Vector3 normal = Vector3.up;
+                    JObject kin = rec["kinematics"] as JObject;
+                    Vector3 n;
+                    if (kin != null &&
+                        GetPosArray(kin["normal"], out n) &&
+                        n.sqrMagnitude > 0.25f &&
+                        n.sqrMagnitude < 4.0f)
+                    {
+                        normal = n.normalized;
+                        hasNormal = true;
+                    }
+                    bool hasBasis = false;
+                    Vector3 right = Vector3.right;
+                    Vector3 up = Vector3.forward;
+                    Vector3 rv, uv;
+                    if (kin != null &&
+                        GetPosArray(kin["right"], out rv) &&
+                        GetPosArray(kin["up"], out uv) &&
+                        rv.sqrMagnitude > 0.25f &&
+                        uv.sqrMagnitude > 0.25f)
+                    {
+                        right = rv.normalized;
+                        up = uv.normalized;
+                        hasBasis = true;
+                    }
+                    float openS = 1f, closeS = 1f, stayS = 2f;
+                    JObject timings = rec["timings"] as JObject;
+                    if (timings != null)
+                    {
+                        float tv;
+                        if (GetFloat(timings, "open_s", out tv) &&
+                            tv > 0.05f && tv < 60f) openS = tv;
+                        if (GetFloat(timings, "close_s", out tv) &&
+                            tv > 0.05f && tv < 60f) closeS = tv;
+                        if (GetFloat(timings, "stay_s", out tv) &&
+                            tv >= 0f && tv < 60f) stayS = tv;
+                    }
+                    bool initialLocked = kin != null &&
+                        kin["initial_locked"] != null &&
+                        kin["initial_locked"].Type ==
+                            JTokenType.Boolean &&
+                        (bool)kin["initial_locked"];
+                    bool gbIgnore = kin == null ||
+                        kin["gb_ignore_locked"] == null ||
+                        kin["gb_ignore_locked"].Type !=
+                            JTokenType.Boolean ||
+                        (bool)kin["gb_ignore_locked"];
                     data.CircularDoors.Add(new CircularDoorRecord
                     {
                         Pos = pos,
                         Segnum = segnum,
                         D3Type = d3Type,
                         Sounds = cdSounds,
+                        HasNormal = hasNormal,
+                        Normal = normal,
+                        HasBasis = hasBasis,
+                        Right = right,
+                        Up = up,
+                        OpenS = openS,
+                        CloseS = closeS,
+                        StayS = stayS,
+                        InitialLocked = initialLocked,
+                        GbIgnoreLocked = gbIgnore,
                     });
                 }
 
@@ -2939,12 +3037,50 @@ namespace GameMod
                                 "] malformed";
                             return null;
                         }
+                        // Optional MTCN consumer fields:
+                        // fail-open per field (see
+                        // MatcenRecord).
+                        string mname;
+                        if (!GetNullableString(rec, "name",
+                                out mname))
+                            mname = null;
+                        int maxProd, prod1Max, prod2Max;
+                        if (!GetInt(rec, "max_prod", out maxProd))
+                            maxProd = -1;
+                        if (!GetInt(rec, "prod_1_max",
+                                out prod1Max))
+                            prod1Max = -1;
+                        if (!GetInt(rec, "prod_2_max",
+                                out prod2Max))
+                            prod2Max = -1;
+                        float preprod, postprod, prod1Time,
+                            prod2Time;
+                        if (!GetFloat(rec, "preprod_time",
+                                out preprod) || preprod < 0f)
+                            preprod = 0f;
+                        if (!GetFloat(rec, "postprod_time",
+                                out postprod) || postprod < 0f)
+                            postprod = 0f;
+                        if (!GetFloat(rec, "prod_1_time",
+                                out prod1Time) || prod1Time < 0f)
+                            prod1Time = 0f;
+                        if (!GetFloat(rec, "prod_2_time",
+                                out prod2Time) || prod2Time < 0f)
+                            prod2Time = 0f;
                         data.Matcens.Add(new MatcenRecord
                         {
                             Pos = mpos,
                             Segnum = msegnum,
                             Prod1 = prod1,
                             Prod2 = prod2,
+                            Name = mname,
+                            MaxProd = maxProd,
+                            PreprodTime = preprod,
+                            PostprodTime = postprod,
+                            Prod1Time = prod1Time,
+                            Prod1Max = prod1Max,
+                            Prod2Time = prod2Time,
+                            Prod2Max = prod2Max,
                         });
                     }
                 }
@@ -3788,6 +3924,10 @@ namespace GameMod
                             float speed;
                             if (GetFloat(st, "speed", out speed))
                                 stage.Speed = speed;
+                            float alpha;
+                            if (GetFloat(st, "alpha", out alpha) &&
+                                alpha >= 0f && alpha <= 1f)
+                                stage.Alpha = alpha;
                             bool guardSupported;
                             if (GetBool(st, "guard_supported",
                                     out guardSupported))

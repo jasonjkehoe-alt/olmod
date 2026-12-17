@@ -671,6 +671,33 @@ namespace GameMod
             s_driver.AddComponent<ScriptStateDriver>();
         }
 
+        // External root firing (Dec 17 2026 Child C): a
+        // scripted actor (VatChain capsule) is the Dallas
+        // trigger actor, not the player, so no proximity route
+        // can observe it. Fires the root's consumer-active
+        // actions incl. delayed evacuation stages.
+        internal static void FireRootExternal(int root)
+        {
+            if (s_store == null)
+            {
+                Debug.Log(kTag + " external root " + root +
+                    " skipped: no store.");
+                return;
+            }
+            s_firedRoots.Remove(root);
+            FireRoot(root, false);
+            ApplyDue();
+        }
+
+        internal static void SetFlagExternal(int index, float value)
+        {
+            if (s_store == null)
+                return;
+            s_store.Flags[index] = value != 0f;
+            Debug.Log(kTag + " external flag " + index + " = " +
+                value + ".");
+        }
+
         private static void FireRoot(int root, bool catchUp)
         {
             if (s_store == null || s_firedRoots.Contains(root))
@@ -777,21 +804,40 @@ namespace GameMod
                             firedPositions.Add(sb.transform.position);
                 if (firedPositions.Count == 0)
                     return;
+                // Nearest-root matching (Dec 17 2026 Child C):
+                // the old all-roots-within-3 m match cross-fired
+                // the Chemical START/KILL switches 2.58 m apart.
+                // Per fired position only the nearest root(s)
+                // within 0.25 m of the nearest distance fire;
+                // co-located roots still share.
                 var roots = new HashSet<int>();
-                foreach (D3Sidecar.ScriptStateActionRecord a in
-                         s_actions)
+                foreach (Vector3 pos in firedPositions)
                 {
-                    if (!a.ConsumerActive || !a.HasRootPos ||
-                        (a.Route != "trigger" &&
-                         a.Route != "object_activation"))
+                    float nearest = float.MaxValue;
+                    foreach (D3Sidecar.ScriptStateActionRecord a in
+                             s_actions)
+                    {
+                        if (!a.ConsumerActive || !a.HasRootPos ||
+                            (a.Route != "trigger" &&
+                             a.Route != "object_activation"))
+                            continue;
+                        float d = Vector3.Distance(pos, a.RootPos);
+                        if (d <= kRootRadius && d < nearest)
+                            nearest = d;
+                    }
+                    if (nearest == float.MaxValue)
                         continue;
-                    foreach (Vector3 pos in firedPositions)
+                    foreach (D3Sidecar.ScriptStateActionRecord a in
+                             s_actions)
+                    {
+                        if (!a.ConsumerActive || !a.HasRootPos ||
+                            (a.Route != "trigger" &&
+                             a.Route != "object_activation"))
+                            continue;
                         if (Vector3.Distance(pos, a.RootPos) <=
-                            kRootRadius)
-                        {
+                            nearest + 0.25f)
                             roots.Add(a.RootScript);
-                            break;
-                        }
+                    }
                 }
                 foreach (int root in roots)
                     FireRoot(root, restore);
@@ -809,12 +855,25 @@ namespace GameMod
             if (s_store == null || instance == null)
                 return;
             Vector3 pos = instance.transform.position;
-            var roots = new HashSet<int>();
+            // Nearest-root only (Child C, see ObserveFired).
+            float nearest = float.MaxValue;
             foreach (D3Sidecar.ScriptStateActionRecord a in s_actions)
                 if (a.ConsumerActive && a.Route == "object_damage" &&
-                    a.HasRootPos &&
-                    Vector3.Distance(pos, a.RootPos) <= kRootRadius)
-                    roots.Add(a.RootScript);
+                    a.HasRootPos)
+                {
+                    float d = Vector3.Distance(pos, a.RootPos);
+                    if (d <= kRootRadius && d < nearest)
+                        nearest = d;
+                }
+            var roots = new HashSet<int>();
+            if (nearest != float.MaxValue)
+                foreach (D3Sidecar.ScriptStateActionRecord a in
+                         s_actions)
+                    if (a.ConsumerActive &&
+                        a.Route == "object_damage" && a.HasRootPos &&
+                        Vector3.Distance(pos, a.RootPos) <=
+                            nearest + 0.25f)
+                        roots.Add(a.RootScript);
             foreach (int root in roots)
                 FireRoot(root, false);
             if (roots.Count > 0)
@@ -928,6 +987,21 @@ namespace GameMod
                     {
                         if (!a.HasTargetPos)
                             return true;
+                        // Circular slab/iris has no DoorBase:
+                        // drive its controller directly (Dec 17
+                        // 2026 tower: Upper switch script 39
+                        // unlocks DockingDoor; Nearest<DoorBase>
+                        // found nothing and the unlock vanished).
+                        CircularDoorController circLock =
+                            Nearest<CircularDoorController>(
+                                a.TargetPos, kTargetRadius);
+                        if (circLock != null)
+                        {
+                            circLock.SetLocked(a.Value != 0f);
+                            if (a.Value != 0f)
+                                circLock.ForceClose();
+                            return true;
+                        }
                         DoorBase door = Nearest<DoorBase>(
                             a.TargetPos, kTargetRadius);
                         if (door == null)
@@ -959,6 +1033,14 @@ namespace GameMod
                     {
                         if (!a.HasTargetPos)
                             return true;
+                        CircularDoorController circAct =
+                            Nearest<CircularDoorController>(
+                                a.TargetPos, kTargetRadius);
+                        if (circAct != null)
+                        {
+                            circAct.Activate();
+                            return true;
+                        }
                         DoorBase door = Nearest<DoorBase>(
                             a.TargetPos, kTargetRadius);
                         if (door == null)

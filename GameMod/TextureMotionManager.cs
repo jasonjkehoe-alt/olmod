@@ -258,6 +258,11 @@ namespace GameMod
             // levels converted before Wave 2D).
             public string[] framePngs;
             public float frameInterval;
+            // animpp records (Dec 17 2026, acid job): ping-pong
+            // playback and framePngs carries ALL frames including
+            // frame 0 (procedural pre-renders whose developed-field
+            // frame 0 is not the bundle texture).
+            public bool carriesFrame0;
             public AnimatedDef(string name, int frameCount) { this.name = name; this.frameCount = frameCount; this.pingPong = false; }
             public AnimatedDef(string name, int frameCount, bool pingPong) { this.name = name; this.frameCount = frameCount; this.pingPong = pingPong; }
         }
@@ -266,6 +271,22 @@ namespace GameMod
         // ANIMATED_DATA section (converter-generated from table.gam
         // .oaf bitmaps). Preferred over kAnimated; cleared per Start.
         private static List<AnimatedDef> s_dataAnimated = new List<AnimatedDef>();
+
+        // GLOW_DATA (Dec 17 2026, acid job): D3 texture light colour
+        // per texture name from the texturemotion file. Consulted by
+        // ShouldGlowFor before ApplyGlow; empty for old files
+        // (legacy always-glow). Cleared per Start.
+        private static Dictionary<string, float[]> s_glowData =
+            new Dictionary<string, float[]>();
+
+        // Decoded frame textures shared across every material
+        // instance of the same texture (Dec 17 2026): AttachFrames
+        // used to decode the full frame set per renderer instance --
+        // 12+ acid materials x 40 procedural PNGs would be ~500
+        // decodes. Keyed by lowercase texture name; the textures
+        // themselves live in s_frameTextures for destruction.
+        private static Dictionary<string, Texture2D[]> s_frameCache =
+            new Dictionary<string, Texture2D[]>();
 
         private static readonly AnimatedDef[] kAnimated = new AnimatedDef[]
         {
@@ -322,6 +343,8 @@ namespace GameMod
 
             List<Entry> entries = Parse(text);
             s_dataAnimated = ParseAnimated(text);
+            s_glowData = ParseGlow(text);
+            s_frameCache.Clear();
             if (entries.Count == 0 && s_dataAnimated.Count == 0)
             {
                 Debug.Log("[TextureMotion] texturemotion data parsed to 0 entries; manager not started.");
@@ -427,31 +450,102 @@ namespace GameMod
             for (int i = idx + 2; i < lines.Length && defs.Count < count; i++)
             {
                 string[] parts = lines[i].Split(';');
-                if (parts.Length < 5 || parts[0].Trim() != "anim")
+                string kind = parts.Length > 0 ? parts[0].Trim() : "";
+                if (parts.Length < 5 || (kind != "anim" && kind != "animpp"))
                 {
                     Debug.Log("[TextureMotion] skipping malformed anim line (parts=" + parts.Length + ").");
                     continue;
                 }
                 float frameTime;
                 int frameCount;
+                // anim: frame 0 is the bundle texture, frameCount-1
+                // PNGs carried. animpp (Dec 17 2026): ping-pong,
+                // frame 0 carried too, frameCount PNGs.
+                bool carriesFrame0 = kind == "animpp";
                 if (!float.TryParse(parts[2].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out frameTime) ||
                     !int.TryParse(parts[3].Trim(), out frameCount) ||
                     frameCount < 2 || frameTime <= 0f || frameTime > 2f ||
-                    parts.Length != 4 + (frameCount - 1))
+                    parts.Length != 4 + (carriesFrame0 ? frameCount : frameCount - 1))
                 {
                     Debug.Log("[TextureMotion] skipping anim line with bad header: '" + parts[1] + "' frame_time=" + parts[2] + " frames=" + parts[3] + " parts=" + parts.Length + ".");
                     continue;
                 }
-                AnimatedDef def = new AnimatedDef(parts[1].Trim().ToLowerInvariant(), frameCount);
+                AnimatedDef def = new AnimatedDef(parts[1].Trim().ToLowerInvariant(), frameCount, carriesFrame0);
                 def.frameInterval = frameTime;
-                def.framePngs = new string[frameCount - 1];
-                for (int f = 0; f < frameCount - 1; f++)
+                def.carriesFrame0 = carriesFrame0;
+                def.framePngs = new string[carriesFrame0 ? frameCount : frameCount - 1];
+                for (int f = 0; f < def.framePngs.Length; f++)
                     def.framePngs[f] = parts[4 + f].Trim();
                 defs.Add(def);
             }
             if (defs.Count > 0)
                 Debug.Log("[TextureMotion] animated defs from data: " + defs.Count + " (" + string.Join(", ", defs.ConvertAll(d => d.name + " " + d.frameCount + "f@" + d.frameInterval + "s").ToArray()) + ")");
             return defs;
+        }
+
+        // GLOW_DATA section (Dec 17 2026, acid job), after the
+        // scroll entries:
+        //   GLOW_DATA
+        //   <count>
+        //   glow;<name>;<light_r>;<light_g>;<light_b>
+        // D3 texture light colour from table.gam. Old files have no
+        // section -> empty dict -> legacy always-glow. Malformed
+        // lines are skipped loud, never fatal.
+        private static Dictionary<string, float[]> ParseGlow(string text)
+        {
+            Dictionary<string, float[]> glow =
+                new Dictionary<string, float[]>();
+            string[] lines = text.Split(new char[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            int idx = -1;
+            for (int i = 0; i < lines.Length; i++)
+            {
+                if (lines[i].Trim() == "GLOW_DATA") { idx = i; break; }
+            }
+            if (idx < 0 || idx + 1 >= lines.Length)
+                return glow;
+            int count;
+            if (!int.TryParse(lines[idx + 1].Trim(), out count))
+            {
+                Debug.Log("[TextureMotion] bad GLOW_DATA count line: '" + lines[idx + 1] + "'.");
+                return glow;
+            }
+            for (int i = idx + 2; i < lines.Length && glow.Count < count; i++)
+            {
+                string[] parts = lines[i].Split(';');
+                float r, g, b;
+                if (parts.Length != 5 || parts[0].Trim() != "glow" ||
+                    !float.TryParse(parts[2].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out r) ||
+                    !float.TryParse(parts[3].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out g) ||
+                    !float.TryParse(parts[4].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out b))
+                {
+                    Debug.Log("[TextureMotion] skipping malformed glow line: '" + lines[i] + "'.");
+                    continue;
+                }
+                glow[parts[1].Trim().ToLowerInvariant()] =
+                    new float[] { r, g, b };
+            }
+            if (glow.Count > 0)
+                Debug.Log("[TextureMotion] glow defs from data: " + glow.Count);
+            return glow;
+        }
+
+        // Glow gate (Dec 17 2026): D3 light colour decides. See
+        // GlowColorMath.ShouldGlow for the rule and the acid root
+        // cause. Logs the D3 light values when glow is withheld so
+        // the flight log proves the gate fired.
+        private static bool ShouldGlowFor(string texName)
+        {
+            float[] light;
+            bool has = s_glowData.TryGetValue(
+                texName.ToLowerInvariant(), out light);
+            bool should = GlowColorMath.ShouldGlow(
+                has, has ? light[0] : 0f, has ? light[1] : 0f,
+                has ? light[2] : 0f);
+            if (!should)
+                Debug.Log("[TextureMotion] no glow for '" + texName +
+                    "': D3 light (" + light[0] + "," + light[1] + "," +
+                    light[2] + ") -- lightmapped only");
+            return should;
         }
 
         // Mean colour of a texture (0-1 per channel), or false when
@@ -787,28 +881,40 @@ namespace GameMod
             AnimatedDef def;
             if (!TryGetAnimatedDef(texName, out def))
                 return;
-            Texture2D[] frames = new Texture2D[def.frameCount];
+            Texture2D[] frames;
+            string cacheKey = texName.ToLowerInvariant();
+            if (!s_frameCache.TryGetValue(cacheKey, out frames))
+            {
+                frames = new Texture2D[def.frameCount];
+                int first = def.carriesFrame0 ? 0 : 1;
+                if (!def.carriesFrame0)
+                    frames[0] = frame0;
+                for (int i = first; i < def.frameCount; i++)
+                {
+                    int pngIndex = def.carriesFrame0 ? i : i - 1;
+                    Texture2D f = (def.framePngs != null && pngIndex < def.framePngs.Length)
+                        ? LoadDataFrameTexture(texName, i, def.framePngs[pngIndex], frame0)
+                        : LoadFrameTexture(texName, i, frame0);
+                    if (f == null)
+                    {
+                        Debug.Log("[TextureMotion] frame cycling '" + texName + "': frame " + i + " failed to load - scroll-only fallback");
+                        return;
+                    }
+                    frames[i] = f;
+                    s_frameTextures.Add(f);
+                }
+                s_frameCache[cacheKey] = frames;
+            }
             Texture2D[] masks = new Texture2D[def.frameCount];
-            frames[0] = frame0;
             masks[0] = frame0Mask;
             for (int i = 1; i < def.frameCount; i++)
             {
-                Texture2D f = (def.framePngs != null && i - 1 < def.framePngs.Length)
-                    ? LoadDataFrameTexture(texName, i, def.framePngs[i - 1], frame0)
-                    : LoadFrameTexture(texName, i, frame0);
-                if (f == null)
-                {
-                    Debug.Log("[TextureMotion] frame cycling '" + texName + "': frame " + i + " failed to load - scroll-only fallback");
-                    return;
-                }
-                frames[i] = f;
-                s_frameTextures.Add(f);
                 // Mask per frame, but only when frame 0 was masked (see
                 // above). A null mask here is safe: the swap falls back
                 // to the frame texture itself.
                 if (frame0Mask != null)
                 {
-                    Texture2D fm = GetOrBuildMask(f);
+                    Texture2D fm = GetOrBuildMask(frames[i]);
                     masks[i] = fm;
                 }
             }
@@ -872,13 +978,21 @@ namespace GameMod
                             // ApplyGlow falls back to repointing
                             // _EmissionMap at _MainTex (today's behavior -
                             // the panel still glows, just unmasked).
-                            Texture2D mask = GetOrBuildMask(sharedMat.mainTexture as Texture2D);
+                            // Glow gate (Dec 17 2026, acid job): a
+                            // texture whose D3 light colour is zero
+                            // (phobosacid) gets NO emission -- it
+                            // stays lightmapped like D3. Mask build
+                            // is skipped too (it only feeds glow).
+                            bool wantGlow = ShouldGlowFor(texName);
+                            Texture2D mask = wantGlow
+                                ? GetOrBuildMask(sharedMat.mainTexture as Texture2D)
+                                : null;
                             // Glow (Step 1b): make the panel emit. MUST run
                             // BEFORE scrollEmission is computed below.
                             // Fail-open: if the material has no emission
                             // properties, the panel still scrolls, it just
                             // does not glow.
-                            bool glowing = ApplyGlow(m, mask);
+                            bool glowing = wantGlow && ApplyGlow(m, mask);
                             // Diagnostic: log whether the mask was installed
                             // or fell back to unmasked, so the flight log
                             // settles it without another build.
@@ -950,8 +1064,11 @@ namespace GameMod
                     Material[] arr2 = r2.sharedMaterials;
                     arr2[j] = m2;
                     r2.sharedMaterials = arr2;
-                    Texture2D mask2 = GetOrBuildMask(sharedMat2.mainTexture as Texture2D);
-                    bool glowing2 = ApplyGlow(m2, mask2);
+                    bool wantGlow2 = ShouldGlowFor(texName2);
+                    Texture2D mask2 = wantGlow2
+                        ? GetOrBuildMask(sharedMat2.mainTexture as Texture2D)
+                        : null;
+                    bool glowing2 = wantGlow2 && ApplyGlow(m2, mask2);
                     if (mask2 != null)
                         Debug.Log("[TextureMotion] mask applied to '" + texName2 + "' (material '" + m2.name + "')");
                     else

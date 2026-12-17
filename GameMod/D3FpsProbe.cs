@@ -80,16 +80,30 @@ namespace GameMod
                 // chunks jumping and NaN at 0, chunk
                 // activation itself is the cost.
                 int chunksActive = -1, chunksTotal = -1;
+                int chunkRenderersOn = -1;
                 LevelData ld = GameManager.m_level_data;
                 if (ld != null && ld.ChunkObjects != null)
                 {
                     chunksTotal = ld.ChunkObjects.Length;
                     chunksActive = 0;
+                    chunkRenderersOn = 0;
                     foreach (GameObject co in
                              ld.ChunkObjects)
-                        if (co != null &&
-                            co.activeInHierarchy)
+                    {
+                        if (co == null)
+                            continue;
+                        if (co.activeInHierarchy)
                             chunksActive++;
+                        // Renderer culling is the real
+                        // visibility state (Dec 17 2026:
+                        // MPFix keeps chunk GameObjects
+                        // active, so chunks=322/322 hid
+                        // all-renderers-on see-through).
+                        Renderer mr =
+                            co.GetComponent<Renderer>();
+                        if (mr != null && mr.enabled)
+                            chunkRenderersOn++;
+                    }
                 }
                 Debug.Log("[D3Fps] frames=" + m_frames +
                     " avgMs=" + (m_totalMs / m_frames).ToString("F1") +
@@ -102,7 +116,9 @@ namespace GameMod
                     " neutralized=" +
                     ItemNanGuard.s_neutralized +
                     " chunks=" + chunksActive + "/" +
-                    chunksTotal);
+                    chunksTotal +
+                    " chunkRenderers=" + chunkRenderersOn +
+                    "/" + chunksTotal);
             }
             catch (Exception ex)
             {
