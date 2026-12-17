@@ -108,8 +108,25 @@ namespace GameMod
             }
         }
 
+        // Fail-open size guard (Dec 16 2026 crash flight):
+        // a missile item whose D3 graft is missing keeps
+        // its stock vessel at stock size. Scaling the
+        // ungrafted stock Falcon/Hunter carrier x2 is what
+        // made the packs huge when grafting failed. Pure.
+        internal static bool SkipUngraftedMissile(
+            string stockItemType, bool hasGraftChild)
+        {
+            return !hasGraftChild &&
+                   stockItemType != null &&
+                   stockItemType.StartsWith("MISSILE_");
+        }
+
         private static bool ScaleItem(Item item)
         {
+            if (SkipUngraftedMissile(item.m_type.ToString(),
+                    item.transform.Find(
+                        "D3MissileVisual") != null))
+                return false;
             bool any = false;
             Transform root = item.transform;
             for (int i = 0; i < root.childCount; i++)

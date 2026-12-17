@@ -944,12 +944,33 @@ namespace GameMod
         // grant from a neighbouring Energy/Vauss item.
         // Records with no item_type (older sidecar) match
         // on proximity as before.
+        // Sidecar item_type is the converter sub_type
+        // (carrier name space: FALCON, HUNTER, ENERGY,
+        // REFLEX...), stock ItemType is prefixed
+        // (MISSILE_FALCON, MISSILE_HUNTER, POWERUP_ENERGY).
+        // Exact compare never matched: Dec 16 2026 evening
+        // flight grafted 0 of 41 secondaries, stock Falcon
+        // vessels stood and the 2x pickup scale made them
+        // huge. Match exact or underscore-suffix; a
+        // neighbouring item (WEAPON_*, POWERUP_*) still
+        // cannot wear a missile identity. Pure.
+        internal static bool CarrierNameMatches(
+            string sidecarItemType, string stockItemType)
+        {
+            if (string.IsNullOrEmpty(sidecarItemType) ||
+                string.IsNullOrEmpty(stockItemType))
+                return true;
+            return sidecarItemType == stockItemType ||
+                   stockItemType.EndsWith(
+                       "_" + sidecarItemType);
+        }
+
         internal static bool CarrierMatches(
             D3Sidecar.PickupRecord rec, ItemType itemType)
         {
             return rec == null ||
-                   string.IsNullOrEmpty(rec.ItemType) ||
-                   rec.ItemType == itemType.ToString();
+                   CarrierNameMatches(rec.ItemType,
+                       itemType.ToString());
         }
 
         internal static D3Sidecar.PickupRecord MatchPickup(

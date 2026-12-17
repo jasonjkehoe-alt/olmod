@@ -463,6 +463,8 @@ namespace GameMod
 
         internal void SetTargetPos(Vector3 pos)
         {
+            if (!FiniteVec(pos))
+                return;
             m_targetPos = pos;
             m_targetTime = Time.time;
             m_hasTarget = true;
@@ -597,6 +599,16 @@ namespace GameMod
             Steer(rb, desired, speed);
         }
 
+        private static bool FiniteVec(Vector3 v)
+        {
+            return !(float.IsNaN(v.x) ||
+                     float.IsInfinity(v.x) ||
+                     float.IsNaN(v.y) ||
+                     float.IsInfinity(v.y) ||
+                     float.IsNaN(v.z) ||
+                     float.IsInfinity(v.z));
+        }
+
         private void Steer(Rigidbody rb, Vector3 desired,
                            float speed)
         {
@@ -612,6 +624,14 @@ namespace GameMod
             // drag act on the same body; they do not
             // overwrite this velocity (verified in the
             // decompile, Dec 16 2026).
+            // NaN firewall (Dec 16 2026 crash flight): a
+            // non-finite desired/velocity must never be
+            // written back into the rigidbody.
+            if (!FiniteVec(desired) || !FiniteVec(rb.velocity))
+            {
+                rb.velocity = Vector3.zero;
+                return;
+            }
             Vector3 goalVel = desired * speed;
             rb.velocity = Vector3.MoveTowards(
                 rb.velocity, goalVel,
@@ -683,6 +703,9 @@ namespace GameMod
             if (UnityEngine.Random.value >= p)
                 return;
             Vector3 pos = transform.position;
+            if (!FiniteVec(pos) || !FiniteVec(projPos) ||
+                !FiniteVec(projVel))
+                return;
             // D3 FOV check: vec to target vs facing.
             Vector3 toPlayer = projPos - pos;
             if (toPlayer.sqrMagnitude > 0.0001f &&
