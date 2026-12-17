@@ -197,6 +197,7 @@
     <Compile Include="SkyboxFix.cs" />
     <Compile Include="SkyLightGate.cs" />
     <Compile Include="D3Sidecar.cs" />
+    <Compile Include="D3Hud.cs" />
     <Compile Include="SwatterHp.cs" />
     <Compile Include="SwatterAim.cs" />
     <Compile Include="TextureMotionManager.cs" />
@@ -347,6 +348,7 @@
     <None Include="Directory.Build.targets" />
     <None Include="olmodsettings.json" />
     <EmbeddedResource Include="Resources\meshes" />
+    <EmbeddedResource Include="Resources\d3hud_data.bin" />
     <EmbeddedResource Include="Resources\face_datascroll.png" />
     <EmbeddedResource Include="Resources\face_dataced.png" />
     <EmbeddedResource Include="Resources\face_databoss.png" />
