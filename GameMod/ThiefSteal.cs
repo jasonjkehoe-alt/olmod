@@ -672,6 +672,14 @@ namespace GameMod
                     player.m_invulnerable = false;
                     return true;
                 case 6:
+                    // D3 Rapidfire (Dec 17 2026) never sets
+                    // the stock overdrive timer; steal the
+                    // D3 timer when it is the active one.
+                    if (D3Rapidfire.IsActive)
+                    {
+                        timer = D3Rapidfire.StealCancel();
+                        return timer > 0f;
+                    }
                     if ((float)player.m_timer_rapid <= 0f)
                         return false;
                     timer = (float)player.m_timer_rapid;
@@ -779,8 +787,9 @@ namespace GameMod
                 }
                 else if (s.Id == 6 && player != null)
                 {
-                    player.m_timer_rapid = s.Timer;
-                    player.m_overdrive = s.Timer > 0f;
+                    // Return as D3 Rapidfire remaining time
+                    // (the steal source in a D3 level).
+                    D3Rapidfire.RestoreRemaining(s.Timer);
                 }
                 else if (s.Id == 7)
                 {

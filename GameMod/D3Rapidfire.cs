@@ -99,6 +99,40 @@ namespace GameMod
             get { return s_active; }
         }
 
+        // ThiefSteal accessory 6 (D3 RAPIDFIRE stealable
+        // while the scalar is active): remaining time, steal
+        // cancel, and return restore. D3 generic.cpp steal
+        // path cancels the timer; return re-grants the
+        // remaining seconds.
+        internal static float RemainingSeconds
+        {
+            get
+            {
+                return s_active
+                    ? Mathf.Max(0f, s_until - Time.time)
+                    : 0f;
+            }
+        }
+
+        internal static float StealCancel()
+        {
+            float remaining = RemainingSeconds;
+            s_active = false;
+            Debug.Log(kTag + " stolen by thief, remaining=" +
+                remaining + "s");
+            return remaining;
+        }
+
+        internal static void RestoreRemaining(float seconds)
+        {
+            if (seconds <= 0f)
+                return;
+            s_active = true;
+            s_until = Time.time + seconds;
+            Debug.Log(kTag + " returned by thief, remaining=" +
+                seconds + "s");
+        }
+
         internal static string RecordD3NameAt(Vector3 pos)
         {
             D3Sidecar.SidecarData data = D3Sidecar.Get();
