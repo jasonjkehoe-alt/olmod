@@ -1,4 +1,4 @@
-﻿using HarmonyLib;
+using HarmonyLib;
 using Overload;
 using System.Collections.Generic;
 using System.Reflection.Emit;
@@ -44,6 +44,52 @@ namespace GameMod
         // the per-call loops do not GetComponent every chunk.
         private static GameObject[] s_cachedMaster;
         private static Renderer[] s_cachedRenderers;
+
+        // Parked decal-anchor ("wafer") chunks (Dec 17 2026
+        // terrain-seams checker): the D3 converter hangs every
+        // room/terrain/sky decal mesh on a segment parked
+        // ~300 m below the level (WAFER_Y_OFFSET), and the
+        // editor puts each wafer in its own chunk. No real
+        // segment is within the 45 m visibility rule of a
+        // wafer centre (measured live L1/L2: min 213 m), so
+        // stock/fixed activation culls 100% of terrain + room
+        // decals from everywhere -- the indexing bugs above
+        // were the only thing masking that. Chunks whose
+        // segments are ALL parked wafers are exempt: always
+        // visible. Stock levels have no such chunks (no
+        // segment centre below y=-200), so this is inert
+        // there. NEVER deploy the chunk fix without this.
+        private static bool[] s_cachedWaferChunks;
+        private static object s_cachedSegments;
+
+        private static bool[] WaferChunksFor(int numChunks)
+        {
+            SegmentData[] segments = ChunkManager.Segments;
+            if (object.ReferenceEquals(s_cachedSegments, segments) &&
+                s_cachedWaferChunks != null &&
+                s_cachedWaferChunks.Length == numChunks)
+                return s_cachedWaferChunks;
+            s_cachedSegments = segments;
+            bool[] wafer = new bool[numChunks];
+            bool[] hasReal = new bool[numChunks];
+            bool[] hasAny = new bool[numChunks];
+            if (segments != null)
+            {
+                for (int i = 0; i < segments.Length; i++)
+                {
+                    int chunk = segments[i].ChunkNum;
+                    if (chunk < 0 || chunk >= numChunks)
+                        continue;
+                    hasAny[chunk] = true;
+                    if (segments[i].Center.y >= -200f)
+                        hasReal[chunk] = true;
+                }
+            }
+            for (int c = 0; c < numChunks; c++)
+                wafer[c] = hasAny[c] && !hasReal[c];
+            s_cachedWaferChunks = wafer;
+            return wafer;
+        }
 
         private static Renderer[] RenderersFor(
             GameObject[] master, int numChunks)
@@ -120,10 +166,11 @@ namespace GameMod
                 }
             }
 
+            bool[] waferChunks = WaferChunksFor(numChunks);
             for (int l = 0; l < numChunks; l++)
             {
                 SetChunkVisible(___m_master_chunk_array,
-                    renderers, l, array[l]);
+                    renderers, l, array[l] || waferChunks[l]);
             }
 
             // Stock robot force-on: only segments flagged in

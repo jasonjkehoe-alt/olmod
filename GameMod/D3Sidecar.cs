@@ -710,6 +710,19 @@ namespace GameMod
             public int Segnum; // -1 when the record carries none
             public string Prod1; // D3 gname, may be null
             public string Prod2; // D3 gname, may be null
+            // Full MTCN consumer fields (Dec 17 2026 matcen
+            // caps/push consumer). All optional in the
+            // sidecar: absent/malformed degrades that field
+            // to its fail-open default, never refuses the
+            // record or the sidecar.
+            public string Name; // D3 matcen name, may be null
+            public int MaxProd = -1; // total-ever cap, -1 = none
+            public float PreprodTime; // s, 0 = absent
+            public float PostprodTime; // s, 0 = absent
+            public float Prod1Time; // s per production
+            public int Prod1Max = -1; // per-type cap
+            public float Prod2Time;
+            public int Prod2Max = -1;
         }
 
         // glass[] record (Dec 15, 2026 breakable glass; consumer
@@ -3011,12 +3024,50 @@ namespace GameMod
                                 "] malformed";
                             return null;
                         }
+                        // Optional MTCN consumer fields:
+                        // fail-open per field (see
+                        // MatcenRecord).
+                        string mname;
+                        if (!GetNullableString(rec, "name",
+                                out mname))
+                            mname = null;
+                        int maxProd, prod1Max, prod2Max;
+                        if (!GetInt(rec, "max_prod", out maxProd))
+                            maxProd = -1;
+                        if (!GetInt(rec, "prod_1_max",
+                                out prod1Max))
+                            prod1Max = -1;
+                        if (!GetInt(rec, "prod_2_max",
+                                out prod2Max))
+                            prod2Max = -1;
+                        float preprod, postprod, prod1Time,
+                            prod2Time;
+                        if (!GetFloat(rec, "preprod_time",
+                                out preprod) || preprod < 0f)
+                            preprod = 0f;
+                        if (!GetFloat(rec, "postprod_time",
+                                out postprod) || postprod < 0f)
+                            postprod = 0f;
+                        if (!GetFloat(rec, "prod_1_time",
+                                out prod1Time) || prod1Time < 0f)
+                            prod1Time = 0f;
+                        if (!GetFloat(rec, "prod_2_time",
+                                out prod2Time) || prod2Time < 0f)
+                            prod2Time = 0f;
                         data.Matcens.Add(new MatcenRecord
                         {
                             Pos = mpos,
                             Segnum = msegnum,
                             Prod1 = prod1,
                             Prod2 = prod2,
+                            Name = mname,
+                            MaxProd = maxProd,
+                            PreprodTime = preprod,
+                            PostprodTime = postprod,
+                            Prod1Time = prod1Time,
+                            Prod1Max = prod1Max,
+                            Prod2Time = prod2Time,
+                            Prod2Max = prod2Max,
                         });
                     }
                 }
