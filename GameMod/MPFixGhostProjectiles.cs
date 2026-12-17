@@ -37,13 +37,39 @@ namespace GameMod
     // every level (dense L1 included: 139 of 145 chunks never
     // culled, the rest re-enabled by bug 2). Sparse visibility
     // did not introduce this; L2's scale made it visible.
+    //
+    // Third layer (Jason Dec 17 14:15 flight, post b4fe7a1 +
+    // wafer exemption 77a2b3f): toggling only the chunk
+    // GameObject's OWN Renderer culls nothing on converted
+    // levels. Measured live L2 .sp 0dfc7c5c: real chunks 0-22
+    // have NO own MeshRenderer; all 34 own-renderer chunks are
+    // wafer chunks (exempt), hence chunkRenderers=34/322
+    // constant all flight, while 2123 of 2157 chunk renderers
+    // are sm_* CHILDREN of wafer chunk GOs and stayed on --
+    // whole map through the energy-center hole, unchanged.
+    // L1 control identical (real 0-10 none, 26 own all wafer,
+    // 691 chunk renderers). Fix below: toggle every sm_*
+    // child renderer (+ own), and judge wafer chunks by their
+    // render bounds, not their parked segment: terrain/sky
+    // sized bounds (>=90 m horizontal, L2 42 chunks incl.
+    // 102.4 m terrain sectors) always on; other wafer chunks
+    // on iff bounds closest point <=60 m from the player
+    // (stock rule is 45 m segment centres; 60 m bounds is the
+    // measured sweet spot, verifier
+    // tools/verify_chunk_child_culling_2026_12_17.py).
+    // Real chunks keep stock array semantics. Name filter
+    // sm_*/own only, so runtime-hidden non-level renderers
+    // under a chunk are never force-enabled by culling.
     [HarmonyPatch(typeof(ChunkManager), "ActivateChunks")]
     class MPFixGhostProjectiles_ChunkManager_ActivateChunks
     {
         // Renderer cache keyed by the master chunk array, so
         // the per-call loops do not GetComponent every chunk.
         private static GameObject[] s_cachedMaster;
-        private static Renderer[] s_cachedRenderers;
+        private static Renderer[][] s_cachedRenderers;
+        private static Bounds[] s_cachedBounds;
+        private static bool[] s_cachedHasBounds;
+        private static bool[] s_cachedExempt;
 
         // Parked decal-anchor ("wafer") chunks (Dec 17 2026
         // terrain-seams checker): the D3 converter hangs every
@@ -91,7 +117,7 @@ namespace GameMod
             return wafer;
         }
 
-        private static Renderer[] RenderersFor(
+        private static Renderer[][] RenderersFor(
             GameObject[] master, int numChunks)
         {
             if (!object.ReferenceEquals(s_cachedMaster, master) ||
@@ -99,19 +125,69 @@ namespace GameMod
                 s_cachedRenderers.Length != numChunks)
             {
                 s_cachedMaster = master;
-                s_cachedRenderers = new Renderer[numChunks];
+                s_cachedRenderers = new Renderer[numChunks][];
+                s_cachedBounds = new Bounds[numChunks];
+                s_cachedHasBounds = new bool[numChunks];
+                s_cachedExempt = new bool[numChunks];
+                bool[] wafer = WaferChunksFor(numChunks);
+                int totalRenderers = 0, waferChunks = 0,
+                    exemptChunks = 0;
                 for (int i = 0; i < numChunks; i++)
                 {
-                    if (master[i] != null)
-                        s_cachedRenderers[i] =
-                            master[i].GetComponent<Renderer>();
+                    if (wafer[i]) waferChunks++;
+                    if (master[i] == null)
+                    {
+                        s_cachedRenderers[i] = new Renderer[0];
+                        continue;
+                    }
+                    Renderer[] all =
+                        master[i].GetComponentsInChildren<Renderer>(true);
+                    System.Collections.Generic.List<Renderer> keep =
+                        new System.Collections.Generic.List<Renderer>();
+                    bool hasBounds = false;
+                    Bounds bounds = new Bounds();
+                    foreach (Renderer rend in all)
+                    {
+                        if (rend == null) continue;
+                        bool own = rend.gameObject == master[i];
+                        if (!own && !rend.gameObject.name
+                                .StartsWith("sm_"))
+                            continue;
+                        keep.Add(rend);
+                        Bounds b = rend.bounds;
+                        if (b.size.sqrMagnitude > 0f)
+                        {
+                            if (hasBounds) bounds.Encapsulate(b);
+                            else { bounds = b; hasBounds = true; }
+                        }
+                    }
+                    s_cachedRenderers[i] = keep.ToArray();
+                    totalRenderers += keep.Count;
+                    s_cachedBounds[i] = bounds;
+                    s_cachedHasBounds[i] = hasBounds;
+                    // Terrain/sky wafer chunks: bounds span a
+                    // whole terrain sector (102.4 m) or the sky
+                    // dome; distance culling them deletes the
+                    // outdoors. Room wafer chunks measure
+                    // median ~15 m, so >=90 m is a clean split
+                    // (verifier census L1/L2). No-bounds wafer
+                    // chunks fail open (exempt).
+                    s_cachedExempt[i] = wafer[i] &&
+                        (!hasBounds ||
+                         Mathf.Max(bounds.size.x, bounds.size.z)
+                             >= 90f);
+                    if (s_cachedExempt[i]) exemptChunks++;
                 }
+                Debug.Log("[ChunkCull] chunks=" + numChunks +
+                    " renderers=" + totalRenderers +
+                    " waferChunks=" + waferChunks +
+                    " terrainSkyExempt=" + exemptChunks);
             }
             return s_cachedRenderers;
         }
 
         private static void SetChunkVisible(
-            GameObject[] master, Renderer[] renderers,
+            GameObject[] master, Renderer[][] renderers,
             int chunk, bool visible)
         {
             if (chunk < 0 || chunk >= master.Length ||
@@ -119,10 +195,12 @@ namespace GameMod
                 return;
             if (visible && !master[chunk].activeSelf)
                 master[chunk].SetActive(true);
-            Renderer mr = chunk < renderers.Length
-                ? renderers[chunk] : null;
-            if (mr != null && mr.enabled != visible)
-                mr.enabled = visible;
+            if (chunk >= renderers.Length) return;
+            foreach (Renderer mr in renderers[chunk])
+            {
+                if (mr != null && mr.enabled != visible)
+                    mr.enabled = visible;
+            }
         }
 
         static bool Prefix(GameObject[] ___m_master_chunk_array, int ___m_num_chunks_in_level)
@@ -142,7 +220,7 @@ namespace GameMod
             int numChunks = ___m_num_chunks_in_level;
             if (numChunks > ___m_master_chunk_array.Length)
                 numChunks = ___m_master_chunk_array.Length;
-            Renderer[] renderers = RenderersFor(
+            Renderer[][] renderers = RenderersFor(
                 ___m_master_chunk_array, numChunks);
 
             if (!GameplayManager.m_use_segment_visibility)
@@ -167,10 +245,23 @@ namespace GameMod
             }
 
             bool[] waferChunks = WaferChunksFor(numChunks);
+            Vector3 playerPos =
+                GameManager.m_player_ship.transform.position;
             for (int l = 0; l < numChunks; l++)
             {
+                bool visible = array[l];
+                if (!visible && waferChunks[l])
+                {
+                    // Parked segment is ~300 m below the level;
+                    // judge by render bounds instead (see
+                    // header). Exempt = terrain/sky/no-bounds.
+                    visible = s_cachedExempt[l] ||
+                        (s_cachedHasBounds[l] &&
+                         s_cachedBounds[l].SqrDistance(playerPos)
+                             <= 60f * 60f);
+                }
                 SetChunkVisible(___m_master_chunk_array,
-                    renderers, l, array[l] || waferChunks[l]);
+                    renderers, l, visible);
             }
 
             // Stock robot force-on: only segments flagged in
@@ -203,9 +294,19 @@ namespace GameMod
     {
         static void SetEnabledTrue(GameObject go)
         {
-            var mr = go.GetComponent<Renderer>();
-            if (mr != null)
+            // Own + sm_* child renderers, matching the
+            // ActivateChunks toggle set above; own-only left
+            // converted level meshes culled after a force
+            // activate (automap etc.).
+            foreach (Renderer mr in
+                     go.GetComponentsInChildren<Renderer>(true))
+            {
+                if (mr == null) continue;
+                if (mr.gameObject != go &&
+                    !mr.gameObject.name.StartsWith("sm_"))
+                    continue;
                 mr.enabled = true;
+            }
         }
 
         static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> codes)
