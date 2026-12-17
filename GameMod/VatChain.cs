@@ -245,10 +245,13 @@ namespace GameMod
             if (s_meshes.Count < kKeys.Length)
                 LoadPocAssets();
             GraftSwitches();
-            // See-through window: MeshGlass1 D3 alpha 0.21 on the
-            // pane props (the face-swap overlay gets the same
-            // alpha from its stage record).
-            GlassGuard.SetPaneAlpha(s_spec.Panes, 0.21f);
+            // See-through window (Dec 17 2026 vat flight): D3
+            // script 33 retextures both portal faces to
+            // MeshGlass1 alpha 0.21 -- exactly two faces, carried
+            // by the ScriptedFaceSwaps overlays. The pane prop
+            // was a third bright Dirty-glass layer; hide its
+            // visual, keep collider/scripted break.
+            GlassGuard.HidePaneVisuals(s_spec.Panes);
             s_driver = new GameObject("VatChainDriver");
             s_driver.AddComponent<VatChainDriver>();
             Debug.Log(kTag + " armed: start " + s_spec.StartPos +
