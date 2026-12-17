@@ -10,7 +10,14 @@
 // start, hides the carrier's flat trapdoor mesh, builds a cylinder disc
 // that fills the round opening, and slides it open on player proximity.
 //
-// Motion: SLIDE UP (world +Y), ~1.0 s smoothstep. Why up: the disc
+// Motion (Dec 17 2026 tower iris): with a sidecar portal normal
+// + in-plane basis, four quadrant sectors slide radially outward
+// in the portal plane -- the D3 TransferDoor PANI motion (ring
+// quadrants telescope outward, tiny rings first; no rotation,
+// no flip, no single-slab sideways slide). Timings are the D3
+// door page open/close/stay; initial lock is DF_LOCKED from the
+// doorway flags. Legacy sidecars (no basis) keep the old slab:
+// SLIDE UP (world +Y), ~1.0 s smoothstep. Why up: the disc
 // exactly fills the round opening, so any in-plane slide would clip the
 // frame; up is the only clean direction, and it matches the blast-door
 // look. For a vertical door the disc slides in-plane into the lintel
@@ -175,6 +182,12 @@ namespace GameMod
                 best = null;
             }
 
+            if (best != null && best.HasNormal && best.HasBasis)
+            {
+                BuildIris(marker, diameter, carrierMat, best);
+                return;
+            }
+
             // Build the disc top-level (NOT a child of the carrier: the
             // carrier's localScale is (d, d, d) and would pollute a child).
             // Cylinder primitive: height 2 along local Y, radius 0.5.
@@ -222,14 +235,116 @@ namespace GameMod
             bc.center = Vector3.zero;
 
             CircularDoorController ctl = marker.gameObject.AddComponent<CircularDoorController>();
-            ctl.Init(slab, diameter, slideDir);
+            ctl.Init(new[] { slab }, diameter, slideDir, best);
             if (best != null)
                 ctl.Sounds = best.Sounds;
             Debug.Log("[CircularDoor] Built slab at " + marker.transform.position
                 + " diameter " + diameter.ToString("F2") + " m (opening " + opening.ToString("F2")
                 + " m), hid " + hidden + " carrier renderer(s).");
         }
+
+        // Iris build: 4 quadrant sectors in the portal plane.
+        // Local X/Z span the disc, local Y is the portal normal;
+        // quadrant signs are symmetric, so basis handedness does
+        // not matter. Each sector slides along its local diagonal
+        // (world-mapped) by 0.62*diameter: the inner corner then
+        // sits 0.62D from centre, clearing a 0.12D-radius centre
+        // circle plus the cross arms -- the player flies through
+        // the middle, as in D3, instead of waiting for a whole
+        // 15 m slab to slide sideways into the tower wall.
+        private static void BuildIris(Destroyable marker,
+            float diameter, Material carrierMat,
+            D3Sidecar.CircularDoorRecord rec)
+        {
+            Vector3 centre = marker.transform.position;
+            Vector3 n = rec.Normal.normalized;
+            Quaternion rot = Quaternion.LookRotation(
+                rec.Up.normalized, n);
+            float r = diameter * 0.5f;
+            GameObject[] parts = new GameObject[4];
+            Vector3[] openPos = new Vector3[4];
+            int q = 0;
+            foreach (int sx in new[] { 1, -1 })
+            foreach (int sz in new[] { 1, -1 })
+            {
+                GameObject part = new GameObject(
+                    "CircularDoorIris" + q);
+                part.transform.position = centre;
+                part.transform.rotation = rot;
+                MeshFilter mf = part.AddComponent<MeshFilter>();
+                mf.sharedMesh = SectorMesh(sx, sz, r, kThickness);
+                MeshRenderer mr =
+                    part.AddComponent<MeshRenderer>();
+                if (carrierMat != null)
+                    mr.sharedMaterial = carrierMat;
+                BoxCollider bc = part.AddComponent<BoxCollider>();
+                bc.center = new Vector3(sx * r * 0.5f, 0f,
+                                        sz * r * 0.5f);
+                bc.size = new Vector3(r, kThickness, r);
+                Vector3 diag = (rot * new Vector3(sx, 0f, sz))
+                    .normalized;
+                openPos[q] = centre + diag * (diameter * 0.62f);
+                parts[q] = part;
+                q++;
+            }
+            CircularDoorController ctl = marker.gameObject
+                .AddComponent<CircularDoorController>();
+            ctl.Init(parts, openPos, diameter, rec);
+            ctl.Sounds = rec.Sounds;
+            Debug.Log("[CircularDoor] Built iris at " + centre
+                + " diameter " + diameter.ToString("F2")
+                + " m normal " + n + " right " + rec.Right
+                + " up " + rec.Up + " locked "
+                + rec.InitialLocked + " open/close/stay "
+                + rec.OpenS + "/" + rec.CloseS + "/"
+                + rec.StayS + "s.");
+        }
+
+        // Quarter-disc sector: fan top/bottom + rim + two radial
+        // cut faces, in local XZ plane, thickness along Y.
+        private static Mesh SectorMesh(int sx, int sz, float r,
+                                       float thick)
+        {
+            const int kSeg = 8;
+            float h = thick * 0.5f;
+            System.Collections.Generic.List<Vector3> verts =
+                new System.Collections.Generic.List<Vector3>();
+            System.Collections.Generic.List<int> tris =
+                new System.Collections.Generic.List<int>();
+            // centre top/bottom, then arc top/bottom
+            verts.Add(new Vector3(0f, h, 0f));
+            verts.Add(new Vector3(0f, -h, 0f));
+            for (int i = 0; i <= kSeg; i++)
+            {
+                float a = (i / (float)kSeg) * Mathf.PI * 0.5f;
+                float x = sx * r * Mathf.Cos(a);
+                float z = sz * r * Mathf.Sin(a);
+                verts.Add(new Vector3(x, h, z));
+                verts.Add(new Vector3(x, -h, z));
+            }
+            for (int i = 0; i < kSeg; i++)
+            {
+                int t0 = 2 + i * 2, b0 = t0 + 1;
+                int t1 = t0 + 2, b1 = t0 + 3;
+                tris.AddRange(new[] { 0, t1, t0 });       // top
+                tris.AddRange(new[] { 1, b0, b1 });       // bottom
+                tris.AddRange(new[] { t0, t1, b0 });      // rim
+                tris.AddRange(new[] { t1, b1, b0 });
+            }
+            int lastT = 2 + kSeg * 2, lastB = lastT + 1;
+            tris.AddRange(new[] { 0, 2, 1 });             // cut x
+            tris.AddRange(new[] { 2, 3, 1 });
+            tris.AddRange(new[] { 0, 1, lastT });         // cut z
+            tris.AddRange(new[] { lastT, 1, lastB });
+            Mesh mesh = new Mesh();
+            mesh.vertices = verts.ToArray();
+            mesh.triangles = tris.ToArray();
+            mesh.RecalculateNormals();
+            mesh.RecalculateBounds();
+            return mesh;
+        }
     }
+
 
     // Slides one circular-door slab up on player proximity. Lives on the
     // marker (the carrier); holds the top-level slab by reference.
@@ -239,12 +354,20 @@ namespace GameMod
     // drive the slab to position 0 from wherever it is.
     public class CircularDoorController : MonoBehaviour
     {
-        private GameObject m_slab;
+        private GameObject[] m_parts;
+        private Vector3[] m_closedParts;
+        private Vector3[] m_openParts;
         private Vector3 m_closedPos;
-        private Vector3 m_openPos;
-        private float m_animT;
+        private float m_diameter;
+        private float m_f; // 0 closed .. 1 open
         private int m_state; // 0 closed, 1 opening, 2 open, 3 closing
         private float m_farTimer;
+        private bool m_iris;
+        private Vector3 m_normal = Vector3.up;
+        private float m_openS = 1f;
+        private float m_closeS = 1f;
+        private float m_stayS = 2f;
+        private bool m_gbIgnore = true;
 
         // D3 DF_LOCKED equivalent. Set only via SetLocked (script bridge).
         public bool Locked { get; private set; }
@@ -256,23 +379,74 @@ namespace GameMod
 
         public Vector3 ClosedPosition { get { return m_closedPos; } }
 
-        private Vector3 m_slideDir = Vector3.up;
-
-        public void Init(GameObject slab, float diameter,
-                         Vector3 slideDir)
+        internal void Init(GameObject[] parts, float diameter,
+                         Vector3 slideDir,
+                         D3Sidecar.CircularDoorRecord rec)
         {
-            m_slab = slab;
-            m_closedPos = slab.transform.position;
-            m_slideDir = slideDir.sqrMagnitude > 0.01f
-                ? slideDir.normalized : Vector3.up;
-            // Slide in-plane until the disc clears the opening
-            // by kOpenClearance: centre moves diameter + 0.2.
-            m_openPos = m_closedPos +
-                m_slideDir * (diameter + CircularDoorPatch.kOpenClearance);
+            Vector3[] open = new Vector3[parts.Length];
+            for (int i = 0; i < parts.Length; i++)
+                open[i] = parts[i].transform.position +
+                    slideDir.normalized *
+                    (diameter + CircularDoorPatch.kOpenClearance);
+            InitCommon(parts, open, diameter, rec, false);
+        }
+
+        internal void Init(GameObject[] parts, Vector3[] openPos,
+                         float diameter,
+                         D3Sidecar.CircularDoorRecord rec)
+        {
+            InitCommon(parts, openPos, diameter, rec, true);
+        }
+
+        private void InitCommon(GameObject[] parts,
+            Vector3[] openPos, float diameter,
+            D3Sidecar.CircularDoorRecord rec, bool iris)
+        {
+            m_parts = parts;
+            m_openParts = openPos;
+            m_closedParts = new Vector3[parts.Length];
+            for (int i = 0; i < parts.Length; i++)
+                m_closedParts[i] = parts[i].transform.position;
+            m_closedPos = m_closedParts[0];
+            m_diameter = diameter;
+            m_iris = iris;
+            if (rec != null)
+            {
+                if (rec.HasNormal) m_normal = rec.Normal.normalized;
+                m_openS = Mathf.Max(0.05f, rec.OpenS);
+                m_closeS = Mathf.Max(0.05f, rec.CloseS);
+                m_stayS = Mathf.Max(0f, rec.StayS);
+                m_gbIgnore = rec.GbIgnoreLocked;
+                Locked = rec.InitialLocked;
+            }
             m_state = 0;
-            m_animT = 0f;
+            m_f = 0f;
             m_farTimer = 0f;
-            Locked = false;
+        }
+
+        private void ApplyF()
+        {
+            // Ease-out: D3 tiny rings move first, centre opens
+            // early in the 4 s TransferDoor travel.
+            float e = 1f - (1f - m_f) * (1f - m_f);
+            for (int i = 0; i < m_parts.Length; i++)
+                if (m_parts[i] != null)
+                    m_parts[i].transform.position = Vector3.Lerp(
+                        m_closedParts[i], m_openParts[i], e);
+        }
+
+        // D3 aDoorActivate equivalent: DoorwayActivate does not
+        // check the lock (doorway.cpp); script 114 timer16
+        // activates the DockingDoor for the shuttle.
+        public void Activate()
+        {
+            if (m_parts == null || m_state == 1 || m_state == 2)
+                return;
+            m_state = 1;
+            DoorBotSounds.PlayDoorRecordSound(Sounds, true,
+                m_closedPos);
+            Debug.Log("[CircularDoor] Activate (script) iris/slab at "
+                + m_closedPos + ".");
         }
 
         // D3 DoorwayLockUnlock equivalent: set the flag only, do not move
@@ -294,46 +468,54 @@ namespace GameMod
         // gap, same as a stock DoorAnimating ForceClose()).
         public void ForceClose()
         {
-            if (m_slab == null) return;
+            if (m_parts == null) return;
             if (m_state == 0) return;
-            float travel = (m_openPos - m_closedPos).magnitude;
-            float f = 0f;
-            if (travel > 0.001f)
+            if (m_f <= 0.001f)
             {
-                f = Mathf.Clamp01(Vector3.Dot(m_slab.transform.position - m_closedPos, m_slideDir) / travel);
-            }
-            if (f <= 0.001f)
-            {
-                m_slab.transform.position = m_closedPos;
-                m_state = 0;
-                m_animT = 0f;
-                m_farTimer = 0f;
+                m_f = 0f; ApplyF();
+                m_state = 0; m_farTimer = 0f;
                 return;
             }
-            // Wave 2B close sound on the force-close transition
-            // (not when already closing).
             if (m_state == 1 || m_state == 2)
                 DoorBotSounds.PlayDoorRecordSound(Sounds, false,
                     m_closedPos);
-            // Closing lerps Lerp(open, closed, t): the current position
-            // (fraction f from closed) is t = 1 - f.
             m_state = 3;
-            m_animT = 1f - f;
             m_farTimer = 0f;
-            Debug.Log("[CircularDoor] Force-closing slab at " + m_closedPos + ".");
+            Debug.Log("[CircularDoor] Force-closing slab at "
+                + m_closedPos + ".");
         }
 
         // D3 DF_GB_IGNORE_LOCKED equivalent: the GuideBot routes through
         // locked doors by design. Fail-open: no bot (null / destroyed /
         // any exception) means "no bot near", stock behaviour.
+        // Near the disc, not just its centre: plane distance
+        // < 3 m and radial distance within the disc + 1.5 m.
+        // The old centre-distance < 3 m test on a 15.5 m floor
+        // hatch meant the player had to be dead-centre under a
+        // vertical wall before anything moved (log Dec 17:
+        // Built slab, swallowed damage, never Opening).
+        private bool NearDoor(Vector3 pos, float planeMax,
+                              float radialExtra)
+        {
+            if (!m_iris)
+                return Vector3.Distance(pos, m_closedPos) <
+                    planeMax;
+            Vector3 rel = pos - m_closedPos;
+            float plane = Mathf.Abs(Vector3.Dot(rel, m_normal));
+            float radial = Mathf.Sqrt(Mathf.Max(0f,
+                rel.sqrMagnitude - plane * plane));
+            return plane < planeMax &&
+                radial < m_diameter * 0.5f + radialExtra;
+        }
+
         private bool GuideBotNear()
         {
             try
             {
                 Robot bot = Robot.m_guidebot;
                 if (bot == null) return false;
-                return Vector3.Distance(bot.transform.position, m_closedPos)
-                    < CircularDoorPatch.kOpenDistance;
+                return NearDoor(bot.transform.position,
+                    CircularDoorPatch.kOpenDistance, 1.5f);
             }
             catch (System.Exception)
             {
@@ -341,77 +523,72 @@ namespace GameMod
             }
         }
 
-        // The open decision (D3 DoorwayOpenable equivalent): the player
-        // opens only when unlocked; the GuideBot opens regardless of the
-        // lock. A locked slab never opens on player proximity alone.
-        private bool ShouldOpen(float playerDist)
+        private bool ShouldOpen(Vector3 playerPos)
         {
-            bool playerNear = playerDist < CircularDoorPatch.kOpenDistance;
+            bool playerNear = NearDoor(playerPos,
+                CircularDoorPatch.kOpenDistance, 1.5f);
             if (playerNear && !Locked) return true;
+            if (Locked && !m_gbIgnore) return false;
             return GuideBotNear();
         }
 
         void Update()
         {
-            if (m_slab == null) return;
+            if (m_parts == null) return;
             PlayerShip ship = GameManager.m_player_ship;
             if (ship == null) return;
-            float dist = Vector3.Distance(ship.transform.position, m_closedPos);
+            Vector3 pos = ship.transform.position;
 
             if (m_state == 0) // closed
             {
-                if (ShouldOpen(dist))
+                if (ShouldOpen(pos))
                 {
                     m_state = 1;
-                    m_animT = 0f;
                     DoorBotSounds.PlayDoorRecordSound(Sounds,
                         true, m_closedPos);
-                    Debug.Log("[CircularDoor] Opening slab at " + m_closedPos + ".");
+                    Debug.Log("[CircularDoor] Opening slab at "
+                        + m_closedPos + ".");
                 }
             }
             else if (m_state == 1) // opening
             {
-                m_animT += Time.deltaTime / CircularDoorPatch.kSlideDuration;
-                float t = SmoothStep(Mathf.Clamp01(m_animT));
-                m_slab.transform.position = Vector3.Lerp(m_closedPos, m_openPos, t);
-                if (m_animT >= 1f) { m_state = 2; m_farTimer = 0f; }
+                m_f = Mathf.Clamp01(m_f +
+                    Time.deltaTime / m_openS);
+                ApplyF();
+                if (m_f >= 1f) { m_state = 2; m_farTimer = 0f; }
             }
             else if (m_state == 2) // open
             {
-                if (dist > CircularDoorPatch.kCloseDistance)
+                bool near = NearDoor(pos,
+                    CircularDoorPatch.kCloseDistance, 3.0f) ||
+                    GuideBotNear();
+                if (!near)
                 {
                     m_farTimer += Time.deltaTime;
-                    if (m_farTimer >= CircularDoorPatch.kCloseDelay)
+                    if (m_farTimer >= m_stayS)
                     {
                         m_state = 3;
-                        m_animT = 0f;
-                        DoorBotSounds.PlayDoorRecordSound(Sounds,
-                            false, m_closedPos);
-                        Debug.Log("[CircularDoor] Closing slab at " + m_closedPos + ".");
+                        DoorBotSounds.PlayDoorRecordSound(
+                            Sounds, false, m_closedPos);
+                        Debug.Log("[CircularDoor] Closing slab at "
+                            + m_closedPos + ".");
                     }
                 }
-                else
-                {
-                    m_farTimer = 0f;
-                }
+                else m_farTimer = 0f;
             }
             else // closing
             {
-                // Player came back mid-close: reverse smoothly from here.
-                // Locked slabs do not reverse for the player, only for
-                // the GuideBot (ShouldOpen encodes both rules).
-                if (ShouldOpen(dist))
+                if (ShouldOpen(pos))
                 {
                     m_state = 1;
-                    m_animT = 1f - Mathf.Clamp01(m_animT);
                     DoorBotSounds.PlayDoorRecordSound(Sounds,
                         true, m_closedPos);
                     return;
                 }
-                m_animT += Time.deltaTime / CircularDoorPatch.kSlideDuration;
-                float t = SmoothStep(Mathf.Clamp01(m_animT));
-                m_slab.transform.position = Vector3.Lerp(m_openPos, m_closedPos, t);
-                if (m_animT >= 1f) m_state = 0;
+                m_f = Mathf.Clamp01(m_f -
+                    Time.deltaTime / m_closeS);
+                ApplyF();
+                if (m_f <= 0f) m_state = 0;
             }
         }
 
