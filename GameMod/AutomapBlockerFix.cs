@@ -121,10 +121,12 @@ namespace GameMod
                         float num4 = Vector3.Dot(vector, normal);
                         for (int l = 0; l < k; l++)
                         {
-                            if (GameManager.m_level_data
-                                    .m_geometry
-                                    .SegmentToSegmentVisibility[
-                                        k * num2 + l] != 1)
+                            if (SparseSegmentVisibility
+                                    .VisibleOrDense(k, l,
+                                        GameManager.m_level_data
+                                            .m_geometry
+                                            .SegmentToSegmentVisibility,
+                                        num2) != 1)
                                 continue;
                             Vector3 center2 =
                                 segments[l].Center;
