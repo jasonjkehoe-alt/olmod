@@ -139,7 +139,12 @@ namespace GameMod
                     return 0;
                 return (int)s_totalSpawnsField.GetValue(m);
             }
-            catch { return 0; }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " TotalSpawns failed " +
+                    "(fail open): " + ex.Message);
+                return 0;
+            }
         }
 
         internal static int AliveCount(RobotMatcen m)
@@ -150,7 +155,12 @@ namespace GameMod
                     return -1;
                 return (int)s_aliveMethod.Invoke(m, null);
             }
-            catch { return -1; }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " AliveCount failed " +
+                    "(fail open): " + ex.Message);
+                return -1;
+            }
         }
         private static GameObject s_driver;
 
