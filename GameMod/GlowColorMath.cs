@@ -41,6 +41,30 @@ namespace GameMod
         // the verifier checks they match kGlowColor). The value is
         // irrelevant for a black texture — black x any colour emits
         // nothing — so this only preserves the old behaviour.
+        // Glow gate (Dec 17 2026, acid job): should this texture
+        // get TextureMotionManager's emission glow at all? D3
+        // texture pages carry a light colour (table.gam r/g/b):
+        // energycenter1 (6,4.5,1.5), matcen (30,15,45) and secmon
+        // (2,10,5) emit; PhobosAcid is (0,0,0) with no TF_LIGHT --
+        // D3 renders the acid floor dark and lightmapped, but the
+        // manager applied its peak-1.5 unmasked glow to every
+        // scrolling texture, so the floor self-lit neon green
+        // (+51% mean green, lighting variation erased). The
+        // converter now ships the light colour in the texturemotion
+        // GLOW_DATA section; a record with max(r,g,b) <= 0 means no
+        // glow. No record (old texturemotion file) keeps the legacy
+        // always-glow behaviour. Pure function, harness-testable.
+        public static bool ShouldGlow(bool hasLightRecord,
+                                      float lightR, float lightG, float lightB)
+        {
+            if (!hasLightRecord)
+                return true;
+            float peak = lightR;
+            if (lightG > peak) peak = lightG;
+            if (lightB > peak) peak = lightB;
+            return peak > 0f;
+        }
+
         public static float[] HueMatchedGlowColor(float meanR, float meanG, float meanB)
         {
             float meanPeak = meanR;
