@@ -81,12 +81,14 @@ namespace GameMod
                 // activation itself is the cost.
                 int chunksActive = -1, chunksTotal = -1;
                 int chunkRenderersOn = -1;
+                int chunkRenderersTotal = -1;
                 LevelData ld = GameManager.m_level_data;
                 if (ld != null && ld.ChunkObjects != null)
                 {
                     chunksTotal = ld.ChunkObjects.Length;
                     chunksActive = 0;
                     chunkRenderersOn = 0;
+                    chunkRenderersTotal = 0;
                     foreach (GameObject co in
                              ld.ChunkObjects)
                     {
@@ -99,10 +101,22 @@ namespace GameMod
                         // MPFix keeps chunk GameObjects
                         // active, so chunks=322/322 hid
                         // all-renderers-on see-through).
-                        Renderer mr =
-                            co.GetComponent<Renderer>();
-                        if (mr != null && mr.enabled)
-                            chunkRenderersOn++;
+                        // Count own + sm_* CHILD renderers:
+                        // own-only read a constant 34/322 all
+                        // flight while 2123 child renderers
+                        // stayed on (14:15 flight). Denominator
+                        // is now total chunk renderers.
+                        foreach (Renderer mr in
+                                 co.GetComponentsInChildren<Renderer>(true))
+                        {
+                            if (mr == null) continue;
+                            if (mr.gameObject != co &&
+                                !mr.gameObject.name.StartsWith("sm_"))
+                                continue;
+                            chunkRenderersTotal++;
+                            if (mr.enabled)
+                                chunkRenderersOn++;
+                        }
                     }
                 }
                 Debug.Log("[D3Fps] frames=" + m_frames +
@@ -118,7 +132,7 @@ namespace GameMod
                     " chunks=" + chunksActive + "/" +
                     chunksTotal +
                     " chunkRenderers=" + chunkRenderersOn +
-                    "/" + chunksTotal);
+                    "/" + chunkRenderersTotal);
             }
             catch (Exception ex)
             {
