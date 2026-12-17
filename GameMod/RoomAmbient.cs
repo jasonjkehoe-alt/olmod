@@ -16,11 +16,23 @@ namespace GameMod
     // sounds) with probability-weighted choice and volume
     // in the element's range.
     //
-    // Today no pattern clip is staged in the poc, so every
-    // record is census (consumer_active=false, unstaged
-    // stems named in the sidecar) and this consumer logs
-    // that and stays off. Staging the clips + regenerating
-    // the sidecar activates it with no code change.
+    // Pattern clips staged in the poc Dec 17, 2026 (all
+    // 37 ambient.dat patterns); records whose clips are
+    // staged are consumer_active. A record with an
+    // unstaged/missing clip degrades alone (logged loud),
+    // never the whole section.
+    //
+    // D3 semantics (ambient.cpp ProcessASP/DoAmbientSounds):
+    // 2D sound, element volume range, probability-weighted
+    // pick (probabilities sum to 100 in the data), delay
+    // uniform in [min,max] held PER PATTERN (not per room),
+    // decremented only while the player is in a room naming
+    // that pattern, initialised random at level start.
+    // Deviation, named: one AudioSource voice (no stacking;
+    // D3 voices can overlap) and the voice stops on a
+    // pattern change / leaving pattern rooms (D3 lets the
+    // 2D voice ring out) so AABB room approximation never
+    // bleeds a pattern into the wrong area.
     //
     // Honest limits: room membership is the room AABB
     // (smallest containing room wins), not D3 room/portal
@@ -83,6 +95,10 @@ namespace GameMod
             s_active = new List<D3Sidecar.RoomAmbientRecord>();
         private static readonly Dictionary<string, AudioClip>
             s_clips = new Dictionary<string, AudioClip>();
+        private static readonly Dictionary<string, float>
+            s_pattern_delay = new Dictionary<string, float>();
+        private static readonly HashSet<string>
+            s_missing_logged = new HashSet<string>();
         private static GameObject s_driver;
 
         internal static void StartLevel()
@@ -90,6 +106,8 @@ namespace GameMod
             s_active =
                 new List<D3Sidecar.RoomAmbientRecord>();
             s_clips.Clear();
+            s_pattern_delay.Clear();
+            s_missing_logged.Clear();
             if (s_driver != null)
             {
                 UnityEngine.Object.Destroy(s_driver);
@@ -126,6 +144,30 @@ namespace GameMod
                         if (clip != null)
                             s_clips[snd.Clip] = clip;
                     }
+            int missing = 0;
+            foreach (D3Sidecar.RoomAmbientRecord rec in s_active)
+            {
+                if (!s_pattern_delay.ContainsKey(rec.Pattern))
+                    s_pattern_delay[rec.Pattern] = NextDelay(
+                        rec.MinDelayS, rec.MaxDelayS,
+                        UnityEngine.Random.value);
+                foreach (D3Sidecar.RoomAmbientSoundRecord snd
+                        in rec.Sounds)
+                    if (!string.IsNullOrEmpty(snd.Clip) &&
+                        !s_clips.ContainsKey(snd.Clip) &&
+                        s_missing_logged.Add(snd.Clip))
+                    {
+                        missing++;
+                        Debug.Log("[RoomAmbient] FAIL-OPEN " +
+                            "pattern " + rec.Pattern +
+                            " clip " + snd.Clip +
+                            " not in poc bundle; that element " +
+                            "is silent, other records play.");
+                    }
+            }
+            if (missing > 0)
+                Debug.Log("[RoomAmbient] " + missing +
+                    " pattern clip(s) missing from poc bundle");
             s_driver = new GameObject("RoomAmbientDriver");
             s_driver.AddComponent<RoomAmbientDriver>();
         }
@@ -175,6 +217,19 @@ namespace GameMod
             return best;
         }
 
+        internal static bool TryGetPatternDelay(
+            string pattern, out float delay)
+        {
+            return s_pattern_delay.TryGetValue(pattern,
+                out delay);
+        }
+
+        internal static void SetPatternDelay(
+            string pattern, float delay)
+        {
+            s_pattern_delay[pattern] = delay;
+        }
+
         internal static bool TryPlay(
             D3Sidecar.RoomAmbientRecord rec, AudioSource src)
         {
@@ -206,8 +261,8 @@ namespace GameMod
     public class RoomAmbientDriver : MonoBehaviour
     {
         private AudioSource m_source;
-        private float m_countdown;
         private D3Sidecar.RoomAmbientRecord m_room;
+        private bool m_error_logged;
 
         private void Awake()
         {
@@ -228,29 +283,55 @@ namespace GameMod
                     RoomAmbient.RoomAt(ship.transform.position);
                 if (room != m_room)
                 {
+                    string oldPattern = m_room == null
+                        ? null : m_room.Pattern;
+                    string newPattern = room == null
+                        ? null : room.Pattern;
                     m_room = room;
-                    m_countdown = room == null ? 0f
-                        : RoomAmbient.NextDelay(room.MinDelayS,
-                            room.MaxDelayS,
-                            UnityEngine.Random.value);
+                    // Clean transition: stop the old pattern
+                    // voice when the pattern changes or the
+                    // player leaves pattern rooms. Same
+                    // pattern in a neighbouring room keeps
+                    // playing (D3 delay is per pattern).
+                    if (oldPattern != newPattern &&
+                        m_source.isPlaying)
+                        m_source.Stop();
                     if (room != null)
                         Debug.Log("[RoomAmbient] entered " +
                             room.Pattern + " room " + room.Room);
                 }
                 if (m_room == null)
                     return;
-                m_countdown -= Time.deltaTime;
-                if (m_countdown > 0f)
+                float countdown;
+                if (!RoomAmbient.TryGetPatternDelay(
+                        m_room.Pattern, out countdown))
+                    countdown = RoomAmbient.NextDelay(
+                        m_room.MinDelayS, m_room.MaxDelayS,
+                        UnityEngine.Random.value);
+                countdown -= Time.deltaTime;
+                if (countdown > 0f)
+                {
+                    RoomAmbient.SetPatternDelay(
+                        m_room.Pattern, countdown);
                     return;
+                }
                 RoomAmbient.TryPlay(m_room, m_source);
-                m_countdown = RoomAmbient.NextDelay(
-                    m_room.MinDelayS, m_room.MaxDelayS,
-                    UnityEngine.Random.value);
+                RoomAmbient.SetPatternDelay(m_room.Pattern,
+                    RoomAmbient.NextDelay(m_room.MinDelayS,
+                        m_room.MaxDelayS,
+                        UnityEngine.Random.value));
             }
             catch (Exception ex)
             {
-                Debug.Log("[RoomAmbient] driver failed: " +
-                    ex.ToString());
+                // Fail open: log once, disable this driver
+                // only; the level and other consumers run.
+                if (!m_error_logged)
+                {
+                    m_error_logged = true;
+                    Debug.Log("[RoomAmbient] driver failed " +
+                        "(fail open, ambient off): " +
+                        ex.ToString());
+                }
                 enabled = false;
             }
         }

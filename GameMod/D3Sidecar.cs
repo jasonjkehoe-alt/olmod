@@ -5459,9 +5459,13 @@ namespace GameMod
                         GetString(rec, "pattern")) ||
                     !GetBool(rec, "consumer_active", out active))
                 {
-                    refusal = "room_ambient[" + i +
-                        "] malformed record";
-                    return false;
+                    // Fail open per record (Dec 17): one bad
+                    // room_ambient record is skipped loud,
+                    // the rest of the sidecar still loads.
+                    Debug.Log("[D3Sidecar] FAIL-OPEN " +
+                        "room_ambient[" + i +
+                        "] malformed record skipped");
+                    continue;
                 }
                 var record = new RoomAmbientRecord
                 {
@@ -5487,9 +5491,10 @@ namespace GameMod
                 JArray sounds = rec["sounds"] as JArray;
                 if (sounds == null)
                 {
-                    refusal = "room_ambient[" + i +
-                        "] sounds is not an array";
-                    return false;
+                    Debug.Log("[D3Sidecar] FAIL-OPEN " +
+                        "room_ambient[" + i +
+                        "] sounds is not an array; skipped");
+                    continue;
                 }
                 bool anyNamed = false;
                 bool allStaged = true;
@@ -5515,9 +5520,12 @@ namespace GameMod
                             out probability) ||
                         probability < 0)
                     {
-                        refusal = "room_ambient[" + i +
-                            "] sounds[" + j + "] malformed";
-                        return false;
+                        Debug.Log("[D3Sidecar] FAIL-OPEN " +
+                            "room_ambient[" + i +
+                            "] sounds[" + j +
+                            "] malformed; record skipped");
+                        sounds = null;
+                        break;
                     }
                     if (!string.IsNullOrEmpty(name))
                     {
@@ -5536,15 +5544,20 @@ namespace GameMod
                             Probability = probability,
                         });
                 }
+                if (sounds == null)
+                    continue;
                 bool derivable = record.HasBounds && anyNamed &&
                     allStaged && record.Sounds.Count > 0;
                 if (active != derivable)
                 {
-                    refusal = "room_ambient[" + i +
-                        "] consumer_active " + active +
+                    Debug.Log("[D3Sidecar] FAIL-OPEN " +
+                        "room_ambient[" + i + "] room " + room +
+                        " pattern " + record.Pattern +
+                        " consumer_active " + active +
                         " disagrees with its fields (" +
-                        derivable + ")";
-                    return false;
+                        derivable + "); record skipped, " +
+                        "rest of sidecar loads");
+                    continue;
                 }
                 data.RoomAmbient.Add(record);
             }
