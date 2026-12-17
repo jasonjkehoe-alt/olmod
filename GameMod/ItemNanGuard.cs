@@ -43,6 +43,18 @@ namespace GameMod
     // Root cause of the first NaN (bot death debris vs
     // chunk activation vs keyframe pose) is NOT proven --
     // named not-done; first-bad log lines carry the path.
+    //
+    // Dec 17 2026 evening: DisableColliders on a robot /
+    // moving_sm was permanent -- nothing re-enabled them
+    // when the transform recovered finite, so a restored
+    // bot stayed visible but unhittable (Jason L2 flight
+    // 14:37-15:20 CT: 3 bad BLADESA robots, 33 bad
+    // moving_sm, colliders off each time). The guard now
+    // records exactly the colliders it switched off (only
+    // ones that were on) per instance and restores them
+    // on the first finite scan, logging the restore.
+    // Colliders that were already off (dead, relevance,
+    // stock) are never touched.
     internal static class ItemNanGuard
     {
         private const string kTag = "[D3ItemNanGuard]";
@@ -56,6 +68,11 @@ namespace GameMod
             new List<Transform>();
         private static readonly List<Robot> s_robots =
             new List<Robot>();
+        // Colliders this guard switched off, per owner
+        // instance id, restored on recovery (see header).
+        private static readonly Dictionary<int,
+            List<Collider>> s_disabled =
+            new Dictionary<int, List<Collider>>();
         private static GameObject s_driver;
         private static float s_nextRobotRefresh;
         private static Vector3 s_playerLastGood;
@@ -104,6 +121,48 @@ namespace GameMod
                      go.GetComponentsInChildren<Collider>(true))
                 if (c != null)
                     c.enabled = false;
+        }
+
+        // Robot/moving_sm variant: record what we switch
+        // off so recovery can restore exactly that set.
+        private static void DisableCollidersTracked(
+            int ownerId, GameObject go)
+        {
+            List<Collider> list;
+            if (!s_disabled.TryGetValue(ownerId, out list))
+            {
+                list = new List<Collider>();
+                s_disabled[ownerId] = list;
+            }
+            foreach (Collider c in
+                     go.GetComponentsInChildren<Collider>(true))
+            {
+                if (c == null || !c.enabled)
+                    continue;
+                c.enabled = false;
+                if (!list.Contains(c))
+                    list.Add(c);
+            }
+        }
+
+        private static void RestoreColliders(
+            int ownerId, string what)
+        {
+            List<Collider> list;
+            if (!s_disabled.TryGetValue(ownerId, out list))
+                return;
+            s_disabled.Remove(ownerId);
+            int restored = 0;
+            foreach (Collider c in list)
+            {
+                if (c == null)
+                    continue;
+                c.enabled = true;
+                restored++;
+            }
+            if (restored > 0)
+                Debug.Log(kTag + " restored " + restored +
+                    " collider(s) on recovered " + what);
         }
 
         // Item neutralize: renderers/colliders/particles
@@ -225,6 +284,8 @@ namespace GameMod
                 if (Finite(pos) && !badVel)
                 {
                     s_lastGood[id] = pos;
+                    RestoreColliders(id,
+                        "robot type=" + robot.robot_type);
                     continue;
                 }
                 Vector3 good;
@@ -238,7 +299,8 @@ namespace GameMod
                     rb.velocity = Vector3.zero;
                     rb.angularVelocity = Vector3.zero;
                 }
-                DisableColliders(robot.gameObject);
+                DisableCollidersTracked(id,
+                    robot.gameObject);
                 if (s_seen.Add(id))
                 {
                     s_neutralized++;
@@ -319,6 +381,7 @@ namespace GameMod
                 if (Finite(local))
                 {
                     s_lastGoodLocal[id] = local;
+                    RestoreColliders(id, t.name);
                     continue;
                 }
                 s_nanMoving++;
@@ -329,7 +392,7 @@ namespace GameMod
                         ? goodLocal
                         : new Vector3(0f, -10000f, 0f);
                 ZeroVelocity(t.gameObject);
-                DisableColliders(t.gameObject);
+                DisableCollidersTracked(id, t.gameObject);
                 if (s_seen.Add(id))
                 {
                     s_neutralized++;
@@ -350,6 +413,7 @@ namespace GameMod
             private static void Postfix()
             {
                 s_seen.Clear();
+                s_disabled.Clear();
                 s_lastGood.Clear();
                 s_lastGoodLocal.Clear();
                 s_neutralized = 0;

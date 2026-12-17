@@ -207,20 +207,35 @@ namespace GameMod
             }
         }
 
-        internal static void NotePassPickup(Vector3 pos)
+        // Returns the sidecar pass name at pos, or null.
+        // Dec 17 2026 evening (L2 flight 14:37-15:20 CT):
+        // D3 passes ride stock KEY_SECURITY items, but
+        // stock AddKey caps at the level's unlock levels
+        // (LEVEL1/2/3) -- the 4th pass (Y-1) logged
+        // "Player already has all the keys for this level"
+        // x7 and its item was never destroyed, so it sat
+        // visible and ungrabbable forever even though the
+        // pass was recorded collected here. The postfix
+        // below removes a recorded pass item stock left
+        // behind; passes stock did destroy are untouched.
+        internal static string NotePassPickup(Vector3 pos)
         {
             if (!s_active || s_data == null)
-                return;
+                return null;
             foreach (var rec in s_data.Pickups)
             {
                 if (rec.Role != "security_key" ||
                     string.IsNullOrEmpty(rec.D3Name))
                     continue;
-                if (Vector3.Distance(pos, rec.Pos) <= 2.0f &&
-                    s_ownedPasses.Add(rec.D3Name))
-                    Debug.Log(kTag + " pass collected: " +
-                        rec.D3Name);
+                if (Vector3.Distance(pos, rec.Pos) <= 2.0f)
+                {
+                    if (s_ownedPasses.Add(rec.D3Name))
+                        Debug.Log(kTag + " pass collected: " +
+                            rec.D3Name);
+                    return rec.D3Name;
+                }
             }
+            return null;
         }
 
         // Scale each scene Forcefield so its visible plane
@@ -659,25 +674,60 @@ namespace GameMod
         }
     }
 
-    // Observe pass pickups without touching stock pickup
-    // behaviour: prefix only notes identity, always runs stock.
+    // Observe pass pickups: prefix notes identity, stock
+    // always runs. Postfix removes a recorded D3 pass item
+    // stock left behind when AddKey refused it (key cap,
+    // see NotePassPickup) so it cannot sit ungrabbable.
     [HarmonyPatch(typeof(Item), "OnTriggerEnter")]
     public class ForcefieldGates_Item_OnTriggerEnter
     {
+        private static string s_passName;
+
         static void Prefix(Item __instance)
         {
+            s_passName = null;
             try
             {
                 if (__instance != null &&
                     __instance.m_type == ItemType.KEY_SECURITY &&
                     __instance.transform != null)
-                    ForcefieldGates.NotePassPickup(
-                        __instance.transform.position);
+                    s_passName =
+                        ForcefieldGates.NotePassPickup(
+                            __instance.transform.position);
             }
             catch (Exception ex)
             {
                 Debug.Log("[ForcefieldGates] pass note " +
                     "failed: " + ex.Message);
+            }
+        }
+
+        static void Postfix(Item __instance)
+        {
+            try
+            {
+                if (s_passName == null || __instance == null ||
+                    __instance.gameObject == null)
+                    return;
+                // Stock Destroy is deferred, so a successful
+                // AddKey item still reads non-null here;
+                // removing/destroying again is a no-op, and
+                // a refused pass (key cap) is the one this
+                // actually clears from the world.
+                Debug.Log("[ForcefieldGates] recorded pass " +
+                    "item removed: " + s_passName);
+                RobotManager.RemoveItemFromList(__instance);
+                UnityEngine.Object.Destroy(
+                    __instance.gameObject);
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[ForcefieldGates] pass remove " +
+                    "failed: " + ex.Message);
+            }
+            finally
+            {
+                s_passName = null;
             }
         }
     }
