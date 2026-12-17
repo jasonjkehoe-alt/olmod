@@ -241,6 +241,25 @@ namespace GameMod
                    kStockHpScale[stock];
         }
 
+        // Stock GameplayManager.dl_destroyable_hp_scale,
+        // Overload levels 0..5 (decompile + real DLL static
+        // init agree). Destroyable.ApplyDamage multiplies
+        // incoming damage by this.
+        private static readonly float[] kStockDestroyableScale =
+            { 1.2f, 1.1f, 1.0f, 0.9f, 0.8f, 0.8f };
+
+        // Multiplier applied to barrel-blast damage into a
+        // Destroyable so the net scaling equals the shifted D3
+        // Diff_robot_damage table (D3 ApplyDamageToGeneric
+        // scales clutter exactly like robots). Pure.
+        internal static float DestroyableDamageCorrection(
+            int overloadDifficulty)
+        {
+            return RobotDamageScalar(overloadDifficulty) /
+                   kStockDestroyableScale[
+                       StockIndex(overloadDifficulty)];
+        }
+
         private static int StockIndex(int overloadDifficulty)
         {
             if (overloadDifficulty < 0) return 0;
