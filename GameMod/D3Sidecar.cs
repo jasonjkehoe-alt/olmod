@@ -712,6 +712,21 @@ namespace GameMod
             public string Prod2; // D3 gname, may be null
         }
 
+        // glass[] record (Dec 15, 2026 breakable glass; consumer
+        // GlassGuard Dec 16, 2026): one record per unique D3
+        // TF_BREAKABLE portal pane. Pos is the pane centre in
+        // converted .sp coordinates; the pane prop itself is
+        // PropGeneric mine index 39 (quad) / 40 (hex).
+        internal class GlassRecord
+        {
+            public Vector3 Pos;
+            public int Segnum; // -1 when the record carries none
+            public string Tex; // D3 texture name, may be null
+            public int Room; // D3 room, -1 when absent
+            public int Portal; // D3 portal, -1 when absent
+            public int CRoom; // connected D3 room, -1 when absent
+        }
+
         // scripted_lighting[] records (contract section 4, added
         // Dec 13, 2026 -- additive section, schema stays 1; absent
         // in older sidecars, which parse as an empty list). One
@@ -1185,6 +1200,8 @@ namespace GameMod
                 new List<RelentlessSpawnRecord>();
             public List<MatcenRecord> Matcens =
                 new List<MatcenRecord>();
+            public List<GlassRecord> Glass =
+                new List<GlassRecord>();
             public List<BotWeaponsRecord> BotWeapons =
                 new List<BotWeaponsRecord>();
             public List<RobotRecord> Robots =
@@ -1657,6 +1674,7 @@ namespace GameMod
                 ", doors " + data.Doors.Count +
                 " (" + data.MirrorableDoorCount + " mirrorable)" +
                 ", robots " + data.Robots.Count +
+                ", glass " + data.Glass.Count +
                 ", pickups " + data.Pickups.Count +
                 " (" + data.SuperLaserCount + " super_laser, " +
                 data.AfterburnerCount + " afterburner)" +
@@ -2903,6 +2921,71 @@ namespace GameMod
                             Prod1 = prod1,
                             Prod2 = prod2,
                         });
+                    }
+                }
+
+                // glass[] validation (Dec 16, 2026 GlassGuard
+                // consumer): additive section, absent in older
+                // sidecars (empty list, guard off -- not a
+                // refusal). A malformed record degrades that
+                // record only (skipped + logged), never the
+                // whole sidecar: the Dec 16 trapdoor lesson is
+                // that one bad record must not kill every D3
+                // system in the level.
+                {
+                    JToken glassToken = root["glass"];
+                    if (glassToken != null)
+                    {
+                        JArray glass = glassToken as JArray;
+                        if (glass == null)
+                        {
+                            Log("[D3Sidecar] glass is not an " +
+                                "array; glass guard OFF for " +
+                                "this level (sidecar stands).");
+                        }
+                        else
+                        {
+                            int skipped = 0;
+                            for (int i = 0; i < glass.Count; i++)
+                            {
+                                JObject rec = glass[i] as JObject;
+                                Vector3 gpos;
+                                int gsegnum;
+                                if (rec == null ||
+                                    GetString(rec, "role") !=
+                                        "breakable_glass" ||
+                                    !GetPos(rec, out gpos) ||
+                                    !GetSegnum(rec, segmentCount,
+                                        out gsegnum))
+                                {
+                                    skipped++;
+                                    continue;
+                                }
+                                int room, portal, croom;
+                                if (!GetInt(rec, "room", out room))
+                                    room = -1;
+                                if (!GetInt(rec, "portal",
+                                        out portal))
+                                    portal = -1;
+                                if (!GetInt(rec, "croom", out croom))
+                                    croom = -1;
+                                data.Glass.Add(new GlassRecord
+                                {
+                                    Pos = gpos,
+                                    Segnum = gsegnum,
+                                    Tex = GetString(rec, "tex"),
+                                    Room = room,
+                                    Portal = portal,
+                                    CRoom = croom,
+                                });
+                            }
+                            if (skipped > 0)
+                                Log("[D3Sidecar] glass: skipped " +
+                                    skipped + " malformed " +
+                                    "record(s); " +
+                                    data.Glass.Count +
+                                    " pane(s) stand.");
+                        }
                     }
                 }
 

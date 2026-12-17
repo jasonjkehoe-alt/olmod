@@ -98,6 +98,10 @@ namespace GameMod
         // with a converter cycle_anim (prisoner guys).
         internal const int PrioStartLevelClutterAnimation = 819;
         internal const int PrioStartLevelItemNanGuard = 818;
+        // GlassGuard (Dec 16 2026): bind sidecar glass panes
+        // after clutter/NaN guards settle, before texture
+        // motion; re-asserts pane visibility/collider state.
+        internal const int PrioStartLevelGlassGuard = 817;
         internal const int PrioStartLevelFireDamage = 820;
         internal const int PrioStartLevelBlackSteam = 810;
         internal const int PrioStartLevelTextureMotion = 800;
