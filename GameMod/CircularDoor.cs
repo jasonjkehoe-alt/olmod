@@ -150,6 +150,29 @@ namespace GameMod
             {
                 if (r != null) { r.enabled = false; hidden++; }
             }
+            // Carrier colliders OFF (Dec 17 2026 tower): the
+            // mine_26 carrier's _stump BoxCollider rides the
+            // carrier localScale = diameter (15.24 m), so its
+            // 5.66 x 0.30 x 5.06 box becomes ~86 x 4.6 x 77 m
+            // centred on the portal (bottom y46.2 on the L2
+            // hatch) -- an invisible slab blocking the shaft
+            // even with the iris open; Jason could not fly
+            // above y45 from below. The carrier is a marker
+            // only; the iris sectors / slab own collision.
+            int collidersOff = 0;
+            foreach (Collider c in marker.GetComponentsInChildren<Collider>(true))
+            {
+                if (c != null && c.enabled)
+                {
+                    c.enabled = false;
+                    collidersOff++;
+                }
+            }
+            if (collidersOff > 0)
+                Debug.Log("[CircularDoor] disabled " + collidersOff
+                    + " carrier collider(s) at "
+                    + marker.transform.position
+                    + " (marker only; iris/slab own collision).");
 
             // Sidecar record (identity by position) carries the
             // portal-plane normal + door sounds. Match BEFORE

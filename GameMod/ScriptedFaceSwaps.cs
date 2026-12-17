@@ -873,6 +873,10 @@ namespace GameMod
                         m.mainTexture = tex;
                     }
                 }
+                // D3 glass has no specular sheen (Dec 17 2026
+                // vat flight: glossy Standard overlay + pane
+                // washed the window out under the room light).
+                GlassGuard.ZeroGlassGloss(m);
                 m.DisableKeyword("_EMISSION");
                 if (m.HasProperty("_EmissionColor"))
                     m.SetColor("_EmissionColor", Color.black);
@@ -926,7 +930,7 @@ namespace GameMod
             }
             Debug.Log("[ScriptedFaceSwaps] " + sched.Record.TriggerName +
                 " face -> " + stage.Texture + " at " + stage.AtS +
-                "s alpha=" + stage.Alpha + " shader=" +
+                "s alpha=" + stage.Alpha + " gloss=0 shader=" +
                 (sched.Material.shader != null
                     ? sched.Material.shader.name : "null") +
                 ((stage.SlideU != 0f || stage.SlideV != 0f)
