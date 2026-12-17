@@ -52,7 +52,8 @@ namespace GameMod
         {
             return name == "D3AfterburnerVisual" ||
                    name == "D3QuadLaserVisual" ||
-                   name == "D3MissileVisual";
+                   name == "D3MissileVisual" ||
+                   name == "D3GlobeVisual";
         }
 
         // Children that must never scale: trigger, level
@@ -121,11 +122,30 @@ namespace GameMod
                    stockItemType.StartsWith("MISSILE_");
         }
 
+        // Jason Dec 17 2026: nothing Overload should be 2x,
+        // only D3 assets. Shield/energy/ammo items whose D3
+        // model grafted (D3GlobePickups) scale via the graft
+        // child; ungrafted ones (fallback identities like
+        // Cloak/Invulnerability/buddy items, or a missing poc)
+        // keep the stock globe at 1x, never 2x. Pure.
+        internal static bool SkipUngraftedGlobe(
+            string stockItemType, bool hasGraftChild)
+        {
+            return !hasGraftChild &&
+                   (stockItemType == "POWERUP_SHIELD" ||
+                    stockItemType == "POWERUP_ENERGY" ||
+                    stockItemType == "POWERUP_AMMO");
+        }
+
         private static bool ScaleItem(Item item)
         {
             if (SkipUngraftedMissile(item.m_type.ToString(),
                     item.transform.Find(
                         "D3MissileVisual") != null))
+                return false;
+            if (SkipUngraftedGlobe(item.m_type.ToString(),
+                    item.transform.Find(
+                        "D3GlobeVisual") != null))
                 return false;
             bool any = false;
             Transform root = item.transform;

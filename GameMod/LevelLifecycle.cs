@@ -62,6 +62,7 @@ namespace GameMod
         // Afterburner visual asset preload (bundle still loaded;
         // graft itself runs at StartLevel, priority 823 below).
         internal const int PrioPostLoadPrefixAfterburner = 915;
+        internal const int PrioPostLoadPrefixGlobes = 914;
         // Player-weapons poc preload (Vauss clip; bundle loaded).
         internal const int PrioPostLoadPrefixPlayerWeapons = 912;
         // PostLoadCleanup postfixes (act on activated scene).
@@ -89,6 +90,7 @@ namespace GameMod
         internal const int PrioStartLevelScriptState = 822;
         internal const int PrioStartLevelRoomAmbient = 824;
         internal const int PrioStartLevelAfterburner = 823;
+        internal const int PrioStartLevelGlobes = 822;
         internal const int PrioStartLevelPlayerWeapons = 822;
         internal const int PrioStartLevelCircularDoor = 830;
         internal const int PrioStartLevelRobotDamage = 822;
