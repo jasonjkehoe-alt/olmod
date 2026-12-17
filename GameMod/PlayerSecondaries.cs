@@ -664,6 +664,81 @@ namespace GameMod
             get { return s_active; }
         }
 
+        // ---- Thief inventory API (Dec 17 2026) ----
+        // ThiefSteal drives these; D3 rules live there.
+        // Index is the D3 secondary identity 0-9 (ship
+        // weapon 10-19 minus 10). The identity pool
+        // s_ammo is the ONLY pool: the stock
+        // m_missile_ammo array is a mirror of the selected
+        // carrier only (ApplyCarrierState), so stealing
+        // from the mirror desyncs / reads 0 for every
+        // non-selected identity -- the Dec 17 flight gap.
+        internal static int ThiefAmmo(int index)
+        {
+            return s_active && index >= 0 && index <= 9
+                ? s_ammo[index] : 0;
+        }
+
+        internal static int ThiefStealAmmo(int index,
+            int amount)
+        {
+            if (!s_active || index < 0 || index > 9
+                || amount <= 0)
+                return 0;
+            int taken = Math.Min(amount, s_ammo[index]);
+            if (taken <= 0)
+                return 0;
+            s_ammo[index] -= taken;
+            ApplyCarrierState("thief stole");
+            Debug.Log(kTag + " thief stole idx=" + index
+                + " amount=" + taken + " pool="
+                + s_ammo[index]);
+            if (s_selected == index
+                && s_ammo[index] <= 0)
+            {
+                int next = CycleNext(s_owned, s_ammo,
+                    index, false);
+                if (next != index && s_ammo[next] > 0)
+                    SelectIdentity(next,
+                        "thief stole selected dry");
+            }
+            return taken;
+        }
+
+        internal static void ThiefReturnAmmo(int index,
+            int amount)
+        {
+            if (!s_active || index < 0 || index > 9
+                || amount <= 0)
+                return;
+            D3Sidecar.PlayerSecondaryRecord rec =
+                Record(s_data, index);
+            int cap = rec != null && rec.MaxAmmo > 0
+                ? rec.MaxAmmo : int.MaxValue;
+            s_owned[index] = true;
+            s_ammo[index] = Math.Min(cap,
+                s_ammo[index] + amount);
+            ApplyCarrierState("thief returned");
+            Debug.Log(kTag + " thief returned idx=" + index
+                + " amount=" + amount + " pool="
+                + s_ammo[index]);
+        }
+
+        internal static string ThiefName(int index)
+        {
+            D3Sidecar.PlayerSecondaryRecord rec =
+                Record(s_data, index);
+            return rec != null && rec.Name != null
+                ? rec.Name : "secondary " + index;
+        }
+
+        internal static string ThiefCarrier(int index)
+        {
+            D3Sidecar.PlayerSecondaryRecord rec =
+                Record(s_data, index);
+            return rec != null ? rec.Carrier : null;
+        }
+
         internal static int Selected
         {
             get { return s_selected; }
