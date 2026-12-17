@@ -725,6 +725,14 @@ namespace GameMod
             public int Room; // D3 room, -1 when absent
             public int Portal; // D3 portal, -1 when absent
             public int CRoom; // connected D3 room, -1 when absent
+            // Dec 17 2026: per-pane breakable flag. False =
+            // nobody breaks this pane (Jason verdict for the
+            // L1 napalm-barrel room; breakable glass is
+            // introduced in L2). Absent in older sidecars ->
+            // false (safe default: pane stays solid and
+            // visible; a missing flag must never silently
+            // make glass breakable again).
+            public bool Breakable;
         }
 
         // scripted_lighting[] records (contract section 4, added
@@ -2966,6 +2974,18 @@ namespace GameMod
                                     continue;
                                 }
                                 int room, portal, croom;
+                                // breakable: absent or non-bool
+                                // -> false (safe default, see
+                                // GlassRecord.Breakable), logged
+                                // once below via the summary.
+                                bool breakable = false;
+                                JToken breakableToken =
+                                    rec["breakable"];
+                                if (breakableToken != null &&
+                                    breakableToken.Type ==
+                                        JTokenType.Boolean)
+                                    breakable =
+                                        breakableToken.Value<bool>();
                                 if (!GetInt(rec, "room", out room))
                                     room = -1;
                                 if (!GetInt(rec, "portal",
@@ -2981,6 +3001,7 @@ namespace GameMod
                                     Room = room,
                                     Portal = portal,
                                     CRoom = croom,
+                                    Breakable = breakable,
                                 });
                             }
                             if (skipped > 0)

@@ -98,6 +98,9 @@ namespace GameMod
                     "net scalar " +
                     D3Difficulty.RobotDamageScalar(difficulty) +
                     " at difficulty " + difficulty +
+                    " (D3 bot tier " +
+                    D3Difficulty.MapLevel(difficulty) +
+                    ", +2 shift Dec 17 2026)" +
                     " (correction x" + s_correction +
                     " over stock dl_hp_scale)");
             }

@@ -6,9 +6,27 @@ namespace GameMod
     // Descent 3 source Descent3/difficulty.cpp + difficulty.h +
     // difficulty_external.h (Trainee 0, Rookie 1, Hotshot 2,
     // Ace 3, Insane 4). Overload DifficultyLevel is the same
-    // ladder plus Insane+ at 5 (Hotshot 2 / Ace 3 / Insane 4
-    // per GameplayManager achievements), so the mapping is
-    // identity with 5 clamped to 4.
+    // ladder plus Insane+ at 5 (NUM_DIFFICULTY_LEVELS=6 in
+    // the real Assembly-CSharp.dll, ILSpy Dec 17 2026).
+    //
+    // BOT TUNING SHIFT (Jason, Dec 17 2026 07:23 CT:
+    // "Hotshot feel on Trainee", bots one-two shots, increase
+    // not crazy): the BOT-side mapping is shifted +2 tiers --
+    // Overload Trainee(0) plays D3 Hotshot(2) bot values,
+    // Rookie(1)->Ace(3), Hotshot(2)/Ace(3)/Insane(4)/
+    // Insane+(5)->Insane(4) capped, no invented
+    // beyond-Insane values. Monotonic non-decreasing. This
+    // covers damage-to-robots (effective HP), AI speed/
+    // dodge/circle/vis, bot weapon speed and homing -- every
+    // consumer of MapLevel below. Shield/energy PICKUP
+    // amounts are NOT bots and stay on the identity mapping
+    // (MapPickupLevel): Trainee pickups stay generous.
+    // Stock Overload dl_* scales that are not netted here
+    // (dl_player_damage taken, dl_refire, dl_aim, dl_turn)
+    // still read the player's chosen Overload difficulty,
+    // so the top tiers are not literally identical and
+    // Trainee players still take Trainee stock damage --
+    // named not-done in the Dec 17 bot-tuning report.
     //
     // What D3 actually scales, verified in source (not assumed):
     //   - AI weapon SPEED: WeaponFire.cpp multiplies projectile
@@ -120,9 +138,24 @@ namespace GameMod
         // multisafe.cpp SHIELD_BONUS / ENERGY_BONUS.
         internal const float kShieldEnergyBonus = 12f;
 
-        // Overload difficulty (0..5) -> D3 difficulty (0..4).
-        // Pure, offline-verifier driven.
+        // Overload difficulty (0..5) -> D3 BOT difficulty
+        // (0..4), shifted +2 tiers and capped at Insane
+        // (Jason Dec 17 2026, header note): 0->2 Hotshot,
+        // 1->3 Ace, 2..5->4 Insane. Pure, offline-verifier
+        // driven.
         internal static int MapLevel(int overloadDifficulty)
+        {
+            int d3 = overloadDifficulty + 2;
+            if (d3 < 2) return 2;
+            if (d3 > 4) return 4;
+            return d3;
+        }
+
+        // Shield/energy pickup mapping: identity (pickups
+        // are not bots; the Dec 17 shift does not touch
+        // them), 5 clamped to 4. Pure.
+        internal static int MapPickupLevel(
+            int overloadDifficulty)
         {
             if (overloadDifficulty < 0) return 0;
             if (overloadDifficulty > 4) return 4;
@@ -149,7 +182,8 @@ namespace GameMod
         internal static float ShieldEnergyScalar(
             int overloadDifficulty)
         {
-            return kShieldEnergyScalar[MapLevel(overloadDifficulty)];
+            return kShieldEnergyScalar[
+                MapPickupLevel(overloadDifficulty)];
         }
 
         // Driven-shot speed: D3 recipe speed x D3 difficulty
@@ -190,10 +224,10 @@ namespace GameMod
 
         // Multiplier applied to incoming robot damage so the
         // net scaling (stock dl_hp_scale hit-side x this)
-        // equals the D3 Diff_robot_damage table. Pure.
-        // Hotshot = 1.0 exactly (flight-proven baseline
-        // unchanged); Trainee 2.75/1.45, Rookie 1.25,
-        // Ace 0.8/0.95, Insane 0.6/0.9, Insane+ same.
+        // equals the shifted D3 Diff_robot_damage table
+        // (MapLevel +2, Dec 17 2026). Pure. Overload
+        // Trainee net 1.0 (correction 1.0/1.45), Rookie net
+        // 0.8 (0.8/1.2), Hotshot and up net 0.6 capped.
         internal static float RobotDamageCorrection(
             int overloadDifficulty)
         {
@@ -246,7 +280,9 @@ namespace GameMod
         // by Diff_ai_dodge_speed AND max_velocity scaled by
         // Diff_ai_speed (AImain.cpp:3785-3786), so the
         // scalar on the raw dodge speed is the product.
-        // Trainee 0.14, Hotshot 1.0, Insane 1.8. Pure.
+        // D3 Trainee 0.14, Hotshot 1.0, Insane 1.8; under
+        // the Dec 17 +2 shift Overload Trainee gets the
+        // Hotshot 1.0. Pure.
         internal static float DodgeGoalScalar(
             int overloadDifficulty)
         {

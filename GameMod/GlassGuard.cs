@@ -49,15 +49,23 @@ namespace GameMod
     //      anything had hidden/disabled a pane. A pane that
     //      is dying (legitimately broken, incl. save/load)
     //      is never resurrected.
-    //   2. Energy-class damage from a non-player owner does
-    //      not break glass (D3 matter-only rule for bots:
-    //      laser/microwave/plasma/fusion/EMD carriers and
-    //      bot melee/ram). Player damage, matter carriers
-    //      (driller/flak/shotgun/vulcan), missiles and
-    //      explosive damage break panes exactly as before,
-    //      so player breakable feel is unchanged. Blocked
-    //      hits and breaks log with weapon/owner, so the
-    //      next flight log settles the mechanism either way.
+    //   2. Dec 17 2026 (Jason verdict): panes carry a
+    //      per-pane breakable flag from the sidecar. An
+    //      UNBREAKABLE pane (L1 napalm-barrel room: nobody
+    //      breaks that glass; breakable glass is introduced
+    //      in L2) blocks ALL damage from anybody and is
+    //      re-asserted invulnerable. Census proof: L1 panes
+    //      are flag-identical to L2 quad panes in D3 data,
+    //      so the flag comes from the converter hand table,
+    //      not a D3 per-pane bit. A BREAKABLE pane follows
+    //      the D3 matter-only rule for EVERY owner (player
+    //      included -- the Dec 16 player-laser keep was
+    //      wrong): energy carriers (laser impulse/reflex/
+    //      vortex/thunderbolt, bot blasters, EMD/Omega
+    //      shotgun, Napalm flak, melee) never break it;
+    //      matter carriers (Vauss driller, vulcan, player
+    //      MassDriver beam) and missiles/explosive do.
+    //      Blocked hits and breaks log with weapon/owner.
     //
     // No level literals: panes come from sidecar glass[]
     // (any D3 level), mine indices 39/40 are the converter's
@@ -73,10 +81,19 @@ namespace GameMod
         internal const int kGlassMineHex = 40;
 
         // Pure decision (harness-testable): energy-class
-        // projectile carriers. MassDriver rides proj_beam in
-        // our player code but is player-owned, so the owner
-        // check below keeps it breaking glass; bot beam
-        // carriers (laser/microwave) are blocked.
+        // projectile carriers in a D3 level. Player laser =
+        // impulse, Microwave = reflex, Plasma = vortex,
+        // Fusion = thunderbolt, EMD/Omega = shotgun, Napalm
+        // = flak_cannon (D3 Napalm has no WF_MATTER_WEAPON
+        // bit). MassDriver (matter) rides proj_beam in our
+        // player code, so beam is handled by owner below:
+        // player beam breaks, bot beam (laser) does not.
+        // Named earmark: the Gunboy companion also fires
+        // player-owned proj_beam (red laser, energy in D3)
+        // and is indistinguishable from MassDriver at the
+        // DamageInfo level, so Gunboy shots can break
+        // breakable panes until a distinguishing signal
+        // exists. Unbreakable panes block it regardless.
         internal static bool IsEnergyWeapon(ProjPrefab weapon)
         {
             switch (weapon)
@@ -89,6 +106,8 @@ namespace GameMod
                 case ProjPrefab.proj_alien_blaster:
                 case ProjPrefab.proj_enemy_blaster:
                 case ProjPrefab.proj_enemy_core:
+                case ProjPrefab.proj_shotgun:
+                case ProjPrefab.proj_flak_cannon:
                     return true;
                 default:
                     return false;
@@ -96,22 +115,28 @@ namespace GameMod
         }
 
         // Pure decision (harness-testable): block damage into
-        // a glass pane iff it is energy-class (or bot melee)
-        // and not player-owned. Explosive damage always
-        // breaks glass (missiles, barrel blasts), as in D3
-        // where the missile itself is a matter weapon.
+        // a glass pane. Unbreakable pane: block everything,
+        // any owner, any type (incl. explosive/melee).
+        // Breakable pane: D3 matter-only for every owner --
+        // explosive damage breaks it (missiles are matter
+        // weapons in D3; barrel blasts ride the same type,
+        // named deviation), energy type / energy carriers /
+        // melee never do. Player proj_beam is MassDriver
+        // (matter) and breaks; bot proj_beam is a laser.
         internal static bool ShouldBlockGlassDamage(
             DamageType type, ProjPrefab weapon,
-            bool ownerIsPlayer)
+            bool ownerIsPlayer, bool paneBreakable)
         {
-            if (ownerIsPlayer)
-                return false;
+            if (!paneBreakable)
+                return true;
             if (type == DamageType.EXPLOSIVE)
                 return false;
             if (type == DamageType.ENERGY)
                 return true;
             if (weapon == ProjPrefab.proj_melee)
                 return true;
+            if (weapon == ProjPrefab.proj_beam)
+                return !ownerIsPlayer;
             return IsEnergyWeapon(weapon);
         }
 
@@ -237,19 +262,24 @@ namespace GameMod
                 pane.Prop.m_active = true;
                 repairs.Add("prop-active");
             }
-            if (pane.Prop.m_invulnerable)
+            bool wantInvulnerable = !pane.Record.Breakable;
+            if (pane.Prop.m_invulnerable != wantInvulnerable)
             {
-                pane.Prop.m_invulnerable = false;
-                repairs.Add("prop-vulnerable");
+                pane.Prop.m_invulnerable = wantInvulnerable;
+                repairs.Add(wantInvulnerable
+                    ? "prop-invulnerable"
+                    : "prop-vulnerable");
             }
             foreach (Destroyable d in pane.Destroyables)
             {
                 if (d == null)
                     continue;
-                if (d.m_invulnerable)
+                if (d.m_invulnerable != wantInvulnerable)
                 {
-                    d.m_invulnerable = false;
-                    repairs.Add("destroyable-vulnerable");
+                    d.m_invulnerable = wantInvulnerable;
+                    repairs.Add(wantInvulnerable
+                        ? "destroyable-invulnerable"
+                        : "destroyable-vulnerable");
                 }
                 if (d.m_hp <= 0f)
                 {
@@ -377,7 +407,8 @@ namespace GameMod
                 " mat " + matName + " alpha " + F(matAlpha) +
                 " colliders " + collidersOn + "/" + colliders +
                 " hp " + F(hp) + " invuln " + invuln +
-                " dying " + dying;
+                " dying " + dying +
+                " breakable " + pane.Record.Breakable;
         }
 
         internal static void Bind(string when)
@@ -463,9 +494,16 @@ namespace GameMod
                     if (AssertPane(pane, when).Length > 0)
                         repaired++;
                 }
+                int breakableCount = 0;
+                foreach (Pane pane in s_panes)
+                    if (pane.Record.Breakable)
+                        breakableCount++;
                 Debug.Log(kTag + " " + when + ": bound " +
                     s_panes.Count + " of " + data.Glass.Count +
-                    " glass pane(s), " + props.Count +
+                    " glass pane(s) (" + breakableCount +
+                    " breakable, " +
+                    (s_panes.Count - breakableCount) +
+                    " unbreakable), " + props.Count +
                     " glass prop(s) in level, repaired " +
                     repaired + " pane(s) at bind");
                 EnsureDriver();
@@ -542,14 +580,15 @@ namespace GameMod
                         return true;
                     bool ownerIsPlayer = OwnerIsPlayer(di);
                     if (!ShouldBlockGlassDamage(di.type,
-                            di.weapon, ownerIsPlayer))
+                            di.weapon, ownerIsPlayer,
+                            pane.Record.Breakable))
                         return true;
                     pane.BlockedHits++;
                     string key = "blocked:" + di.weapon;
                     if (pane.Logged.Add(key))
                     {
                         Debug.Log(kTag +
-                            " blocked energy damage to glass" +
+                            " blocked damage to glass" +
                             " at " + Pos(pane.Record.Pos) +
                             " seg " + pane.Record.Segnum +
                             " weapon " + di.weapon +
@@ -557,7 +596,10 @@ namespace GameMod
                             " damage " + F(di.damage) +
                             " owner " + (di.owner != null
                                 ? di.owner.name : "null") +
-                            " (D3 matter-only glass rule;" +
+                            " (breakable=" +
+                            pane.Record.Breakable +
+                            "; D3 matter-only / unbreakable" +
+                            " glass rule;" +
                             " further hits this pane/weapon" +
                             " counted silently)");
                     }
