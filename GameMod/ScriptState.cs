@@ -285,6 +285,29 @@ namespace GameMod
                 store.ScriptFires.TryGetValue(rootScript, out fires);
                 store.ScriptFires[rootScript] = fires + 1;
             }
+            // Dallas block guards evaluate at block ENTRY, before
+            // any action in the block runs (Dec 17 2026 tower:
+            // L2 script 39 sets flag8 in its first guard group,
+            // a nested flag0 group splits the outer block, and
+            // the returning outer group -- timer15 + DockingDoor
+            // unlock -- re-evaluated flag8==false at apply time
+            // and was eaten). Pre-evaluate every IMMEDIATE
+            // (at_s == 0) guard now, after the fire count, so
+            // apply-time cache hits are entry-time results.
+            // Timer stages (at_s > 0) keep apply-time evaluation:
+            // their Dallas handler runs later, against the state
+            // then. L1 script 4 is the control: one group, same
+            // result either way.
+            foreach (Pending p in store.PendingList)
+            {
+                if (p.Batch != batch || p.Action.AtS > 0f)
+                    continue;
+                string cacheKey = batch + "|" +
+                    (p.Action.GuardGroup ?? "");
+                if (!store.GuardCache.ContainsKey(cacheKey))
+                    store.GuardCache[cacheKey] =
+                        GuardPasses(store, p.Action);
+            }
             return scheduled;
         }
 
@@ -380,6 +403,11 @@ namespace GameMod
                 case "portal_break_glass":
                     return "portal glass break room " + a.RoomNum +
                         " portal " + a.Portal;
+                case "portal_render_set":
+                    return "portal render " +
+                        (a.Value != 0f ? "UP" : "DOWN") +
+                        " room " + a.RoomNum + " portal " +
+                        a.Portal;
                 case "door_set_pos":
                     return "door " + key + " set_pos " + a.Value +
                         " (recorded)";
@@ -703,6 +731,9 @@ namespace GameMod
             if (s_store == null || s_firedRoots.Contains(root))
                 return;
             s_firedRoots.Add(root);
+            // Immediate guards pre-evaluate in ScheduleRoot;
+            // event_in_room needs the current player position.
+            UpdatePlayerPos();
             int n = ScriptStateCore.ScheduleRoot(s_store, s_actions,
                 root, Now(), catchUp);
             if (n > 0)
@@ -1068,6 +1099,15 @@ namespace GameMod
                         // counts as done inside.
                         return GlassGuard.BreakPaneByRoomPortal(
                             a.RoomNum, a.Portal);
+                    case "portal_render_set":
+                        // aPortalRenderSet consumer (Dec 17 2026
+                        // tower hangar): timer-kind fields have no
+                        // stock wiring; ForcefieldGates drops /
+                        // raises the matched gate. Switch/pass/
+                        // trigger fields are stock/gate wired and
+                        // report done inside.
+                        return ForcefieldGates.SetPortalRender(
+                            a.RoomName, a.Portal, a.Value != 0f);
                     case "ai_power":
                     case "ai_max_speed":
                     case "ai_fov":

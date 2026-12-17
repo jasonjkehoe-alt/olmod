@@ -146,6 +146,11 @@ namespace GameMod
             public PropGeneric Prop;
             public Destroyable[] Destroyables;
             public bool Broken;
+            // Dec 17 2026 vat glass: pane prop is a collider /
+            // scripted-break carrier only; the D3 MeshGlass1
+            // portal faces (ScriptedFaceSwaps overlays) are the
+            // visual. AssertPane must not re-enable its renderer.
+            public bool VisualHidden;
             public int BlockedHits;
             public readonly HashSet<string> Logged =
                 new HashSet<string>();
@@ -193,6 +198,60 @@ namespace GameMod
             catch
             {
                 return false;
+            }
+        }
+
+        // D3 glass is unlit alpha: no specular sheen, no glossy
+        // reflections (Dec 17 2026 vat flight: pane/overlay
+        // materials were lit Standard _Glossiness 0.6 +
+        // _SpecularHighlights 1 + _GlossyReflections 1, so every
+        // point light washed the Chemical window milky). Zero
+        // the gloss terms on EVERY glass alpha material --
+        // pane props at bind, see-through clones, face-swap
+        // alpha stages (ScriptedFaceSwaps calls this too).
+        internal static void ZeroGlassGloss(Material m)
+        {
+            if (m == null)
+                return;
+            if (m.HasProperty("_Glossiness"))
+                m.SetFloat("_Glossiness", 0f);
+            if (m.HasProperty("_GlossyReflections"))
+                m.SetFloat("_GlossyReflections", 0f);
+            if (m.HasProperty("_SpecularHighlights"))
+                m.SetFloat("_SpecularHighlights", 0f);
+            if (m.HasProperty("_Metallic"))
+                m.SetFloat("_Metallic", 0f);
+            m.DisableKeyword("_SPECGLOSSMAP");
+            m.DisableKeyword("_METALLICGLOSSMAP");
+        }
+
+        // Clone each pane renderer material once at bind with
+        // gloss zeroed (shared poc material never mutated).
+        private static void ApplyGlassMaterial(Pane pane)
+        {
+            if (pane == null || pane.Prop == null)
+                return;
+            foreach (Renderer r in pane.Prop.gameObject
+                         .GetComponentsInChildren<Renderer>(true))
+            {
+                if (r == null)
+                    continue;
+                Material[] mats = r.sharedMaterials;
+                bool dirty = false;
+                for (int i = 0; i < mats.Length; i++)
+                {
+                    if (mats[i] == null ||
+                        (mats[i].name != null &&
+                         mats[i].name.EndsWith("_d3glass")))
+                        continue;
+                    Material clone = new Material(mats[i]);
+                    clone.name = mats[i].name + "_d3glass";
+                    ZeroGlassGloss(clone);
+                    mats[i] = clone;
+                    dirty = true;
+                }
+                if (dirty)
+                    r.sharedMaterials = mats;
             }
         }
 
@@ -300,6 +359,14 @@ namespace GameMod
             {
                 if (r == null)
                     continue;
+                if (pane.VisualHidden)
+                {
+                    // Collider/scripted-break carrier only; the
+                    // D3 portal faces are the visual (vat glass).
+                    if (r.enabled)
+                        r.enabled = false;
+                    continue;
+                }
                 if (!r.enabled)
                 {
                     r.enabled = true;
@@ -762,6 +829,7 @@ namespace GameMod
                             .GetComponentsInChildren<Destroyable>(
                                 true),
                     };
+                    ApplyGlassMaterial(pane);
                     CaptureGeometry(pane);
                     s_panes.Add(pane);
                     foreach (Destroyable d in pane.Destroyables)
@@ -793,6 +861,7 @@ namespace GameMod
                     repaired + " pane(s) at bind");
                 EnsureDriver();
                 ApplyPendingAlpha();
+                ApplyPendingHide();
             }
             catch (Exception ex)
             {
@@ -955,6 +1024,7 @@ namespace GameMod
                             continue;
                         Material clone = new Material(mats[i]);
                         clone.name = mats[i].name + "_seethrough";
+                        ZeroGlassGloss(clone);
                         if (clone.HasProperty("_Color"))
                         {
                             Color c = clone.color;
@@ -974,9 +1044,81 @@ namespace GameMod
             }
         }
 
+        // Hide pane-prop visuals (Dec 17 2026 vat glass): D3
+        // script 33 retextures BOTH portal faces to MeshGlass1,
+        // so the window is exactly two alpha faces. Our pane
+        // prop wore bright Dirty glass as a THIRD lit layer on
+        // top of the two MeshGlass1 overlays (mean effective
+        // opacity 0.32 vs D3 0.25, brightest RGB in the stack).
+        // Hide the prop renderer; collider + Destroyable stay
+        // for the scripted aPortalBreakGlass break. Pending
+        // store like SetPaneAlpha: call order cannot lose it.
+        private static readonly List<Vector3> s_pendingHide =
+            new List<Vector3>();
+        private static string s_pendingHideTag;
+
+        internal static void HidePaneVisuals(
+            List<Vector3> positions)
+        {
+            if (positions == null)
+                return;
+            D3Sidecar.SidecarData data = D3Sidecar.Get();
+            string tag = data != null ? data.LevelTag : null;
+            if (tag != s_pendingHideTag)
+            {
+                s_pendingHide.Clear();
+                s_pendingHideTag = tag;
+            }
+            s_pendingHide.AddRange(positions);
+            ApplyPendingHide();
+        }
+
+        private static void ApplyPendingHide()
+        {
+            D3Sidecar.SidecarData data = D3Sidecar.Get();
+            if (data == null ||
+                data.LevelTag != s_pendingHideTag)
+                return;
+            foreach (Vector3 pos in s_pendingHide)
+            {
+                Pane best = null;
+                float bestDist = 2.0f;
+                foreach (Pane pane in s_panes)
+                {
+                    float d = Vector3.Distance(
+                        pane.Record.Pos, pos);
+                    if (d < bestDist)
+                    {
+                        bestDist = d;
+                        best = pane;
+                    }
+                }
+                if (best == null || best.Prop == null ||
+                    best.Broken)
+                    continue;
+                best.VisualHidden = true;
+                foreach (Renderer r in
+                         best.Prop.gameObject
+                             .GetComponentsInChildren<Renderer>(
+                                 true))
+                    if (r != null)
+                        r.enabled = false;
+                string key = "pane-hidden:" +
+                    Pos(best.Record.Pos);
+                if (best.Logged.Add(key))
+                    Debug.Log(kTag + " pane visual hidden at " +
+                        Pos(best.Record.Pos) + " room " +
+                        best.Record.Room + "->" +
+                        best.Record.CRoom +
+                        " (D3 portal faces are the visual; " +
+                        "collider/scripted break kept)");
+            }
+        }
+
         internal static void Tick()
         {
             ApplyPendingAlpha();
+            ApplyPendingHide();
             foreach (Pane pane in s_panes)
             {
                 try { AssertPane(pane, "tick"); }

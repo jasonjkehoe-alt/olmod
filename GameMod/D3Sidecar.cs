@@ -278,6 +278,7 @@ namespace GameMod
             public int Segnum; // -1 when the record carries none
             public string Kind; // may be null (older sidecar)
             public string Room; // D3 room name, may be null
+            public int Portal = -1; // D3 portal index in Room
             public string[] PassOwners; // kind=pass, else null
             public bool InitialDown;
             public bool HasDropTrigger;
@@ -2826,10 +2827,18 @@ namespace GameMod
                             "] kind is " + kind;
                         return null;
                     }
+                    int ffPortal;
+                    if (!GetNullableInt(rec, "portal",
+                            out ffPortal))
+                    {
+                        refusalReason = "forcefields[" + i +
+                            "] portal is not typed-or-null";
+                        return null;
+                    }
                     var ffRec = new ForcefieldRecord
                     {
                         Pos = pos, Segnum = segnum, Kind = kind,
-                        Room = room,
+                        Room = room, Portal = ffPortal,
                     };
                     if (rec["width_m"] != null &&
                         (rec["width_m"].Type == JTokenType.Float ||
@@ -5492,7 +5501,7 @@ namespace GameMod
                 "give_invisible_key",
                 "door_lock", "door_activate", "door_set_pos",
                 "door_stop",
-                "portal_break_glass",
+                "portal_break_glass", "portal_render_set",
             };
         private static readonly HashSet<string> kPhysicalOps =
             new HashSet<string>
@@ -5507,7 +5516,7 @@ namespace GameMod
                 "mission_secret_flag_set",
                 "level_timer", "object_timer", "cancel_timer",
                 "save_handle", "vulnerable", "invulnerable",
-                "portal_break_glass",
+                "portal_break_glass", "portal_render_set",
             };
         private static readonly HashSet<string> kTargetlessOps =
             new HashSet<string>
@@ -5516,7 +5525,7 @@ namespace GameMod
                 "mission_flag_set", "mission_level_flag_set",
                 "mission_secret_flag_set", "level_timer",
                 "cancel_timer", "timer_show", "give_invisible_key",
-                "portal_break_glass",
+                "portal_break_glass", "portal_render_set",
             };
 
         private static bool ParseScriptState(JObject root,
@@ -5704,7 +5713,8 @@ namespace GameMod
                      op == "mission_flag_set" ||
                      op == "mission_level_flag_set") && index < 0)
                     derivableActive = false;
-                if (op == "portal_break_glass" &&
+                if ((op == "portal_break_glass" ||
+                     op == "portal_render_set") &&
                     (action.Portal < 0 || action.RoomNum < 0))
                     derivableActive = false;
                 if ((op == "level_timer" ||

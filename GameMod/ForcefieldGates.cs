@@ -419,7 +419,8 @@ namespace GameMod
             foreach (var rec in data.Forcefields)
             {
                 if (rec.Kind != "pass" && rec.Kind != "trigger" &&
-                    rec.Kind != "initial_down")
+                    rec.Kind != "initial_down" &&
+                    rec.Kind != "timer")
                     continue;
                 GameObject best = null;
                 float bestDist = float.MaxValue;
@@ -534,6 +535,38 @@ namespace GameMod
             }
         }
 
+        // aPortalRenderSet consumer (Dec 17 2026 tower hangar
+        // FF): Dallas script 114 (timer16 chain off the Upper
+        // switch) drops the PrisonerTransferHangar field --
+        // kind=timer, no stock wiring, so it stood forever.
+        // Match the gate by D3 room name (exact-or-prefix, D3
+        // truncates script names) + portal index. Fields with
+        // no gate here (switch/destroy_count stock-wired in
+        // the .sp) report done: their wiring owns them.
+        internal static bool SetPortalRender(string roomName,
+            int portal, bool up)
+        {
+            foreach (Gate gate in s_gates)
+            {
+                var rec = gate.Rec;
+                if (rec.Portal != portal || rec.Room == null ||
+                    roomName == null)
+                    continue;
+                if (rec.Room != roomName &&
+                    !rec.Room.StartsWith(roomName) &&
+                    !roomName.StartsWith(rec.Room))
+                    continue;
+                SetField(gate, up, "aPortalRenderSet script");
+                return true;
+            }
+            Debug.Log(kTag + " aPortalRenderSet room " +
+                (roomName ?? "?") + " portal " + portal +
+                " -> " + (up ? "UP" : "DOWN") +
+                ": no gate matched (" + s_gates.Count +
+                " gates); stock wiring stands.");
+            return true;
+        }
+
         internal static void Tick()
         {
             if (!s_active)
@@ -546,7 +579,7 @@ namespace GameMod
             bool allDone = true;
             foreach (Gate gate in s_gates)
             {
-                if (gate.Done)
+                if (gate.Done || gate.Rec.Kind == "timer")
                     continue;
                 allDone = false;
                 var rec = gate.Rec;
