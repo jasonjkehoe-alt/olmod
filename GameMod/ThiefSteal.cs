@@ -6,60 +6,127 @@ using UnityEngine;
 
 namespace GameMod
 {
-    // Thiefbot steal mechanic (bot completion, Dec 15 2026,
-    // Jason go). D3 rules verified from source + the Osiris
-    // script module AIGame.dll disassembly (the steal logic
-    // is script, not engine):
+    // Thiefbot steal mechanic (bot completion Dec 15 2026;
+    // D3-truth repair Dec 17 2026, Jason flight report:
+    // "Thiefbot doesn't steal anything; in D3 he steals,
+    // record what he takes, drop/recover on his death,
+    // on-screen message Thiefbot stole X").
     //
-    // Normal Thief (AIGame steal fn 0x1000b3e0, collide
-    // event 0x17): TWO steal attempts per bump. Pass 1 uses
-    // probability column f1; pass 2 uses f2 if pass 1
-    // succeeded, else f3. Random entry order, each of the
-    // 27 table entries tried once per pass, first success
-    // stops the pass. Table (id, type, f1/f2/f3):
-    //   primaries 0-9:        0.7 / 0.5 / 0.7
-    //   secondaries 10-19:    0.5..0.9 / 0 / same as f1
-    //   items: automap .2/.2/.2, headlight 0/.2/.2,
-    //     converter .8/.4/.8, cloak/invuln/quad/rapid
-    //     1.0/.6/1.0
-    // Capacity 25 weapon entries + 10 item entries.
-    // Secondary steal only when ammo > 1; amount
-    // min(ammo, floor(rand * cap + 1)),
-    // cap = (id > 14 ? 19-id : 14-id) * 0.4 + 1.
-    // Laugh RbtThiefLaugh / RbtThiefHehHehHeh (rand%50),
-    // grab RbtThiefGrab, death RbtThiefDeath.
+    // D3 source truth (D:\temp\Descent3-src):
+    // - scripts/AIGame.cpp ThiefableItems table
+    //   L1602-1632: 27 entries. Primaries 0-9
+    //   0.70/0.50/0.70; secondaries 10-19
+    //   0.50..0.90 / 0.00 / 0.90 (attempt_two_no_one is
+    //   0.90 for every secondary, NOT the attempt_one
+    //   value the Dec 15 disassembly read); accessories
+    //   automap 1 (.2/.2/.2), headlight 2 (0/.2/.2),
+    //   E2S converter 3 (.8/.4/.8), cloak 4 (1/.6/1),
+    //   invulnerability 5 (1/.6/1), rapidfire 6
+    //   (1/.6/1), quad lasers 7 (1/.6/1). Accessory ids
+    //   are THIEFITEM_* in scripts/osiris_common.h
+    //   L773-779: RAPIDFIRE=6, QUADFIRE=7 (the Dec 15
+    //   build had quad on 6 and 7 inert).
+    // - Thief::DoSteal L6193-6366: random entry order,
+    //   each entry tried once per attempt, probability
+    //   roll BEFORE the eligibility check; attempt 1
+    //   uses attempt_one, attempt 2 uses attempt_two if
+    //   attempt 1 succeeded else attempt_two_no_one.
+    //   Trigger is AIN_MELEE_HIT (DoNotify L6594-6605):
+    //   two attempts per melee hit. Capacity 25 stolen
+    //   weapons + 10 stolen inventory items, checked
+    //   per entry kind. Laser (primary index 0) is
+    //   NEVER stolen (index != 0, L6259); keys/security
+    //   passes and energy are not in the table at all,
+    //   so a thief can never soft-lock a level.
+    // - Secondary amount L6270-6284: eligible when
+    //   ammo > 0 (not > 1); amount =
+    //   min(ammo, rand * max + 1) with
+    //   max = (int)((index > 14 ? 19-index : 14-index)
+    //   / 2.5f + 1).
+    // - Messages L149-154 + L6261/6289/6291/6315:
+    //   primary/accessory "The thief stole your %s!",
+    //   secondary 1 "The thief stole a %s!", secondary
+    //   N "The thief stole %d of your %ss!", via
+    //   Player_AddHudMessage. Laugh L6326-6330:
+    //   rand()%50 truthy (49/50) RbtThiefHehHehHeh,
+    //   else RbtThiefLaugh (Dec 15 odds inverted).
+    // - Accessory eligibility/effects: Descent3/
+    //   Player.cpp ThiefPlayerHasItem L3987-4056 +
+    //   ThiefStealItem L3880-3960 + ThiefReturnItem
+    //   L3963-3984. Automap: always has it in SP;
+    //   steal hides visited rooms (VisMap 1->2), return
+    //   restores them. Headlight: always has it unless
+    //   already stolen; steal turns it off + stolen
+    //   flag, return clears the flag. Converter: only
+    //   if in inventory. Cloak/invuln: only while
+    //   active, steal ends the effect. Quad: only with
+    //   DWBF_QUAD. RapidFire: only while recharge
+    //   scalar < 1.
+    // - Death/surrender: Thief::DoDestroy L6844 and
+    //   surrender (shields crossing below 20, L6729;
+    //   spew at surrender+2.2 s, L6711) call
+    //   SpewEverything L6746-6842: every stolen weapon
+    //   and accessory is thrown out as a pickup.
+    // - SuperThief::DoSteal L1837-1966: weapons only,
+    //   NO accessories, NO probability roll (the
+    //   SuperThiefableItems float column L1708-1730 is
+    //   fire_delay for the stolen weapon it then
+    //   fires, not a steal chance -- the Dec 15 build
+    //   used it as one). Random order, first eligible
+    //   wins, one steal per melee hit; Laser excluded
+    //   (L1882); messages "The Super Thief stole a
+    //   %s!" / "... %d of your %ss!" for secondaries
+    //   (L1912-1914), plain thief wording for primaries
+    //   (L1884, D3 quirk kept). It USES the stolen
+    //   weapon -- not built here, named earmark.
     //
-    // Superthief (fn ~0x10001d8b, table 0x10029530):
-    // weapons+secondaries only, NO items; per-weapon
-    // probability (Laser .25, Vauss .1, Microwave .1,
-    // Plasma .15, Fusion .3, Super Laser .25, Mass Driver
-    // .5, Napalm .5, EMD .2, Omega .5, secondaries .2);
-    // it USES the stolen weapon.
+    // Dec 17 flight gap (output_log 08:37 CT, L2):
+    // thief tracked, 4 bumps, "not taking anything"
+    // every time, died with no loot. Player state then:
+    // primaries owned=[0] Laser only (never stealable
+    // in D3 either), quad=False, D3 missile pools
+    // Concussion 0 / Homing 0 (fired dry before the
+    // thief). The only D3-eligible entries were
+    // automap + headlight, which the Dec 15 build left
+    // inert -- so the eligible set was empty and no
+    // steal could ever fire. Two more latent gaps:
+    // secondaries were stolen from the stock
+    // m_missile_ammo mirror (selected carrier only,
+    // 0/desync for every other identity; the real pool
+    // is PlayerSecondaries.s_ammo since Dec 16), and
+    // death-drop carrier items could not re-grant the
+    // D3 identity (MatchPickup only grants within 2 m
+    // of a placed sidecar pickup), so a dropped gun /
+    // quad was lost as a stock item. There was also
+    // no HUD message at all.
     //
-    // Overload mapping (named deviations): primaries via
-    // PlayerWeapons thief API (Laser/last-gun refused --
-    // soft-lock guard); quad item via s_quad; cloak/invuln/
-    // rapid/automap/headlight/converter have no persistent
-    // Overload inventory state to steal, so those entries
-    // are inert (probability mass stays, entry never
-    // succeeds); secondaries steal missile ammo via
-    // reflection on the player missile-ammo array when
-    // present. Death drops everything stolen as pickups at
-    // the death position (primary carrier items + quad/
-    // ammo), scatter ring. Bump = thief within 2.2 m of the
-    // player ship with a 1.5 s re-arm (D3 collide events
-    // refire on contact; the re-arm stops a parked thief
-    // draining the player every frame -- flee behaviour is
-    // stock CLAWBOTB AI here, named).
-    //
-    // Identity: BotWeapons latch (Thiefbot/superthief
-    // gnames only). Fail-open everywhere.
+    // This build: D3 table/messages/amounts exact;
+    // automap + headlight + cloak + invuln + rapid +
+    // quad accessories steal with real effects and
+    // exact return; secondaries steal from the
+    // identity pool; every steal is recorded per thief
+    // instance and dropped on death / surrender spew
+    // as a registered pickup that grants the exact
+    // recorded item back on proximity (stock item
+    // pickup disabled on the drop so it cannot grant
+    // a stock carrier instead); thief despawn /
+    // level clear returns loot directly so gear is
+    // never lost. Bump = thief within 2.2 m with a
+    // 1.5 s re-arm (named approximation of the D3
+    // melee-hit event; flee is stock CLAWBOTB AI).
+    // Converter accessory stays inert (no E2S
+    // converter inventory exists in our player state;
+    // probability mass stays, entry never succeeds --
+    // named earmark). Secondary drop is one pickup
+    // carrying the exact stolen amount (D3 spews one
+    // powerup per unit; named deviation, exact
+    // recovery either way). Identity: BotWeapons
+    // latch (Thiefbot/superthief gnames only).
+    // Fail-open everywhere.
     internal static class ThiefSteal
     {
         internal const string kTag = "[D3Thief]";
 
-        // Pure probability table (offline-verifier driven).
-        // kind: 0 primary, 1 secondary, 2 item.
         internal struct Entry
         {
             public int Id;
@@ -67,7 +134,8 @@ namespace GameMod
             public float F1, F2, F3;
         }
 
-        internal static readonly Entry[] kTable = BuildTable();
+        internal static readonly Entry[] kTable =
+            BuildTable();
 
         private static Entry[] BuildTable()
         {
@@ -79,9 +147,7 @@ namespace GameMod
                             0.5f, 0.6f, 0.7f, 0.8f, 0.9f };
             for (int i = 0; i < 10; i++)
                 list.Add(new Entry { Id = 10 + i, Kind = 1,
-                    F1 = sec[i], F2 = 0f, F3 = sec[i] });
-            // items: 1 automap, 2 headlight, 3 converter,
-            // 4 cloak, 5 invuln, 6 quad, 7 rapid
+                    F1 = sec[i], F2 = 0f, F3 = 0.9f });
             list.Add(new Entry { Id = 1, Kind = 2,
                 F1 = 0.2f, F2 = 0.2f, F3 = 0.2f });
             list.Add(new Entry { Id = 2, Kind = 2,
@@ -94,31 +160,57 @@ namespace GameMod
             return list.ToArray();
         }
 
-        internal static float SuperProb(int primaryIndex)
+        // D3 secondary amount (AIGame.cpp L6270-6284).
+        internal static int SecondaryAmount(int id,
+            int ammo, float rand01)
         {
-            float[] p = { 0.25f, 0.1f, 0.1f, 0.15f, 0.3f,
-                          0.25f, 0.5f, 0.5f, 0.2f, 0.5f };
-            return primaryIndex >= 0 && primaryIndex <= 9
-                ? p[primaryIndex] : 0.2f;
+            if (ammo <= 0)
+                return 0;
+            int max = (int)((id > 14 ? 19 - id : 14 - id)
+                / 2.5f + 1f);
+            int amount = (int)(rand01 * max + 1f);
+            return Math.Min(ammo, Math.Max(1, amount));
         }
 
-        internal static int SecondaryAmount(int id, int ammo,
-            float rand01)
+        internal static string AccessoryName(int id)
         {
-            if (ammo <= 1)
-                return 0;
-            float cap = (id > 14 ? 19 - id : 14 - id) * 0.4f + 1f;
-            int amount = (int)Math.Floor(rand01 * cap + 1f);
-            return Math.Min(ammo, Math.Max(1, amount));
+            switch (id)
+            {
+                case 1: return "Automap";
+                case 2: return "Headlight";
+                case 3: return "E2S Converter";
+                case 4: return "Cloak";
+                case 5: return "Invulnerability";
+                case 6: return "RapidFire";
+                case 7: return "Quad Lasers";
+                default: return "accessory " + id;
+            }
+        }
+
+        // D3 HUD wording (AIGame.cpp L149-154).
+        internal static string StealMessage(bool super,
+            int kind, string name, int amount)
+        {
+            if (kind == 1 && amount == 1)
+                return super
+                    ? "The Super Thief stole a " + name + "!"
+                    : "The thief stole a " + name + "!";
+            if (kind == 1)
+                return super
+                    ? "The Super Thief stole " + amount
+                        + " of your " + name + "s!"
+                    : "The thief stole " + amount
+                        + " of your " + name + "s!";
+            return "The thief stole your " + name + "!";
         }
 
         private class Stolen
         {
-            public int Primary = -1;
-            public int PrimaryAmmo;
-            public bool Quad;
-            public int SecondaryId = -1;
-            public int SecondaryAmmo;
+            public int Kind;
+            public int Id;
+            public int Amount;
+            public float Timer;
+            public string Name;
         }
 
         private class ThiefState
@@ -126,17 +218,32 @@ namespace GameMod
             public Robot Robot;
             public bool Super;
             public float RearmAt;
+            public float LastHp = -1f;
+            public float SpewAt = -1f;
             public readonly List<Stolen> Loot =
                 new List<Stolen>();
         }
 
+        private class Dropped
+        {
+            public GameObject Go;
+            public Stolen Loot;
+            public float BornAt;
+        }
+
         private static readonly Dictionary<int, ThiefState>
             s_thieves = new Dictionary<int, ThiefState>();
+        private static readonly List<Dropped> s_dropped =
+            new List<Dropped>();
         private static readonly Dictionary<string, AudioClip>
             s_clips = new Dictionary<string, AudioClip>();
         private static GameObject s_ticker;
+        private static bool s_automapStolen;
+        private static bool[] s_automapSnapshot;
+        private static bool s_headlightStolen;
 
-        internal static void OnLatched(Robot robot, string gname)
+        internal static void OnLatched(Robot robot,
+            string gname)
         {
             try
             {
@@ -161,14 +268,45 @@ namespace GameMod
             }
             catch (Exception ex)
             {
-                Debug.Log(kTag + " OnLatched failed (fail open): "
-                    + ex.Message);
+                Debug.Log(kTag + " OnLatched failed "
+                    + "(fail open): " + ex.Message);
             }
         }
 
         internal static void ClearAll(string why)
         {
+            try
+            {
+                int returned = 0;
+                foreach (KeyValuePair<int, ThiefState> kv
+                         in s_thieves)
+                    foreach (Stolen s in kv.Value.Loot)
+                    {
+                        ReturnLoot(s);
+                        returned++;
+                    }
+                foreach (Dropped d in s_dropped)
+                {
+                    ReturnLoot(d.Loot);
+                    returned++;
+                    if (d.Go != null)
+                        UnityEngine.Object.Destroy(d.Go);
+                }
+                if (returned > 0)
+                    Debug.Log(kTag + " ClearAll (" + why
+                        + ") returned " + returned
+                        + " stolen item(s) directly");
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " ClearAll return failed "
+                    + "(fail open): " + ex.Message);
+            }
             s_thieves.Clear();
+            s_dropped.Clear();
+            s_automapStolen = false;
+            s_automapSnapshot = null;
+            s_headlightStolen = false;
         }
 
         private static void EnsureTicker()
@@ -189,8 +327,11 @@ namespace GameMod
                 if (s_clips.ContainsKey(name))
                     continue;
                 foreach (AssetBundle bundle in
-                         AssetBundle.GetAllLoadedAssetBundles())
+                         AssetBundle
+                             .GetAllLoadedAssetBundles())
                 {
+                    if (bundle == null)
+                        continue;
                     AudioClip clip =
                         bundle.LoadAsset<AudioClip>(name);
                     if (clip != null)
@@ -205,38 +346,103 @@ namespace GameMod
         private static void PlayAt(string name, Vector3 pos)
         {
             AudioClip clip;
-            if (s_clips.TryGetValue(name, out clip) && clip != null)
+            if (s_clips.TryGetValue(name, out clip)
+                && clip != null)
                 AudioSource.PlayClipAtPoint(clip, pos);
+        }
+
+        private static void Hud(string msg)
+        {
+            try
+            {
+                GameplayManager.AddHUDMessage(msg, -1, true);
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " HUD message failed "
+                    + "(fail open): " + ex.Message);
+            }
+            Debug.Log(kTag + " HUD: " + msg);
         }
 
         internal static void Tick()
         {
-            if (s_thieves.Count == 0)
-                return;
             Player player = GameManager.m_local_player;
-            if (player == null || player.c_player_ship == null)
+            if (player == null
+                || player.c_player_ship == null)
                 return;
             Vector3 playerPos =
                 player.c_player_ship.transform.position;
+            for (int i = s_dropped.Count - 1; i >= 0; i--)
+            {
+                Dropped d = s_dropped[i];
+                if (d.Go == null)
+                {
+                    ReturnLoot(d.Loot);
+                    s_dropped.RemoveAt(i);
+                    continue;
+                }
+                if (Time.time - d.BornAt < 1.0f)
+                    continue;
+                if (Vector3.Distance(
+                        d.Go.transform.position, playerPos)
+                    <= 2.0f)
+                {
+                    ReturnLoot(d.Loot);
+                    Hud("Recovered your " + d.Loot.Name
+                        + "!");
+                    UnityEngine.Object.Destroy(d.Go);
+                    s_dropped.RemoveAt(i);
+                }
+            }
+            if (s_thieves.Count == 0)
+                return;
             var dead = new List<int>();
-            foreach (KeyValuePair<int, ThiefState> kv in s_thieves)
+            foreach (KeyValuePair<int, ThiefState> kv
+                     in s_thieves)
             {
                 ThiefState state = kv.Value;
                 Robot robot = state.Robot;
                 if (robot == null)
                 {
+                    foreach (Stolen s in state.Loot)
+                        ReturnLoot(s);
+                    if (state.Loot.Count > 0)
+                        Debug.Log(kTag + " thief gone, "
+                            + "returned " + state.Loot.Count
+                            + " stolen item(s) directly");
                     dead.Add(kv.Key);
                     continue;
                 }
                 if (robot.m_dying)
                 {
-                    DropLoot(state, robot.transform.position);
+                    DropLoot(state,
+                        robot.transform.position, "death");
                     dead.Add(kv.Key);
                     continue;
                 }
+                float hp = robot.m_hp;
+                if (!state.Super && state.Loot.Count > 0
+                    && state.SpewAt < 0f
+                    && state.LastHp >= 20f && hp < 20f)
+                {
+                    state.SpewAt = Time.time + 2.2f;
+                    Debug.Log(kTag + " thief surrendering "
+                        + "(hp " + hp + "), spew in 2.2 s");
+                }
+                state.LastHp = hp;
+                if (state.SpewAt >= 0f
+                    && Time.time >= state.SpewAt)
+                {
+                    state.SpewAt = -1f;
+                    DropLoot(state,
+                        robot.transform.position,
+                        "surrender spew");
+                }
                 float dist = Vector3.Distance(
                     robot.transform.position, playerPos);
-                if (dist <= 2.2f && Time.time >= state.RearmAt)
+                if (dist <= 2.2f
+                    && Time.time >= state.RearmAt)
                 {
                     state.RearmAt = Time.time + 1.5f;
                     Bump(state);
@@ -246,46 +452,65 @@ namespace GameMod
                 s_thieves.Remove(id);
         }
 
+        private static string EligibleCensus()
+        {
+            int primaries = 0, missiles = 0;
+            for (int i = 1; i < 10; i++)
+                if (PlayerWeapons.ThiefOwnsPrimary(i))
+                    primaries++;
+            for (int i = 0; i < 10; i++)
+                missiles += PlayerSecondaries.ThiefAmmo(i);
+            return "eligible: non-laser primaries="
+                + primaries + " missile ammo=" + missiles
+                + " quad=" + PlayerWeapons.ThiefHasQuad
+                + " automap=" + !s_automapStolen
+                + " headlight=" + !s_headlightStolen;
+        }
+
         private static void Bump(ThiefState state)
         {
             try
             {
                 PlayAt("RbtThiefGrab",
                     state.Robot.transform.position);
-                bool first = StealPass(state, 1, false);
-                bool second = StealPass(state, 2, first);
-                if (first || second)
+                bool stole;
+                if (state.Super)
                 {
-                    string laugh = UnityEngine.Random.Range(0, 50)
-                        == 0 ? "RbtThiefHehHehHeh"
-                             : "RbtThiefLaugh";
-                    PlayAt(laugh, state.Robot.transform.position);
+                    stole = StealPassSuper(state);
                 }
                 else
                 {
-                    Debug.Log(kTag + " bump: not taking anything");
+                    bool first = StealPass(state, 1, false);
+                    bool second =
+                        StealPass(state, 2, first);
+                    stole = first || second;
+                }
+                if (stole)
+                {
+                    string laugh =
+                        UnityEngine.Random.Range(0, 50) != 0
+                        ? "RbtThiefHehHehHeh"
+                        : "RbtThiefLaugh";
+                    PlayAt(laugh,
+                        state.Robot.transform.position);
+                }
+                else
+                {
+                    Debug.Log(kTag + " bump: not taking "
+                        + "anything (" + EligibleCensus()
+                        + ")");
                 }
             }
             catch (Exception ex)
             {
-                Debug.Log(kTag + " Bump failed (fail open): "
-                    + ex.Message);
+                Debug.Log(kTag + " Bump failed "
+                    + "(fail open): " + ex.Message);
             }
         }
 
-        private static bool StealPass(ThiefState state, int pass,
-            bool firstSucceeded)
+        private static List<Entry> ShuffledTable()
         {
-            int weaponLoot = 0, itemLoot = 0;
-            foreach (Stolen s in state.Loot)
-            {
-                if (s.Quad) itemLoot++;
-                else weaponLoot++;
-            }
-            if (weaponLoot >= 25 && itemLoot >= 10)
-                return false;
             var order = new List<Entry>(kTable);
-            // Fisher-Yates, D3 random entry order.
             for (int i = order.Count - 1; i > 0; i--)
             {
                 int j = UnityEngine.Random.Range(0, i + 1);
@@ -293,19 +518,33 @@ namespace GameMod
                 order[i] = order[j];
                 order[j] = tmp;
             }
-            foreach (Entry e in order)
+            return order;
+        }
+
+        private static bool CapacityFull(ThiefState state,
+            int kind)
+        {
+            int weaponLoot = 0, itemLoot = 0;
+            foreach (Stolen s in state.Loot)
             {
-                if (state.Super && e.Kind == 2)
-                    continue; // superthief: no items
-                float prob;
-                if (state.Super)
-                    prob = e.Kind == 0
-                        ? SuperProb(e.Id) : 0.2f;
-                else
-                    prob = pass == 1 ? e.F1
-                        : (firstSucceeded ? e.F2 : e.F3);
+                if (s.Kind == 2) itemLoot++;
+                else weaponLoot++;
+            }
+            return kind == 2 ? itemLoot >= 10
+                             : weaponLoot >= 25;
+        }
+
+        private static bool StealPass(ThiefState state,
+            int pass, bool firstSucceeded)
+        {
+            foreach (Entry e in ShuffledTable())
+            {
+                float prob = pass == 1 ? e.F1
+                    : (firstSucceeded ? e.F2 : e.F3);
                 if (prob <= 0f
-                    || UnityEngine.Random.value >= prob)
+                    || UnityEngine.Random.value > prob)
+                    continue;
+                if (CapacityFull(state, e.Kind))
                     continue;
                 if (TrySteal(state, e))
                     return true;
@@ -313,183 +552,422 @@ namespace GameMod
             return false;
         }
 
-        private static bool TrySteal(ThiefState state, Entry e)
+        private static bool StealPassSuper(
+            ThiefState state)
         {
+            foreach (Entry e in ShuffledTable())
+            {
+                if (e.Kind == 2)
+                    continue;
+                if (CapacityFull(state, e.Kind))
+                    continue;
+                if (TrySteal(state, e))
+                    return true;
+            }
+            return false;
+        }
+
+        private static bool TrySteal(ThiefState state,
+            Entry e)
+        {
+            Stolen loot = null;
             if (e.Kind == 0)
             {
-                int ammo;
-                if (!PlayerWeapons.ThiefStealPrimary(e.Id, out ammo))
+                if (e.Id == 0)
                     return false;
-                state.Loot.Add(new Stolen
+                int ammo;
+                if (!PlayerWeapons.ThiefStealPrimary(
+                        e.Id, out ammo))
+                    return false;
+                loot = new Stolen
                 {
-                    Primary = e.Id,
-                    PrimaryAmmo = ammo,
-                });
-                Debug.Log(kTag + " taking "
-                    + PlayerWeapons.ThiefPrimaryName(e.Id));
-                return true;
+                    Kind = 0, Id = e.Id, Amount = ammo,
+                    Name = PlayerWeapons
+                        .ThiefPrimaryName(e.Id),
+                };
             }
-            if (e.Kind == 2)
+            else if (e.Kind == 1)
             {
-                // Only quad has persistent Overload state.
-                if (e.Id == 6 && PlayerWeapons.ThiefStealQuad())
+                int idx = e.Id - 10;
+                int amount = SecondaryAmount(e.Id,
+                    PlayerSecondaries.ThiefAmmo(idx),
+                    UnityEngine.Random.value);
+                if (amount <= 0)
+                    return false;
+                int taken = PlayerSecondaries
+                    .ThiefStealAmmo(idx, amount);
+                if (taken <= 0)
+                    return false;
+                loot = new Stolen
                 {
-                    state.Loot.Add(new Stolen { Quad = true });
-                    Debug.Log(kTag + " taking quadfire");
-                    return true;
-                }
-                return false;
+                    Kind = 1, Id = e.Id, Amount = taken,
+                    Name = PlayerSecondaries
+                        .ThiefName(idx),
+                };
             }
-            // Secondary: missile ammo via reflection.
-            int taken = StealMissileAmmo(e.Id - 10);
-            if (taken <= 0)
-                return false;
-            state.Loot.Add(new Stolen
+            else
             {
-                SecondaryId = e.Id,
-                SecondaryAmmo = taken,
-            });
-            Debug.Log(kTag + " taking secondary " + e.Id
-                + " ammo=" + taken);
+                float timer;
+                if (!TryStealAccessory(e.Id, out timer))
+                    return false;
+                loot = new Stolen
+                {
+                    Kind = 2, Id = e.Id, Amount = 1,
+                    Timer = timer,
+                    Name = AccessoryName(e.Id),
+                };
+            }
+            state.Loot.Add(loot);
+            Hud(StealMessage(state.Super, loot.Kind,
+                loot.Name, loot.Amount));
+            Debug.Log(kTag + " taking kind=" + loot.Kind
+                + " id=" + loot.Id + " amount="
+                + loot.Amount + " name=" + loot.Name
+                + " loot now " + state.Loot.Count);
             return true;
         }
 
-        // Dec 15 2026 (L2 flight-2 defect 9): the old
-        // reflection Array.SetValue(int, slot) threw
-        // "Cannot cast from source type to destination
-        // type" on every bump (7x in the flight log)
-        // because Player.m_missile_ammo is ObscuredInt[8],
-        // not int[]. Typed access uses the implicit
-        // ObscuredInt<->int conversion. Security passes /
-        // keys are NOT in the D3 steal table and are never
-        // touched here -- the flight log proves no key was
-        // stolen (pass gates not opening was defect 10).
-        private static int StealMissileAmmo(int slot)
+        private static bool TryStealAccessory(int id,
+            out float timer)
+        {
+            timer = 0f;
+            Player player = GameManager.m_local_player;
+            if (player == null)
+                return false;
+            PlayerShip ship = player.c_player_ship;
+            switch (id)
+            {
+                case 1:
+                    if (s_automapStolen)
+                        return false;
+                    SnapshotAndHideAutomap();
+                    s_automapStolen = true;
+                    return true;
+                case 2:
+                    if (s_headlightStolen
+                        || !player.m_unlock_headlight)
+                        return false;
+                    player.m_unlock_headlight = false;
+                    if (ship != null)
+                        ship.DeactivateHeadlights();
+                    s_headlightStolen = true;
+                    return true;
+                case 3:
+                    return false;
+                case 4:
+                    if ((float)player.m_timer_cloak <= 0f
+                        && !player.m_cloaked)
+                        return false;
+                    timer = (float)player.m_timer_cloak;
+                    player.m_timer_cloak = 0f;
+                    player.m_cloaked = false;
+                    if (ship != null)
+                        ship.DeactivateCloak();
+                    return true;
+                case 5:
+                    if ((float)player.m_timer_invuln <= 0f)
+                        return false;
+                    timer = (float)player.m_timer_invuln;
+                    player.m_timer_invuln = 0f;
+                    player.m_invulnerable = false;
+                    return true;
+                case 6:
+                    if ((float)player.m_timer_rapid <= 0f)
+                        return false;
+                    timer = (float)player.m_timer_rapid;
+                    player.m_timer_rapid = 0f;
+                    player.m_overdrive = false;
+                    return true;
+                case 7:
+                    return PlayerWeapons.ThiefStealQuad();
+                default:
+                    return false;
+            }
+        }
+
+        private static void SnapshotAndHideAutomap()
         {
             try
             {
-                Player player = GameManager.m_local_player;
-                if (player == null || player.m_missile_ammo == null
-                    || slot < 0
-                    || slot >= player.m_missile_ammo.Length)
-                    return 0;
-                int ammo = player.m_missile_ammo[slot];
-                int amount = SecondaryAmount(slot + 10, ammo,
-                    UnityEngine.Random.value);
-                if (amount <= 0)
-                    return 0;
-                player.m_missile_ammo[slot] = ammo - amount;
-                return amount;
+                Automap map = GameplayManager.m_automap;
+                if (map == null || map.RuntimeChunk == null)
+                    return;
+                s_automapSnapshot =
+                    new bool[map.RuntimeChunk.Length];
+                for (int i = 0;
+                     i < map.RuntimeChunk.Length; i++)
+                {
+                    if (map.RuntimeChunk[i] == null)
+                        continue;
+                    s_automapSnapshot[i] =
+                        map.RuntimeChunk[i].VisibleOnMap;
+                    map.RuntimeChunk[i].VisibleOnMap = false;
+                }
             }
             catch (Exception ex)
             {
-                Debug.Log(kTag + " missile steal failed "
+                Debug.Log(kTag + " automap hide failed "
                     + "(fail open): " + ex.Message);
             }
-            return 0;
         }
 
-        private static void ReturnMissileAmmo(int slot, int amount)
+        private static void RestoreAutomap()
+        {
+            try
+            {
+                Automap map = GameplayManager.m_automap;
+                if (map != null && map.RuntimeChunk != null
+                    && s_automapSnapshot != null)
+                {
+                    int n = Math.Min(
+                        map.RuntimeChunk.Length,
+                        s_automapSnapshot.Length);
+                    for (int i = 0; i < n; i++)
+                        if (map.RuntimeChunk[i] != null
+                            && s_automapSnapshot[i])
+                            map.RuntimeChunk[i]
+                                .VisibleOnMap = true;
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " automap restore failed "
+                    + "(fail open): " + ex.Message);
+            }
+            s_automapSnapshot = null;
+            s_automapStolen = false;
+        }
+
+        private static void ReturnLoot(Stolen s)
         {
             try
             {
                 Player player = GameManager.m_local_player;
-                if (player == null || player.m_missile_ammo == null
-                    || slot < 0
-                    || slot >= player.m_missile_ammo.Length)
-                    return;
-                player.m_missile_ammo[slot] =
-                    (int)player.m_missile_ammo[slot] + amount;
+                PlayerShip ship = player != null
+                    ? player.c_player_ship : null;
+                if (s.Kind == 0)
+                {
+                    PlayerWeapons.ThiefReturnPrimary(
+                        s.Id, s.Amount);
+                }
+                else if (s.Kind == 1)
+                {
+                    PlayerSecondaries.ThiefReturnAmmo(
+                        s.Id - 10, s.Amount);
+                }
+                else if (s.Id == 1)
+                {
+                    RestoreAutomap();
+                }
+                else if (s.Id == 2)
+                {
+                    if (player != null)
+                        player.m_unlock_headlight = true;
+                    s_headlightStolen = false;
+                }
+                else if (s.Id == 4 && player != null)
+                {
+                    player.m_timer_cloak = s.Timer;
+                    player.m_cloaked = s.Timer > 0f;
+                    if (ship != null && s.Timer > 0f)
+                        ship.ActivateCloak();
+                }
+                else if (s.Id == 5 && player != null)
+                {
+                    player.m_timer_invuln = s.Timer;
+                    player.m_invulnerable = s.Timer > 0f;
+                }
+                else if (s.Id == 6 && player != null)
+                {
+                    player.m_timer_rapid = s.Timer;
+                    player.m_overdrive = s.Timer > 0f;
+                }
+                else if (s.Id == 7)
+                {
+                    PlayerWeapons.ThiefReturnQuad();
+                }
+                Debug.Log(kTag + " returned kind=" + s.Kind
+                    + " id=" + s.Id + " amount=" + s.Amount
+                    + " name=" + s.Name);
             }
-            catch { }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " ReturnLoot failed "
+                    + "(fail open): " + ex.Message);
+            }
         }
 
-        // Death: explode (stock) and drop everything stolen
-        // as pickups in a scatter ring; direct-return as the
-        // fallback when a pickup prefab cannot spawn.
-        private static void DropLoot(ThiefState state, Vector3 pos)
+        private static void DropLoot(ThiefState state,
+            Vector3 pos, string why)
         {
             PlayAt("RbtThiefOveracting", pos);
             if (state.Loot.Count == 0)
             {
-                Debug.Log(kTag + " thief died with no loot");
+                Debug.Log(kTag + " thief " + why
+                    + " with no loot");
                 return;
             }
-            Debug.Log(kTag + " thief died, dropping "
-                + state.Loot.Count + " stolen item(s)");
+            Debug.Log(kTag + " thief " + why
+                + ", dropping " + state.Loot.Count
+                + " stolen item(s)");
+            Hud("The thief dropped your stolen gear!");
             int i = 0;
             foreach (Stolen s in state.Loot)
             {
-                float angle = i * 2.399963f; // golden angle
+                float angle = i * 2.399963f;
                 Vector3 dropPos = pos + new Vector3(
                     Mathf.Cos(angle) * 1.2f, 0.3f,
                     Mathf.Sin(angle) * 1.2f);
                 i++;
-                bool spawned = false;
-                if (s.Quad)
-                    spawned = SpawnItem(
-                        ItemPrefab.entity_item_rapid, dropPos);
-                else if (s.Primary >= 0)
-                    spawned = SpawnPrimaryItem(s.Primary, dropPos);
-                else if (s.SecondaryId >= 0)
-                {
-                    ReturnMissileAmmo(s.SecondaryId - 10,
-                        s.SecondaryAmmo);
-                    spawned = true; // ammo returned directly
-                }
-                if (!spawned)
-                {
-                    // Fallback: hand it straight back rather
-                    // than losing the player's gear.
-                    if (s.Quad)
-                        PlayerWeapons.ThiefReturnQuad();
-                    else if (s.Primary >= 0)
-                        PlayerWeapons.ThiefReturnPrimary(
-                            s.Primary, s.PrimaryAmmo);
-                }
+                if (!SpawnDrop(s, dropPos))
+                    ReturnLoot(s);
             }
             state.Loot.Clear();
         }
 
-        private static bool SpawnItem(ItemPrefab prefab, Vector3 pos)
+        private static ItemPrefab PrefabFor(Stolen s)
+        {
+            if (s.Kind == 0)
+            {
+                ItemPrefab[] items =
+                {
+                    ItemPrefab.entity_item_impulse,
+                    ItemPrefab.entity_item_cyclone,
+                    ItemPrefab.entity_item_reflex,
+                    ItemPrefab.entity_item_crusher,
+                    ItemPrefab.entity_item_driller,
+                    ItemPrefab.entity_item_impulse,
+                    ItemPrefab.entity_item_lancer,
+                    ItemPrefab.entity_item_flak,
+                    ItemPrefab.entity_item_thunderbolt,
+                    ItemPrefab.entity_item_reflex,
+                };
+                return items[s.Id];
+            }
+            if (s.Kind == 1)
+            {
+                switch (PlayerSecondaries
+                            .ThiefCarrier(s.Id - 10))
+                {
+                    case "FALCON":
+                        return ItemPrefab
+                            .entity_item_falcon4pack;
+                    case "HUNTER":
+                        return ItemPrefab
+                            .entity_item_hunter4pack;
+                    case "MISSILE_POD":
+                        return ItemPrefab
+                            .entity_item_missile_pod;
+                    case "CREEPER":
+                        return ItemPrefab
+                            .entity_item_creeper;
+                    case "NOVA":
+                        return ItemPrefab.entity_item_nova;
+                    case "DEVASTATOR":
+                        return ItemPrefab
+                            .entity_item_devastator;
+                    case "TIMEBOMB":
+                        return ItemPrefab
+                            .entity_item_timebomb;
+                    case "VORTEX":
+                        return ItemPrefab
+                            .entity_item_vortex;
+                    default:
+                        return ItemPrefab.entity_item_ammo;
+                }
+            }
+            switch (s.Id)
+            {
+                case 1: return ItemPrefab
+                    .entity_item_upgrade_L1;
+                case 2: return ItemPrefab
+                    .entity_item_energy;
+                case 4: return ItemPrefab
+                    .entity_item_cloak;
+                case 5: return ItemPrefab
+                    .entity_item_invuln;
+                case 6: return ItemPrefab
+                    .entity_item_rapid;
+                case 7: return ItemPrefab
+                    .entity_item_rapid;
+                default: return ItemPrefab
+                    .entity_item_ammo;
+            }
+        }
+
+        private static bool SpawnDrop(Stolen s, Vector3 pos)
         {
             try
             {
-                GameObject go = PrefabManager.item_prefabs[
-                    (int)prefab];
-                if (go == null)
+                GameObject prefab = PrefabManager
+                    .item_prefabs[(int)PrefabFor(s)];
+                if (prefab == null)
                     return false;
-                UnityEngine.Object.Instantiate(go, pos,
-                    Quaternion.identity);
+                GameObject go = UnityEngine.Object
+                    .Instantiate(prefab, pos,
+                        Quaternion.identity);
+                go.name = "D3ThiefLoot";
+                foreach (Collider c in
+                         go.GetComponentsInChildren<Collider>(
+                             true))
+                    c.enabled = false;
+                foreach (Item item in
+                         go.GetComponentsInChildren<Item>(
+                             true))
+                    item.enabled = false;
+                s_dropped.Add(new Dropped
+                {
+                    Go = go, Loot = s,
+                    BornAt = Time.time,
+                });
+                Debug.Log(kTag + " dropped " + s.Name
+                    + " at " + pos);
                 return true;
             }
             catch (Exception ex)
             {
-                Debug.Log(kTag + " SpawnItem failed: "
+                Debug.Log(kTag + " SpawnDrop failed: "
                     + ex.Message);
                 return false;
             }
         }
 
-        private static bool SpawnPrimaryItem(int index, Vector3 pos)
+        // Dev console for flight proof: uConsole
+        // "d3thief [status|steal|drop]".
+        internal static void DevCommand()
         {
-            // Carrier item per D3 primary index (stock
-            // Overload weapon items; pickup re-grants the D3
-            // identity through PlayerWeapons.MatchPickup).
-            ItemPrefab[] items =
+            try
             {
-                ItemPrefab.entity_item_impulse,
-                ItemPrefab.entity_item_cyclone,
-                ItemPrefab.entity_item_reflex,
-                ItemPrefab.entity_item_crusher,
-                ItemPrefab.entity_item_driller,
-                ItemPrefab.entity_item_impulse,
-                ItemPrefab.entity_item_lancer,
-                ItemPrefab.entity_item_flak,
-                ItemPrefab.entity_item_thunderbolt,
-                ItemPrefab.entity_item_reflex,
-            };
-            return SpawnItem(items[index], pos);
+                string arg = uConsole.GetNumParameters() > 0
+                    ? uConsole.GetString() : "status";
+                Debug.Log(kTag + " dev " + arg + ": thieves="
+                    + s_thieves.Count + " dropped="
+                    + s_dropped.Count + " "
+                    + EligibleCensus());
+                foreach (KeyValuePair<int, ThiefState> kv
+                         in s_thieves)
+                {
+                    ThiefState state = kv.Value;
+                    Debug.Log(kTag + " dev thief super="
+                        + state.Super + " loot="
+                        + state.Loot.Count + " hp="
+                        + (state.Robot != null
+                            ? state.Robot.m_hp : -1f));
+                    if (arg == "steal"
+                        && state.Robot != null)
+                        Bump(state);
+                    else if (arg == "drop"
+                        && state.Robot != null)
+                        DropLoot(state,
+                            state.Robot.transform.position,
+                            "dev drop");
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " dev command failed: "
+                    + ex.Message);
+            }
         }
     }
 
@@ -500,8 +978,9 @@ namespace GameMod
             try { ThiefSteal.Tick(); }
             catch (Exception ex)
             {
-                Debug.Log(ThiefSteal.kTag + " tick failed "
-                    + "(fail open): " + ex.Message);
+                Debug.Log(ThiefSteal.kTag
+                    + " tick failed (fail open): "
+                    + ex.Message);
             }
         }
     }
