@@ -984,6 +984,21 @@ namespace GameMod
                     {
                         if (!a.HasTargetPos)
                             return true;
+                        // Circular slab/iris has no DoorBase:
+                        // drive its controller directly (Dec 17
+                        // 2026 tower: Upper switch script 39
+                        // unlocks DockingDoor; Nearest<DoorBase>
+                        // found nothing and the unlock vanished).
+                        CircularDoorController circLock =
+                            Nearest<CircularDoorController>(
+                                a.TargetPos, kTargetRadius);
+                        if (circLock != null)
+                        {
+                            circLock.SetLocked(a.Value != 0f);
+                            if (a.Value != 0f)
+                                circLock.ForceClose();
+                            return true;
+                        }
                         DoorBase door = Nearest<DoorBase>(
                             a.TargetPos, kTargetRadius);
                         if (door == null)
@@ -1015,6 +1030,14 @@ namespace GameMod
                     {
                         if (!a.HasTargetPos)
                             return true;
+                        CircularDoorController circAct =
+                            Nearest<CircularDoorController>(
+                                a.TargetPos, kTargetRadius);
+                        if (circAct != null)
+                        {
+                            circAct.Activate();
+                            return true;
+                        }
                         DoorBase door = Nearest<DoorBase>(
                             a.TargetPos, kTargetRadius);
                         if (door == null)

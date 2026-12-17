@@ -1061,6 +1061,25 @@ namespace GameMod
             public int Segnum; // -1 when the record carries none
             public string D3Type; // may be null
             public DoorSoundsRecord Sounds; // may be null
+            // Portal-plane normal (kinematics.normal, Dec 17
+            // 2026 tower slab). HasNormal false on older
+            // sidecars = legacy carrier-rotation orientation.
+            public bool HasNormal;
+            public Vector3 Normal;
+            // Iris basis + D3 state (Dec 17 2026 tower):
+            // right/up are the in-plane door axes from the
+            // D3 door rotation; timings are the door page
+            // open/close/stay; InitialLocked is DF_LOCKED
+            // from the doorway flags. All lenient: absent =
+            // legacy single-slab slide, unlocked, 1 s.
+            public bool HasBasis;
+            public Vector3 Right;
+            public Vector3 Up;
+            public float OpenS = 1f;
+            public float CloseS = 1f;
+            public float StayS = 2f;
+            public bool InitialLocked;
+            public bool GbIgnoreLocked = true;
         }
 
         // keyframes[] records (Wave 3 keyframes, Dec 14 2026):
@@ -2270,12 +2289,74 @@ namespace GameMod
                             "circular_doors[" + i + "]",
                             out cdSounds, out refusalReason))
                         return null;
+                    // Optional portal normal: lenient parse --
+                    // a malformed/absent normal degrades to the
+                    // legacy orientation, never refuses the
+                    // whole sidecar for an orientation hint.
+                    bool hasNormal = false;
+                    Vector3 normal = Vector3.up;
+                    JObject kin = rec["kinematics"] as JObject;
+                    Vector3 n;
+                    if (kin != null &&
+                        GetPosArray(kin["normal"], out n) &&
+                        n.sqrMagnitude > 0.25f &&
+                        n.sqrMagnitude < 4.0f)
+                    {
+                        normal = n.normalized;
+                        hasNormal = true;
+                    }
+                    bool hasBasis = false;
+                    Vector3 right = Vector3.right;
+                    Vector3 up = Vector3.forward;
+                    Vector3 rv, uv;
+                    if (kin != null &&
+                        GetPosArray(kin["right"], out rv) &&
+                        GetPosArray(kin["up"], out uv) &&
+                        rv.sqrMagnitude > 0.25f &&
+                        uv.sqrMagnitude > 0.25f)
+                    {
+                        right = rv.normalized;
+                        up = uv.normalized;
+                        hasBasis = true;
+                    }
+                    float openS = 1f, closeS = 1f, stayS = 2f;
+                    JObject timings = rec["timings"] as JObject;
+                    if (timings != null)
+                    {
+                        float tv;
+                        if (GetFloat(timings, "open_s", out tv) &&
+                            tv > 0.05f && tv < 60f) openS = tv;
+                        if (GetFloat(timings, "close_s", out tv) &&
+                            tv > 0.05f && tv < 60f) closeS = tv;
+                        if (GetFloat(timings, "stay_s", out tv) &&
+                            tv >= 0f && tv < 60f) stayS = tv;
+                    }
+                    bool initialLocked = kin != null &&
+                        kin["initial_locked"] != null &&
+                        kin["initial_locked"].Type ==
+                            JTokenType.Boolean &&
+                        (bool)kin["initial_locked"];
+                    bool gbIgnore = kin == null ||
+                        kin["gb_ignore_locked"] == null ||
+                        kin["gb_ignore_locked"].Type !=
+                            JTokenType.Boolean ||
+                        (bool)kin["gb_ignore_locked"];
                     data.CircularDoors.Add(new CircularDoorRecord
                     {
                         Pos = pos,
                         Segnum = segnum,
                         D3Type = d3Type,
                         Sounds = cdSounds,
+                        HasNormal = hasNormal,
+                        Normal = normal,
+                        HasBasis = hasBasis,
+                        Right = right,
+                        Up = up,
+                        OpenS = openS,
+                        CloseS = closeS,
+                        StayS = stayS,
+                        InitialLocked = initialLocked,
+                        GbIgnoreLocked = gbIgnore,
                     });
                 }
 
