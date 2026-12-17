@@ -231,6 +231,7 @@
     <Compile Include="CageCollision.cs" />
     <Compile Include="PickupVisualScale.cs" />
     <Compile Include="D3FpsProbe.cs" />
+    <Compile Include="D3BotProbe.cs" />
     <Compile Include="DestroyableNullMaterialFix.cs" />
     <Compile Include="GlassGuard.cs" />
     <Compile Include="VatChain.cs" />

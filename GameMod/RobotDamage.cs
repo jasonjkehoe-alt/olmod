@@ -125,7 +125,15 @@ namespace GameMod
                     " net_damage=" + (di.damage *
                         D3Difficulty.RobotDamageScalar(
                             s_difficulty)) +
-                    " difficulty=" + s_difficulty);
+                    " difficulty=" + s_difficulty +
+                    " name=" + robot.name +
+                    " pos=(" +
+                    robot.transform.position.x.ToString("F1") +
+                    "," +
+                    robot.transform.position.y.ToString("F1") +
+                    "," +
+                    robot.transform.position.z.ToString("F1") +
+                    ") seg=" + robot.SegmentIndex);
             if (s_correction != 1.0f)
             {
                 di.damage *= s_correction;
