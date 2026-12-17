@@ -46,7 +46,29 @@ namespace GameMod
     // switch is swallowed so the stock button carrier never
     // explodes and the switch can re-fire for retries; the real
     // TNT lever graft hides the stock carrier whole.
+    // Poc preload MUST run in the PostLoadCleanup prefix, while
+    // the poc bundle is still loaded (LevelLifecycle phase 1;
+    // the cleanup body unloads bundles). Dec 17 14:15 flight:
+    // loading only at StartLevel logged "poc vat assets NOT in
+    // any loaded bundle", the stock switch carriers were hidden
+    // anyway, and SPUD/capsule/levers were all invisible, so
+    // the KILL timing was blind and the chain never completed.
+    [HarmonyPatch(typeof(UserLevelLoader), "PostLoadCleanup")]
+    [HarmonyPriority(LevelLifecycle.PrioPostLoadPrefixVatChain)]
+    public class UserLevelLoader_PostLoadCleanup_VatChain
+    {
+        static void Prefix()
+        {
+            try { VatChain.PreloadPocAssets(); }
+            catch (Exception ex)
+            {
+                Debug.Log("[VatChain] poc preload failed: " + ex);
+            }
+        }
+    }
+
     [HarmonyPatch(typeof(GameplayManager), "StartLevel")]
+    [HarmonyPriority(LevelLifecycle.PrioStartLevelVatChain)]
     public class GameplayManager_StartLevel_VatChain
     {
         static void Postfix()
@@ -220,7 +242,8 @@ namespace GameMod
                 s_spec = null;
                 return;
             }
-            LoadPocAssets();
+            if (s_meshes.Count < kKeys.Length)
+                LoadPocAssets();
             GraftSwitches();
             // See-through window: MeshGlass1 D3 alpha 0.21 on the
             // pane props (the face-swap overlay gets the same
@@ -234,25 +257,45 @@ namespace GameMod
                 " r=" + s_spec.VatRadius.ToString("F2"));
         }
 
+        // Clear + reload every level (the D3Globes Dec 17
+        // lesson): a cached load from an earlier level/bundle
+        // must never persist, and each key loads from ANY loaded
+        // bundle (loose ProgramData + DLC + in-zip poc copies
+        // can coexist at different vintages). Per-key logging
+        // names the bundle or the miss.
+        internal static void PreloadPocAssets()
+        {
+            s_meshes.Clear();
+            s_mats.Clear();
+            LoadPocAssets();
+        }
+
         private static void LoadPocAssets()
         {
-            if (s_meshes.Count > 0)
-                return;
+            int bundleIndex = 0;
             foreach (AssetBundle bundle in
                      AssetBundle.GetAllLoadedAssetBundles())
             {
-                if (bundle == null ||
-                    bundle.LoadAsset<Mesh>(
-                        "mesh_tntswitch_vat_sub0") == null)
+                bundleIndex++;
+                if (bundle == null)
                     continue;
                 for (int k = 0; k < kKeys.Length; k++)
                 {
+                    if (s_meshes.ContainsKey(kKeys[k]))
+                        continue;
                     var meshes = new List<Mesh>();
                     var mats = new List<Material[]>();
+                    bool complete = true;
                     for (int s = 0; s < kSubs[k]; s++)
                     {
-                        meshes.Add(bundle.LoadAsset<Mesh>(
-                            "mesh_" + kKeys[k] + "_vat_sub" + s));
+                        Mesh mesh = bundle.LoadAsset<Mesh>(
+                            "mesh_" + kKeys[k] + "_vat_sub" + s);
+                        if (mesh == null)
+                        {
+                            complete = false;
+                            break;
+                        }
+                        meshes.Add(mesh);
                         var sub = new List<Material>();
                         for (int i = 0; ; i++)
                         {
@@ -265,17 +308,35 @@ namespace GameMod
                         }
                         mats.Add(sub.ToArray());
                     }
+                    if (!complete)
+                        continue;
                     s_meshes[kKeys[k]] = meshes;
                     s_mats[kKeys[k]] = mats;
+                    Debug.Log(kTag + " poc vat asset " + kKeys[k] +
+                        " loaded from bundle '" + bundle.name +
+                        "' (#" + bundleIndex + ") subs=" +
+                        kSubs[k]);
                 }
+                if (s_meshes.Count == kKeys.Length)
+                    break;
+            }
+            if (s_meshes.Count == kKeys.Length)
+            {
                 Debug.Log(kTag + " poc vat assets loaded " +
                     "(tntswitch 2 / chemicaldroid 19 / " +
                     "chemicalbarrel 1 submodels).");
                 return;
             }
-            Debug.Log(kTag + " poc vat assets NOT in any loaded " +
-                "bundle; switches stay stock, actor invisible " +
-                "(fail open, mechanism still runs).");
+            foreach (string key in kKeys)
+                if (!s_meshes.ContainsKey(key))
+                    Debug.Log(kTag + " poc vat asset " + key +
+                        " NOT in any loaded bundle (fail open; " +
+                        "stock switch carriers stay visible).");
+        }
+
+        private static bool HasActor(string key)
+        {
+            return s_meshes.ContainsKey(key);
         }
 
         private static GameObject BuildActor(string key, string name,
@@ -287,7 +348,12 @@ namespace GameMod
             List<Material[]> mats;
             if (!s_meshes.TryGetValue(key, out meshes) ||
                 !s_mats.TryGetValue(key, out mats))
+            {
+                Debug.Log(kTag + " actor " + name + " (" + key +
+                    ") has no poc meshes; INVISIBLE (preload " +
+                    "miss -- see poc vat asset lines at load).");
                 return go;
+            }
             for (int s = 0; s < meshes.Count; s++)
             {
                 if (meshes[s] == null)
@@ -319,6 +385,17 @@ namespace GameMod
         private static GameObject GraftOneSwitch(Vector3 pos,
             string which)
         {
+            if (!HasActor("tntswitch"))
+            {
+                // Never hide the stock carrier without a lever
+                // to replace it (Dec 17 flight: both switches
+                // invisible). Stock switch stays visible and
+                // shootable; the mechanism still runs.
+                Debug.Log(kTag + " " + which + " switch: TNT " +
+                    "lever mesh missing; stock carrier left " +
+                    "visible (fail open).");
+                return null;
+            }
             Destroyable best = null;
             float bestDist = kSwitchMatchRadiusM;
             foreach (Destroyable d in
