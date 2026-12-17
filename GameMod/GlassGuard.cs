@@ -149,6 +149,12 @@ namespace GameMod
             public int BlockedHits;
             public readonly HashSet<string> Logged =
                 new HashSet<string>();
+            // Pane face geometry captured at bind (world corners
+            // + UVs + material) for D3 shard spawning on break;
+            // the prop may be gone by the time damage lands.
+            public Vector3[] Corners;
+            public Vector2[] CornerUvs;
+            public Material Mat;
         }
 
         private static readonly List<Pane> s_panes =
@@ -411,6 +417,282 @@ namespace GameMod
                 " breakable " + pane.Record.Breakable;
         }
 
+        // Capture the pane face corners (world) from its mesh:
+        // unique vertices in mesh order (quad 4 / hex 6), UVs
+        // aligned. Fail open: no geometry -> no shards, sound
+        // and break still happen.
+        private static void CaptureGeometry(Pane pane)
+        {
+            try
+            {
+                foreach (MeshFilter mf in pane.Prop.gameObject
+                    .GetComponentsInChildren<MeshFilter>(true))
+                {
+                    if (mf == null || mf.sharedMesh == null)
+                        continue;
+                    Mesh mesh = mf.sharedMesh;
+                    Vector3[] verts = mesh.vertices;
+                    Vector2[] uvs = mesh.uv;
+                    if (verts == null || verts.Length < 3)
+                        continue;
+                    var corners = new List<Vector3>();
+                    var cornerUvs = new List<Vector2>();
+                    for (int i = 0; i < verts.Length; i++)
+                    {
+                        Vector3 w = mf.transform
+                            .TransformPoint(verts[i]);
+                        bool dup = false;
+                        foreach (Vector3 c in corners)
+                            if (Vector3.Distance(c, w) < 0.001f)
+                                dup = true;
+                        if (dup)
+                            continue;
+                        corners.Add(w);
+                        cornerUvs.Add(uvs != null &&
+                            i < uvs.Length ? uvs[i] : Vector2.zero);
+                    }
+                    if (corners.Count < 3)
+                        continue;
+                    // Order corners around their centroid in the
+                    // pane plane (mesh order is triangle order,
+                    // not polygon order for a fan/quad strip).
+                    Vector3 cen = Vector3.zero;
+                    foreach (Vector3 c in corners) cen += c;
+                    cen /= corners.Count;
+                    Vector3 n = Vector3.Cross(
+                        corners[1] - corners[0],
+                        corners[2] - corners[0]);
+                    if (n.sqrMagnitude < 1e-8f)
+                        continue;
+                    n.Normalize();
+                    Vector3 axis = (corners[0] - cen).normalized;
+                    Vector3 axis2 = Vector3.Cross(n, axis);
+                    var idx = new List<int>();
+                    for (int i = 0; i < corners.Count; i++)
+                        idx.Add(i);
+                    idx.Sort((a, b) =>
+                    {
+                        float aa = Mathf.Atan2(
+                            Vector3.Dot(corners[a] - cen, axis2),
+                            Vector3.Dot(corners[a] - cen, axis));
+                        float bb = Mathf.Atan2(
+                            Vector3.Dot(corners[b] - cen, axis2),
+                            Vector3.Dot(corners[b] - cen, axis));
+                        return aa.CompareTo(bb);
+                    });
+                    pane.Corners = new Vector3[corners.Count];
+                    pane.CornerUvs =
+                        new Vector2[corners.Count];
+                    for (int i = 0; i < idx.Count; i++)
+                    {
+                        pane.Corners[i] = corners[idx[i]];
+                        pane.CornerUvs[i] = cornerUvs[idx[i]];
+                    }
+                    Renderer rend = mf.GetComponent<Renderer>();
+                    if (rend != null &&
+                        rend.sharedMaterials != null &&
+                        rend.sharedMaterials.Length > 0)
+                        pane.Mat = rend.sharedMaterials[0];
+                    return;
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " geometry capture failed " +
+                    "(fail open, no shards this pane): " +
+                    ex.Message);
+            }
+        }
+
+        private static Vector3 PaneNormal(Pane pane)
+        {
+            if (pane.Corners != null && pane.Corners.Length >= 3)
+            {
+                Vector3 n = Vector3.Cross(
+                    pane.Corners[1] - pane.Corners[0],
+                    pane.Corners[2] - pane.Corners[0]);
+                if (n.sqrMagnitude > 1e-8f)
+                    return n.normalized;
+            }
+            return pane.Prop != null
+                ? pane.Prop.transform.forward : Vector3.forward;
+        }
+
+        // D3 BreakGlassFace effects (damage.cpp:1482): positional
+        // BreakingGlass sound at the pane centre + shards cut
+        // from the face itself -- one triangle per face edge
+        // (edge split while longer than SHARD_MAX_EDGE_LEN 3.0 D3
+        // units = 0.6 m at converter scale 0.2), apex at the hit
+        // point (pane centre here; DamageInfo carries no hit
+        // point -- named deviation), face texture/UVs, velocity
+        // shardvec * (50 + 100*(i%3)) D3 u/s scaled 0.2, tumble
+        // 25000 angle-units/s per D3 rotvel unit = 137.3 deg/s
+        // with the (i%5, i%2, i%3) pattern (shard index stands
+        // in for D3 objnum). D3 shard alpha 0.2 + texAlpha*0.8
+        // (Dirty glass 0.12 -> 0.296). No shard art exists in D3
+        // data -- this is D3's own procedural-from-face algorithm
+        // with the real Dirty glass texture, not an approximation
+        // of a shipped model. Deviations, named: no shard
+        // collision/bounce/gravity consumer in Overload, so life
+        // is 3 s with fade instead of D3 DEBRIS_LIFE*5 = 10 s.
+        private static void PlayBreakEffects(Pane pane,
+            Vector3 shardDir, string why)
+        {
+            try
+            {
+                D3Sidecar.SidecarData data = D3Sidecar.Get();
+                bool played = data != null &&
+                    DoorBotSounds.PlayRecordAt(
+                        data.GlassBreakSound, pane.Record.Pos);
+                int shards = SpawnShards(pane, shardDir);
+                Debug.Log(kTag + " break effects (" + why +
+                    ") at " + Pos(pane.Record.Pos) + " seg " +
+                    pane.Record.Segnum + ": sound " +
+                    (played ? "played" : "not played " +
+                        "(no active clip)") + ", shards " +
+                    shards);
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " break effects failed " +
+                    "(fail open): " + ex.Message);
+            }
+        }
+
+        private static int SpawnShards(Pane pane, Vector3 dir)
+        {
+            if (pane.Corners == null || pane.Corners.Length < 3 ||
+                pane.Mat == null)
+                return 0;
+            Vector3 hit = pane.Record.Pos;
+            Vector3 shardVec = dir.sqrMagnitude > 1e-8f
+                ? dir.normalized : PaneNormal(pane);
+            const float kMaxEdgeM = 0.6f; // 3.0 D3 units * 0.2
+            int count = 0;
+            Vector3 prev = pane.Corners[pane.Corners.Length - 1];
+            Vector2 prevUv =
+                pane.CornerUvs[pane.Corners.Length - 1];
+            float hitU = 0f, hitV = 0f;
+            foreach (Vector2 uv in pane.CornerUvs)
+            {
+                hitU += uv.x;
+                hitV += uv.y;
+            }
+            hitU /= pane.CornerUvs.Length;
+            hitV /= pane.CornerUvs.Length;
+            for (int vert = 0; vert < pane.Corners.Length;)
+            {
+                Vector3 cur = pane.Corners[vert];
+                Vector2 curUv = pane.CornerUvs[vert];
+                if (Vector3.Distance(prev, cur) > kMaxEdgeM)
+                {
+                    cur = (cur + prev) * 0.5f;
+                    curUv = (curUv + prevUv) * 0.5f;
+                }
+                else
+                {
+                    vert++;
+                }
+                Vector3 centre = (cur + prev + hit) / 3f;
+                var go = new GameObject("D3GlassShard");
+                go.transform.position = centre;
+                var mesh = new Mesh();
+                // Double-sided triangle (pane geometry is
+                // double-sided; D3 flips winding by facing).
+                mesh.vertices = new[]
+                {
+                    prev - centre, cur - centre, hit - centre,
+                    prev - centre, hit - centre, cur - centre,
+                };
+                mesh.uv = new[]
+                {
+                    prevUv, curUv, new Vector2(hitU, hitV),
+                    prevUv, new Vector2(hitU, hitV), curUv,
+                };
+                mesh.triangles = new[] { 0, 1, 2, 3, 4, 5 };
+                mesh.RecalculateNormals();
+                mesh.RecalculateBounds();
+                go.AddComponent<MeshFilter>().mesh = mesh;
+                Material mat = new Material(pane.Mat);
+                if (mat.HasProperty("_Color"))
+                {
+                    Color c = mat.color;
+                    c.a = 0.296f; // 0.2 + 0.12 * 0.8 (D3)
+                    mat.color = c;
+                }
+                go.AddComponent<MeshRenderer>().material = mat;
+                var shard = go.AddComponent<GlassShard>();
+                shard.Velocity = shardVec *
+                    ((50f + 100f * (count % 3)) * 0.2f);
+                shard.RotVelDeg = new Vector3(
+                    137.3f * (count % 5),
+                    137.3f * (count % 2),
+                    137.3f * (count % 3));
+                shard.Mat = mat;
+                count++;
+                prev = cur;
+                prevUv = curUv;
+                if (count > 64)
+                    break; // runaway guard, panes are ~4 m
+            }
+            return count;
+        }
+
+        // Scripted break (Dallas aPortalBreakGlass): D3 script
+        // authority breaks the portal face regardless of the
+        // weapon-breakable flag (Chemical Center windows are
+        // MeshGlass1-retextured at level start, so no weapon
+        // breaks them; only the script does). Returns true when
+        // a bound pane matched (already-broken counts as done).
+        internal static bool BreakPaneByRoomPortal(int room,
+            int portal)
+        {
+            try
+            {
+                foreach (Pane pane in s_panes)
+                {
+                    bool match =
+                        (pane.Record.Room == room &&
+                         pane.Record.Portal == portal);
+                    if (!match)
+                        continue;
+                    if (pane.Broken)
+                    {
+                        Debug.Log(kTag + " scripted break room " +
+                            room + " portal " + portal +
+                            ": pane already broken");
+                        return true;
+                    }
+                    pane.Broken = true;
+                    PlayBreakEffects(pane, PaneNormal(pane),
+                        "scripted");
+                    if (pane.Prop != null &&
+                        pane.Prop.gameObject != null)
+                    {
+                        pane.Prop.m_active = false;
+                        pane.Prop.gameObject.SetActive(false);
+                    }
+                    Debug.Log(kTag + " scripted glass broken " +
+                        "room " + room + " portal " + portal +
+                        " at " + Pos(pane.Record.Pos) + " seg " +
+                        pane.Record.Segnum + " (breakable=" +
+                        pane.Record.Breakable + ")");
+                    return true;
+                }
+                Debug.Log(kTag + " scripted break room " + room +
+                    " portal " + portal + ": NO bound pane " +
+                    "matched (" + s_panes.Count + " bound) -- " +
+                    "pane stands");
+                return false;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " scripted break failed " +
+                    "(fail open): " + ex.Message);
+                return false;
+            }
+        }
+
         internal static void Bind(string when)
         {
             s_panes.Clear();
@@ -478,6 +760,7 @@ namespace GameMod
                             .GetComponentsInChildren<Destroyable>(
                                 true),
                     };
+                    CaptureGeometry(pane);
                     s_panes.Add(pane);
                     foreach (Destroyable d in pane.Destroyables)
                     {
@@ -625,6 +908,16 @@ namespace GameMod
                     if (__instance.m_dying && !pane.Broken)
                     {
                         pane.Broken = true;
+                        Vector3 shardDir = PaneNormal(pane);
+                        if (di.owner != null)
+                        {
+                            Vector3 fromOwner = pane.Record.Pos -
+                                di.owner.transform.position;
+                            if (fromOwner.sqrMagnitude > 1e-4f)
+                                shardDir = fromOwner.normalized;
+                        }
+                        PlayBreakEffects(pane, shardDir,
+                            "weapon " + di.weapon);
                         Debug.Log(kTag + " glass broken at " +
                             Pos(pane.Record.Pos) + " seg " +
                             pane.Record.Segnum + " room " +
@@ -642,6 +935,37 @@ namespace GameMod
                 {
                     // Fail open: logging only.
                 }
+            }
+        }
+    }
+
+    // One D3 glass shard: straight flight + tumble, fade out.
+    // No collision (named deviation in PlayBreakEffects).
+    public class GlassShard : MonoBehaviour
+    {
+        public Vector3 Velocity;
+        public Vector3 RotVelDeg;
+        public Material Mat;
+        private float m_age;
+        private const float kLifeS = 3.0f;
+
+        private void Update()
+        {
+            float dt = Time.deltaTime;
+            m_age += dt;
+            if (m_age >= kLifeS)
+            {
+                Destroy(gameObject);
+                return;
+            }
+            transform.position += Velocity * dt;
+            transform.Rotate(RotVelDeg * dt, Space.Self);
+            if (Mat != null && Mat.HasProperty("_Color") &&
+                m_age > kLifeS - 1f)
+            {
+                Color c = Mat.color;
+                c.a = 0.296f * (kLifeS - m_age);
+                Mat.color = c;
             }
         }
     }

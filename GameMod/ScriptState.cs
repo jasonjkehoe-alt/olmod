@@ -377,6 +377,9 @@ namespace GameMod
                         (a.Value != 0f);
                 case "door_activate":
                     return "door " + key + " activate";
+                case "portal_break_glass":
+                    return "portal glass break room " + a.RoomNum +
+                        " portal " + a.Portal;
                 case "door_set_pos":
                     return "door " + key + " set_pos " + a.Value +
                         " (recorded)";
@@ -977,6 +980,12 @@ namespace GameMod
                             "method found; .sp wiring stands.");
                         return true;
                     }
+                    case "portal_break_glass":
+                        // GlassGuard owns panes; false = no pane
+                        // bound yet (retry queue), already-broken
+                        // counts as done inside.
+                        return GlassGuard.BreakPaneByRoomPortal(
+                            a.RoomNum, a.Portal);
                     case "ai_power":
                     case "ai_max_speed":
                     case "ai_fov":

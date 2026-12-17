@@ -1183,6 +1183,10 @@ namespace GameMod
             public bool PhysicalActive;
             public string PathName; // ai_goals extra, may be null
             public string RoomName; // ai_goals extra, may be null
+            // portal_break_glass extra (Dec 17 2026): D3 portal
+            // index + resolved D3 room num, -1 when absent.
+            public int Portal = -1;
+            public int RoomNum = -1;
         }
 
         internal class SidecarData
@@ -1214,6 +1218,10 @@ namespace GameMod
                 new List<MatcenRecord>();
             public List<GlassRecord> Glass =
                 new List<GlassRecord>();
+            // Breaking-glass sound (Dec 17 2026): table.gam
+            // "BreakingGlass" page record, null on older sidecars
+            // / levels with no glass. GlassGuard consumer.
+            public SoundRecord GlassBreakSound;
             public List<BotWeaponsRecord> BotWeapons =
                 new List<BotWeaponsRecord>();
             public List<RobotRecord> Robots =
@@ -1687,6 +1695,10 @@ namespace GameMod
                 " (" + data.MirrorableDoorCount + " mirrorable)" +
                 ", robots " + data.Robots.Count +
                 ", glass " + data.Glass.Count +
+                " (break sound " +
+                (data.GlassBreakSound != null &&
+                 data.GlassBreakSound.ConsumerActive
+                     ? data.GlassBreakSound.Clip : "off") + ")" +
                 ", pickups " + data.Pickups.Count +
                 " (" + data.SuperLaserCount + " super_laser, " +
                 data.AfterburnerCount + " afterburner)" +
@@ -3010,6 +3022,37 @@ namespace GameMod
                                     "record(s); " +
                                     data.Glass.Count +
                                     " pane(s) stand.");
+                        }
+                    }
+                }
+
+                // glass_break_sound (Dec 17 2026 glass remainder):
+                // one sound record (slot "break", table.gam
+                // BreakingGlass). Absent/null on older sidecars ->
+                // no break sound (fail open, panes still break).
+                // Malformed degrades this record only, logged --
+                // never whole-sidecar refusal (glass philosophy).
+                {
+                    JToken gbsToken = root["glass_break_sound"];
+                    if (gbsToken != null &&
+                        gbsToken.Type != JTokenType.Null)
+                    {
+                        SoundRecord gbs;
+                        string gbsRefusal;
+                        if (TryParseSoundRecord(gbsToken, "break",
+                                true, "glass_break_sound",
+                                out gbs, out gbsRefusal) &&
+                            gbs != null)
+                        {
+                            data.GlassBreakSound = gbs;
+                        }
+                        else
+                        {
+                            Log("[D3Sidecar] glass_break_sound " +
+                                "malformed (" +
+                                (gbsRefusal ?? "empty") +
+                                "); break sound OFF, sidecar " +
+                                "stands.");
                         }
                     }
                 }
@@ -5141,6 +5184,7 @@ namespace GameMod
                 "give_invisible_key",
                 "door_lock", "door_activate", "door_set_pos",
                 "door_stop",
+                "portal_break_glass",
             };
         private static readonly HashSet<string> kPhysicalOps =
             new HashSet<string>
@@ -5155,6 +5199,7 @@ namespace GameMod
                 "mission_secret_flag_set",
                 "level_timer", "object_timer", "cancel_timer",
                 "save_handle", "vulnerable", "invulnerable",
+                "portal_break_glass",
             };
         private static readonly HashSet<string> kTargetlessOps =
             new HashSet<string>
@@ -5163,6 +5208,7 @@ namespace GameMod
                 "mission_flag_set", "mission_level_flag_set",
                 "mission_secret_flag_set", "level_timer",
                 "cancel_timer", "timer_show", "give_invisible_key",
+                "portal_break_glass",
             };
 
         private static bool ParseScriptState(JObject root,
@@ -5285,6 +5331,13 @@ namespace GameMod
                     if (GetNullableString(extra, "room_name",
                             out roomName))
                         action.RoomName = roomName;
+                    int extraPortal, extraRoomNum;
+                    if (GetNullableInt(extra, "portal",
+                            out extraPortal))
+                        action.Portal = extraPortal;
+                    if (GetNullableInt(extra, "room_num",
+                            out extraRoomNum))
+                        action.RoomNum = extraRoomNum;
                 }
                 string guardGroup;
                 if (GetNullableString(rec, "guard_group",
@@ -5342,6 +5395,9 @@ namespace GameMod
                      op == "var_dec" || op == "flag_set" ||
                      op == "mission_flag_set" ||
                      op == "mission_level_flag_set") && index < 0)
+                    derivableActive = false;
+                if (op == "portal_break_glass" &&
+                    (action.Portal < 0 || action.RoomNum < 0))
                     derivableActive = false;
                 if ((op == "level_timer" ||
                      op == "object_timer") &&
