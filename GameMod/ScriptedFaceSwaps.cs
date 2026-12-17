@@ -201,6 +201,7 @@ namespace GameMod
         {
             public D3Sidecar.ScriptedLightingRecord Record;
             public Material Material;
+            public Shader OriginalShader;
             public float[] AtS;
             public bool Started;
             public bool Finished;
@@ -851,6 +852,30 @@ namespace GameMod
             if (stage.Alpha >= 0f && stage.Alpha < 0.999f)
             {
                 Material m = sched.Material;
+                // The cloned initial material can wear a custom
+                // opaque level shader with no _Mode/_SrcBlend
+                // properties, so the Standard transparent-mode
+                // setters below silently no-op and the glass
+                // reads as a solid wall (Dec 17 14:15 Chemical
+                // window: alpha 0.21 in the sidecar, opaque in
+                // flight). Force the Standard shader for alpha
+                // stages; opaque stages restore the clone's
+                // original shader (stored on first alpha apply).
+                if (m.shader == null ||
+                    m.shader.name != "Standard")
+                {
+                    if (sched.OriginalShader == null)
+                        sched.OriginalShader = m.shader;
+                    Shader std = Shader.Find("Standard");
+                    if (std != null)
+                    {
+                        m.shader = std;
+                        m.mainTexture = tex;
+                    }
+                }
+                m.DisableKeyword("_EMISSION");
+                if (m.HasProperty("_EmissionColor"))
+                    m.SetColor("_EmissionColor", Color.black);
                 m.SetFloat("_Mode", 3f);
                 m.SetInt("_SrcBlend", (int)
                     UnityEngine.Rendering.BlendMode.SrcAlpha);
@@ -871,6 +896,12 @@ namespace GameMod
             else if (stage.Alpha >= 0.999f)
             {
                 Material m = sched.Material;
+                if (sched.OriginalShader != null &&
+                    m.shader != sched.OriginalShader)
+                {
+                    m.shader = sched.OriginalShader;
+                    m.mainTexture = tex;
+                }
                 m.SetFloat("_Mode", 0f);
                 m.SetInt("_SrcBlend", (int)
                     UnityEngine.Rendering.BlendMode.One);
@@ -886,14 +917,18 @@ namespace GameMod
                     m.color = c;
                 }
             }
-            if (sched.Material.HasProperty("_EmissionMap"))
+            if (!(stage.Alpha >= 0f && stage.Alpha < 0.999f) &&
+                sched.Material.HasProperty("_EmissionMap"))
             {
                 sched.Material.SetTexture("_EmissionMap", tex);
                 sched.Material.SetTextureOffset("_EmissionMap", Vector2.zero);
                 sched.Material.EnableKeyword("_EMISSION");
             }
             Debug.Log("[ScriptedFaceSwaps] " + sched.Record.TriggerName +
-                " face -> " + stage.Texture + " at " + stage.AtS + "s" +
+                " face -> " + stage.Texture + " at " + stage.AtS +
+                "s alpha=" + stage.Alpha + " shader=" +
+                (sched.Material.shader != null
+                    ? sched.Material.shader.name : "null") +
                 ((stage.SlideU != 0f || stage.SlideV != 0f)
                     ? " (slide " + stage.SlideU + "," + stage.SlideV +
                       " scrolling)"

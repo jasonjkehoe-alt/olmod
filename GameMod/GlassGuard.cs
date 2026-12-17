@@ -792,6 +792,7 @@ namespace GameMod
                     " glass prop(s) in level, repaired " +
                     repaired + " pane(s) at bind");
                 EnsureDriver();
+                ApplyPendingAlpha();
             }
             catch (Exception ex)
             {
@@ -878,13 +879,48 @@ namespace GameMod
         // the pane material at the D3 page alpha (MeshGlass1
         // 0.21) for the panes nearest each position. Shared
         // pane materials are never mutated in place.
+        // Pending see-through alpha (Dec 17 2026 flight 14:15):
+        // VatChain called SetPaneAlpha before GlassGuard had
+        // bound this level's panes (log order: VatChain armed,
+        // then GlassGuard bound 52), so it silently matched
+        // nothing and the Chemical window stayed at pane alpha
+        // 0.43 under an opaque overlay. Store the request and
+        // apply it at Bind + every Tick until it sticks, so
+        // call order can never lose it again.
+        private static readonly List<KeyValuePair<Vector3, float>>
+            s_pendingAlpha =
+                new List<KeyValuePair<Vector3, float>>();
+        private static string s_pendingAlphaTag;
+
         internal static void SetPaneAlpha(
             List<Vector3> positions, float alpha)
         {
             if (positions == null)
                 return;
-            foreach (Vector3 pos in positions)
+            D3Sidecar.SidecarData data = D3Sidecar.Get();
+            string tag = data != null ? data.LevelTag : null;
+            if (tag != s_pendingAlphaTag)
             {
+                s_pendingAlpha.Clear();
+                s_pendingAlphaTag = tag;
+            }
+            foreach (Vector3 pos in positions)
+                s_pendingAlpha.Add(
+                    new KeyValuePair<Vector3, float>(pos, alpha));
+            ApplyPendingAlpha();
+        }
+
+        private static void ApplyPendingAlpha()
+        {
+            D3Sidecar.SidecarData data = D3Sidecar.Get();
+            if (data == null ||
+                data.LevelTag != s_pendingAlphaTag)
+                return;
+            foreach (KeyValuePair<Vector3, float> req in
+                     s_pendingAlpha)
+            {
+                Vector3 pos = req.Key;
+                float alpha = req.Value;
                 Pane best = null;
                 float bestDist = 2.0f;
                 foreach (Pane pane in s_panes)
@@ -911,6 +947,12 @@ namespace GameMod
                     {
                         if (mats[i] == null)
                             continue;
+                        if (mats[i].name != null &&
+                            mats[i].name.EndsWith("_seethrough") &&
+                            mats[i].HasProperty("_Color") &&
+                            Mathf.Abs(mats[i].color.a - alpha) <
+                                0.001f)
+                            continue;
                         Material clone = new Material(mats[i]);
                         clone.name = mats[i].name + "_seethrough";
                         if (clone.HasProperty("_Color"))
@@ -923,14 +965,18 @@ namespace GameMod
                     }
                     r.sharedMaterials = mats;
                 }
-                Debug.Log(kTag + " pane alpha " + alpha +
-                    " at " + Pos(best.Record.Pos) + " room " +
-                    best.Record.Room + "->" + best.Record.CRoom);
+                string key = "pane-alpha:" + Pos(best.Record.Pos);
+                if (best.Logged.Add(key))
+                    Debug.Log(kTag + " pane alpha " + alpha +
+                        " at " + Pos(best.Record.Pos) + " room " +
+                        best.Record.Room + "->" +
+                        best.Record.CRoom);
             }
         }
 
         internal static void Tick()
         {
+            ApplyPendingAlpha();
             foreach (Pane pane in s_panes)
             {
                 try { AssertPane(pane, "tick"); }

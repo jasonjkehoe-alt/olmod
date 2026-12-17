@@ -67,6 +67,12 @@ namespace GameMod
         internal const int PrioPostLoadPrefixRapidfire = 913;
         // Player-weapons poc preload (Vauss clip; bundle loaded).
         internal const int PrioPostLoadPrefixPlayerWeapons = 912;
+        // VatChain poc preload (Dec 17 2026 flight 14:15): the
+        // tntswitch/chemicaldroid/chemicalbarrel meshes must be
+        // captured while the poc bundle is still loaded; loading
+        // at StartLevel found no bundle (actor + levers invisible,
+        // stock carriers hidden anyway) -- Jason's vat flight.
+        internal const int PrioPostLoadPrefixVatChain = 911;
         // PostLoadCleanup postfixes (act on activated scene).
         internal const int PrioPostLoadPostfixReflectionProbeFix = 560;
         internal const int PrioPostLoadPostfixDoorSkin = 550;
@@ -107,6 +113,11 @@ namespace GameMod
         // motion; re-asserts pane visibility/collider state.
         internal const int PrioStartLevelGlassGuard = 817;
         internal const int PrioStartLevelRapidfire = 815;
+        // VatChain StartLevel (Dec 17 2026): after GlassGuard
+        // bind (817) so SetPaneAlpha sees bound panes; the
+        // pending-alpha store in GlassGuard makes this belt and
+        // braces, not the only ordering guarantee.
+        internal const int PrioStartLevelVatChain = 816;
         internal const int PrioStartLevelFireDamage = 820;
         internal const int PrioStartLevelBlackSteam = 810;
         internal const int PrioStartLevelTextureMotion = 800;
