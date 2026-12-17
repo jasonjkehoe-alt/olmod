@@ -290,7 +290,10 @@ namespace GameMod
                     return GameplayManager.Level.FileName + "|" +
                         GameplayManager.Level.FilePath;
             }
-            catch (Exception) { }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " level key failed: " + ex.Message);
+            }
             return "?";
         }
 
@@ -319,7 +322,11 @@ namespace GameMod
                 if (ship != null)
                     ship.RefreshCockpit(false);
             }
-            catch (Exception) { }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " stock cockpit restore failed: " +
+                    ex.Message);
+            }
         }
 
         // ---- embedded data ----
