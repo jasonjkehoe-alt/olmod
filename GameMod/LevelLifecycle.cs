@@ -113,6 +113,10 @@ namespace GameMod
         // motion; re-asserts pane visibility/collider state.
         internal const int PrioStartLevelGlassGuard = 817;
         internal const int PrioStartLevelRapidfire = 815;
+        // BarrelBlast (Dec 17 2026): bind sidecar barrel_blasts
+        // records after GlassGuard/VatChain; no consumer reads
+        // its output at load, tickers act on ExplodeNow.
+        internal const int PrioStartLevelBarrelBlast = 814;
         // VatChain StartLevel (Dec 17 2026): after GlassGuard
         // bind (817) so SetPaneAlpha sees bound panes; the
         // pending-alpha store in GlassGuard makes this belt and

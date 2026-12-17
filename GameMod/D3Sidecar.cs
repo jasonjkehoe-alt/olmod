@@ -749,6 +749,35 @@ namespace GameMod
             public bool Breakable;
         }
 
+        // barrel_blasts[] record (Dec 17 2026 napalm-barrels
+        // job): one record per placed destroyable clutter prop
+        // with a D3 generic death shockwave and/or clutter.cpp
+        // script weapon. Values are table.gam generic/weapon
+        // page data emitted by converters/d3_barrel_blasts.py;
+        // RadiusM is impact_size x SCALE 0.20. Consumer
+        // BarrelBlast.cs binds by MineIndex + nearest Pos and
+        // requires a live Destroyable there.
+        internal class BarrelBlastRecord
+        {
+            public string Gname;
+            public string Model;
+            public int MineIndex;
+            public Vector3 Pos;
+            public float RadiusM;
+            public float ImpactTimeS;
+            public float ImpactDamage;
+            public int ShockwaveProbability; // 0..100
+            public float DeathDelayMinS;
+            public float DeathDelayMaxS;
+            // clutter.cpp EVT_DESTROY script weapon, null name
+            // when the gname has no script weapon.
+            public string ScriptWeaponName;
+            public float ScriptWeaponRadiusM;
+            public float ScriptWeaponImpactTimeS;
+            public float ScriptWeaponPlayerDamage;
+            public float ScriptWeaponGenericDamage;
+        }
+
         // scripted_lighting[] records (contract section 4, added
         // Dec 13, 2026 -- additive section, schema stays 1; absent
         // in older sidecars, which parse as an empty list). One
@@ -1255,6 +1284,8 @@ namespace GameMod
                 new List<MatcenRecord>();
             public List<GlassRecord> Glass =
                 new List<GlassRecord>();
+            public List<BarrelBlastRecord> BarrelBlasts =
+                new List<BarrelBlastRecord>();
             // Breaking-glass sound (Dec 17 2026): table.gam
             // "BreakingGlass" page record, null on older sidecars
             // / levels with no glass. GlassGuard consumer.
@@ -1732,6 +1763,7 @@ namespace GameMod
                 " (" + data.MirrorableDoorCount + " mirrorable)" +
                 ", robots " + data.Robots.Count +
                 ", glass " + data.Glass.Count +
+                ", barrel_blasts " + data.BarrelBlasts.Count +
                 " (break sound " +
                 (data.GlassBreakSound != null &&
                  data.GlassBreakSound.ConsumerActive
@@ -3194,6 +3226,137 @@ namespace GameMod
                                 (gbsRefusal ?? "empty") +
                                 "); break sound OFF, sidecar " +
                                 "stands.");
+                        }
+                    }
+                }
+
+                // barrel_blasts[] validation (Dec 17 2026
+                // napalm-barrels job): additive section, absent
+                // in older sidecars (empty list, blast off --
+                // not a refusal). Malformed record degrades
+                // that record only (skipped + logged), never
+                // the whole sidecar (glass philosophy). Bounds
+                // are sanity rails over table.gam data: radius
+                // (0, 60] m (Prisondatasphere 250 D3 = 50 m is
+                // the largest placed-clutter page), damage
+                // [0, 500], impact time [0, 10] s.
+                {
+                    JToken bbToken = root["barrel_blasts"];
+                    if (bbToken != null)
+                    {
+                        JArray bb = bbToken as JArray;
+                        if (bb == null)
+                        {
+                            Log("[D3Sidecar] barrel_blasts is "
+                                + "not an array; barrel blast OFF "
+                                + "for this level (sidecar "
+                                + "stands).");
+                        }
+                        else
+                        {
+                            int skipped = 0;
+                            for (int i = 0; i < bb.Count; i++)
+                            {
+                                JObject rec = bb[i] as JObject;
+                                Vector3 bpos;
+                                int mineIndex, prob;
+                                float radiusM, impactTimeS,
+                                    impactDamage, delayMin,
+                                    delayMax;
+                                if (rec == null ||
+                                    GetString(rec, "gname") == null ||
+                                    !GetPos(rec, out bpos) ||
+                                    !GetInt(rec, "mine_index",
+                                        out mineIndex) ||
+                                    mineIndex < 0 ||
+                                    mineIndex > 200 ||
+                                    !GetNonNegativeFloat(rec,
+                                        "radius_m", out radiusM) ||
+                                    radiusM > 60f ||
+                                    !GetNonNegativeFloat(rec,
+                                        "impact_time_s",
+                                        out impactTimeS) ||
+                                    impactTimeS > 10f ||
+                                    !GetNonNegativeFloat(rec,
+                                        "impact_damage",
+                                        out impactDamage) ||
+                                    impactDamage > 500f ||
+                                    !GetInt(rec,
+                                        "shockwave_probability",
+                                        out prob) ||
+                                    prob < 0 || prob > 100 ||
+                                    !GetNonNegativeFloat(rec,
+                                        "death_delay_min_s",
+                                        out delayMin) ||
+                                    !GetNonNegativeFloat(rec,
+                                        "death_delay_max_s",
+                                        out delayMax) ||
+                                    delayMax > 30f)
+                                {
+                                    skipped++;
+                                    continue;
+                                }
+                                var record =
+                                    new BarrelBlastRecord
+                                {
+                                    Gname = GetString(rec, "gname"),
+                                    Model = GetString(rec, "model"),
+                                    MineIndex = mineIndex,
+                                    Pos = bpos,
+                                    RadiusM = radiusM,
+                                    ImpactTimeS = impactTimeS,
+                                    ImpactDamage = impactDamage,
+                                    ShockwaveProbability = prob,
+                                    DeathDelayMinS = delayMin,
+                                    DeathDelayMaxS = delayMax,
+                                };
+                                JObject sw = rec["script_weapon"]
+                                    as JObject;
+                                if (sw != null)
+                                {
+                                    float swRadius, swTime,
+                                        swPlayer, swGeneric;
+                                    if (GetString(sw, "name")
+                                            == null ||
+                                        !GetNonNegativeFloat(sw,
+                                            "radius_m",
+                                            out swRadius) ||
+                                        swRadius > 60f ||
+                                        !GetNonNegativeFloat(sw,
+                                            "impact_time_s",
+                                            out swTime) ||
+                                        swTime > 10f ||
+                                        !GetNonNegativeFloat(sw,
+                                            "impact_player_damage",
+                                            out swPlayer) ||
+                                        swPlayer > 500f ||
+                                        !GetNonNegativeFloat(sw,
+                                            "impact_generic_damage",
+                                            out swGeneric) ||
+                                        swGeneric > 500f)
+                                    {
+                                        skipped++;
+                                        continue;
+                                    }
+                                    record.ScriptWeaponName =
+                                        GetString(sw, "name");
+                                    record.ScriptWeaponRadiusM =
+                                        swRadius;
+                                    record.ScriptWeaponImpactTimeS =
+                                        swTime;
+                                    record.ScriptWeaponPlayerDamage =
+                                        swPlayer;
+                                    record.ScriptWeaponGenericDamage =
+                                        swGeneric;
+                                }
+                                data.BarrelBlasts.Add(record);
+                            }
+                            if (skipped > 0)
+                                Log("[D3Sidecar] barrel_blasts: "
+                                    + "skipped " + skipped
+                                    + " malformed record(s); "
+                                    + data.BarrelBlasts.Count
+                                    + " record(s) stand.");
                         }
                     }
                 }
