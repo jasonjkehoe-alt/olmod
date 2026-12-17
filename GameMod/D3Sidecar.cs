@@ -725,6 +725,7 @@ namespace GameMod
             public int Room; // D3 room, -1 when absent
             public int Portal; // D3 portal, -1 when absent
             public int CRoom; // connected D3 room, -1 when absent
+            public int CPortal; // portal index from CRoom side
             // Dec 17 2026: per-pane breakable flag. False =
             // nobody breaks this pane (Jason verdict for the
             // L1 napalm-barrel room; breakable glass is
@@ -2985,7 +2986,7 @@ namespace GameMod
                                     skipped++;
                                     continue;
                                 }
-                                int room, portal, croom;
+                                int room, portal, croom, cportal;
                                 // breakable: absent or non-bool
                                 // -> false (safe default, see
                                 // GlassRecord.Breakable), logged
@@ -3005,6 +3006,9 @@ namespace GameMod
                                     portal = -1;
                                 if (!GetInt(rec, "croom", out croom))
                                     croom = -1;
+                                if (!GetInt(rec, "cportal",
+                                        out cportal))
+                                    cportal = -1;
                                 data.Glass.Add(new GlassRecord
                                 {
                                     Pos = gpos,
@@ -3013,6 +3017,7 @@ namespace GameMod
                                     Room = room,
                                     Portal = portal,
                                     CRoom = croom,
+                                    CPortal = cportal,
                                     Breakable = breakable,
                                 });
                             }

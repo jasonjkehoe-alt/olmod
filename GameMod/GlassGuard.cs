@@ -653,7 +653,9 @@ namespace GameMod
                 {
                     bool match =
                         (pane.Record.Room == room &&
-                         pane.Record.Portal == portal);
+                         pane.Record.Portal == portal) ||
+                        (pane.Record.CRoom == room &&
+                         pane.Record.CPortal == portal);
                     if (!match)
                         continue;
                     if (pane.Broken)
