@@ -56,6 +56,11 @@ namespace GameMod
 
         private static readonly HashSet<int> s_scaled =
             new HashSet<int>();
+        // KEY_SECURITY scale decision log once per item per
+        // level (Dec 17 2026: keys 1x proven by code+data,
+        // close it by log as well as Jason's eye).
+        private static readonly HashSet<int> s_keyLogged =
+            new HashSet<int>();
         private static GameObject s_driver;
         private static string s_levelTag;
 
@@ -95,6 +100,7 @@ namespace GameMod
                 if (data.LevelTag != s_levelTag)
                 {
                     s_scaled.Clear();
+                    s_keyLogged.Clear();
                     s_levelTag = data.LevelTag;
                 }
                 if (Item.m_ItemList == null)
@@ -187,6 +193,11 @@ namespace GameMod
             bool hasGraft = HasGraftChild(root);
             float scale = DecideScale(item.m_type.ToString(),
                 hasGraft);
+            if (item.m_type.ToString() == "KEY_SECURITY" &&
+                s_keyLogged.Add(item.GetInstanceID()))
+                Debug.Log(kTag + " KEY_SECURITY decision at " +
+                    root.position + " scale=" + scale +
+                    " hasGraft=" + hasGraft);
             if (scale == 1f && !hasGraft)
                 return false;
             // scale 1x with a graft (keys): fall through so

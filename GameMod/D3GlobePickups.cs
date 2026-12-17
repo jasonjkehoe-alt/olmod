@@ -92,6 +92,12 @@ namespace GameMod
         private static D3Sidecar.SidecarData s_data;
         private static int s_shieldFrame;
         private static float s_nextFrame;
+        // TEMP_RAPID decision log once per item instance per
+        // level (Dec 17 2026 graft-miss probe): type, pos,
+        // nearest sidecar record + distance, DecideSpec
+        // result, spec loaded or not.
+        private static readonly HashSet<int> s_rapidLogged =
+            new HashSet<int>();
 
         // Pure identity decision: which spec (if any) grafts onto
         // an item, given its type and the d3_name of the sidecar
@@ -124,9 +130,48 @@ namespace GameMod
 
         internal static void PreloadVisualAssets()
         {
+            // Clear the cache every level load (Dec 17 2026
+            // Rapidfire graft miss): a stale 5-identity load
+            // from an earlier level/bundle in the same process
+            // must never persist into the next level. Jason's
+            // L2 flight log showed "5 identities" with no
+            // incomplete line and 42/44 grafts -- the loader
+            // had taken the first bundle carrying the shield
+            // mesh (an older poc without Rapidfire) and the
+            // cached result stood. Reloading per level plus
+            // the union-across-bundles load below closes both
+            // halves; per-spec logging makes any future miss
+            // name the spec, bundle and reason.
+            s_loaded.Clear();
+            s_shieldFrames = null;
+            s_shieldMaterial = null;
             s_loadFailed = false;
             s_missingLogged = false;
             LoadVisualAssets();
+        }
+
+        // Pure union decision (offline-verifier driven):
+        // perBundle[b][s] = spec s loads complete from
+        // bundle b. Result[s] = loads from ANY bundle. The
+        // old first-bundle-with-shield-mesh rule is the
+        // [true x5, false] + [true x6] -> 5/6 failure this
+        // replaces; union gives 6/6.
+        internal static bool[] MergeSpecAvailability(
+            bool[][] perBundle)
+        {
+            int n = kSpecs.Length;
+            bool[] merged = new bool[n];
+            if (perBundle == null)
+                return merged;
+            foreach (bool[] bundle in perBundle)
+            {
+                if (bundle == null)
+                    continue;
+                for (int s = 0; s < n && s < bundle.Length; s++)
+                    if (bundle[s])
+                        merged[s] = true;
+            }
+            return merged;
         }
 
         private static bool LoadVisualAssets()
@@ -135,19 +180,33 @@ namespace GameMod
                 s_shieldFrames != null)
                 return true;
             if (s_loadFailed)
-                return false;
+                return s_loaded.Count > 0;
             try
             {
+                // Union across ALL loaded bundles (Dec 17 2026):
+                // several poc bundles can be loaded at once
+                // (loose ProgramData + DLC + in-zip, possibly
+                // from different deploys). Taking the first
+                // bundle with the shield mesh silently capped
+                // us at that bundle's identity set (5/6, no
+                // Rapidfire). Now each spec loads from the
+                // first bundle that carries it complete, and
+                // every spec logs loaded/skipped + reason.
+                int bundleIndex = 0;
                 foreach (AssetBundle bundle in
                          AssetBundle.GetAllLoadedAssetBundles())
                 {
+                    bundleIndex++;
                     if (bundle == null)
                         continue;
                     if (bundle.LoadAsset<Mesh>(
                             "mesh_shield_item_sub0") == null)
                         continue;
+                    string bundleName = bundle.name;
                     foreach (GlobeSpec spec in kSpecs)
                     {
+                        if (s_loaded.ContainsKey(spec.Key))
+                            continue;
                         int n = spec.RotateSecondsPerRev.Length;
                         LoadedSpec loaded = new LoadedSpec
                         {
@@ -155,58 +214,97 @@ namespace GameMod
                             Meshes = new Mesh[n],
                             Materials = new Material[n][],
                         };
-                        bool complete = true;
-                        for (int s = 0; s < n; s++)
+                        string skipReason = null;
+                        for (int sub = 0; sub < n; sub++)
                         {
                             Mesh mesh = bundle.LoadAsset<Mesh>(
-                                "mesh_" + spec.Key + "_item_sub" + s);
-                            if (mesh == null || mesh.subMeshCount == 0)
+                                "mesh_" + spec.Key +
+                                "_item_sub" + sub);
+                            if (mesh == null)
                             {
-                                complete = false;
+                                skipReason = "mesh_" + spec.Key +
+                                    "_item_sub" + sub + " null";
                                 break;
                             }
-                            loaded.Meshes[s] = mesh;
-                            loaded.Materials[s] =
-                                new Material[mesh.subMeshCount];
-                            for (int i = 0; i < mesh.subMeshCount; i++)
+                            if (mesh.subMeshCount == 0)
                             {
-                                loaded.Materials[s][i] =
-                                    bundle.LoadAsset<Material>(
-                                        "mat_" + spec.Key + "_item_sub" +
-                                        s + "_" + i);
-                                if (loaded.Materials[s][i] == null)
-                                    complete = false;
+                                skipReason = "mesh_" + spec.Key +
+                                    "_item_sub" + sub +
+                                    " subMeshCount=0";
+                                break;
                             }
+                            loaded.Meshes[sub] = mesh;
+                            loaded.Materials[sub] =
+                                new Material[mesh.subMeshCount];
+                            for (int i = 0;
+                                 i < mesh.subMeshCount; i++)
+                            {
+                                loaded.Materials[sub][i] =
+                                    bundle.LoadAsset<Material>(
+                                        "mat_" + spec.Key +
+                                        "_item_sub" + sub +
+                                        "_" + i);
+                                if (loaded.Materials[sub][i] ==
+                                        null)
+                                    skipReason = "mat_" +
+                                        spec.Key + "_item_sub" +
+                                        sub + "_" + i + " null";
+                            }
+                            if (skipReason != null)
+                                break;
                         }
-                        if (!complete)
+                        if (skipReason != null)
                         {
-                            Debug.Log(kTag + " poc globe assets " +
-                                "incomplete for " + spec.Key +
-                                "; stock globes stand at 1x " +
-                                "(fail open).");
-                            s_loadFailed = true;
-                            return false;
+                            Debug.Log(kTag + " spec " + spec.Key +
+                                " skipped in bundle '" +
+                                bundleName + "' (#" +
+                                bundleIndex + "): " +
+                                skipReason);
+                            continue;
                         }
                         s_loaded[spec.Key] = loaded;
                         if (spec.Key == "shield")
                             s_shieldMaterial =
                                 loaded.Materials[0][0];
+                        Debug.Log(kTag + " spec " + spec.Key +
+                            " loaded from bundle '" +
+                            bundleName + "' (#" + bundleIndex +
+                            ") subs=" + n);
                     }
-                    Texture2D[] frames = new Texture2D[8];
-                    for (int f = 0; f < 8; f++)
-                        frames[f] = bundle.LoadAsset<Texture2D>(
-                            "Shield_frame" + f);
-                    if (Array.IndexOf(frames, null) >= 0)
+                    if (s_shieldFrames == null)
                     {
+                        Texture2D[] frames = new Texture2D[8];
+                        for (int f = 0; f < 8; f++)
+                            frames[f] =
+                                bundle.LoadAsset<Texture2D>(
+                                    "Shield_frame" + f);
+                        if (Array.IndexOf(frames, null) < 0)
+                            s_shieldFrames = frames;
+                    }
+                    if (s_loaded.Count == kSpecs.Length &&
+                        s_shieldFrames != null)
+                        break;
+                }
+                if (s_loaded.Count > 0)
+                {
+                    string missing = "";
+                    foreach (GlobeSpec spec in kSpecs)
+                        if (!s_loaded.ContainsKey(spec.Key))
+                            missing += (missing.Length > 0
+                                ? "," : "") + spec.Key;
+                    Debug.Log(kTag + " poc globe visuals loaded: " +
+                        s_loaded.Count + " identities" +
+                        (missing.Length > 0
+                            ? " MISSING " + missing +
+                              " (stock stands for those, " +
+                              "fail open)"
+                            : "") +
+                        ", shield frames=" +
+                        (s_shieldFrames == null ? 0 : 8));
+                    if (s_shieldFrames == null)
                         Debug.Log(kTag + " Shield.oaf frames " +
                             "incomplete in poc; shield texture " +
                             "static frame 0 (fail open).");
-                        frames = null;
-                    }
-                    s_shieldFrames = frames;
-                    Debug.Log(kTag + " poc globe visuals loaded: " +
-                        s_loaded.Count + " identities, shield " +
-                        "frames=" + (frames == null ? 0 : 8));
                     return true;
                 }
             }
@@ -215,12 +313,14 @@ namespace GameMod
                 Debug.Log(kTag + " LoadVisualAssets failed " +
                     "(fail open): " + ex.Message);
             }
+            s_loadFailed = true;
             return false;
         }
 
         internal static void StartLevel()
         {
             s_data = null;
+            s_rapidLogged.Clear();
             if (s_driver != null)
             {
                 UnityEngine.Object.Destroy(s_driver);
@@ -311,12 +411,50 @@ namespace GameMod
                         continue;
                     if (item.transform.Find(kVisualChildName) != null)
                         continue;
-                    GlobeSpec spec = DecideSpec(type,
-                        RecordD3NameAt(s_data,
-                            item.transform.position));
+                    string recordName = RecordD3NameAt(s_data,
+                        item.transform.position);
+                    GlobeSpec spec = DecideSpec(type, recordName);
+                    if (type == "TEMP_RAPID" &&
+                        s_rapidLogged.Add(
+                            item.GetInstanceID()))
+                    {
+                        float nearest = -1f;
+                        string nearestName = null;
+                        foreach (D3Sidecar.PickupRecord rec in
+                                 s_data.Pickups)
+                        {
+                            float d = Vector3.Distance(rec.Pos,
+                                item.transform.position);
+                            if (nearest < 0f || d < nearest)
+                            {
+                                nearest = d;
+                                nearestName = rec.D3Name;
+                            }
+                        }
+                        Debug.Log(kTag + " TEMP_RAPID decision " +
+                            "at " + item.transform.position +
+                            " record=" + (recordName ?? "null") +
+                            " nearest=" +
+                            (nearestName ?? "null") + "@" +
+                            nearest.ToString("F2") +
+                            "m spec=" +
+                            (spec == null ? "null" : spec.Key) +
+                            " loaded=" + (spec != null &&
+                                s_loaded.ContainsKey(spec.Key)));
+                    }
                     if (spec == null)
                         continue;
-                    if (ApplyVisual(item, s_loaded[spec.Key]))
+                    LoadedSpec loadedSpec;
+                    if (!s_loaded.TryGetValue(spec.Key,
+                            out loadedSpec))
+                    {
+                        Debug.Log(kTag + " spec " + spec.Key +
+                            " decided but NOT loaded at " +
+                            item.transform.position +
+                            " (stock stands, fail open)");
+                        continue;
+                    }
+                    if (ApplyVisual(item, loadedSpec))
                         grafted++;
                 }
                 if (grafted > 0)

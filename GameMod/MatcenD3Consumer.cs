@@ -1,0 +1,419 @@
+using HarmonyLib;
+using Overload;
+using System;
+using System.Collections.Generic;
+using UnityEngine;
+
+namespace GameMod
+{
+    // Targeted D3 matcen consumer (Dec 17 2026, Jason prison
+    // flight: "supposed to push bots?"). The ghost fix keeps
+    // the stock RobotMatcen as spawn engine; this consumer
+    // enforces the D3 MTCN fields the stock engine cannot
+    // express, from the sidecar matcens[] record matched by
+    // position (same 1.0 m match as MatcenGhostFix):
+    //
+    //   max_prod      total-ever production cap. Stock spawns
+    //                 forever; D3 checkpoint matcens cap at 2.
+    //                 Enforced in a SpawnRobot prefix against
+    //                 m_total_spawns (block + log once).
+    //   per-type max  prod_1_max + prod_2_max bound the alive
+    //                 count: m_matcen_max_robots_alive is
+    //                 lowered to that sum when it is tighter
+    //                 than the converter's max_alive_children
+    //                 value already in the .sp. (Per-slot
+    //                 identity is not observable at spawn
+    //                 time -- the graft postfix assigns D3
+    //                 identity after -- so the sum is the
+    //                 honest targeted bound; named limit.)
+    //   spawn timing  m_matcen_spawn_wait (editor enum floor
+    //                 3 s) is set directly to the D3 cycle:
+    //                 mean prod time + postprod_time, clamped
+    //                 [0.5, 10]. L2 checkpoint RAS 2+1=3.0
+    //                 (unchanged), MinimumLevel mean(2,1)+1
+    //                 =2.5, LowerInnerTower mean(1,2)+1=2.5.
+    //                 preprod_time (first-production delay)
+    //                 has no stock field -- named not-done.
+    //   damage+push   D3 matcen.cpp MATCEN_DAMAGE_PER_SECOND
+    //                 20 within MATCEN_DAMAGE_DIST 10 D3
+    //                 units while producing. Converted scale
+    //                 is 0.20, so the radius is 2.0 m. A
+    //                 0.25 s driver applies 5 damage (GENERIC,
+    //                 FireDamage pattern) plus an outward
+    //                 push while the matcen is activated, not
+    //                 capped out, and the player is inside
+    //                 the stock 50 m production gate. Push
+    //                 strength is a named tuning value (D3
+    //                 impulse constant not carried in MTCN):
+    //                 kPushAccel, Jason judges in flight.
+    //
+    // Universal + fail-open: no sidecar / no matched record /
+    // malformed field = stock behaviour for that matcen.
+    // Multiplayer untouched. Every spawn logs name/total/
+    // alive/caps so the next flight proves production (stock
+    // spawn was silent -- Dec 17 Child A open item).
+    internal static class MatcenD3Consumer
+    {
+        internal const string kTag = "[MatcenD3]";
+        internal const float kDamagePerSecond = 20f;
+        internal const float kDamageRadiusM = 2.0f; // 10 D3 units x 0.20
+        internal const float kPushAccel = 6f; // m/s^2, tuning
+        internal const float kTickSeconds = 0.25f;
+        internal const float kStockGateM = 50f;
+
+        // Pure: total-ever cap reached? maxProd <= 0 = none.
+        internal static bool TotalCapReached(int totalSpawns,
+            int maxProd)
+        {
+            return maxProd > 0 && totalSpawns >= maxProd;
+        }
+
+        // Pure: alive cap from per-type maxima. Returns -1
+        // when neither type carries a cap (leave stock).
+        internal static int PerTypeAliveCap(int prod1Max,
+            int prod2Max)
+        {
+            if (prod1Max <= 0 && prod2Max <= 0)
+                return -1;
+            return Math.Max(0, prod1Max) +
+                   Math.Max(0, prod2Max);
+        }
+
+        // Pure: D3 production cycle seconds. 0 = no data
+        // (leave stock spawn_wait).
+        internal static float SpawnInterval(float prod1Time,
+            float prod2Time, float postprodTime)
+        {
+            float mean;
+            if (prod1Time > 0f && prod2Time > 0f)
+                mean = (prod1Time + prod2Time) * 0.5f;
+            else if (prod1Time > 0f)
+                mean = prod1Time;
+            else if (prod2Time > 0f)
+                mean = prod2Time;
+            else
+                return 0f;
+            float interval = mean + Math.Max(0f, postprodTime);
+            if (interval < 0.5f)
+                interval = 0.5f;
+            if (interval > 10f)
+                interval = 10f;
+            return interval;
+        }
+
+        // Pure: is the matcen producing (damage/push live)?
+        internal static bool IsProducing(bool activated,
+            int totalSpawns, int maxProd, float playerDistM)
+        {
+            return activated &&
+                   !TotalCapReached(totalSpawns, maxProd) &&
+                   playerDistM >= 0f &&
+                   playerDistM < kStockGateM;
+        }
+
+        private class Bound
+        {
+            public RobotMatcen Matcen;
+            public D3Sidecar.MatcenRecord Record;
+            public bool CapLogged;
+        }
+
+        private static readonly List<Bound> s_bounds =
+            new List<Bound>();
+        // m_total_spawns / SpawnedRobotsStillAlive are
+        // private in the stock assembly (reflection-proven
+        // Dec 17 2026); cached AccessTools handles, fail-open
+        // to 0/-1 when unavailable.
+        private static readonly System.Reflection.FieldInfo
+            s_totalSpawnsField = AccessTools.Field(
+                typeof(RobotMatcen), "m_total_spawns");
+        private static readonly System.Reflection.MethodInfo
+            s_aliveMethod = AccessTools.Method(
+                typeof(RobotMatcen), "SpawnedRobotsStillAlive");
+
+        internal static int TotalSpawns(RobotMatcen m)
+        {
+            try
+            {
+                if (s_totalSpawnsField == null)
+                    return 0;
+                return (int)s_totalSpawnsField.GetValue(m);
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " TotalSpawns failed " +
+                    "(fail open): " + ex.Message);
+                return 0;
+            }
+        }
+
+        internal static int AliveCount(RobotMatcen m)
+        {
+            try
+            {
+                if (s_aliveMethod == null)
+                    return -1;
+                return (int)s_aliveMethod.Invoke(m, null);
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " AliveCount failed " +
+                    "(fail open): " + ex.Message);
+                return -1;
+            }
+        }
+        private static GameObject s_driver;
+
+        private static D3Sidecar.MatcenRecord RecordFor(
+            Vector3 pos, List<D3Sidecar.MatcenRecord> records)
+        {
+            D3Sidecar.MatcenRecord best = null;
+            float bestDist = MatcenGhostFix.kMatchToleranceM;
+            if (records == null)
+                return null;
+            foreach (D3Sidecar.MatcenRecord rec in records)
+            {
+                if (rec == null)
+                    continue;
+                float d = Vector3.Distance(pos, rec.Pos);
+                if (d <= bestDist)
+                {
+                    bestDist = d;
+                    best = rec;
+                }
+            }
+            return best;
+        }
+
+        private static Bound BoundFor(RobotMatcen matcen)
+        {
+            foreach (Bound b in s_bounds)
+                if (b.Matcen == matcen)
+                    return b;
+            return null;
+        }
+
+        internal static void StartLevel()
+        {
+            s_bounds.Clear();
+            if (GameplayManager.IsMultiplayer)
+                return;
+            if (GameplayManager.Level == null ||
+                !GameplayManager.Level.IsAddOn)
+                return;
+            D3Sidecar.SidecarData data = D3Sidecar.Get();
+            if (data == null || data.Matcens == null ||
+                data.Matcens.Count == 0)
+                return;
+            RobotMatcen[] matcens =
+                UnityEngine.Object.FindObjectsOfType<RobotMatcen>();
+            if (matcens == null)
+                return;
+            foreach (RobotMatcen m in matcens)
+            {
+                try
+                {
+                    if (m == null || m.transform == null)
+                        continue;
+                    D3Sidecar.MatcenRecord rec = RecordFor(
+                        m.transform.position, data.Matcens);
+                    if (rec == null)
+                        continue;
+                    float interval = SpawnInterval(rec.Prod1Time,
+                        rec.Prod2Time, rec.PostprodTime);
+                    float oldWait = m.m_matcen_spawn_wait;
+                    if (interval > 0f)
+                        m.m_matcen_spawn_wait = interval;
+                    int perTypeCap = PerTypeAliveCap(
+                        rec.Prod1Max, rec.Prod2Max);
+                    float oldAlive = m.m_matcen_max_robots_alive;
+                    if (perTypeCap > 0 &&
+                        (oldAlive <= 0f || perTypeCap < oldAlive))
+                        m.m_matcen_max_robots_alive = perTypeCap;
+                    s_bounds.Add(new Bound
+                    {
+                        Matcen = m,
+                        Record = rec,
+                    });
+                    Debug.Log(kTag + " bound " +
+                        (rec.Name ?? "?") + " max_prod=" +
+                        rec.MaxProd + " perTypeCap=" +
+                        perTypeCap + " aliveCap " + oldAlive +
+                        "->" + m.m_matcen_max_robots_alive +
+                        " spawn_wait " + oldWait + "->" +
+                        m.m_matcen_spawn_wait +
+                        " preprod=" + rec.PreprodTime +
+                        " (preprod not enforced, named)");
+                }
+                catch (Exception ex)
+                {
+                    Debug.Log(kTag + " bind failed (fail open): " +
+                        ex.Message);
+                }
+            }
+            Debug.Log(kTag + " bound " + s_bounds.Count +
+                " of " + matcens.Length + " matcen(s), sidecar" +
+                " records=" + data.Matcens.Count);
+            if (s_bounds.Count > 0 && s_driver == null)
+            {
+                s_driver = new GameObject("MatcenD3Driver");
+                UnityEngine.Object.DontDestroyOnLoad(s_driver);
+                s_driver.AddComponent<MatcenD3Driver>();
+            }
+        }
+
+        internal static void Tick()
+        {
+            if (s_bounds.Count == 0)
+                return;
+            PlayerShip ship = GameManager.m_player_ship;
+            if (ship == null || ship.transform == null)
+                return;
+            Vector3 playerPos = ship.transform.position;
+            foreach (Bound b in s_bounds)
+            {
+                try
+                {
+                    if (b.Matcen == null ||
+                        b.Matcen.transform == null)
+                        continue;
+                    Vector3 centre = b.Record.Pos;
+                    float dist = Vector3.Distance(
+                        playerPos, centre);
+                    if (!IsProducing(
+                            b.Matcen.m_matcen_activated,
+                            TotalSpawns(b.Matcen),
+                            b.Record.MaxProd, dist))
+                        continue;
+                    if (dist > kDamageRadiusM)
+                        continue;
+                    var di = new DamageInfo
+                    {
+                        damage = kDamagePerSecond *
+                                 kTickSeconds,
+                        owner = b.Matcen.gameObject,
+                        pos = centre,
+                        type = DamageType.GENERIC,
+                        weapon = ProjPrefab.none
+                    };
+                    ship.ApplyDamage(di);
+                    if (ship.c_rigidbody != null)
+                    {
+                        Vector3 away = playerPos - centre;
+                        if (away.sqrMagnitude < 0.0001f)
+                            away = Vector3.up;
+                        ship.c_rigidbody.velocity +=
+                            away.normalized * kPushAccel *
+                            kTickSeconds;
+                    }
+                    Debug.Log(kTag + " " +
+                        (b.Record.Name ?? "?") +
+                        " producing: player at " +
+                        dist.ToString("F2") + "m, " +
+                        (kDamagePerSecond * kTickSeconds) +
+                        " dmg + push");
+                }
+                catch (Exception ex)
+                {
+                    Debug.Log(kTag + " tick failed (fail open): " +
+                        ex.Message);
+                }
+            }
+        }
+
+        // Total-ever cap enforcement + spawn logging. Prefix
+        // returning false skips the stock spawn; MatcenFrame
+        // will retry on its timer, and the cap log fires once
+        // per matcen per level.
+        [HarmonyPatch(typeof(RobotMatcen), "SpawnRobot")]
+        internal static class SpawnRobotPatch
+        {
+            private static bool Prefix(RobotMatcen __instance)
+            {
+                try
+                {
+                    Bound b = BoundFor(__instance);
+                    if (b == null)
+                        return true;
+                    if (TotalCapReached(
+                            TotalSpawns(__instance),
+                            b.Record.MaxProd))
+                    {
+                        if (!b.CapLogged)
+                        {
+                            b.CapLogged = true;
+                            Debug.Log(kTag + " " +
+                                (b.Record.Name ?? "?") +
+                                " max_prod cap reached (" +
+                                TotalSpawns(__instance) +
+                                "/" + b.Record.MaxProd +
+                                ") -- production done (D3)");
+                        }
+                        return false;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Debug.Log(kTag + " spawn gate failed " +
+                        "(fail open): " + ex.Message);
+                }
+                return true;
+            }
+
+            private static void Postfix(RobotMatcen __instance)
+            {
+                try
+                {
+                    Bound b = BoundFor(__instance);
+                    if (b == null)
+                        return;
+                    Debug.Log(kTag + " " +
+                        (b.Record.Name ?? "?") + " spawned #" +
+                        TotalSpawns(__instance) +
+                        " alive=" +
+                        AliveCount(__instance) +
+                        " max_prod=" + b.Record.MaxProd +
+                        " aliveCap=" +
+                        __instance.m_matcen_max_robots_alive);
+                }
+                catch (Exception ex)
+                {
+                    Debug.Log(kTag + " spawn log failed " +
+                        "(fail open): " + ex.Message);
+                }
+            }
+        }
+
+        [HarmonyPatch(typeof(GameplayManager), "StartLevel")]
+        [HarmonyPriority(816)]
+        internal static class StartLevelPatch
+        {
+            private static void Postfix()
+            {
+                try { StartLevel(); }
+                catch (Exception ex)
+                {
+                    Debug.Log(kTag + " StartLevel failed " +
+                        "(fail open): " + ex.Message);
+                }
+            }
+        }
+    }
+
+    public class MatcenD3Driver : MonoBehaviour
+    {
+        private float m_next;
+        private void Update()
+        {
+            if (Time.time < m_next)
+                return;
+            m_next = Time.time + MatcenD3Consumer.kTickSeconds;
+            try { MatcenD3Consumer.Tick(); }
+            catch (Exception ex)
+            {
+                Debug.Log("[MatcenD3] driver failed: " +
+                    ex.Message);
+            }
+        }
+    }
+}
