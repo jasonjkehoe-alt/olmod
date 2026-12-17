@@ -492,7 +492,7 @@ namespace GameMod
                             if (ld.Segments[k].ChunkNum != domeChunk)
                                 continue;
                             chunkSegs++;
-                            int v = ld.m_segment_visibility[playerSeg, k];
+                            int v = SparseSegmentVisibility.VisibleOrStock(ld.m_segment_visibility, playerSeg, k);
                             if (v > visMax)
                                 visMax = v;
                             if (v > 0)

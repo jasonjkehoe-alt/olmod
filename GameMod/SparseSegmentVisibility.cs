@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Reflection.Emit;
 using HarmonyLib;
 using Overload;
 using UnityEngine;
@@ -27,21 +28,48 @@ namespace GameMod
     // spatial grid, double-precision distance test matching
     // the converter patch exactly.
     //
-    // Consumers covered:
-    //  - LevelData.IndexAs2D indexer (chunk activation,
-    //    lights, entity culling, spawn distance, MP fix,
-    //    SkyProbe): Harmony prefix, dense levels untouched.
-    //  - Automap.MarkTotalChunksVisible (direct dense-array
-    //    read, O(N^2 * chunks)): sparse replacement.
-    //  - AutomapBlockerFix.Generate (direct dense-array
-    //    read): routed through VisibleOrDense below.
+    // Consumers covered (IL census of the real
+    // Assembly-CSharp v1.1.1886.0, Dec 17 2026 -- every
+    // method referencing SegmentToSegmentVisibility,
+    // m_segment_visibility or IndexAs2D.get_Item):
+    //  - Indexer consumers (11): RobotManager Trigger/
+    //    Robot/Item/Door/PropInRelevantSegment,
+    //    ChunkManager ActivateChunks/DisableReflection
+    //    Probes/DisableLights, Automap.MarkChunksAsVisible,
+    //    ChallengeManager.ChooseSpawnSegmentFromList,
+    //    Robot.FindRandomNearbySegment. Each gets a
+    //    Harmony TRANSPILER rewriting its get_Item call to
+    //    VisibleOrStock below. A prefix on get_Item alone
+    //    does NOT work: Mono inlines the tiny indexer into
+    //    its callers, so the prefix never ran (proven
+    //    Dec 17: 0 [SparseVis] log lines and 34,773
+    //    IndexOutOfRange in ItemInRelevantSegment, which
+    //    reads the empty sparse table directly inlined).
+    //    The get_Item prefix is kept as a belt for any
+    //    non-inlined caller.
+    //  - Direct dense-array readers (2): Automap.
+    //    MarkTotalChunksVisible (sparse replacement
+    //    below) and Automap.GenerateDoorBlockers
+    //    (replaced by AutomapBlockerFix.Generate, routed
+    //    through VisibleOrDense).
+    //  - GameMod's own readers: MPFixGhostProjectiles
+    //    ActivateChunks prefix (replaces stock, so the
+    //    stock transpiler never runs there) and SkyProbe
+    //    (DEBUG only) call VisibleOrStock directly.
+    //  - Non-consumers: LevelData.Awake (setup; sparse
+    //    marker is non-null so no raycast recompute),
+    //    Segment2SegmentVis.ComputeSegmentVisibility
+    //    (only when table is null), the .sp serializer.
+    //  - RobotManager.UpdateActiveStatusAll prefix calls
+    //    EnsureBuilt so rows (and the [SparseVis] log
+    //    line) happen on the first relevance frame.
     //
     // Fail-open: if the sparse build fails on a sparse-marker
     // level, every pair reports visible (1) -- playable with
     // an FPS cost, never an exception storm or a black level.
     // Dense/stock levels (table length == N^2) never activate
     // this path.
-    internal static class SparseSegmentVisibility
+    public static class SparseSegmentVisibility
     {
         private const string kTag = "[SparseVis]";
         private const double kMaxDistSq = 45.0 * 45.0;
@@ -197,6 +225,52 @@ namespace GameMod
             return dense[i * n + j];
         }
 
+        // Transpiler target replacing IndexAs2D.get_Item
+        // calls inside stock consumers. Public because the
+        // rewritten call site lives in Assembly-CSharp.
+        // Sparse level: 45 m oracle (fail-open 1). Dense/
+        // stock level: the exact stock table read, so L1
+        // behaviour is byte-for-byte the stock semantics.
+        public static int VisibleOrStock(
+            LevelData.IndexAs2D src, int i, int j)
+        {
+            int v = Visible(i, j);
+            if (v >= 0)
+                return v;
+            return src[i, j];
+        }
+
+        private static readonly MethodInfo s_getItem =
+            typeof(LevelData.IndexAs2D).GetMethod("get_Item");
+        private static readonly MethodInfo s_oracle =
+            typeof(SparseSegmentVisibility).GetMethod(
+                "VisibleOrStock",
+                BindingFlags.Public | BindingFlags.Static);
+
+        // Rewrite every IndexAs2D.get_Item call in the
+        // target method to VisibleOrStock(src, i, j):
+        // identical stack shape (instance + 2 ints -> int).
+        internal static IEnumerable<CodeInstruction>
+            RewriteIndexerCalls(
+                IEnumerable<CodeInstruction> instructions)
+        {
+            foreach (CodeInstruction ins in instructions)
+            {
+                if ((ins.opcode == OpCodes.Call ||
+                     ins.opcode == OpCodes.Callvirt) &&
+                    ins.operand is MethodInfo &&
+                    (MethodInfo)ins.operand == s_getItem)
+                {
+                    yield return new CodeInstruction(
+                        OpCodes.Call, s_oracle);
+                }
+                else
+                {
+                    yield return ins;
+                }
+            }
+        }
+
         internal static int[][] Rows { get { return s_rows; } }
         internal static bool Failed { get { return s_failed; } }
     }
@@ -303,6 +377,134 @@ namespace GameMod
                     "Visible sparse path failed: " + ex);
                 return true;
             }
+        }
+    }
+
+    // One transpiler class per stock indexer consumer
+    // (IL census above). Stacked-patch trace: Item/Door/
+    // Trigger relevance also carry PickupPopin/MPDoors/
+    // MPTriggers postfixes (still run after the rewritten
+    // original); ActivateChunks also carries the MPFix
+    // prefix replacement (stock body skipped, MPFix reads
+    // the oracle itself); MarkChunksAsVisible also carries
+    // the AutomapBlockerFix guard prefix. Transpilers do
+    // not interact with prefix/postfix ordering.
+    [HarmonyPatch(typeof(RobotManager),
+        "TriggerInRelevantSegment")]
+    public class SparseVis_TriggerRelevant
+    {
+        static IEnumerable<CodeInstruction> Transpiler(
+            IEnumerable<CodeInstruction> i)
+        { return SparseSegmentVisibility
+              .RewriteIndexerCalls(i); }
+    }
+
+    [HarmonyPatch(typeof(RobotManager),
+        "RobotInRelevantSegment")]
+    public class SparseVis_RobotRelevant
+    {
+        static IEnumerable<CodeInstruction> Transpiler(
+            IEnumerable<CodeInstruction> i)
+        { return SparseSegmentVisibility
+              .RewriteIndexerCalls(i); }
+    }
+
+    [HarmonyPatch(typeof(RobotManager),
+        "ItemInRelevantSegment")]
+    public class SparseVis_ItemRelevant
+    {
+        static IEnumerable<CodeInstruction> Transpiler(
+            IEnumerable<CodeInstruction> i)
+        { return SparseSegmentVisibility
+              .RewriteIndexerCalls(i); }
+    }
+
+    [HarmonyPatch(typeof(RobotManager),
+        "DoorInRelevantSegment")]
+    public class SparseVis_DoorRelevant
+    {
+        static IEnumerable<CodeInstruction> Transpiler(
+            IEnumerable<CodeInstruction> i)
+        { return SparseSegmentVisibility
+              .RewriteIndexerCalls(i); }
+    }
+
+    [HarmonyPatch(typeof(RobotManager),
+        "PropInRelevantSegment")]
+    public class SparseVis_PropRelevant
+    {
+        static IEnumerable<CodeInstruction> Transpiler(
+            IEnumerable<CodeInstruction> i)
+        { return SparseSegmentVisibility
+              .RewriteIndexerCalls(i); }
+    }
+
+    [HarmonyPatch(typeof(ChunkManager), "ActivateChunks")]
+    public class SparseVis_ActivateChunks
+    {
+        static IEnumerable<CodeInstruction> Transpiler(
+            IEnumerable<CodeInstruction> i)
+        { return SparseSegmentVisibility
+              .RewriteIndexerCalls(i); }
+    }
+
+    [HarmonyPatch(typeof(ChunkManager),
+        "DisableReflectionProbes")]
+    public class SparseVis_DisableReflectionProbes
+    {
+        static IEnumerable<CodeInstruction> Transpiler(
+            IEnumerable<CodeInstruction> i)
+        { return SparseSegmentVisibility
+              .RewriteIndexerCalls(i); }
+    }
+
+    [HarmonyPatch(typeof(ChunkManager), "DisableLights")]
+    public class SparseVis_DisableLights
+    {
+        static IEnumerable<CodeInstruction> Transpiler(
+            IEnumerable<CodeInstruction> i)
+        { return SparseSegmentVisibility
+              .RewriteIndexerCalls(i); }
+    }
+
+    [HarmonyPatch(typeof(Automap), "MarkChunksAsVisible")]
+    public class SparseVis_MarkChunksAsVisible
+    {
+        static IEnumerable<CodeInstruction> Transpiler(
+            IEnumerable<CodeInstruction> i)
+        { return SparseSegmentVisibility
+              .RewriteIndexerCalls(i); }
+    }
+
+    [HarmonyPatch(typeof(ChallengeManager),
+        "ChooseSpawnSegmentFromList")]
+    public class SparseVis_ChooseSpawnSegment
+    {
+        static IEnumerable<CodeInstruction> Transpiler(
+            IEnumerable<CodeInstruction> i)
+        { return SparseSegmentVisibility
+              .RewriteIndexerCalls(i); }
+    }
+
+    [HarmonyPatch(typeof(Robot), "FindRandomNearbySegment")]
+    public class SparseVis_FindRandomNearbySegment
+    {
+        static IEnumerable<CodeInstruction> Transpiler(
+            IEnumerable<CodeInstruction> i)
+        { return SparseSegmentVisibility
+              .RewriteIndexerCalls(i); }
+    }
+
+    // Build sparse rows (and log [SparseVis]) on the
+    // first relevance frame, before any consumer reads.
+    [HarmonyPatch(typeof(RobotManager),
+        "UpdateActiveStatusAll")]
+    public class SparseVis_UpdateActiveStatusAll
+    {
+        static void Prefix()
+        {
+            try { SparseSegmentVisibility.EnsureBuilt(); }
+            catch { }
         }
     }
 }

@@ -44,7 +44,7 @@ namespace GameMod
 
             for (int k = 0; k < numSegments; k++)
             {
-                if (GameManager.m_level_data.m_segment_visibility[segmentIndex, k] > 0)
+                if (SparseSegmentVisibility.VisibleOrStock(GameManager.m_level_data.m_segment_visibility, segmentIndex, k) > 0)
                 {
                     array[ChunkManager.Segments[k].ChunkNum] = true;
                 }
