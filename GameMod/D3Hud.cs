@@ -32,6 +32,16 @@ namespace GameMod
     // textures; the center gauge wears a generated shield/energy
     // texture over real Hudship art.
     //
+    // DISABLED BY DEFAULT (Jason, Dec 16 2026 evening: flew
+    // it, did not like it, take it out, do not complicate).
+    // Stock Overload HUD is the default everywhere; the D3
+    // cockpit/panels never appear on spawn and F3 does
+    // nothing D3. Code kept (not deleted) behind the explicit
+    // dev command "d3hud on" (uConsole); "d3hud off" returns
+    // to stock. While disabled the gates call the stock
+    // originals, DrawPanels returns before creating the
+    // driver, and Tick hides/restores and returns.
+    //
     // Only in bound D3 levels (D3Sidecar.Get() != null).
     // Fail-open: any exception in panel drawing disables the D3
     // HUD whole (stock stands); a cockpit-build exception drops
@@ -55,7 +65,8 @@ namespace GameMod
         private const float kScale = 0.45f;        // camera-space scale
         private const float kPanelFrame = 7.5f;    // monitors upright
 
-        private static bool s_open = true;         // D3 default: cockpit
+        private static bool s_enabled;             // default OFF (Jason Dec 16)
+        private static bool s_open;                // closed until d3hud on
         private static float s_frame;              // 0 closed .. 9 open
         private static bool s_failed;              // whole-HUD fail-open
         private static bool s_cockpitFailed;       // Slice-1-only mode
@@ -109,16 +120,17 @@ namespace GameMod
             return frame;
         }
 
-        internal static bool SuppressStock(bool bound, bool open,
-            float frame, bool failed)
+        internal static bool SuppressStock(bool enabled, bool bound,
+            bool open, float frame, bool failed)
         {
-            return bound && !failed && (open || frame > 0.01f);
+            return enabled && bound && !failed &&
+                (open || frame > 0.01f);
         }
 
-        internal static bool PanelsVisible(bool bound, bool open,
-            float frame, bool failed, bool cockpitFailed)
+        internal static bool PanelsVisible(bool enabled, bool bound,
+            bool open, float frame, bool failed, bool cockpitFailed)
         {
-            if (!SuppressStock(bound, open, frame, failed))
+            if (!SuppressStock(enabled, bound, open, frame, failed))
                 return false;
             return cockpitFailed || frame >= kPanelFrame;
         }
@@ -142,7 +154,8 @@ namespace GameMod
 
         private static bool SuppressNow()
         {
-            return SuppressStock(Bound(), s_open, s_frame, s_failed);
+            return SuppressStock(s_enabled, Bound(), s_open,
+                s_frame, s_failed);
         }
 
         // Mirror DrawHUD early-outs: EXIT state, dying, spectator,
@@ -214,6 +227,13 @@ namespace GameMod
         {
             if (s_failed)
                 return;
+            if (!s_enabled)
+            {
+                // Default-off: stock HUD whole, F3 untouched.
+                HideCockpit();
+                RestoreStockCockpit();
+                return;
+            }
             bool bound = Bound();
             if (!bound)
             {
@@ -303,6 +323,53 @@ namespace GameMod
             Debug.Log(kTag + " F3 toggle open=" + s_open +
                 " frame=" + s_frame);
             PlayCockpitSound();
+        }
+
+        // Explicit opt-in only (Jason Dec 16 2026: HUD out by
+        // default). uConsole "d3hud on|off"; no arg reports
+        // state. "on" enables and opens (animates in, F3 then
+        // toggles as before); "off" disables whole and
+        // restores the stock HUD immediately.
+        internal static void DevCommand()
+        {
+            try
+            {
+                string arg = uConsole.GetNumParameters() > 0
+                    ? uConsole.GetString() : "";
+                if (string.Equals(arg, "on",
+                        StringComparison.OrdinalIgnoreCase))
+                {
+                    s_enabled = true;
+                    s_failed = false;
+                    if (!s_open)
+                        Toggle();
+                    EnsureDriver();
+                    Debug.Log(kTag + " d3hud on (explicit dev " +
+                        "enable); F3 toggles while enabled.");
+                }
+                else if (string.Equals(arg, "off",
+                        StringComparison.OrdinalIgnoreCase))
+                {
+                    s_enabled = false;
+                    s_open = false;
+                    s_frame = 0f;
+                    HideCockpit();
+                    RestoreStockCockpit();
+                    Debug.Log(kTag + " d3hud off; stock HUD " +
+                        "stands.");
+                }
+                else
+                {
+                    Debug.Log(kTag + " d3hud enabled=" + s_enabled +
+                        " open=" + s_open +
+                        " (default off; d3hud on|off)");
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " d3hud command failed: " +
+                    ex.Message);
+            }
         }
 
         private static void HideCockpit()
@@ -863,13 +930,13 @@ namespace GameMod
         {
             try
             {
-                if (s_failed || !HudStatesOk())
+                if (!s_enabled || s_failed || !HudStatesOk())
                     return;
                 if (!Bound())
                     return;
                 EnsureDriver();
-                if (!PanelsVisible(true, s_open, s_frame, s_failed,
-                        s_cockpitFailed))
+                if (!PanelsVisible(s_enabled, true, s_open,
+                        s_frame, s_failed, s_cockpitFailed))
                     return;
                 LoadData();
                 Player player = GameManager.m_local_player;

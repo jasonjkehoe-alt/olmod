@@ -41,6 +41,8 @@ if cs_path.exists():
           'no hardcoded level literals in D3Hud.cs')
     check('KeyCode.F3' in cs, 'F3 toggle present')
     check('D3Sidecar.Get()' in cs, 'bound-level gate via D3Sidecar')
+    check('private static bool s_enabled;' in cs and 's_open = true' not in cs, 'HUD default-off (Jason Dec 16)')
+    check('DevCommand' in cs and 'd3hud on' in cs, 'explicit d3hud dev enable present')
     check('SuppressStock' in cs and 'FrameAdvance' in cs,
           'pure decision helpers present')
 else:
