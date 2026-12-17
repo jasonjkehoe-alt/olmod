@@ -535,10 +535,21 @@ namespace GameMod
         "UpdateActiveStatusAll")]
     public class SparseVis_UpdateActiveStatusAll
     {
+        private static bool s_loggedEnsureFailure;
         static void Prefix()
         {
             try { SparseSegmentVisibility.EnsureBuilt(); }
-            catch { }
+            catch (Exception ex)
+            {
+                // Fail open to stock visibility; EnsureBuilt logs its
+                // own build failure, this guards anything outside it.
+                if (!s_loggedEnsureFailure)
+                {
+                    s_loggedEnsureFailure = true;
+                    Debug.Log("[SparseVis] EnsureBuilt threw, " +
+                        "stock visibility kept (fail-open): " + ex);
+                }
+            }
         }
     }
 }
