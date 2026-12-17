@@ -149,9 +149,17 @@ namespace GameMod
             public readonly string prod2;
             public readonly Guid cloneGuid2;
             public readonly string stock2;
+            // Optional spawn EnemyType names (Dec 17 2026 breadth):
+            // sidecar fields 8/9, present when the converter wrote
+            // them. They tell co-located matcens apart (D3 places
+            // two matcens at one create point in L13). Null on
+            // older 7-field sidecars.
+            public readonly string etype1;
+            public readonly string etype2;
 
             public MatcenSkinEntry(Vector3 position, string prod1, Guid cloneGuid1, string stock1,
-                string prod2, Guid cloneGuid2, string stock2)
+                string prod2, Guid cloneGuid2, string stock2,
+                string etype1 = null, string etype2 = null)
             {
                 this.position = position;
                 this.prod1 = prod1;
@@ -160,6 +168,8 @@ namespace GameMod
                 this.prod2 = prod2;
                 this.cloneGuid2 = cloneGuid2;
                 this.stock2 = stock2;
+                this.etype1 = etype1;
+                this.etype2 = etype2;
             }
         }
 
@@ -247,7 +257,7 @@ namespace GameMod
             for (int i = 2; i < lines.Length && entries.Count < count; i++)
             {
                 string[] fields = lines[i].Split('|');
-                if (fields.Length != 7)
+                if (fields.Length != 7 && fields.Length != 9)
                     continue;
                 string[] xyz = fields[0].Split(',');
                 if (xyz.Length != 3)
@@ -269,8 +279,12 @@ namespace GameMod
                 if (string.IsNullOrEmpty(prod1) || string.IsNullOrEmpty(stock1) ||
                     string.IsNullOrEmpty(prod2) || string.IsNullOrEmpty(stock2))
                     continue;
+                string etype1 = (fields.Length == 9) ? fields[7].Trim() : null;
+                string etype2 = (fields.Length == 9) ? fields[8].Trim() : null;
                 entries.Add(new MatcenSkinEntry(
-                    new Vector3(x, y, z), prod1, guid1, stock1, prod2, guid2, stock2));
+                    new Vector3(x, y, z), prod1, guid1, stock1, prod2, guid2, stock2,
+                    string.IsNullOrEmpty(etype1) ? null : etype1,
+                    string.IsNullOrEmpty(etype2) ? null : etype2));
             }
             return entries;
         }
@@ -289,6 +303,32 @@ namespace GameMod
                     return i;
             }
             return -1;
+        }
+
+        // Co-located matcens (Dec 17 2026 breadth): among entries
+        // matching pos, prefer one whose sidecar spawn EnemyType
+        // names match the matcen's spawnable types. Falls back to
+        // the first position match (older sidecars carry no types).
+        internal static int FindMatch(Vector3 pos, List<MatcenSkinEntry> entries,
+            float toleranceM, string spawnType1, string spawnType2)
+        {
+            if (entries == null || entries.Count == 0)
+                return -1;
+            float tolSq = toleranceM * toleranceM;
+            int first = -1;
+            for (int i = 0; i < entries.Count; i++)
+            {
+                Vector3 d = entries[i].position - pos;
+                if (d.sqrMagnitude > tolSq)
+                    continue;
+                if (first < 0)
+                    first = i;
+                if (entries[i].etype1 != null &&
+                    entries[i].etype1 == spawnType1 &&
+                    (entries[i].etype2 ?? entries[i].etype1) == spawnType2)
+                    return i;
+            }
+            return first;
         }
 
         // Pick the sidecar slot (0 or 1) for a spawned robot's EnemyType
@@ -802,7 +842,9 @@ namespace GameMod
                         Debug.Log(kTag + " skipped (no robot found) matcen=" + mpos);
                         return;
                     }
-                    int idx = FindMatch(mpos, s_entries, kMatchToleranceM);
+                    int idx = FindMatch(mpos, s_entries, kMatchToleranceM,
+                        ((Overload.EnemyType)matcen.m_spawnable_robot_1).ToString(),
+                        ((Overload.EnemyType)matcen.m_spawnable_robot_2).ToString());
                     if (idx < 0)
                     {
                         Debug.Log(kTag + " skipped (no sidecar entry) matcen=" + mpos + " type=" + robot.robot_type);
