@@ -595,8 +595,15 @@ namespace GameMod
         // Tick stops it when volleys cease (trigger released,
         // dry, switch). Returns true when the D3 loop is
         // carrying the sound (stock cue suppressed).
+        // volume = D3 sound-page import_volume for this
+        // slot (Dec 17 2026 audio volumes; Jason: Vauss way
+        // too loud). D3 scales sample data by import_volume
+        // at load; our staged wavs are byte-exact, so the
+        // gain belongs here. Before this every D3 gun loop/
+        // one-shot played at 1.0 (Vauss 0.75, Plasma 0.5,
+        // Microwave 0.5, EMD 0.3/0.61, Omega 0.65/0.6).
         private static bool PlayLoop(string clipName,
-            string stockCue, float wait)
+            string stockCue, float wait, float volume)
         {
             AudioClip clip = ClipOrLogMiss(clipName, stockCue);
             if (clip == null)
@@ -609,6 +616,7 @@ namespace GameMod
                 s_loopSource.clip = clip;
                 s_loopSource.Stop();
             }
+            s_loopSource.volume = volume;
             if (!s_loopSource.isPlaying)
                 s_loopSource.Play();
             s_loopStopAt = Time.time + wait * 1.6f + 0.05f;
@@ -623,7 +631,7 @@ namespace GameMod
         }
 
         private static bool PlayOneShot(string clipName,
-            string stockCue)
+            string stockCue, float volume)
         {
             AudioClip clip = ClipOrLogMiss(clipName, stockCue);
             if (clip == null)
@@ -631,7 +639,7 @@ namespace GameMod
             EnsureAudioSources();
             if (s_oneShotSource == null)
                 return false;
-            s_oneShotSource.PlayOneShot(clip);
+            s_oneShotSource.PlayOneShot(clip, volume);
             return true;
         }
 
@@ -1503,7 +1511,10 @@ namespace GameMod
                     // LANCER JustPressed semi-auto: own the
                     // press (zoom hold), fire on release in
                     // Tick. Never a stock shot.
-                    BeginHold("MDzoomtestB");
+                    BeginHold("MDzoomtestB",
+                        Record(s_data, 6) != null
+                            ? Record(s_data, 6)
+                                .FiringSoundVolume : 1f);
                     return true;
                 case 7: return TryFireNapalm(ship);
                 case 8:
@@ -1568,14 +1579,28 @@ namespace GameMod
             }
         }
 
-        private static void BeginHold(string startClip)
+        private static void BeginHold(string startClip,
+            float volume = 1f)
         {
             if (s_holding)
                 return;
             s_holding = true;
             s_holdStart = Time.time;
             if (startClip != null)
-                PlayOneShot(startClip, "stock cue");
+                PlayOneShot(startClip, "stock cue", volume);
+        }
+
+        // Per-gunpoint import_volume with the older-sidecar
+        // default (1) when the array is absent/short.
+        private static float PerGpVolume(
+            D3Sidecar.PlayerWeaponRecord rec, int gp)
+        {
+            if (rec == null ||
+                rec.PerGunpointSoundVolumes == null ||
+                gp < 0 ||
+                gp >= rec.PerGunpointSoundVolumes.Length)
+                return 1f;
+            return rec.PerGunpointSoundVolumes[gp];
         }
 
         internal static bool TryFireVauss(PlayerShip ship)
@@ -1598,7 +1623,8 @@ namespace GameMod
             s_ammo[1] -= cost;
             float wait = rec.Waits.Length > 0 ? rec.Waits[0] : 0.1f;
             bool loop = PlayLoop("MicrowaveSQ_loop",
-                "stock DRILLER cue", wait);
+                "stock DRILLER cue", wait,
+                rec.FiringSoundVolume);
             // Masks [4,2] alternate gunpoints; right/left muzzle
             // mapping is the named assumption until poc gunpoint
             // geometry is staged.
@@ -1643,7 +1669,8 @@ namespace GameMod
             s_ammo[7] -= cost;
             float wait = rec.Waits.Length > 0 ? rec.Waits[0] : 0.15f;
             bool loop = PlayLoop("DragonNapalm3_loop",
-                "stock FLAK cue", wait);
+                "stock FLAK cue", wait,
+                rec.FiringSoundVolume);
             Quaternion rot = ship.c_transform.localRotation;
             FireBolt(ship, ProjPrefab.proj_flak_cannon,
                 ship.m_muzzle_right, Spread(rot, kNapalmSpreadDeg),
@@ -1686,7 +1713,7 @@ namespace GameMod
             ship.c_player.UseEnergy(rec.EnergyUsage);
             float wait = rec.Waits.Length > 0 ? rec.Waits[0] : 0.15f;
             bool shot = PlayOneShot("Lazor1HitB",
-                "stock CYCLONE cue");
+                "stock CYCLONE cue", PerGpVolume(rec, 0));
             Quaternion rot = ship.c_transform.localRotation;
             FireBolt(ship, ProjPrefab.proj_vortex,
                 ship.m_muzzle_right, rot, 3, true, 0);
@@ -1927,9 +1954,11 @@ namespace GameMod
             float wait = rec.Waits.Length > step
                 ? rec.Waits[step] : 0.1f;
             bool loop = loopClip != null && PlayLoop(loopClip,
-                "stock cue", Math.Max(wait, 0.2f));
+                "stock cue", Math.Max(wait, 0.2f),
+                rec.FiringSoundVolume);
             bool shot = shotClip != null &&
-                PlayOneShot(shotClip, "stock cue");
+                PlayOneShot(shotClip, "stock cue",
+                    PerGpVolume(rec, 1));
             Quaternion rot = ship.c_transform.localRotation;
             int slot = 0;
             for (int gp = 0; gp < 8; gp++)
@@ -1972,7 +2001,8 @@ namespace GameMod
                 rec.ChargeRampTimeS, rec.ChargeRampMult,
                 rec.ChargeScalarCap);
             bool shot = PlayOneShot("FUSionBLAST",
-                "stock THUNDERBOLT cue");
+                "stock THUNDERBOLT cue",
+                rec.ReleaseSoundVolume);
             Quaternion rot = ship.c_transform.localRotation;
             int mask = rec.Masks.Length > 0 ? rec.Masks[0] : 6;
             s_pendingScalar = scalar;
@@ -2024,7 +2054,8 @@ namespace GameMod
                 return;
             }
             s_ammo[6] -= cost;
-            bool shot = PlayOneShot("MDfireB", "stock LANCER cue");
+            bool shot = PlayOneShot("MDfireB",
+                "stock LANCER cue", rec.ReleaseSoundVolume);
             FireBolt(ship, ProjPrefab.proj_beam,
                 ship.m_muzzle_center,
                 ship.c_transform.localRotation, 6, shot, 0);
@@ -2100,7 +2131,10 @@ namespace GameMod
         {
             if (s_omegaFiring && releaseSound)
                 PlayOneShot("WpnOmegaRelease",
-                    "stock CRUSHER cue");
+                    "stock CRUSHER cue",
+                    Record(s_data, 9) != null
+                        ? Record(s_data, 9)
+                            .ReleaseSoundVolume : 1f);
             s_omegaFiring = false;
             if (s_arcGo != null)
                 s_arcGo.SetActive(false);
@@ -2131,7 +2165,10 @@ namespace GameMod
                         s_holding = false;
                         StopLoop();
                         PlayOneShot("tmpMicroEndC",
-                            "stock REFLEX cue");
+                            "stock REFLEX cue",
+                            rec != null
+                                ? rec.ReleaseSoundVolume
+                                : 1f);
                     }
                     else if (held)
                         BeginHold(null);
@@ -2145,7 +2182,10 @@ namespace GameMod
                         BeginHold(null);
                         if (ship.m_refire_time <= 0f)
                             PlayLoop("VCwhirl_loop",
-                                "stock THUNDERBOLT cue", 0.25f);
+                                "stock THUNDERBOLT cue", 0.25f,
+                                rec != null
+                                    ? rec.FiringSoundVolume
+                                    : 1f);
                     }
                     else if (s_holding)
                         TryFireFusion(ship);
@@ -2192,7 +2232,10 @@ namespace GameMod
                         s_holding = false;
                         StopLoop();
                         PlayOneShot("WpnEMDCRelease",
-                            "stock CRUSHER cue");
+                            "stock CRUSHER cue",
+                            rec != null
+                                ? rec.ReleaseSoundVolume
+                                : 1f);
                     }
                     break;
                 case 9:
@@ -2238,7 +2281,8 @@ namespace GameMod
             s_dryLogged.Remove(9);
             ship.c_player.UseEnergy(rec.ElecEnergyPerS * dt);
             PlayLoop("WpnOmegaFire_loop", "stock CRUSHER cue",
-                0.25f);
+                0.25f, rec != null
+                    ? rec.FiringSoundVolume : 1f);
             s_omegaFiring = true;
             Vector3 origin = ship.m_muzzle_center != null
                 ? ship.m_muzzle_center.position

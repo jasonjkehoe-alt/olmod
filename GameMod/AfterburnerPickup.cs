@@ -74,6 +74,25 @@ namespace GameMod
     // The first build only scanned loaded bundles at StartLevel
     // + the 10 s ticker -- always too late, so LoadAsset never
     // found the mesh and the globe stood, silently. The assets
+    // Sound (Dec 17 2026, Jason: the afterburner has a
+    // sound in D3): table.gam sound page "AfterBurner"
+    // (AftrBrnr3.wav, looped, loop region [85756,97791),
+    // import_volume 0.61, min 10 / max 275 D3 units),
+    // loop-baked into the poc as AftrBrnr3_loop by
+    // tools/stage_afterburner_clip.py (which asserts those
+    // page values, so the constants below cannot drift
+    // from D3 data silently). Mechanism: stock boost
+    // already loops SoundEffect.boost_loop1 (slot 2) with
+    // a volume ramp in PlayerShip.UpdateBoostLoop, so on a
+    // D3 level we swap that slot's clip + slot volume
+    // (UnityAudio m_sound_effects / m_sound_effects_volume,
+    // the LaserLookSound pattern) and keep the stock ramp,
+    // fade-out and boost_end cue. No boost at spawn is
+    // unchanged: m_unlock_boost still gates USE_BOOST, so
+    // the loop cannot start before the pickup grants it
+    // (levels with no afterburner record keep stock boost
+    // and simply sound D3). Stock/MP levels restore the
+    // captured stock clip+volume exactly.
     // are therefore PRELOADED in a PostLoadCleanup Prefix while
     // the bundle is still loaded (the LaserLookSound.LoadAssets
     // pattern; unloadAllLoadedObjects is false, so the cached
@@ -100,6 +119,17 @@ namespace GameMod
         private static Material[] s_visualMaterials;
         private static bool s_visualLoadFailed;
         private static bool s_visualMissingLogged;
+        // Afterburner loop sound (Dec 17 2026): D3 page
+        // values asserted by the staging tool/verifier.
+        internal const string kBoostClipName =
+            "AftrBrnr3_loop";
+        internal const float kBoostImportVolume = 0.61f;
+        private const int kBoostSlot =
+            (int)SoundEffect.boost_loop1; // 2
+        private static AudioClip s_boostClip;
+        private static AudioClip s_stockBoostClip;
+        private static float s_stockBoostVolume = 1f;
+        private static bool s_boostSoundInstalled;
 
         // Pure start-state decision (offline-verifier driven):
         // returns the m_unlock_boost value to assert, or null
@@ -151,16 +181,26 @@ namespace GameMod
                 UnityEngine.Object.Destroy(s_driver);
                 s_driver = null;
             }
-            if (GameplayManager.IsMultiplayer)
-                return;
-            if (GameplayManager.Level == null ||
+            if (GameplayManager.IsMultiplayer ||
+                GameplayManager.Level == null ||
                 !GameplayManager.Level.IsAddOn)
+            {
+                RestoreBoostSound();
                 return;
+            }
             D3Sidecar.SidecarData data = D3Sidecar.Get();
-            if (data == null || data.AfterburnerCount == 0)
+            if (data == null)
+            {
+                RestoreBoostSound();
+                Debug.Log(kTag + " no sidecar; stock boost " +
+                    "and stock boost sound stand.");
+                return;
+            }
+            InstallBoostSound();
+            if (data.AfterburnerCount == 0)
             {
                 Debug.Log(kTag + " no afterburner record; " +
-                    "stock boost stands.");
+                    "stock boost stands (D3 boost sound).");
                 return;
             }
             bool itemPresent = ItemPresent(data);
@@ -248,6 +288,114 @@ namespace GameMod
         {
             s_visualLoadFailed = false;
             LoadVisualAssets();
+            LoadBoostClip();
+        }
+
+        private static void LoadBoostClip()
+        {
+            if (s_boostClip != null)
+                return;
+            try
+            {
+                foreach (AssetBundle bundle in
+                         AssetBundle.GetAllLoadedAssetBundles())
+                {
+                    if (bundle == null)
+                        continue;
+                    AudioClip clip =
+                        bundle.LoadAsset<AudioClip>(
+                            kBoostClipName);
+                    if (clip != null)
+                    {
+                        s_boostClip = clip;
+                        Debug.Log(kTag + " poc boost clip " +
+                            "loaded: " + clip.name);
+                        return;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " LoadBoostClip failed " +
+                    "(fail open): " + ex.Message);
+            }
+        }
+
+        private static bool BoostSoundArrays(
+            out AudioClip[] clips, out float[] volumes)
+        {
+            clips = null;
+            volumes = null;
+            try
+            {
+                UnityAudio audio = GameManager.m_audio;
+                if (audio == null)
+                    return false;
+                FieldInfo fc = typeof(UnityAudio).GetField(
+                    "m_sound_effects",
+                    BindingFlags.NonPublic |
+                    BindingFlags.Instance);
+                FieldInfo fv = typeof(UnityAudio).GetField(
+                    "m_sound_effects_volume",
+                    BindingFlags.NonPublic |
+                    BindingFlags.Instance);
+                if (fc == null || fv == null)
+                    return false;
+                clips = (AudioClip[])fc.GetValue(audio);
+                volumes = (float[])fv.GetValue(audio);
+                return clips != null && volumes != null &&
+                    kBoostSlot < clips.Length &&
+                    kBoostSlot < volumes.Length;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " BoostSoundArrays failed " +
+                    "(fail open): " + ex.Message);
+                return false;
+            }
+        }
+
+        private static void InstallBoostSound()
+        {
+            LoadBoostClip();
+            if (s_boostClip == null)
+            {
+                Debug.Log(kTag + " boost clip " +
+                    kBoostClipName + " not staged; stock " +
+                    "boost sound stands (named debt).");
+                return;
+            }
+            AudioClip[] clips;
+            float[] volumes;
+            if (!BoostSoundArrays(out clips, out volumes))
+                return;
+            if (!s_boostSoundInstalled)
+            {
+                s_stockBoostClip = clips[kBoostSlot];
+                s_stockBoostVolume = volumes[kBoostSlot];
+            }
+            clips[kBoostSlot] = s_boostClip;
+            volumes[kBoostSlot] = kBoostImportVolume;
+            s_boostSoundInstalled = true;
+            Debug.Log(kTag + " boost sound swapped to D3 " +
+                "AfterBurner (AftrBrnr3_loop, slot " +
+                kBoostSlot + ", vol=" +
+                kBoostImportVolume + ").");
+        }
+
+        private static void RestoreBoostSound()
+        {
+            if (!s_boostSoundInstalled)
+                return;
+            AudioClip[] clips;
+            float[] volumes;
+            if (BoostSoundArrays(out clips, out volumes))
+            {
+                clips[kBoostSlot] = s_stockBoostClip;
+                volumes[kBoostSlot] = s_stockBoostVolume;
+            }
+            s_boostSoundInstalled = false;
+            Debug.Log(kTag + " boost sound restored stock.");
         }
 
         private static bool LoadVisualAssets()

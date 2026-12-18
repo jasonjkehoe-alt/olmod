@@ -326,6 +326,15 @@ namespace GameMod
             public string VisualKind;
             public string FiringSoundName;
             public string ReleaseSoundName;
+            // D3 sound-page import_volume per slot (Dec 17
+            // 2026 audio volumes): D3 scales the sample data
+            // by this at load (soundload.cpp), so a byte-exact
+            // staged wav must play at this gain to match D3.
+            // Default 1 = older sidecar / silent slot (the
+            // pre-fix behaviour, never a refusal).
+            public float FiringSoundVolume = 1f;
+            public float ReleaseSoundVolume = 1f;
+            public float[] PerGunpointSoundVolumes;
             public string PickupGeneric;
             public int PickupAmmoCount; // -1 = none carried
             public string PickupModel;
@@ -417,6 +426,9 @@ namespace GameMod
             public string Smoke;
             public string FireSoundName;
             public string FireSoundFile;
+            // Weapon-page sound[0] import_volume (Dec 17 2026
+            // audio volumes); default 1 = older sidecar.
+            public float FireSoundVolume = 1f;
             public string PickupGeneric;
             public int PickupAmmoCount; // -1 = none carried
             public string PickupModel;
@@ -558,6 +570,12 @@ namespace GameMod
             // the recipe carries only the single Clip (older
             // sidecars parse unchanged).
             public string[] Clips;
+            // Per-step fire-sound import_volume aligned with
+            // Waits (fire_sounds[] sound-page tail, Dec 17
+            // 2026 audio volumes). Null = older sidecar with
+            // no fire_sounds[] (stock cue volumes stand);
+            // a null step entry parses as 1.
+            public float[] FireSoundVolumes;
             public bool HasHoming;
             public float Homing;
             public float Damage;
@@ -3563,6 +3581,29 @@ namespace GameMod
                                 FireSoundName = fsName,
                                 FireSoundFile = fsFile,
                             };
+                            // Per-step fire-sound volumes
+                            // (Dec 17 2026 audio volumes):
+                            // fire_sounds[] aligned with
+                            // waits; absent/misaligned =
+                            // null (stock cue volumes stand,
+                            // never a refusal for a volume).
+                            JArray fireSounds =
+                                bat["fire_sounds"] as JArray;
+                            if (fireSounds != null &&
+                                fireSounds.Count ==
+                                    waitVals.Length)
+                            {
+                                float[] volVals =
+                                    new float[fireSounds.Count];
+                                for (int k = 0;
+                                     k < fireSounds.Count; k++)
+                                    volVals[k] =
+                                        SoundImportVolume(
+                                            fireSounds[k]
+                                                as JObject);
+                                batRecord.FireSoundVolumes =
+                                    volVals;
+                            }
                             // Weapon pipeline page fields
                             // (optional; older sidecars parse
                             // unchanged, defaults stand).
@@ -4335,6 +4376,21 @@ namespace GameMod
 
 
 
+        // Sound-page import_volume reader (Dec 17 2026 audio
+        // volumes): absent/null page or field = 1 (older
+        // sidecar, pre-fix gain); a present malformed value
+        // also degrades to 1 -- a volume must never refuse
+        // the whole sidecar (Dec 17 sidecar-refusal lesson).
+        private static float SoundImportVolume(JObject page)
+        {
+            float vol;
+            if (page != null &&
+                GetNonNegativeFloat(page, "import_volume",
+                    out vol))
+                return vol;
+            return 1f;
+        }
+
         // player_weapons[] deep validation (Wave 3 identity
         // core): additive section; absent = empty (older
         // sidecar, identity core off, stock weapons stand).
@@ -4472,6 +4528,17 @@ namespace GameMod
                     firingName = GetString(firing, "name");
                 if (release != null)
                     releaseName = GetString(release, "name");
+                float firingVol = SoundImportVolume(firing);
+                float releaseVol = SoundImportVolume(release);
+                float[] perGpVols = null;
+                JArray perGp = sounds["per_gunpoint"] as JArray;
+                if (perGp != null)
+                {
+                    perGpVols = new float[perGp.Count];
+                    for (int k = 0; k < perGp.Count; k++)
+                        perGpVols[k] = SoundImportVolume(
+                            perGp[k] as JObject);
+                }
                 string pickupModel;
                 if (!GetNullableString(pickup, "model",
                         out pickupModel))
@@ -4718,6 +4785,9 @@ namespace GameMod
                     VisualKind = GetString(visual, "kind"),
                     FiringSoundName = firingName,
                     ReleaseSoundName = releaseName,
+                    FiringSoundVolume = firingVol,
+                    ReleaseSoundVolume = releaseVol,
+                    PerGunpointSoundVolumes = perGpVols,
                     PickupGeneric = GetString(pickup, "generic"),
                     PickupAmmoCount = pickupAmmo,
                     PickupModel = pickupModel,
@@ -4897,13 +4967,18 @@ namespace GameMod
                     if (sndNames != null && sndNames.Count > 0 &&
                         sndNames[0].Type == JTokenType.String)
                         fireSound = (string)sndNames[0];
+                    float fireSoundVol = 1f;
                     JArray snds = page["sounds"] as JArray;
                     if (snds != null && snds.Count > 0)
                     {
                         JObject s0 = snds[0] as JObject;
                         if (s0 != null)
+                        {
                             fireSoundFile =
                                 GetString(s0, "file");
+                            fireSoundVol =
+                                SoundImportVolume(s0);
+                        }
                     }
                     var outRec = new PlayerSecondaryRecord
                     {
@@ -4936,6 +5011,7 @@ namespace GameMod
                         Smoke = GetString(page, "smoke"),
                         FireSoundName = fireSound,
                         FireSoundFile = fireSoundFile,
+                        FireSoundVolume = fireSoundVol,
                         PickupGeneric =
                             GetString(pickup, "generic"),
                         PickupAmmoCount = pickupAmmo,

@@ -357,6 +357,18 @@ namespace GameMod
             return clip;
         }
 
+        // Per-step fire-sound import_volume (Dec 17 2026
+        // audio volumes): null = no fire_sounds[] in the
+        // sidecar, stock cue volumes stand. Pure.
+        internal static float? VolumeForStep(float[] volumes,
+            int maskIndex)
+        {
+            if (volumes == null || maskIndex < 0 ||
+                maskIndex >= volumes.Length)
+                return null;
+            return volumes[maskIndex];
+        }
+
         // Level-load lifecycle: 1 = (re)latch for this D3 level,
         // -1 = clear all state (stock level), 0 = no-op. Mirrors
         // LaserLookSound.LifecycleDecision.
@@ -513,6 +525,11 @@ namespace GameMod
 
         // Cue-slot capture for the in-flight shot (Gyro pattern).
         private static List<KeyValuePair<int, AudioClip>> s_cueCapture;
+        // Captured cue element volumes for the in-flight
+        // shot (Dec 17 2026 audio volumes), restored with
+        // the clips in RestoreCue.
+        private static List<KeyValuePair<SFXCueElement,
+            float[]>> s_cueVolCapture;
         private static readonly Dictionary<string, AudioClip> s_clips =
             new Dictionary<string, AudioClip>();
         private static bool s_clipsLoaded;
@@ -628,7 +645,7 @@ namespace GameMod
             s_pendingRobotId = -1;
             s_pendingBattery = null;
             s_pendingBot = null;
-            s_cueCapture = null;
+            RestoreCue();
             // Pooled projectiles die with the level; any visual
             // child still tracked is stale. Destroy what we can
             // still reach so a stock level never shows a ring.
@@ -1019,11 +1036,13 @@ namespace GameMod
         // firing cue reads, capturing originals for restore (the
         // sound plays inside Projectile.Fire, so the swap brackets
         // it; restoring after cannot affect the started source).
-        private static void SwapCue(Projectile proj, string clipName)
+        private static void SwapCue(Projectile proj,
+            string clipName, float? volume)
         {
             try
             {
                 s_cueCapture = null;
+                s_cueVolCapture = null;
                 if (string.IsNullOrEmpty(clipName))
                     return;
                 AudioClip clip;
@@ -1049,6 +1068,8 @@ namespace GameMod
                 if (data == null)
                     return;
                 var capture = new List<KeyValuePair<int, AudioClip>>();
+                var volCapture = new List<KeyValuePair<
+                    SFXCueElement, float[]>>();
                 for (int i = 0; i < data.num_layers &&
                      i < data.layers.Length; i++)
                 {
@@ -1068,10 +1089,34 @@ namespace GameMod
                             capture.Add(new KeyValuePair<int, AudioClip>(
                                 slot, arr[slot]));
                         arr[slot] = clip;
+                        if (volume.HasValue)
+                        {
+                            // D3-true gain (Dec 17 2026):
+                            // D3 scales the sample by
+                            // import_volume at load; the
+                            // stock cue layers each play
+                            // one element, so installing
+                            // the D3 clip in every layer
+                            // at stock volumes both
+                            // duplicated it and dropped
+                            // the D3 scale. Layer 0 plays
+                            // at import_volume, the rest
+                            // are silenced for this shot.
+                            volCapture.Add(new KeyValuePair<
+                                SFXCueElement, float[]>(el,
+                                new float[] { el.vol_min,
+                                    el.vol_max }));
+                            float v = i == 0
+                                ? volume.Value : 0f;
+                            el.vol_min = v;
+                            el.vol_max = v;
+                        }
                     }
                 }
                 if (capture.Count > 0)
                     s_cueCapture = capture;
+                if (volCapture.Count > 0)
+                    s_cueVolCapture = volCapture;
             }
             catch (Exception ex)
             {
@@ -1084,6 +1129,16 @@ namespace GameMod
         {
             try
             {
+                if (s_cueVolCapture != null)
+                {
+                    foreach (KeyValuePair<SFXCueElement,
+                                 float[]> kv in s_cueVolCapture)
+                    {
+                        kv.Key.vol_min = kv.Value[0];
+                        kv.Key.vol_max = kv.Value[1];
+                    }
+                    s_cueVolCapture = null;
+                }
                 if (s_cueCapture == null)
                     return;
                 AudioClip[] arr = SoundEffectsArray();
@@ -2055,7 +2110,11 @@ namespace GameMod
                     SwapCue(__instance, ClipForStep(
                         s_pendingBattery.Record.Clip,
                         s_pendingBattery.Record.Clips,
-                        s_pendingBattery.MaskIndex));
+                        s_pendingBattery.MaskIndex),
+                        VolumeForStep(
+                            s_pendingBattery.Record
+                                .FireSoundVolumes,
+                            s_pendingBattery.MaskIndex));
                 }
                 catch (Exception ex)
                 {
