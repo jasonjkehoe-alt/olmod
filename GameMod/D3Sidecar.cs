@@ -1009,6 +1009,7 @@ namespace GameMod
             public bool Enabled;
             public string CompMode; // dallas|enter|destroy|player_weapon|player|activate|null
             public bool ConsumerActive;
+            public bool RescueChainRoute;
             public List<GoalItemRecord> Items =
                 new List<GoalItemRecord>();
             public List<GoalEventRecord> CompletionEvents =
@@ -5347,6 +5348,31 @@ namespace GameMod
                 refusal = "goals is not an array";
                 return false;
             }
+            // Rescue-chain actor route (Dec 17 2026 regression
+            // fix): a goal the converter marked
+            // rescue_chain_route is completed/enabled by the
+            // RescueChain scripted actor (found-prisoner
+            // interval check, loading timer), which no Dallas
+            // proximity route can observe. That claim is a
+            // real completion route ONLY when this sidecar
+            // carries a rescue_chain record naming the goal
+            // title in its goals map; a bare flag with no
+            // record (or a title the record does not name)
+            // is a consumer_active lie and refuses whole,
+            // like every other route claim.
+            var rescueTitles = new HashSet<string>();
+            JObject rescueChain = root["rescue_chain"] as JObject;
+            JObject rescueGoals = rescueChain == null ? null
+                : rescueChain["goals"] as JObject;
+            if (rescueGoals != null)
+                foreach (JProperty prop in rescueGoals.Properties())
+                {
+                    string title = prop.Value != null &&
+                        prop.Value.Type == JTokenType.String
+                        ? (string)prop.Value : null;
+                    if (!string.IsNullOrEmpty(title))
+                        rescueTitles.Add(title);
+                }
             var seen = new HashSet<int>();
             for (int i = 0; i < goals.Count; i++)
             {
@@ -5440,6 +5466,24 @@ namespace GameMod
                     refusal = "goals[" + i + "] " + eventRefusal;
                     return false;
                 }
+                bool rescueRoute = false;
+                if (rec["rescue_chain_route"] != null &&
+                    !GetBool(rec, "rescue_chain_route",
+                        out rescueRoute))
+                {
+                    refusal = "goals[" + i +
+                        "] rescue_chain_route is not a bool";
+                    return false;
+                }
+                if (rescueRoute &&
+                    !rescueTitles.Contains(goal.Title))
+                {
+                    refusal = "goals[" + i +
+                        "] rescue_chain_route without a " +
+                        "rescue_chain record naming the goal";
+                    return false;
+                }
+                goal.RescueChainRoute = rescueRoute;
                 if (active)
                 {
                     bool dallasRoute = false;
@@ -5458,7 +5502,8 @@ namespace GameMod
                         foreach (GoalItemRecord item in goal.Items)
                             if (!item.HasPos)
                                 itemRoute = false;
-                    if (!dallasRoute && !itemRoute)
+                    if (!dallasRoute && !itemRoute &&
+                        !rescueRoute)
                     {
                         refusal = "goals[" + i +
                             "] consumer_active without a completion " +
