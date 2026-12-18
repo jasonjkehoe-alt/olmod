@@ -813,11 +813,133 @@ namespace GameMod
             }
         }
 
+        // Baked portal-face glass (Dec 18 2026, Jason third
+        // report: vat glass BLACK, not milky). Root cause,
+        // measured in the live .sp material commands: the
+        // baked MeshGlass1 material carries the editor glass
+        // recipe (_TintColor 0.07/0.085/0.11, gloss 0.7) but
+        // NO _Mode/_SrcBlend/_DstBlend/_ZWrite and no
+        // _ALPHABLEND_ON -- it renders OPAQUE dark. The two
+        // ScriptedFaceSwaps overlays and the hidden pane prop
+        // were never the whole stack: this baked face sits
+        // under both overlays, so every alpha/tint fix on the
+        // overlays only changed the sheen over a black wall
+        // (bright gloss = milky Dec 17, tint-capped = black
+        // Dec 18). Control: the sky sun-disc material in the
+        // same .sp carries the full Fade blend command set.
+        // Fix: force the baked glass material transparent
+        // with the same Standard recipe ScriptedFaceSwaps
+        // uses for alpha stages. Universal by texture name
+        // (D3 pane textures + sidecar glass tex names), runs
+        // even with no sidecar glass records (L3-L5 baked
+        // MeshGlass1), pane-prop/overlay materials excluded.
+        // Baked alpha 0.10 colour x tex alpha (130 bg /
+        // 220 wire) under the two 0.08 overlays: total
+        // opacity ~0.13 bg / ~0.21 wire -- clearly
+        // see-through, faint wire read. Breakable/scripted
+        // rules untouched (visual material only).
+        internal const float kBakedGlassAlpha = 0.10f;
+
+        internal static bool IsBakedGlassTexture(string texName)
+        {
+            if (string.IsNullOrEmpty(texName))
+                return false;
+            string t = texName.Trim().ToLowerInvariant();
+            return t == "meshglass1" || t == "dirty glass";
+        }
+
+        private static void ForceBakedGlassTransparent()
+        {
+            try
+            {
+                var texNames = new HashSet<string>(
+                    StringComparer.OrdinalIgnoreCase)
+                    { "meshglass1", "dirty glass" };
+                D3Sidecar.SidecarData data = D3Sidecar.Get();
+                if (data != null && data.Glass != null)
+                    foreach (var rec in data.Glass)
+                        if (!string.IsNullOrEmpty(rec.Tex))
+                            texNames.Add(rec.Tex);
+                Shader std = Shader.Find("Standard");
+                if (std == null)
+                    return;
+                var done = new HashSet<int>();
+                int forced = 0, renderers = 0;
+                foreach (Renderer r in UnityEngine.Object
+                             .FindObjectsOfType<Renderer>())
+                {
+                    if (r == null)
+                        continue;
+                    Material[] mats = r.sharedMaterials;
+                    if (mats == null)
+                        continue;
+                    foreach (Material m in mats)
+                    {
+                        if (m == null || m.mainTexture == null ||
+                            !texNames.Contains(m.mainTexture.name))
+                            continue;
+                        string mn = m.name ?? "";
+                        if (mn.IndexOf("glassquad",
+                                StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            mn.IndexOf("glasshex",
+                                StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            mn.EndsWith("_d3glass") ||
+                            mn.EndsWith("_seethrough") ||
+                            mn.EndsWith("_scripted_face"))
+                            continue;
+                        renderers++;
+                        if (!done.Add(m.GetInstanceID()))
+                            continue;
+                        Texture tex = m.mainTexture;
+                        Vector2 scale = m.mainTextureScale;
+                        Vector2 offset = m.mainTextureOffset;
+                        Debug.Log(kTag + " baked glass material '" +
+                            mn + "' tex '" + tex.name +
+                            "' shader '" +
+                            (m.shader != null ? m.shader.name : "null") +
+                            "' queue " + m.renderQueue +
+                            " -> forced transparent Standard alpha " +
+                            kBakedGlassAlpha);
+                        m.shader = std;
+                        m.mainTexture = tex;
+                        m.mainTextureScale = scale;
+                        m.mainTextureOffset = offset;
+                        ZeroGlassGloss(m);
+                        m.DisableKeyword("_EMISSION");
+                        if (m.HasProperty("_EmissionColor"))
+                            m.SetColor("_EmissionColor", Color.black);
+                        m.SetFloat("_Mode", 3f);
+                        m.SetInt("_SrcBlend", (int)
+                            UnityEngine.Rendering.BlendMode.SrcAlpha);
+                        m.SetInt("_DstBlend", (int)
+                            UnityEngine.Rendering.BlendMode
+                                .OneMinusSrcAlpha);
+                        m.SetInt("_ZWrite", 0);
+                        m.DisableKeyword("_ALPHATEST_ON");
+                        m.EnableKeyword("_ALPHABLEND_ON");
+                        m.DisableKeyword("_ALPHAPREMULTIPLY_ON");
+                        m.renderQueue = 3000;
+                        ApplySeeThroughTint(m, kBakedGlassAlpha);
+                        forced++;
+                    }
+                }
+                Debug.Log(kTag + " baked glass: forced " + forced +
+                    " material(s) transparent (" + renderers +
+                    " renderer slot(s))");
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " baked glass force failed " +
+                    "(fail open): " + ex.Message);
+            }
+        }
+
         internal static void Bind(string when)
         {
             s_panes.Clear();
             s_byDestroyable.Clear();
             s_glassMaterial = null;
+            ForceBakedGlassTransparent();
             try
             {
                 D3Sidecar.SidecarData data = D3Sidecar.Get();
