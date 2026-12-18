@@ -5885,11 +5885,15 @@ namespace GameMod
                      op == "portal_render_set") &&
                     (action.Portal < 0 || action.RoomNum < 0))
                     derivableActive = false;
+                // timer_id -1 is a real D3 object timer (the
+                // object's own EVT_TIMER, e.g. Octa switch
+                // re-arm); only a null timer_id is unparsed.
                 if ((op == "level_timer" ||
                      op == "object_timer") &&
                     (rec["delay_s"] == null ||
                      rec["delay_s"].Type == JTokenType.Null ||
-                     timerId < 0))
+                     rec["timer_id"] == null ||
+                     rec["timer_id"].Type == JTokenType.Null))
                     derivableActive = false;
                 if (active != derivableActive)
                 {
