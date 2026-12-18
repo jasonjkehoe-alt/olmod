@@ -890,7 +890,19 @@ namespace GameMod
                 m.EnableKeyword("_ALPHABLEND_ON");
                 m.DisableKeyword("_ALPHAPREMULTIPLY_ON");
                 m.renderQueue = 3000;
-                if (m.HasProperty("_Color"))
+                // Glass stages get the really-see-through
+                // treatment (alpha x0.38, tint capped; see
+                // GlassGuard.ApplySeeThroughTint). Non-glass
+                // alpha stages keep their authored alpha.
+                bool isGlass = stage.Texture != null &&
+                    stage.Texture.IndexOf("glass",
+                        StringComparison.OrdinalIgnoreCase) >= 0;
+                if (isGlass)
+                {
+                    GlassGuard.ApplySeeThroughTint(m,
+                        GlassGuard.SeeThroughAlpha(stage.Alpha));
+                }
+                else if (m.HasProperty("_Color"))
                 {
                     Color c = m.color;
                     c.a = stage.Alpha;

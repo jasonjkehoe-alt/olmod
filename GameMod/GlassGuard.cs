@@ -209,6 +209,53 @@ namespace GameMod
         // the gloss terms on EVERY glass alpha material --
         // pane props at bind, see-through clones, face-swap
         // alpha stages (ScriptedFaceSwaps calls this too).
+        // Really see-through glass (Jason Dec 17 20:16 flight:
+        // vat window still not see-through with pane hidden +
+        // gloss 0 + D3 alpha 0.21 on both MeshGlass1 faces).
+        // Proven stack then: 2 lit Standard overlays, texture
+        // RGB mean (67,83,106) with 38.5% bright wire pixels at
+        // tex alpha 220, under a 3.13-intensity blue point
+        // light 3.9 m inside the pane -- diffuse wash, not
+        // opacity math (effective opacity was already ~0.25).
+        // D3 glass is unlit alpha over a dark room; ours is
+        // lit. Fix universally for glass visuals only (pane
+        // props, see-through clones, glass face-swap stages):
+        // scale color alpha to 38% of the D3 page alpha and
+        // cap tint brightness at 0.35 so the diffuse term can
+        // no longer wash the window out. Breakable rules,
+        // colliders and scripted break are untouched.
+        internal const float kGlassAlphaScale = 0.38f;
+        internal const float kGlassTintMax = 0.35f;
+        internal const float kGlassPaneAlphaMax = 0.16f;
+
+        internal static float SeeThroughAlpha(float d3Alpha)
+        {
+            return d3Alpha * kGlassAlphaScale;
+        }
+
+        // Idempotent: re-applying to an already-tinted clone
+        // is a no-op (tint capped, not multiplied down).
+        internal static void ApplySeeThroughTint(
+            Material m, float alpha)
+        {
+            if (m == null)
+                return;
+            ZeroGlassGloss(m);
+            if (!m.HasProperty("_Color"))
+                return;
+            Color c = m.color;
+            float peak = Mathf.Max(c.r, Mathf.Max(c.g, c.b));
+            if (peak > kGlassTintMax)
+            {
+                float s = kGlassTintMax / peak;
+                c.r *= s;
+                c.g *= s;
+                c.b *= s;
+            }
+            c.a = alpha;
+            m.color = c;
+        }
+
         internal static void ZeroGlassGloss(Material m)
         {
             if (m == null)
@@ -246,7 +293,11 @@ namespace GameMod
                         continue;
                     Material clone = new Material(mats[i]);
                     clone.name = mats[i].name + "_d3glass";
-                    ZeroGlassGloss(clone);
+                    float paneAlpha = clone.HasProperty("_Color")
+                        ? Mathf.Min(clone.color.a,
+                              kGlassPaneAlphaMax)
+                        : kGlassPaneAlphaMax;
+                    ApplySeeThroughTint(clone, paneAlpha);
                     mats[i] = clone;
                     dirty = true;
                 }
@@ -989,7 +1040,7 @@ namespace GameMod
                      s_pendingAlpha)
             {
                 Vector3 pos = req.Key;
-                float alpha = req.Value;
+                float alpha = SeeThroughAlpha(req.Value);
                 Pane best = null;
                 float bestDist = 2.0f;
                 foreach (Pane pane in s_panes)
@@ -1024,13 +1075,7 @@ namespace GameMod
                             continue;
                         Material clone = new Material(mats[i]);
                         clone.name = mats[i].name + "_seethrough";
-                        ZeroGlassGloss(clone);
-                        if (clone.HasProperty("_Color"))
-                        {
-                            Color c = clone.color;
-                            c.a = alpha;
-                            clone.color = c;
-                        }
+                        ApplySeeThroughTint(clone, alpha);
                         mats[i] = clone;
                     }
                     r.sharedMaterials = mats;
