@@ -113,6 +113,11 @@ namespace GameMod
                 new Dictionary<string, string>();
             public Dictionary<string, bool> DoorLocked =
                 new Dictionary<string, bool>();
+            // Dallas anim frame by object position key
+            // (Dec 18 2026 Octa): aObjPlayAnim end frame,
+            // read back by qObjAnimFrame(me_handle) guards.
+            public Dictionary<string, float> AnimFrames =
+                new Dictionary<string, float>();
             public List<string> Inventory = new List<string>();
             public List<string> AiGoals = new List<string>();
             public Dictionary<int, string> SavedHandles =
@@ -147,6 +152,13 @@ namespace GameMod
             if (a.TargetKind == "event_object")
                 return "event_object";
             return "none";
+        }
+
+        public static string PosKey(Vector3 p)
+        {
+            return p.x.ToString("0.0") + "," +
+                   p.y.ToString("0.0") + "," +
+                   p.z.ToString("0.0");
         }
 
         private static bool Compare(float lhs, string op, float rhs)
@@ -196,6 +208,16 @@ namespace GameMod
                     if ((c.Index == a.RootScript ||
                          c.Index == a.Script) && lhs > 0)
                         lhs -= 1;
+                }
+                else if (c.Kind == "object_anim_frame")
+                {
+                    // Root object's Dallas anim frame, keyed
+                    // by root position (the switch the script
+                    // is attached to). Unset = frame 0.
+                    float v;
+                    lhs = a.HasRootPos &&
+                        store.AnimFrames.TryGetValue(
+                            PosKey(a.RootPos), out v) ? v : 0f;
                 }
                 else if (c.Kind == "event_is_player")
                 {
@@ -394,6 +416,11 @@ namespace GameMod
                     return "timer " + a.TimerId + " cancelled";
                 case "timer_show":
                     return "timer " + a.TimerId + " shown (recorded)";
+                case "play_anim":
+                    if (a.HasTargetPos)
+                        store.AnimFrames[PosKey(a.TargetPos)] =
+                            a.Value;
+                    return "anim frame " + key + " -> " + a.Value;
                 case "door_lock":
                     store.DoorLocked[key] = a.Value != 0f;
                     return "door " + key + " locked=" +
@@ -679,6 +706,46 @@ namespace GameMod
             Debug.Log(kTag + " " + active + "/" + s_actions.Count +
                 " action(s) consumer_active across " + roots.Count +
                 " root script(s).");
+            // DF_LOCKED initial door state (Dec 18 2026 L3
+            // RadioDoor): native doors the D3 doorway marks
+            // locked start LOCKED; script door_lock actions
+            // unlock them. Key-locked doors (LEVELn) keep
+            // stock key behaviour. Save/load re-derives the
+            // same way; a door unlocked before a save
+            // re-locks on load until its switch root
+            // restore-fires (named limitation).
+            foreach (D3Sidecar.DoorRecord door in data.Doors)
+            {
+                if (!door.InitialLocked ||
+                    !(door.Lock == null || door.Lock == "NONE"))
+                    continue;
+                DoorBase sceneDoor = Nearest<DoorBase>(
+                    door.Pos, kTargetRadius);
+                if (sceneDoor == null)
+                {
+                    Debug.Log(kTag + " initial-locked door at " +
+                        door.Pos + " has no scene DoorBase; " +
+                        "left stock.");
+                    continue;
+                }
+                PropertyInfo prop = sceneDoor.GetType()
+                    .GetProperty("LockType");
+                FieldInfo field = prop == null
+                    ? sceneDoor.GetType().GetField("LockType")
+                    : null;
+                Type lockType = prop != null
+                    ? prop.PropertyType
+                    : field != null ? field.FieldType : null;
+                if (lockType == null || !lockType.IsEnum)
+                    continue;
+                object value = Enum.Parse(lockType, "LOCKED");
+                if (prop != null)
+                    prop.SetValue(sceneDoor, value, null);
+                else
+                    field.SetValue(sceneDoor, value);
+                Debug.Log(kTag + " door at " + door.Pos +
+                    " initial LOCKED (DF_LOCKED).");
+            }
             // Level-start roots fire now.
             foreach (int root in roots)
             {
