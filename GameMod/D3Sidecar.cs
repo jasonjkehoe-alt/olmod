@@ -175,6 +175,12 @@ namespace GameMod
             public int MineIndex; // -1 when the record carries none
             public int Portal; // -1 when the record carries none
             public string Lock; // may be null
+            // DF_LOCKED doorway initial state (Dec 18 2026
+            // L3 RadioDoor): kinematics.initial_locked.
+            // ScriptState applies LockType=LOCKED at
+            // StartLevel when Lock is NONE/null; key locks
+            // (LEVELn) own their door. Absent = false.
+            public bool InitialLocked;
             public bool HasKinematics;
             public string MotionKind; // slide|split|iris|swing|static|circular
             public string MotionAxis; // may be null
@@ -1028,6 +1034,7 @@ namespace GameMod
             public string CompMode; // dallas|enter|destroy|player_weapon|player|activate|null
             public bool ConsumerActive;
             public bool RescueChainRoute;
+            public bool LightningChainRoute;
             public List<GoalItemRecord> Items =
                 new List<GoalItemRecord>();
             public List<GoalEventRecord> CompletionEvents =
@@ -1229,7 +1236,7 @@ namespace GameMod
         // sidecar (the goals/soundsources pattern).
         internal class GuardConditionRecord
         {
-            // flag|var|script_counter|event_is_player|event_in_room
+            // flag|var|script_counter|event_is_player|event_in_room|object_anim_frame
             public string Kind;
             public int Index;
             public string Op;
@@ -2534,6 +2541,11 @@ namespace GameMod
                         }
                         door.HasKinematics = true;
                         door.MotionKind = kind;
+                        if (kin["initial_locked"] != null &&
+                            kin["initial_locked"].Type ==
+                                JTokenType.Boolean)
+                            door.InitialLocked =
+                                (bool)kin["initial_locked"];
                         string axis;
                         string model;
                         string route;
@@ -5449,6 +5461,22 @@ namespace GameMod
                     if (!string.IsNullOrEmpty(title))
                         rescueTitles.Add(title);
                 }
+            // Lightning-chain actor route (Dec 18 2026 L3
+            // antennas): same discipline as rescue -- the
+            // route counts only when a lightning_chain
+            // record names the goal title.
+            var lightningTitles = new HashSet<string>();
+            JObject lightningChain =
+                root["lightning_chain"] as JObject;
+            string lightningGoal = lightningChain == null
+                ? null
+                : (lightningChain["goal_title"] != null &&
+                   lightningChain["goal_title"].Type ==
+                       JTokenType.String
+                   ? (string)lightningChain["goal_title"]
+                   : null);
+            if (!string.IsNullOrEmpty(lightningGoal))
+                lightningTitles.Add(lightningGoal);
             var seen = new HashSet<int>();
             for (int i = 0; i < goals.Count; i++)
             {
@@ -5560,6 +5588,24 @@ namespace GameMod
                     return false;
                 }
                 goal.RescueChainRoute = rescueRoute;
+                bool lightningRoute = false;
+                if (rec["lightning_chain_route"] != null &&
+                    !GetBool(rec, "lightning_chain_route",
+                        out lightningRoute))
+                {
+                    refusal = "goals[" + i +
+                        "] lightning_chain_route is not a bool";
+                    return false;
+                }
+                if (lightningRoute &&
+                    !lightningTitles.Contains(goal.Title))
+                {
+                    refusal = "goals[" + i +
+                        "] lightning_chain_route without a " +
+                        "lightning_chain record naming the goal";
+                    return false;
+                }
+                goal.LightningChainRoute = lightningRoute;
                 if (active)
                 {
                     bool dallasRoute = false;
@@ -5579,7 +5625,7 @@ namespace GameMod
                             if (!item.HasPos)
                                 itemRoute = false;
                     if (!dallasRoute && !itemRoute &&
-                        !rescueRoute)
+                        !rescueRoute && !lightningRoute)
                     {
                         refusal = "goals[" + i +
                             "] consumer_active without a completion " +
@@ -5621,7 +5667,7 @@ namespace GameMod
                 "attach_existing", "detach", "give_key",
                 "give_invisible_key",
                 "door_lock", "door_activate", "door_set_pos",
-                "door_stop",
+                "door_stop", "play_anim",
                 "portal_break_glass", "portal_render_set",
             };
         private static readonly HashSet<string> kPhysicalOps =
@@ -5638,6 +5684,7 @@ namespace GameMod
                 "level_timer", "object_timer", "cancel_timer",
                 "save_handle", "vulnerable", "invulnerable",
                 "portal_break_glass", "portal_render_set",
+                "play_anim",
             };
         private static readonly HashSet<string> kTargetlessOps =
             new HashSet<string>

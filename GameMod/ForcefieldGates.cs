@@ -582,6 +582,65 @@ namespace GameMod
             return true;
         }
 
+        // External actor drop (Dec 18 2026 lightning tower):
+        // a destroy_count field whose owner is a scripted
+        // actor (LT) has no stock wiring and no gate here.
+        // Drop the scene Forcefield nearest the sidecar
+        // record position for the named room/portal.
+        internal static bool DropExternal(string roomName,
+            int portal, Vector3 pos)
+        {
+            D3Sidecar.SidecarData data = D3Sidecar.Get();
+            if (data != null)
+                foreach (var rec in data.Forcefields)
+                {
+                    if (rec.Room == null || roomName == null ||
+                        rec.Portal != portal)
+                        continue;
+                    if (rec.Room != roomName &&
+                        !rec.Room.StartsWith(roomName) &&
+                        !roomName.StartsWith(rec.Room))
+                        continue;
+                    pos = rec.Pos;
+                    break;
+                }
+            Forcefield[] scene =
+                UnityEngine.Object.FindObjectsOfType<Forcefield>();
+            Forcefield best = null;
+            float bestDist = float.MaxValue;
+            foreach (Forcefield ff in scene)
+            {
+                if (ff == null || ff.gameObject == null)
+                    continue;
+                float d = Vector3.Distance(
+                    ff.transform.position, pos);
+                if (d < bestDist)
+                {
+                    bestDist = d;
+                    best = ff;
+                }
+            }
+            if (best == null || bestDist > kMatchRadius)
+            {
+                Debug.Log(kTag + " DropExternal room " +
+                    (roomName ?? "?") + " portal " + portal +
+                    ": no scene Forcefield within " +
+                    kMatchRadius + " m of " + pos +
+                    " (nearest " + bestDist.ToString("0.00") +
+                    " m).");
+                return false;
+            }
+            if (best.gameObject.activeSelf)
+            {
+                best.gameObject.SetActive(false);
+                RefreshSegments();
+            }
+            Debug.Log(kTag + " field " + (roomName ?? "?") +
+                " DOWN (external actor drop, matchDist=" +
+                bestDist.ToString("0.00") + ").");
+            return true;
+        }
+
         internal static void Tick()
         {
             if (!s_active)
