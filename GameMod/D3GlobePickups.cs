@@ -363,21 +363,23 @@ namespace GameMod
                 ApplyAll("rescan");
         }
 
+        // Shared PickupMatch helper (Dec 18 2026): 0.5 m
+        // runner-up margin; ambiguous -> MISS, no graft.
+        // No record in gate -> recordName null (by-type
+        // graft for bot drops, unchanged).
         private static string RecordD3NameAt(
-            D3Sidecar.SidecarData data, Vector3 pos)
+            D3Sidecar.SidecarData data, Vector3 pos,
+            out bool ambiguous)
         {
-            string best = null;
-            float bestDist = kGateRadius;
-            foreach (D3Sidecar.PickupRecord rec in data.Pickups)
-            {
-                float d = Vector3.Distance(rec.Pos, pos);
-                if (d <= bestDist)
-                {
-                    bestDist = d;
-                    best = rec.D3Name;
-                }
-            }
-            return best;
+            PickupMatch.Result match = PickupMatch.Match(
+                data, pos, kGateRadius, null);
+            ambiguous = match.Ambiguous;
+            if (ambiguous)
+                Debug.Log(kTag + " MISS graft at " + pos +
+                    " " + PickupMatch.Describe(match) +
+                    " (ambiguous, no graft)");
+            return match.Record != null
+                ? match.Record.D3Name : null;
         }
 
         private static void ApplyAll(string when)
@@ -411,9 +413,12 @@ namespace GameMod
                         continue;
                     if (item.transform.Find(kVisualChildName) != null)
                         continue;
+                    bool ambiguous;
                     string recordName = RecordD3NameAt(s_data,
-                        item.transform.position);
-                    GlobeSpec spec = DecideSpec(type, recordName);
+                        item.transform.position, out ambiguous);
+                    GlobeSpec spec = ambiguous
+                        ? null
+                        : DecideSpec(type, recordName);
                     if (type == "TEMP_RAPID" &&
                         s_rapidLogged.Add(
                             item.GetInstanceID()))

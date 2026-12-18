@@ -75,6 +75,8 @@ namespace GameMod
         internal const int PrioPostLoadPrefixVatChain = 911;
         internal const int PrioPostLoadPrefixRescueChain = 910;
         internal const int PrioPostLoadPrefixKeys = 909;
+        // Pickup coverage graft preload (Dec 18 2026).
+        internal const int PrioPostLoadPrefixPickupCoverage = 908;
         // PostLoadCleanup postfixes (act on activated scene).
         internal const int PrioPostLoadPostfixReflectionProbeFix = 560;
         internal const int PrioPostLoadPostfixDoorSkin = 550;
@@ -126,6 +128,9 @@ namespace GameMod
         // braces, not the only ordering guarantee.
         internal const int PrioStartLevelVatChain = 816;
         internal const int PrioStartLevelRescueChain = 813;
+        // Pickup coverage graft/grant (Dec 18 2026): after
+        // keys/rapidfire/rescue so their grafts win ties.
+        internal const int PrioStartLevelPickupCoverage = 812;
         internal const int PrioStartLevelFireDamage = 820;
         internal const int PrioStartLevelBlackSteam = 810;
         internal const int PrioStartLevelTextureMotion = 800;

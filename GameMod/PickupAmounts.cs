@@ -139,19 +139,18 @@ namespace GameMod
                     if (data == null || data.Pickups.Count == 0)
                         return;
                     Vector3 pos = __instance.transform.position;
-                    D3Sidecar.PickupRecord best = null;
-                    float bestDist = float.MaxValue;
-                    foreach (D3Sidecar.PickupRecord rec in
-                             data.Pickups)
-                    {
-                        float d = Vector3.Distance(pos, rec.Pos);
-                        if (d < bestDist)
-                        {
-                            bestDist = d;
-                            best = rec;
-                        }
-                    }
-                    if (best == null || bestDist > kMatchTolerance)
+                    // Shared PickupMatch helper (Dec 18 2026):
+                    // 0.5 m margin inside the 1.0 m gate.
+                    PickupMatch.Result match =
+                        PickupMatch.Match(data, pos,
+                            kMatchTolerance, null);
+                    if (match.Ambiguous)
+                        Debug.Log(kTag + " MISS amount at " +
+                            pos + " " +
+                            PickupMatch.Describe(match) +
+                            " (stock amount stands)");
+                    D3Sidecar.PickupRecord best = match.Record;
+                    if (best == null)
                         return;
                     float amount;
                     int kind = Decide(

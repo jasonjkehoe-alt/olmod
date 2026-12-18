@@ -1,0 +1,944 @@
+using System;
+using System.Collections.Generic;
+using System.Reflection;
+using HarmonyLib;
+using Overload;
+using UnityEngine;
+
+namespace GameMod
+{
+    // Shared sidecar pickup matching (pickup coverage Dec 18
+    // 2026). One helper for every pickup consumer: nearest
+    // record within the gate radius, accepted only when it
+    // beats the runner-up by kMargin (0.5 m, mirroring the
+    // converter sidecar rule) or sits essentially exact
+    // (<= kExactRadius, identity certain by position even in
+    // a tight cluster). Ambiguous matches refuse and log
+    // MISS with nearest name + distances: never graft/grant
+    // over a wrong identity in a displaced cluster (recon
+    // G5: old nearest-only, ties last-wins, cross-bound).
+    internal static class PickupMatch
+    {
+        internal const float kGateRadius = 2.0f;
+        internal const float kMargin = 0.5f;
+        internal const float kExactRadius = 0.25f;
+
+        internal class Result
+        {
+            public D3Sidecar.PickupRecord Record; // accepted
+            public D3Sidecar.PickupRecord Nearest; // raw nearest
+            public float NearestDist = -1f;
+            public float RunnerDist = -1f;
+            public bool Ambiguous;
+        }
+
+        // Pure decision (offline-verifier driven).
+        internal static bool DecideAccept(float nearestDist,
+            float runnerDist, float gateRadius)
+        {
+            if (nearestDist < 0f || nearestDist > gateRadius)
+                return false;
+            if (nearestDist <= kExactRadius)
+                return true;
+            if (runnerDist < 0f)
+                return true;
+            return runnerDist - nearestDist >= kMargin;
+        }
+
+        internal static Result Match(
+            D3Sidecar.SidecarData data, Vector3 pos,
+            float gateRadius,
+            Func<D3Sidecar.PickupRecord, bool> filter)
+        {
+            Result r = new Result();
+            if (data == null || data.Pickups == null)
+                return r;
+            foreach (D3Sidecar.PickupRecord rec in data.Pickups)
+            {
+                if (filter != null && !filter(rec))
+                    continue;
+                float d = Vector3.Distance(rec.Pos, pos);
+                if (r.Nearest == null || d < r.NearestDist)
+                {
+                    r.RunnerDist = r.NearestDist;
+                    r.Nearest = rec;
+                    r.NearestDist = d;
+                }
+                else if (r.RunnerDist < 0f ||
+                         d < r.RunnerDist)
+                {
+                    r.RunnerDist = d;
+                }
+            }
+            if (r.Nearest != null &&
+                r.NearestDist <= gateRadius)
+            {
+                if (DecideAccept(r.NearestDist, r.RunnerDist,
+                        gateRadius))
+                    r.Record = r.Nearest;
+                else
+                    r.Ambiguous = true;
+            }
+            return r;
+        }
+
+        internal static string Describe(Result r)
+        {
+            if (r == null || r.Nearest == null)
+                return "nearest=null";
+            return "nearest=" +
+                (r.Nearest.D3Name ?? "null") + "@" +
+                r.NearestDist.ToString("F2") + "m runner@" +
+                (r.RunnerDist < 0f
+                    ? "none"
+                    : r.RunnerDist.ToString("F2") + "m") +
+                (r.Ambiguous ? " AMBIGUOUS" : "");
+        }
+    }
+
+    // Universal D3 pickup graft + grant consumer (pickup
+    // coverage Dec 18 2026, recon G2/G3/G4). Identities that
+    // rode stock carriers at 1x with wrong/no grant --
+    // cloak/invisible/invuln, converter, fullmap, chaff,
+    // data cartridge, buddy x6, headlight, prox/seeker/
+    // betty countermeasures -- plus primary/gunboy/
+    // superlaser pickup visuals (stock carrier 2x, no D3
+    // graft) now graft their real D3 model at the universal
+    // 2x (keys stay 1x in D3KeyPickups; stock carriers 1x
+    // via PickupVisualScale) and grant their D3 effect.
+    //
+    // Asset contract (poc child): mesh_<key>_item[_subN] +
+    // mat_<key>_item[_subN]_<i>, key = lowercase no-space
+    // identity. Candidate keys per spec also include the
+    // normalized sidecar d3_name (fusioncannon, headlight-
+    // powerup, gunboypowerup...) so either naming binds;
+    // submodels discovered contiguously from sub0, non-sub
+    // mesh_<key>_item accepted (superlaser precedent).
+    // Missing assets: stock stands, MISS logged, fail open.
+    //
+    // Grants (D3 truth): cloak/invuln 30 s (D3 manual);
+    // converter E2S inventory, auto-convert 20 energy/s at
+    // 2:1 above 100 energy (player.h CONVERTER_RATE/SCALE;
+    // D3 is hold-key, auto is the named deviation -- no
+    // spare input binding); fullmap reveals automap;
+    // headlight unlocks headlights; chaff/seeker/prox/betty
+    // countermeasure counts recorded (no deploy consumer
+    // exists yet -- named); buddy GuideBot upgrades recorded
+    // (no GuideBot upgrade consumer exists -- named); data
+    // cartridge mission-inventory flag + message. Primaries/
+    // gunboy/superlaser grants stay with PlayerWeapons/
+    // LaserPickupUpgrade (graft only here). Thief: converter
+    // accessory wired into ThiefSteal (was inert); cloak/
+    // invuln/headlight/automap already stealable there.
+    // State resets at StartLevel (save/load limit, same
+    // class as D3Rapidfire).
+    internal static class D3PickupCoverage
+    {
+        private const string kTag = "[D3PickupCov]";
+        internal const string kVisualChildName =
+            "D3PickupVisual";
+        internal const float kCloakSeconds = 30f;
+        internal const float kInvulnSeconds = 30f;
+        internal const float kConverterRate = 20f;
+        internal const float kConverterScale = 2f;
+        internal const float kConverterFloor = 100f;
+        internal const float kShieldMax = 200f;
+
+        internal const int kGrantStock = 0;
+        internal const int kGrantCloak = 1;
+        internal const int kGrantInvuln = 2;
+        internal const int kGrantConverter = 3;
+        internal const int kGrantFullmap = 4;
+        internal const int kGrantCounter = 5;
+        internal const int kGrantMission = 6;
+        internal const int kGrantBuddy = 7;
+        internal const int kGrantHeadlight = 8;
+
+        internal class Spec
+        {
+            public string Id; // canonical lowercase-no-space
+            public string[] D3Names; // sidecar aliases
+            public string[] Keys; // asset key candidates
+            public int Grant;
+            public int Count; // countermeasure default count
+            public string Hud;
+        }
+
+        private static Spec S(string id, int grant, int count,
+            string hud, string[] names, string[] keys)
+        {
+            return new Spec { Id = id, Grant = grant,
+                Count = count, Hud = hud, D3Names = names,
+                Keys = keys };
+        }
+
+        // Pure table (offline-verifier driven).
+        internal static readonly Spec[] kSpecs =
+        {
+            S("cloak", kGrantCloak, 0, "Cloaking Device",
+                new[] { "Cloak" }, new[] { "cloak" }),
+            S("invisiblepowerup", kGrantCloak, 0,
+                "Cloaking Device",
+                new[] { "Invisiblepowerup" },
+                new[] { "invisiblepowerup" }),
+            S("invulnerability", kGrantInvuln, 0,
+                "Invulnerability",
+                new[] { "Invulnerability" },
+                new[] { "invulnerability" }),
+            S("converter", kGrantConverter, 0,
+                "Energy to Shield Converter",
+                new[] { "Converter" }, new[] { "converter" }),
+            S("fullmap", kGrantFullmap, 0, "Full Map",
+                new[] { "Fullmap", "ThiefAutoMap" },
+                new[] { "fullmap" }),
+            S("chaff", kGrantCounter, 10, "Chaff",
+                new[] { "Chaff" }, new[] { "chaff" }),
+            S("datacartridge", kGrantMission, 0,
+                "Data Cartridge",
+                new[] { "Data Cartridge" },
+                new[] { "datacartridge" }),
+            S("buddyextinguisher", kGrantBuddy, 0,
+                "GuideBot Fire Extinguisher",
+                new[] { "Buddyextinguisher" },
+                new[] { "buddyextinguisher" }),
+            S("buddyantivirus", kGrantBuddy, 0,
+                "GuideBot Anti-Virus",
+                new[] { "buddyantivirus" },
+                new[] { "buddyantivirus" }),
+            S("buddyassist", kGrantBuddy, 0,
+                "GuideBot Guardian",
+                new[] { "buddyassist" },
+                new[] { "buddyassist" }),
+            S("buddycontrol", kGrantBuddy, 0,
+                "GuideBot Control",
+                new[] { "buddycontrol" },
+                new[] { "buddycontrol" }),
+            S("buddyspeed", kGrantBuddy, 0,
+                "GuideBot Accelerator",
+                new[] { "buddyspeed" },
+                new[] { "buddyspeed" }),
+            S("buddywingnut", kGrantBuddy, 0,
+                "GuideBot Wingnut",
+                new[] { "buddywingnut" },
+                new[] { "buddywingnut" }),
+            S("headlight", kGrantHeadlight, 0, "Headlight",
+                new[] { "HeadlightPowerup", "Headlight" },
+                new[] { "headlight", "headlightpowerup" }),
+            S("proxminepowerup", kGrantCounter, 1,
+                "Proximity Mine",
+                new[] { "ProxMinePowerup" },
+                new[] { "proxminepowerup" }),
+            S("seeker3pack", kGrantCounter, 3,
+                "Seeker Mines",
+                new[] { "Seeker3pack" },
+                new[] { "seeker3pack" }),
+            S("betty4pack", kGrantCounter, 4,
+                "Bouncing Betties",
+                new[] { "Betty4pack" },
+                new[] { "betty4pack" }),
+            S("fusion", kGrantStock, 0, null,
+                new[] { "Fusioncannon", "Fusion" },
+                new[] { "fusion", "fusioncannon" }),
+            S("microwave", kGrantStock, 0, null,
+                new[] { "Microwave", "Microwavecannon" },
+                new[] { "microwave", "microwavecannon" }),
+            S("napalm", kGrantStock, 0, null,
+                new[] { "Napalm", "Napalmgun" },
+                new[] { "napalm", "napalmgun" }),
+            S("omega", kGrantStock, 0, null,
+                new[] { "Omegacannon", "Omega" },
+                new[] { "omega", "omegacannon" }),
+            S("plasma", kGrantStock, 0, null,
+                new[] { "Plasmacannon", "Plasma" },
+                new[] { "plasma", "plasmacannon" }),
+            S("vauss", kGrantStock, 0, null,
+                new[] { "Vauss" },
+                new[] { "vauss", "vausspowerup" }),
+            S("massdriver", kGrantStock, 0, null,
+                new[] { "MassDriver" },
+                new[] { "massdriver" }),
+            S("emd", kGrantStock, 0, null,
+                new[] { "EMDlauncher", "EMD" },
+                new[] { "emd", "emdlauncher" }),
+            S("gunboy", kGrantStock, 0, null,
+                new[] { "GunboyPowerup" },
+                new[] { "gunboy", "gunboypowerup" }),
+            S("superlaser", kGrantStock, 0, null,
+                new[] { "Superlaser" },
+                new[] { "superlaser" }),
+        };
+
+        internal static string Normalize(string name)
+        {
+            if (name == null)
+                return null;
+            return name.Replace(" ", "").ToLowerInvariant();
+        }
+
+        // Pure identity decision: spec for a sidecar d3_name,
+        // null for any other identity (never graft over).
+        internal static Spec DecideSpec(string recordD3Name)
+        {
+            if (recordD3Name == null)
+                return null;
+            foreach (Spec spec in kSpecs)
+                foreach (string name in spec.D3Names)
+                    if (string.Equals(name, recordD3Name,
+                            StringComparison.OrdinalIgnoreCase))
+                        return spec;
+            return null;
+        }
+
+        // Pure countermeasure count: sidecar ammo_count wins
+        // when positive, else the table default (pack size
+        // in the name for seeker3/betty4; chaff/prox named
+        // defaults, ammo_count is 0 in live sidecars).
+        internal static int DecideCount(Spec spec,
+            int ammoCount)
+        {
+            if (spec == null)
+                return 0;
+            return ammoCount > 0 ? ammoCount : spec.Count;
+        }
+
+        // Pure converter math (Player.cpp DoEnergyToShields):
+        // energy spent this tick.
+        internal static float ConverterEnergySpent(
+            float energy, float shields, float dt)
+        {
+            if (energy <= kConverterFloor ||
+                shields >= kShieldMax || dt <= 0f)
+                return 0f;
+            float amount = dt * kConverterRate;
+            amount = Math.Min(amount,
+                energy - kConverterFloor);
+            amount = Math.Min(amount,
+                (kShieldMax - shields) * kConverterScale);
+            return Math.Max(0f, amount);
+        }
+
+        private class LoadedSpec
+        {
+            public Spec Spec;
+            public string KeyUsed;
+            public Mesh[] Meshes;
+            public Material[][] Materials;
+        }
+
+        private static readonly Dictionary<string, LoadedSpec>
+            s_loaded = new Dictionary<string, LoadedSpec>();
+        private static readonly HashSet<string> s_missLogged =
+            new HashSet<string>();
+        private static readonly HashSet<int> s_itemLogged =
+            new HashSet<int>();
+        private static GameObject s_driver;
+        private static D3Sidecar.SidecarData s_data;
+
+        // Recorded grant state (reset per level).
+        private static bool s_hasConverter;
+        private static bool s_fullmap;
+        private static readonly Dictionary<string, int>
+            s_counters = new Dictionary<string, int>();
+        private static readonly HashSet<string> s_buddy =
+            new HashSet<string>();
+        private static readonly HashSet<string> s_mission =
+            new HashSet<string>();
+
+        internal static bool HasConverter
+        {
+            get { return s_hasConverter; }
+        }
+
+        internal static bool StealConverter()
+        {
+            if (!s_hasConverter)
+                return false;
+            s_hasConverter = false;
+            Debug.Log(kTag + " converter stolen by thief");
+            return true;
+        }
+
+        internal static void ReturnConverter()
+        {
+            s_hasConverter = true;
+            Debug.Log(kTag + " converter returned by thief");
+        }
+
+        internal static string StateSummary()
+        {
+            string s = "converter=" + s_hasConverter +
+                " fullmap=" + s_fullmap + " buddy=[" +
+                string.Join(",", new List<string>(
+                    s_buddy).ToArray()) + "] mission=[" +
+                string.Join(",", new List<string>(
+                    s_mission).ToArray()) + "] counters={";
+            foreach (KeyValuePair<string, int> kv in s_counters)
+                s += kv.Key + ":" + kv.Value + " ";
+            return s + "}";
+        }
+
+        internal static void PreloadVisualAssets()
+        {
+            s_loaded.Clear();
+            s_missLogged.Clear();
+            LoadVisualAssets();
+        }
+
+        private static bool TryLoadKey(AssetBundle bundle,
+            Spec spec, string key, out LoadedSpec loaded)
+        {
+            loaded = null;
+            var meshes = new List<Mesh>();
+            var mats = new List<Material[]>();
+            for (int sub = 0; sub < 24; sub++)
+            {
+                Mesh mesh = bundle.LoadAsset<Mesh>(
+                    "mesh_" + key + "_item_sub" + sub);
+                if (mesh == null)
+                    break;
+                if (mesh.subMeshCount == 0)
+                    return false;
+                var m = new Material[mesh.subMeshCount];
+                for (int i = 0; i < mesh.subMeshCount; i++)
+                {
+                    m[i] = bundle.LoadAsset<Material>(
+                        "mat_" + key + "_item_sub" + sub +
+                        "_" + i);
+                    if (m[i] == null)
+                        return false;
+                }
+                meshes.Add(mesh);
+                mats.Add(m);
+            }
+            if (meshes.Count == 0)
+            {
+                Mesh mesh = bundle.LoadAsset<Mesh>(
+                    "mesh_" + key + "_item");
+                if (mesh == null || mesh.subMeshCount == 0)
+                    return false;
+                var m = new Material[mesh.subMeshCount];
+                for (int i = 0; i < mesh.subMeshCount; i++)
+                {
+                    m[i] = bundle.LoadAsset<Material>(
+                        "mat_" + key + "_item_" + i);
+                    if (m[i] == null)
+                        return false;
+                }
+                meshes.Add(mesh);
+                mats.Add(m);
+            }
+            loaded = new LoadedSpec { Spec = spec,
+                KeyUsed = key, Meshes = meshes.ToArray(),
+                Materials = mats.ToArray() };
+            return true;
+        }
+
+        private static bool LoadVisualAssets()
+        {
+            if (s_loaded.Count == kSpecs.Length)
+                return true;
+            try
+            {
+                foreach (AssetBundle bundle in
+                         AssetBundle.GetAllLoadedAssetBundles())
+                {
+                    if (bundle == null)
+                        continue;
+                    foreach (Spec spec in kSpecs)
+                    {
+                        if (s_loaded.ContainsKey(spec.Id))
+                            continue;
+                        foreach (string key in spec.Keys)
+                        {
+                            LoadedSpec loaded;
+                            if (TryLoadKey(bundle, spec, key,
+                                    out loaded))
+                            {
+                                s_loaded[spec.Id] = loaded;
+                                Debug.Log(kTag + " spec " +
+                                    spec.Id + " loaded key=" +
+                                    key + " subs=" +
+                                    loaded.Meshes.Length +
+                                    " bundle='" + bundle.name +
+                                    "'");
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (s_loaded.Count > 0)
+                {
+                    string missing = "";
+                    foreach (Spec spec in kSpecs)
+                        if (!s_loaded.ContainsKey(spec.Id))
+                            missing += (missing.Length > 0
+                                ? "," : "") + spec.Id;
+                    Debug.Log(kTag + " poc pickup visuals " +
+                        "loaded: " + s_loaded.Count + "/" +
+                        kSpecs.Length + " identities" +
+                        (missing.Length > 0
+                            ? " MISSING " + missing +
+                              " (stock stands, fail open)"
+                            : ""));
+                    return true;
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " LoadVisualAssets failed " +
+                    "(fail open): " + ex.Message);
+            }
+            return false;
+        }
+
+        internal static void StartLevel()
+        {
+            s_data = null;
+            s_itemLogged.Clear();
+            s_hasConverter = false;
+            s_fullmap = false;
+            s_counters.Clear();
+            s_buddy.Clear();
+            s_mission.Clear();
+            if (s_driver != null)
+            {
+                UnityEngine.Object.Destroy(s_driver);
+                s_driver = null;
+            }
+            if (GameplayManager.IsMultiplayer)
+                return;
+            if (GameplayManager.Level == null ||
+                !GameplayManager.Level.IsAddOn)
+                return;
+            D3Sidecar.SidecarData data = D3Sidecar.Get();
+            if (data == null)
+                return;
+            s_data = data;
+            ApplyAll("startlevel");
+            s_driver = new GameObject("D3PickupCoverageDriver");
+            UnityEngine.Object.DontDestroyOnLoad(s_driver);
+            s_driver.AddComponent<D3PickupCoverageDriver>();
+        }
+
+        internal static void Tick()
+        {
+            if (s_data != null)
+                ApplyAll("rescan");
+            TickConverter();
+        }
+
+        internal static void TickConverter()
+        {
+            if (!s_hasConverter)
+                return;
+            Player player = GameManager.m_local_player;
+            if (player == null || player.c_player_ship == null ||
+                player.c_player_ship.m_dying)
+                return;
+            float energy = (float)player.m_energy;
+            float shields = (float)player.m_hitpoints;
+            float spent = ConverterEnergySpent(energy, shields,
+                Time.deltaTime);
+            if (spent <= 0f)
+                return;
+            player.m_energy = energy - spent;
+            player.AddArmor(spent / kConverterScale);
+        }
+
+        private static bool HasOtherGraft(Transform root)
+        {
+            return root.Find(kVisualChildName) != null ||
+                   root.Find("D3GlobeVisual") != null ||
+                   root.Find("D3MissileVisual") != null ||
+                   root.Find("D3QuadLaserVisual") != null ||
+                   root.Find("D3AfterburnerVisual") != null ||
+                   root.Find("D3KeyVisual") != null;
+        }
+
+        private static void ApplyAll(string when)
+        {
+            try
+            {
+                LoadVisualAssets();
+                if (Item.m_ItemList == null || s_data == null)
+                    return;
+                int grafted = 0;
+                foreach (Item item in
+                         Item.m_ItemList.ToArray())
+                {
+                    if (item == null || item.transform == null)
+                        continue;
+                    if (HasOtherGraft(item.transform))
+                        continue;
+                    PickupMatch.Result match = PickupMatch.Match(
+                        s_data, item.transform.position,
+                        PickupMatch.kGateRadius, null);
+                    if (match.Record == null)
+                    {
+                        // Only log MISS where a coverage
+                        // identity is the nearest record:
+                        // displaced/ambiguous, never graft.
+                        if (match.Nearest != null &&
+                            DecideSpec(match.Nearest.D3Name) !=
+                                null &&
+                            s_itemLogged.Add(
+                                item.GetInstanceID()))
+                            Debug.Log(kTag + " MISS graft at " +
+                                item.transform.position + " " +
+                                PickupMatch.Describe(match) +
+                                " (no graft, stock stands)");
+                        continue;
+                    }
+                    Spec spec = DecideSpec(match.Record.D3Name);
+                    if (spec == null)
+                        continue; // other identity: never over
+                    // Superlaser already wears its D3 model via
+                    // LaserLookSound mesh swap; do not double.
+                    if (spec.Id == "superlaser" &&
+                        WearsMesh(item, "mesh_superlaser_item"))
+                        continue;
+                    LoadedSpec loaded;
+                    if (!s_loaded.TryGetValue(spec.Id,
+                            out loaded))
+                    {
+                        if (s_missLogged.Add(spec.Id))
+                            Debug.Log(kTag + " MISS spec " +
+                                spec.Id + " assets missing " +
+                                "(keys " + string.Join(",",
+                                    spec.Keys) +
+                                "); stock stands at 1x " +
+                                "(fail open)");
+                        continue;
+                    }
+                    if (ApplyVisual(item, loaded,
+                            match.Record.D3Name))
+                        grafted++;
+                }
+                if (grafted > 0)
+                    Debug.Log(kTag + " " + when + ": grafted " +
+                        grafted + " D3 pickup visual(s) on " +
+                        s_data.LevelTag);
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " ApplyAll failed " +
+                    "(fail open): " + ex.Message);
+            }
+        }
+
+        private static bool WearsMesh(Item item, string meshName)
+        {
+            foreach (MeshFilter mf in
+                     item.GetComponentsInChildren<MeshFilter>(
+                         true))
+                if (mf != null && mf.sharedMesh != null &&
+                    mf.sharedMesh.name == meshName)
+                    return true;
+            return false;
+        }
+
+        private static bool ApplyVisual(Item item,
+            LoadedSpec loaded, string recordName)
+        {
+            Transform root = item.transform;
+            int hidden = 0;
+            foreach (MeshRenderer mr in
+                     item.GetComponentsInChildren<MeshRenderer>(
+                         true))
+            {
+                if (mr != null && mr.enabled)
+                {
+                    mr.enabled = false;
+                    hidden++;
+                }
+            }
+            foreach (ParticleSystem ps in
+                     item.GetComponentsInChildren<ParticleSystem>(
+                         true))
+                if (ps != null && ps.gameObject.activeSelf)
+                    ps.gameObject.SetActive(false);
+            GameObject visual =
+                new GameObject(kVisualChildName);
+            visual.layer = item.gameObject.layer;
+            visual.transform.SetParent(root, false);
+            visual.transform.localPosition = Vector3.zero;
+            visual.transform.localRotation = Quaternion.identity;
+            visual.transform.localScale =
+                Vector3.one * PickupVisualScale.kScale;
+            for (int s = 0; s < loaded.Meshes.Length; s++)
+            {
+                GameObject sub = new GameObject("sub" + s);
+                sub.layer = item.gameObject.layer;
+                sub.transform.SetParent(visual.transform, false);
+                sub.AddComponent<MeshFilter>().sharedMesh =
+                    loaded.Meshes[s];
+                sub.AddComponent<MeshRenderer>()
+                    .sharedMaterials = loaded.Materials[s];
+            }
+            // Stock rotator stands (keys precedent): the graft
+            // spins as the carrier spun; OOF $rotate not
+            // applied -- named earmark.
+            Debug.Log(kTag + " grafted " + recordName + " (" +
+                loaded.Spec.Id + " key=" + loaded.KeyUsed +
+                ") at " + item.transform.position +
+                " hiddenRenderers=" + hidden + " scale=" +
+                PickupVisualScale.kScale);
+            return true;
+        }
+
+        internal static void Grant(Player player, Spec spec,
+            D3Sidecar.PickupRecord rec)
+        {
+            string extra = "";
+            switch (spec.Grant)
+            {
+                case kGrantCloak:
+                    player.m_timer_cloak = kCloakSeconds;
+                    player.m_cloaked = true;
+                    if (player.c_player_ship != null)
+                        player.c_player_ship.ActivateCloak();
+                    extra = "duration=" + kCloakSeconds + "s";
+                    break;
+                case kGrantInvuln:
+                    player.m_timer_invuln = kInvulnSeconds;
+                    player.m_invulnerable = true;
+                    extra = "duration=" + kInvulnSeconds + "s";
+                    break;
+                case kGrantConverter:
+                    s_hasConverter = true;
+                    extra = "rate=" + kConverterRate +
+                        " scale=" + kConverterScale +
+                        " floor=" + kConverterFloor;
+                    break;
+                case kGrantFullmap:
+                    s_fullmap = true;
+                    extra = "revealed=" + RevealAutomap();
+                    break;
+                case kGrantCounter:
+                {
+                    int n = DecideCount(spec,
+                        rec != null ? rec.D3AmmoCount : 0);
+                    int cur;
+                    s_counters.TryGetValue(spec.Id, out cur);
+                    s_counters[spec.Id] = cur + n;
+                    extra = "count+" + n + " total=" +
+                        s_counters[spec.Id] +
+                        " (deploy consumer named not-done)";
+                    break;
+                }
+                case kGrantMission:
+                    s_mission.Add(spec.Id);
+                    extra = "mission inventory flag set";
+                    break;
+                case kGrantBuddy:
+                    s_buddy.Add(spec.Id);
+                    extra = "GuideBot upgrade recorded " +
+                        "(consumer named not-done)";
+                    break;
+                case kGrantHeadlight:
+                    player.m_unlock_headlight = true;
+                    extra = "headlight unlocked";
+                    break;
+            }
+            Debug.Log(kTag + " granted " + spec.Id + " " +
+                extra + " state: " + StateSummary());
+            if (spec.Hud != null)
+                player.CallTargetAddHUDMessage(
+                    player.connectionToClient,
+                    Loc.LSN(spec.Hud), -1, priority: false);
+        }
+
+        private static int RevealAutomap()
+        {
+            try
+            {
+                Automap map = GameplayManager.m_automap;
+                if (map == null || map.RuntimeChunk == null)
+                    return 0;
+                int n = 0;
+                for (int i = 0;
+                     i < map.RuntimeChunk.Length; i++)
+                    if (map.RuntimeChunk[i] != null &&
+                        !map.RuntimeChunk[i].VisibleOnMap)
+                    {
+                        map.RuntimeChunk[i].VisibleOnMap = true;
+                        n++;
+                    }
+                return n;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " automap reveal failed " +
+                    "(fail open): " + ex.Message);
+                return 0;
+            }
+        }
+    }
+
+    public class D3PickupCoverageDriver : MonoBehaviour
+    {
+        private float m_nextRescan;
+        private void Update()
+        {
+            try
+            {
+                if (Time.time >= m_nextRescan)
+                {
+                    m_nextRescan = Time.time + 1f;
+                    D3PickupCoverage.Tick();
+                }
+                else
+                {
+                    // Converter tick is per-frame; rescan 1 s.
+                    D3PickupCoverage.TickConverter();
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[D3PickupCov] driver failed: " +
+                    ex.Message);
+            }
+        }
+    }
+
+    [HarmonyPatch(typeof(UserLevelLoader), "PostLoadCleanup")]
+    [HarmonyPriority(
+        LevelLifecycle.PrioPostLoadPrefixPickupCoverage)]
+    internal static class D3PickupCoverage_PostLoadCleanup
+    {
+        private static void Prefix()
+        {
+            try { D3PickupCoverage.PreloadVisualAssets(); }
+            catch (Exception ex)
+            {
+                Debug.Log("[D3PickupCov] PostLoadCleanup " +
+                    "failed (fail open): " + ex.Message);
+            }
+        }
+    }
+
+    [HarmonyPatch(typeof(GameplayManager), "StartLevel")]
+    [HarmonyPriority(
+        LevelLifecycle.PrioStartLevelPickupCoverage)]
+    internal static class D3PickupCoverage_StartLevel
+    {
+        private static void Postfix()
+        {
+            try { D3PickupCoverage.StartLevel(); }
+            catch (Exception ex)
+            {
+                Debug.Log("[D3PickupCov] StartLevel failed " +
+                    "(fail open): " + ex.Message);
+            }
+        }
+    }
+
+    // Grant intercept (D3Rapidfire structure): only coverage
+    // identities with a non-stock grant; primaries/gunboy/
+    // superlaser keep their existing consumers untouched.
+    [HarmonyPatch(typeof(Item), "OnTriggerEnter")]
+    public class D3PickupCoverage_Item_OnTriggerEnter
+    {
+        private static readonly MethodInfo s_itemIsReachable =
+            typeof(Item).GetMethod("ItemIsReachable",
+                BindingFlags.NonPublic |
+                BindingFlags.Instance);
+        private static readonly MethodInfo s_playItemPickupFX =
+            typeof(Item).GetMethod("PlayItemPickupFX",
+                BindingFlags.NonPublic |
+                BindingFlags.Instance);
+
+        static bool Prefix(Item __instance, Collider other)
+        {
+            try { return PrefixInner(__instance, other); }
+            catch (Exception ex)
+            {
+                Debug.Log("[D3PickupCov] prefix failed: " +
+                    ex.ToString());
+                return true;
+            }
+        }
+
+        static bool PrefixInner(Item __instance, Collider other)
+        {
+            if (__instance == null ||
+                GameplayManager.IsMultiplayer)
+                return true;
+            if (GameplayManager.Level == null ||
+                !GameplayManager.Level.IsAddOn)
+                return true;
+            D3Sidecar.SidecarData data = D3Sidecar.Get();
+            if (data == null)
+                return true;
+            PickupMatch.Result match = PickupMatch.Match(data,
+                __instance.transform.position,
+                PickupMatch.kGateRadius, null);
+            if (match.Record == null)
+            {
+                if (match.Nearest != null &&
+                    D3PickupCoverage.DecideSpec(
+                        match.Nearest.D3Name) != null)
+                    Debug.Log("[D3PickupCov] MISS grant at " +
+                        __instance.transform.position + " " +
+                        PickupMatch.Describe(match) +
+                        " (stock grant stands)");
+                return true;
+            }
+            D3PickupCoverage.Spec spec =
+                D3PickupCoverage.DecideSpec(
+                    match.Record.D3Name);
+            if (spec == null ||
+                spec.Grant == D3PickupCoverage.kGrantStock)
+                return true;
+
+            if (other == null ||
+                other.attachedRigidbody == null)
+                return true;
+            PlayerShip component = other.attachedRigidbody
+                .GetComponent<PlayerShip>();
+            if (component == null)
+                return true;
+            Player c_player = component.c_player;
+            if (c_player == null)
+                return true;
+            bool reachable = (bool)s_itemIsReachable.Invoke(
+                __instance, new object[] { other });
+            if (!reachable || component.m_dying)
+                return true;
+
+            if (Robot.m_guidebot_powerup_goal == ItemType.NUM ||
+                __instance.m_type ==
+                    Robot.m_guidebot_powerup_goal ||
+                (Robot.m_guidebot_powerup_goal ==
+                    ItemType.POWERUP_ENERGY &&
+                 __instance.m_type == ItemType.POWERUP_AMMO))
+                Robot.m_player_picked_up_guidebot_powerup = true;
+
+            c_player.AddXP(1);
+            D3PickupCoverage.Grant(c_player, spec,
+                match.Record);
+            GameplayManager.AddStatsPowerup(__instance.m_type,
+                __instance.m_secret);
+            if (__instance.m_secret)
+                c_player.AddXP(2);
+            if (GameplayManager.IsMultiplayerActive)
+                c_player.CallRpcPlayItemPickupFX(
+                    __instance.m_type, __instance.m_super);
+            else
+                s_playItemPickupFX.Invoke(__instance,
+                    new object[] { c_player });
+            foreach (ScriptBase item in
+                     __instance.triggered_on_pickup)
+                item.SendMessage("ActivateScriptLink", null,
+                    SendMessageOptions.DontRequireReceiver);
+            if (__instance.m_spawn_point > -1 &&
+                __instance.m_spawn_point <
+                    Item.HasLiveItem.Length)
+                Item.HasLiveItem[__instance.m_spawn_point] =
+                    false;
+            RobotManager.RemoveItemFromList(__instance);
+            UnityEngine.Object.Destroy(__instance.c_go);
+            return false;
+        }
+    }
+}

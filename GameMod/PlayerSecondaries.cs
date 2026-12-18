@@ -481,24 +481,20 @@ namespace GameMod
             D3Sidecar.SidecarData data, Vector3 pos,
             ItemType itemType)
         {
-            D3Sidecar.PickupRecord best = null;
-            float bestDist = float.MaxValue;
-            foreach (D3Sidecar.PickupRecord rec in data.Pickups)
-            {
-                if (rec.Role != "player_secondary" ||
-                    rec.PlayerSecondaryIndex < 0)
-                    continue;
-                if (!PlayerWeapons.CarrierMatches(rec,
-                        itemType))
-                    continue;
-                float d = Vector3.Distance(pos, rec.Pos);
-                if (d < bestDist)
-                {
-                    bestDist = d;
-                    best = rec;
-                }
-            }
-            return bestDist <= kGateRadius ? best : null;
+            // Shared PickupMatch helper (Dec 18 2026):
+            // 0.5 m runner-up margin among carrier-matching
+            // secondary records; ambiguous -> MISS, no graft/
+            // grant over a wrong identity.
+            PickupMatch.Result match = PickupMatch.Match(
+                data, pos, kGateRadius,
+                rec => rec.Role == "player_secondary" &&
+                       rec.PlayerSecondaryIndex >= 0 &&
+                       PlayerWeapons.CarrierMatches(rec,
+                           itemType));
+            if (match.Ambiguous)
+                Debug.Log(kTag + " MISS match at " + pos +
+                    " " + PickupMatch.Describe(match));
+            return match.Record;
         }
 
         // Pickup items wear the D3 pickup model (quad-laser

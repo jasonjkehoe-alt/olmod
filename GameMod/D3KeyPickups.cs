@@ -293,20 +293,16 @@ namespace GameMod
         private static string RecordD3NameAt(
             D3Sidecar.SidecarData data, Vector3 pos)
         {
-            string best = null;
-            float bestDist = kGateRadius;
-            foreach (D3Sidecar.PickupRecord rec in data.Pickups)
-            {
-                if (rec.Role != "security_key")
-                    continue;
-                float d = Vector3.Distance(rec.Pos, pos);
-                if (d <= bestDist)
-                {
-                    bestDist = d;
-                    best = rec.D3Name;
-                }
-            }
-            return best;
+            // Shared PickupMatch helper (Dec 18 2026).
+            PickupMatch.Result match = PickupMatch.Match(
+                data, pos, kGateRadius,
+                rec => rec.Role == "security_key");
+            if (match.Ambiguous)
+                Debug.Log(kTag + " MISS graft at " + pos +
+                    " " + PickupMatch.Describe(match) +
+                    " (ambiguous, d3_key model stands)");
+            return match.Record != null
+                ? match.Record.D3Name : null;
         }
 
         private static void ApplyAll(string when)

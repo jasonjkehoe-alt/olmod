@@ -135,21 +135,18 @@ namespace GameMod
 
         internal static string RecordD3NameAt(Vector3 pos)
         {
+            // Shared PickupMatch helper (Dec 18 2026).
             D3Sidecar.SidecarData data = D3Sidecar.Get();
             if (data == null)
                 return null;
-            string best = null;
-            float bestDist = kGateRadius;
-            foreach (D3Sidecar.PickupRecord rec in data.Pickups)
-            {
-                float d = Vector3.Distance(rec.Pos, pos);
-                if (d <= bestDist)
-                {
-                    bestDist = d;
-                    best = rec.D3Name;
-                }
-            }
-            return best;
+            PickupMatch.Result match = PickupMatch.Match(
+                data, pos, kGateRadius, null);
+            if (match.Ambiguous)
+                Debug.Log(kTag + " MISS grant at " + pos +
+                    " " + PickupMatch.Describe(match) +
+                    " (ambiguous, stock stands)");
+            return match.Record != null
+                ? match.Record.D3Name : null;
         }
 
         internal static void StartLevel()

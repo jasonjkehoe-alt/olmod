@@ -653,7 +653,9 @@ namespace GameMod
                     s_headlightStolen = true;
                     return true;
                 case 3:
-                    return false;
+                    // E2S converter (Dec 18 2026): inventory
+                    // state lives in D3PickupCoverage now.
+                    return D3PickupCoverage.StealConverter();
                 case 4:
                     if ((float)player.m_timer_cloak <= 0f
                         && !player.m_cloaked)
@@ -772,6 +774,10 @@ namespace GameMod
                     if (player != null)
                         player.m_unlock_headlight = true;
                     s_headlightStolen = false;
+                }
+                else if (s.Id == 3)
+                {
+                    D3PickupCoverage.ReturnConverter();
                 }
                 else if (s.Id == 4 && player != null)
                 {
