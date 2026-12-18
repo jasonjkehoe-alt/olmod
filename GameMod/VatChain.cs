@@ -143,6 +143,7 @@ namespace GameMod
         private static float s_dropVel;
         private static bool s_ballSpawned;
         private static bool s_spudSpawned;
+        private static bool s_overVatPrompted;
         private static readonly Dictionary<string, List<Mesh>>
             s_meshes = new Dictionary<string, List<Mesh>>();
         private static readonly Dictionary<string, List<Material[]>>
@@ -507,10 +508,14 @@ namespace GameMod
                 return;
             }
             Hud(s_spec.MsgStart);
+            Hud("GUIDEBOT: \"Wait for the drone to pick " +
+                "up the capsule and carry it over the " +
+                "acid, then shoot the KILL switch.\"");
             TiltLever(s_startLever, -35f);
             s_phase = Phase.Producing;
             s_timer = 0f;
             s_ballSpawned = s_spudSpawned = false;
+            s_overVatPrompted = false;
             Debug.Log(kTag + " START: producing capsule (" +
                 s_spec.BallProdS + " s) + SPUD (" +
                 s_spec.DroidProdS + " s).");
@@ -539,7 +544,20 @@ namespace GameMod
             }
             if (s_capsule == null)
             {
+                Hud("GUIDEBOT: \"Too soon -- the capsule " +
+                    "was not over the acid yet. Shoot " +
+                    "START and wait for the pickup.\"");
                 ResetRetry("KILL before capsule produced");
+                return;
+            }
+            if (s_phase != Phase.Carry)
+            {
+                Hud("GUIDEBOT: \"Too soon -- wait until " +
+                    "the drone is carrying the capsule " +
+                    "over the acid, then shoot KILL.\"");
+                Debug.Log(kTag + " KILL early in phase " +
+                    s_phase + "; capsule not over vat.");
+                ResetRetry("KILL before carry");
                 return;
             }
             s_phase = Phase.Dropping;
@@ -558,6 +576,7 @@ namespace GameMod
             if (s_capsule != null)
                 UnityEngine.Object.Destroy(s_capsule);
             s_spud = s_capsule = null;
+            s_overVatPrompted = false;
             TiltLever(s_startLever, 0f);
             TiltLever(s_killLever, 0f);
             s_phase = Phase.Idle;
@@ -618,6 +637,9 @@ namespace GameMod
                             new Vector3(0f, 0.9f, 0f), dt))
                     {
                         Hud(s_spec.MsgPickup);
+                        Hud("GUIDEBOT: \"Capsule picked up. " +
+                            "Shoot the KILL switch while " +
+                            "it is over the acid.\"");
                         s_phase = Phase.Carry;
                         Debug.Log(kTag + " SPUD picked up capsule; " +
                             "crossing the vat. Shoot KILL over " +
@@ -640,6 +662,24 @@ namespace GameMod
                             s_capsule.transform.position,
                             s_spec.Cross) <= 0.4f)
                         s_crossed = true;
+                    if (!s_overVatPrompted &&
+                        s_capsule != null)
+                    {
+                        float dx = s_capsule.transform.position.x -
+                            s_spec.VatCentre.x;
+                        float dz = s_capsule.transform.position.z -
+                            s_spec.VatCentre.z;
+                        if (dx * dx + dz * dz <=
+                            s_spec.VatRadius * s_spec.VatRadius)
+                        {
+                            s_overVatPrompted = true;
+                            Hud("GUIDEBOT: \"Capsule over " +
+                                "the acid -- shoot KILL " +
+                                "now!\"");
+                            Debug.Log(kTag + " capsule over " +
+                                "vat; KILL prompt shown.");
+                        }
+                    }
                     bool done = MoveToward(s_spud, spudTarget, dt);
                     if (s_capsule != null && s_spud != null)
                         s_capsule.transform.position =
@@ -648,6 +688,10 @@ namespace GameMod
                     if (done && s_crossed)
                     {
                         Hud(s_spec.MsgLeft);
+                        Hud("GUIDEBOT: \"Too late -- shoot " +
+                            "KILL while the capsule is " +
+                            "over the acid. Try START " +
+                            "again.\"");
                         ResetRetry("SPUD reached KILLroom side");
                         s_crossed = false;
                     }
@@ -676,6 +720,9 @@ namespace GameMod
                     else if (p.y <= s_spec.VatCentre.y - 2f ||
                              s_timer >= s_spec.DetachedExplodeS)
                     {
+                        Hud("GUIDEBOT: \"The capsule " +
+                            "missed the acid. Shoot START " +
+                            "and drop it over the vat.\"");
                         Debug.Log(kTag + " capsule missed the " +
                             "acid (overVat=" + overVat + ", t=" +
                             s_timer.ToString("F1") +

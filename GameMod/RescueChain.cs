@@ -30,7 +30,12 @@ namespace GameMod
     // player watches/follows in first person. The cinematic
     // is gated on found-minimum AND upper-switch (Dallas
     // 41's flag guard), so shooting the upper switch early
-    // cannot skip the rescue. Level end: after loading,
+    // cannot skip the rescue. The gate is polled, so an
+    // early upper switch is remembered, never lost; but it
+    // must not be silent (Dec 18 2026 flight: top switch
+    // hit before the vat transfer, nothing happened and
+    // nothing said why). The upper-flag rising edge now
+    // HUDs the missing prerequisite by goal title. Level end: after loading,
     // touching the EndLevelTrigger (script 56 flag) starts
     // the stock exit sequence; a fallback timer ends the
     // level if the player never returns to the hangar.
@@ -120,6 +125,7 @@ namespace GameMod
         private static GameObject s_actor;
         private static bool s_foundMax, s_foundMin;
         private static bool s_evacSeen;
+        private static bool s_upperSeen;
         private static float s_timer, s_escortTimer;
         private static int s_node;
         private static readonly Dictionary<string, List<Mesh>>
@@ -185,6 +191,7 @@ namespace GameMod
             s_spec = null;
             s_phase = Phase.Idle;
             s_foundMax = s_foundMin = s_evacSeen = false;
+            s_upperSeen = false;
             s_shuttle = s_sweitzerMax = null;
             s_sweitzerMin = s_actor = null;
             if (s_driver != null)
@@ -498,6 +505,49 @@ namespace GameMod
                     s_spec.GoalFindMin);
                 LevelGoals.EnableExternal(s_spec.GoalHangar);
                 Debug.Log(kTag + " found Sweitzer Minimum.");
+                if (ScriptState.GetFlagExternal(
+                        s_spec.FlagUpper))
+                    Hud("SHUTTLE: \"The tower forcefield " +
+                        "is already down -- coming in " +
+                        "now. Cover me!\"");
+            }
+
+            // Upper-switch rising edge: never silent. If the
+            // rescue prerequisites are not met yet, name the
+            // missing step; the polled gate below starts the
+            // sequence as soon as it is done (the switch does
+            // not need shooting again).
+            bool upper = ScriptState.GetFlagExternal(
+                s_spec.FlagUpper);
+            if (upper && !s_upperSeen)
+            {
+                s_upperSeen = true;
+                if (s_foundMin)
+                {
+                    Hud("SHUTTLE: \"Forcefield down. " +
+                        "Coming in now -- cover me!\"");
+                    Debug.Log(kTag + " upper switch after " +
+                        "found-minimum; rescue sequence " +
+                        "starting.");
+                }
+                else
+                {
+                    string missing = !s_foundMax
+                        ? s_spec.GoalLocate
+                        : (!s_evacSeen
+                            ? s_spec.GoalTransfer
+                            : s_spec.GoalFindMin);
+                    Hud("SHUTTLE: \"Forcefield is down, " +
+                        "but I cannot dock yet. Still to " +
+                        "do: " + missing + ". The " +
+                        "forcefield will stay down -- " +
+                        "finish that and I will come in.\"");
+                    Debug.Log(kTag + " upper switch early; " +
+                        "rescue gated, missing: " + missing +
+                        " (foundMax=" + s_foundMax +
+                        " evac=" + s_evacSeen +
+                        " foundMin=" + s_foundMin + ").");
+                }
             }
 
             // Rescue gate can be satisfied before the
@@ -505,7 +555,7 @@ namespace GameMod
             // reached early); do not strand the chain.
             if ((s_phase == Phase.WaitingTurrets ||
                  s_phase == Phase.StartPath) && s_foundMin &&
-                ScriptState.GetFlagExternal(s_spec.FlagUpper))
+                upper)
                 s_phase = Phase.Impatient;
 
             switch (s_phase)
@@ -530,9 +580,7 @@ namespace GameMod
                     }
                     break;
                 case Phase.Impatient:
-                    if (s_foundMin &&
-                        ScriptState.GetFlagExternal(
-                            s_spec.FlagUpper))
+                    if (s_foundMin && upper)
                     {
                         s_phase = Phase.CinematicDelay;
                         s_timer = s_spec.CinematicDelayS;

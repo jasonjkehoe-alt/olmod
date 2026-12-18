@@ -1673,6 +1673,22 @@ namespace GameMod
             }
         }
 
+        // True when the sidecar text''s own sp_sha256 equals
+        // the hashed .sp on disk (the pair is from one
+        // convert), regardless of segment-count state.
+        private static bool SidecarHashMatches(string text,
+            string spHash)
+        {
+            try
+            {
+                JObject root = JObject.Parse(text);
+                string h = GetString(root, "sp_sha256");
+                return h != null && string.Equals(h, spHash,
+                    StringComparison.OrdinalIgnoreCase);
+            }
+            catch (Exception) { return false; }
+        }
+
         private static SidecarData LoadForLevel(string key, string levelName,
             string levelPath)
         {
@@ -1766,7 +1782,35 @@ namespace GameMod
             SidecarData data = ParseAndValidate(text, levelName,
                 segmentCount, spHash, out reason);
             if (data == null)
+            {
+                // Level-transition stale geometry (Dec 18 2026,
+                // L4 -> L2 jump): the level identity already
+                // names the new level but m_level_data still
+                // holds the previous level''s segments, so the
+                // segment count mismatches while the sidecar
+                // and the .sp on disk are a consistent pair
+                // (sp_sha256 matches). That is geometry-not-
+                // ready, not a stale sidecar: defer uncached
+                // and retry on the next consumer call instead
+                // of caching a refusal that kills every D3
+                // behaviour for the level. A hash mismatch
+                // still refuses outright below.
+                if (spHash != null && reason != null &&
+                    reason.StartsWith(
+                        "sp_segment_count mismatch") &&
+                    SidecarHashMatches(text, spHash))
+                {
+                    LogTransientOnce(key,
+                        "[D3Sidecar] stale geometry for " +
+                        levelName + " (loaded segment count " +
+                        segmentCount + " is not this level''s; " +
+                        "sidecar/.sp hash pair consistent); " +
+                        "sidecar load deferred, D3 sidecar " +
+                        "behaviour OFF until it resolves.");
+                    return null;
+                }
                 return Refuse(key, levelName, reason);
+            }
 
             data.SpHashVerified = spHash != null;
             s_data = data;
