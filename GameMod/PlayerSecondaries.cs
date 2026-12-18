@@ -65,7 +65,12 @@ namespace GameMod
         private static int s_firedIdentity = -1;
         private static float s_enforceUntil;
         private static GameObject s_driver;
-        private static AudioSource s_oneShotSource;
+        // Cue-swap capture for the in-flight missile shot
+        // (Dec 17 2026 audio volumes; BotWeapons pattern).
+        private static List<KeyValuePair<int, AudioClip>>
+            s_cueCapture;
+        private static List<KeyValuePair<SFXCueElement,
+            float[]>> s_cueVolCapture;
         private static readonly Dictionary<string, Mesh>
             s_meshes = new Dictionary<string, Mesh>();
         private static readonly Dictionary<string, Material[]>
@@ -339,7 +344,6 @@ namespace GameMod
             {
                 UnityEngine.Object.Destroy(s_driver);
                 s_driver = null;
-                s_oneShotSource = null;
             }
             if (GameplayManager.IsMultiplayer)
                 return;
@@ -951,7 +955,6 @@ namespace GameMod
                 SetPrivateFloat(ship, "m_refire_missile_time",
                     wait);
             }
-            PlayFireSound(rec);
             ApplyCarrierState("fired");
             Debug.Log(kTag + " fired " + idx + " " +
                 (rec != null ? rec.Name : "?") + " ammo left=" +
@@ -966,9 +969,28 @@ namespace GameMod
             }
         }
 
-        private static void PlayFireSound(
-            D3Sidecar.PlayerSecondaryRecord rec)
+        // Fire sound (Dec 17 2026 audio volumes; Jason:
+        // missiles way too loud). Before this the D3 clip
+        // played as an extra 2D one-shot at volume 1.0 ON
+        // TOP of the unsuppressed stock carrier cue -- two
+        // launch sounds at once. Now the D3 clip is swapped
+        // into the carrier's firing cue for the duration of
+        // Projectile.Fire (the cue plays inside Fire;
+        // BotWeapons SwapCue pattern), layer 0 at the D3
+        // sound-page import_volume and other layers silenced
+        // (each stock layer plays one element, so swapping
+        // every layer at stock volume duplicated the clip).
+        // No staged D3 clip = stock cue stands whole.
+        internal static void BeforeFireShot(Projectile proj,
+            GameObject owner, ProjTeam team)
         {
+            s_cueCapture = null;
+            s_cueVolCapture = null;
+            if (!s_active || s_pendingIdentity < 0 ||
+                team != ProjTeam.PLAYER || proj == null)
+                return;
+            D3Sidecar.PlayerSecondaryRecord rec =
+                Record(s_data, s_pendingIdentity);
             if (rec == null ||
                 string.IsNullOrEmpty(rec.FireSoundFile))
                 return; // D3 page silent: carrier cue stands
@@ -977,23 +999,118 @@ namespace GameMod
             if (dot > 0)
                 stem = stem.Substring(0, dot);
             AudioClip clip;
-            if (!s_clips.TryGetValue(stem, out clip))
+            if (!s_clips.TryGetValue(stem, out clip) ||
+                clip == null)
             {
                 if (s_missLogged.Add("clip:" + stem))
                     Debug.Log(kTag + " fire clip " + stem +
                         " missing; stock cue stands (earmark).");
                 return;
             }
-            if (s_driver == null)
+            AudioClip[] arr = SoundEffectsArray();
+            if (arr == null)
                 return;
-            if (s_oneShotSource == null)
+            SFXCue cue = proj.m_firing_sfx;
+            if (cue == SFXCue.none ||
+                SFXCueManager.cue_data == null ||
+                (int)cue >= SFXCueManager.cue_data.Count)
+                return;
+            SFXCueData data =
+                SFXCueManager.cue_data[(int)cue];
+            if (data == null)
+                return;
+            var capture = new List<KeyValuePair<int,
+                AudioClip>>();
+            var volCapture = new List<KeyValuePair<
+                SFXCueElement, float[]>>();
+            for (int i = 0; i < data.num_layers &&
+                 i < data.layers.Length; i++)
             {
-                s_oneShotSource =
-                    s_driver.AddComponent<AudioSource>();
-                s_oneShotSource.playOnAwake = false;
-                s_oneShotSource.spatialBlend = 0f;
+                SFXCueLayer layer = data.layers[i];
+                if (layer == null) continue;
+                for (int j = 0; j < layer.num_elements &&
+                     j < layer.elements.Length; j++)
+                {
+                    SFXCueElement el = layer.elements[j];
+                    if (el == null) continue;
+                    int slot = (int)el.effect;
+                    if (slot < 0 || slot >= arr.Length)
+                        continue;
+                    bool seen = false;
+                    foreach (KeyValuePair<int, AudioClip> kv
+                             in capture)
+                        if (kv.Key == slot)
+                        { seen = true; break; }
+                    if (!seen)
+                        capture.Add(new KeyValuePair<int,
+                            AudioClip>(slot, arr[slot]));
+                    arr[slot] = clip;
+                    volCapture.Add(new KeyValuePair<
+                        SFXCueElement, float[]>(el,
+                        new float[] { el.vol_min,
+                            el.vol_max }));
+                    float v = i == 0
+                        ? rec.FireSoundVolume : 0f;
+                    el.vol_min = v;
+                    el.vol_max = v;
+                }
             }
-            s_oneShotSource.PlayOneShot(clip);
+            if (capture.Count > 0)
+            {
+                s_cueCapture = capture;
+                s_cueVolCapture = volCapture;
+                Debug.Log(kTag + " fire cue swapped to " +
+                    stem + " vol=" + rec.FireSoundVolume);
+            }
+        }
+
+        internal static void AfterFireShot()
+        {
+            if (s_cueVolCapture != null)
+            {
+                foreach (KeyValuePair<SFXCueElement, float[]>
+                         kv in s_cueVolCapture)
+                {
+                    kv.Key.vol_min = kv.Value[0];
+                    kv.Key.vol_max = kv.Value[1];
+                }
+                s_cueVolCapture = null;
+            }
+            if (s_cueCapture != null)
+            {
+                AudioClip[] arr = SoundEffectsArray();
+                if (arr != null)
+                    foreach (KeyValuePair<int, AudioClip> kv
+                             in s_cueCapture)
+                        if (kv.Key >= 0 &&
+                            kv.Key < arr.Length)
+                            arr[kv.Key] = kv.Value;
+                s_cueCapture = null;
+            }
+        }
+
+        private static AudioClip[] SoundEffectsArray()
+        {
+            try
+            {
+                UnityAudio audio = GameManager.m_audio;
+                if (audio == null)
+                    return null;
+                System.Reflection.FieldInfo f =
+                    typeof(UnityAudio).GetField(
+                        "m_sound_effects",
+                        System.Reflection.BindingFlags.NonPublic |
+                        System.Reflection.BindingFlags.Instance);
+                if (f == null)
+                    return null;
+                return (AudioClip[])f.GetValue(audio);
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " SoundEffectsArray failed " +
+                    "(fail open): " + ex.Message);
+                return null;
+            }
         }
 
         // Projectile.Fire postfix: graft D3 identity onto
@@ -1327,12 +1444,34 @@ namespace GameMod
     [HarmonyPatch(typeof(Projectile), "Fire")]
     public class PlayerSecondaries_ProjectileFire
     {
+        // Prefix installs the D3 fire clip into the carrier
+        // cue (it plays inside Fire); Postfix restores the
+        // stock clips/volumes -- restoring after cannot
+        // affect the already-started source.
+        [HarmonyPriority(500)]
+        static void Prefix(Projectile __instance,
+            GameObject owner, ProjTeam team)
+        {
+            try
+            {
+                PlayerSecondaries.BeforeFireShot(__instance,
+                    owner, team);
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[D3Missiles] Projectile.Fire " +
+                    "prefix failed (fail open): " +
+                    ex.Message);
+            }
+        }
+
         [HarmonyPriority(500)]
         static void Postfix(Projectile __instance,
             GameObject owner, ProjTeam team)
         {
             try
             {
+                PlayerSecondaries.AfterFireShot();
                 PlayerSecondaries.ApplyShot(__instance, owner,
                     team);
             }
