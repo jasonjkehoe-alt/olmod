@@ -74,6 +74,7 @@ namespace GameMod
         // stock carriers hidden anyway) -- Jason's vat flight.
         internal const int PrioPostLoadPrefixVatChain = 911;
         internal const int PrioPostLoadPrefixRescueChain = 910;
+        internal const int PrioPostLoadPrefixKeys = 909;
         // PostLoadCleanup postfixes (act on activated scene).
         internal const int PrioPostLoadPostfixReflectionProbeFix = 560;
         internal const int PrioPostLoadPostfixDoorSkin = 550;
@@ -108,6 +109,7 @@ namespace GameMod
         // animation): binds general-playback keyframe instances
         // with a converter cycle_anim (prisoner guys).
         internal const int PrioStartLevelClutterAnimation = 819;
+        internal const int PrioStartLevelKeys = 819;
         internal const int PrioStartLevelItemNanGuard = 818;
         // GlassGuard (Dec 16 2026): bind sidecar glass panes
         // after clutter/NaN guards settle, before texture

@@ -72,7 +72,8 @@ namespace GameMod
             return name == "D3AfterburnerVisual" ||
                    name == "D3QuadLaserVisual" ||
                    name == "D3MissileVisual" ||
-                   name == "D3GlobeVisual";
+                   name == "D3GlobeVisual" ||
+                   name == "D3KeyVisual";
         }
 
         // Children that must never scale: trigger, level
