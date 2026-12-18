@@ -122,6 +122,20 @@ namespace GameMod
             return false;
         }
 
+        // Pass possession by security code (Dec 18 2026
+        // scripted-lighting EVT_USE route): the checkpoint
+        // screen consumer asks whether the player owns the
+        // pass a Dallas EVT_USE script is attached to.
+        internal static bool OwnsPassCode(string code)
+        {
+            if (string.IsNullOrEmpty(code))
+                return false;
+            foreach (string have in s_ownedPasses)
+                if (PassCode(have) == code)
+                    return true;
+            return false;
+        }
+
         internal static void StartLevel()
         {
             s_active = false;

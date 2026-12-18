@@ -129,6 +129,7 @@ namespace GameMod
             public string MsgPickup, MsgLeft, MsgContamination;
             public float BallProdS, DroidProdS, DetachedExplodeS;
             public int ContaminationScript;
+            public string VatTriggerName;
         }
 
         private static Spec s_spec;
@@ -207,6 +208,7 @@ namespace GameMod
                     Cross = Pos(path["cross"]),
                     Exit = Pos(path["exit"]),
                     VatCentre = Pos(vat["centre"]),
+                    VatTriggerName = Str(vat, "name"),
                     VatRadius = Flt(vat, "radius_m", 4.5f),
                     MsgStart = Str(msgs, "start"),
                     MsgLockdown = Str(msgs, "lockdown"),
@@ -706,6 +708,13 @@ namespace GameMod
             // Chemical explosion breaks the window: fly-in access
             // from Chemical Control into the vat room opens.
             GlassGuard.ScriptedBreak(s_spec.Panes);
+            // Scripted-lighting trigger volume (Dec 18 2026):
+            // the ball is the type-11 clutter object the
+            // AcidVat Dallas guard tests; fire the face-swap
+            // schedules + fog wave attached to that volume.
+            ScriptedFaceSwaps.StartExternalTrigger(
+                s_spec.VatTriggerName);
+            RoomFog.StartExternalTrigger(s_spec.VatTriggerName);
             SpewerState.ObserveExternal(s_spec.VatCentre);
             ForcefieldGates.ObserveExternal(s_spec.VatCentre);
             LevelGoals.ObserveExternal(s_spec.VatCentre);

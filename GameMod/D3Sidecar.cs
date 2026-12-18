@@ -4202,11 +4202,26 @@ namespace GameMod
                             }
                             slRecord.Stages.Add(stage);
                         }
+                        // Dec 18 2026 routes: trigger-volume
+                        // schedules (actor chain fires by name)
+                        // and interval checkpoint resets (room+
+                        // face chained off an EVT_USE record)
+                        // are consumer routes too.
+                        bool triggerRouteOk =
+                            (slRecord.TriggerKind == "object" &&
+                             !string.IsNullOrEmpty(
+                                 slRecord.TriggerName) &&
+                             slRecord.HasTriggerPos) ||
+                            slRecord.TriggerKind == "level_start" ||
+                            (slRecord.TriggerKind == "trigger" &&
+                             !string.IsNullOrEmpty(
+                                 slRecord.TriggerName) &&
+                             slRecord.HasTriggerPos) ||
+                            (slRecord.TriggerKind == "interval" &&
+                             slRecord.RoomNum >= 0 &&
+                             slRecord.Face >= 0);
                         if (active &&
-                            (((slRecord.TriggerKind != "object" ||
-                               string.IsNullOrEmpty(slRecord.TriggerName) ||
-                               !slRecord.HasTriggerPos) &&
-                              slRecord.TriggerKind != "level_start") ||
+                            (!triggerRouteOk ||
                              slRecord.FaceVerts == null ||
                              slRecord.FaceVerts.Length < 3 ||
                              slRecord.FaceUvs == null ||

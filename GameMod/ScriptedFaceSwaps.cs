@@ -111,6 +111,31 @@ namespace GameMod
             return idx;
         }
 
+        // Branch stage selection (Dec 18 2026 EVT_USE pass
+        // screens): Dallas if/else branches emit several
+        // stages at the same at_s (InvWait when var<1, else
+        // InvalidAlert -- the converter keeps both guards).
+        // Among the stages due at the latest at_s <= elapsed,
+        // the FIRST whose guard passes applies; none passing
+        // returns -1 (hold the previous stage). Single-stage
+        // groups behave exactly like StageIndexAt + guard.
+        public static int SelectStage(float[] atS,
+            bool[] guardPass, float elapsed)
+        {
+            int due = StageIndexAt(atS, elapsed);
+            if (due < 0)
+                return -1;
+            for (int i = 0; i <= due; i++)
+            {
+                if (atS[i] != atS[due])
+                    continue;
+                if (guardPass == null || i >= guardPass.Length
+                        || guardPass[i])
+                    return i;
+            }
+            return -1;
+        }
+
         // Which scripted_lighting[] records this consumer drives.
         // consumer_active is per-kind, NOT global: room_fog records
         // are consumer_active for the RoomFog consumer and carry no
@@ -208,6 +233,8 @@ namespace GameMod
             public float Elapsed;
             public int AppliedStage = -1;
             public int HeldStage = -1;
+            // EVT_USE entry-edge tracking (Dec 18 2026).
+            public bool WasInGuardRoom;
         }
 
         private static readonly List<ActiveSchedule> s_schedules =
@@ -599,7 +626,8 @@ namespace GameMod
                 if (sched.Started)
                     continue;
                 if (sched.Record.TriggerKind != "object" ||
-                    sched.Record.TriggerEvent == "EVT_DESTROY")
+                    sched.Record.TriggerEvent == "EVT_DESTROY" ||
+                    sched.Record.TriggerEvent == "EVT_USE")
                     continue;
                 if (Vector3.Distance(carrier.position,
                         sched.Record.TriggerPos) > kGateRadius)
@@ -646,7 +674,8 @@ namespace GameMod
                 {
                     if (sched.Started ||
                         sched.Record.TriggerKind != "object" ||
-                        sched.Record.TriggerEvent == "EVT_DESTROY")
+                        sched.Record.TriggerEvent == "EVT_DESTROY" ||
+                        sched.Record.TriggerEvent == "EVT_USE")
                         continue;
                     foreach (TriggerBase tb in triggers)
                     {
@@ -760,27 +789,193 @@ namespace GameMod
             return float.PositiveInfinity;
         }
 
+        // ---- Dec 18 2026 observation routes ----
+        // EVT_USE inventory-pass screens, interval checkpoint
+        // resets chained off them, and trigger-volume
+        // schedules fired by name from an actor chain
+        // (VatChain). Converter activation is data-driven:
+        // EVT_USE records carry the qObjRoom AABB in their
+        // stage guard; interval records share room+face with
+        // an EVT_USE record; trigger records are active only
+        // when the sidecar actor chain owns the volume.
+
+        internal static void StartExternalTrigger(string name)
+        {
+            if (string.IsNullOrEmpty(name))
+                return;
+            foreach (ActiveSchedule sched in s_schedules)
+            {
+                if (sched.Started ||
+                    sched.Record.TriggerKind != "trigger" ||
+                    sched.Record.TriggerName != name)
+                    continue;
+                StartSchedule(sched, "external trigger " + name);
+            }
+        }
+
+        private static void StartSchedule(ActiveSchedule sched,
+            string why)
+        {
+            sched.Started = true;
+            sched.Finished = false;
+            sched.Elapsed = 0f;
+            Debug.Log("[ScriptedFaceSwaps] schedule started (" +
+                why + "): " + sched.Record.TriggerName +
+                " room " + sched.Record.RoomNum + " face " +
+                sched.Record.Face + " (" +
+                sched.Record.Stages.Count + " stages).");
+            TickSchedule(sched, 0f);
+            if (sched.Record.TriggerEvent == "EVT_USE")
+            {
+                // Interval reset partner(s) on the same face:
+                // stage at_s is the Dallas reset delay.
+                foreach (ActiveSchedule other in s_schedules)
+                {
+                    if (other.Started ||
+                        other.Record.TriggerKind != "interval" ||
+                        other.Record.RoomNum !=
+                            sched.Record.RoomNum ||
+                        other.Record.Face != sched.Record.Face)
+                        continue;
+                    StartSchedule(other,
+                        "interval reset chained off EVT_USE");
+                }
+            }
+        }
+
+        private static bool PlayerInGuardRoom(
+            ActiveSchedule sched, Vector3 playerPos)
+        {
+            foreach (D3Sidecar.FaceSwapStage st in
+                     sched.Record.Stages)
+                foreach (D3Sidecar.GuardConditionRecord c in
+                         st.GuardConditions)
+                {
+                    if (c.Kind != "event_in_room" ||
+                        c.Bounds == null || c.Bounds.Length != 6)
+                        continue;
+                    return playerPos.x >= c.Bounds[0] &&
+                        playerPos.y >= c.Bounds[1] &&
+                        playerPos.z >= c.Bounds[2] &&
+                        playerPos.x <= c.Bounds[3] &&
+                        playerPos.y <= c.Bounds[4] &&
+                        playerPos.z <= c.Bounds[5];
+                }
+            return false;
+        }
+
+        private static void PollPassUseSchedules()
+        {
+            PlayerShip ship = GameManager.m_player_ship;
+            if (ship == null)
+                return;
+            Vector3 pos = ship.transform.position;
+            // Candidates: entry edge into the guard room while
+            // owning the pass the script is attached to. When
+            // several passes are owned, the direct-accept
+            // branch (single stage) wins over the invalid
+            // wait/alert branch on the same face -- Dallas
+            // USEs one inventory item; possession of the
+            // checkpoint's own pass is that use.
+            var candidates = new List<ActiveSchedule>();
+            foreach (ActiveSchedule sched in s_schedules)
+            {
+                if (sched.Record.TriggerEvent != "EVT_USE")
+                    continue;
+                bool inRoom = PlayerInGuardRoom(sched, pos);
+                bool edge = inRoom && !sched.WasInGuardRoom;
+                sched.WasInGuardRoom = inRoom;
+                if (sched.Started || !edge)
+                    continue;
+                string code = ForcefieldGates.PassCode(
+                    sched.Record.TriggerName);
+                if (!ForcefieldGates.OwnsPassCode(code))
+                    continue;
+                candidates.Add(sched);
+            }
+            foreach (ActiveSchedule sched in candidates)
+            {
+                bool suppressed = false;
+                foreach (ActiveSchedule other in candidates)
+                {
+                    if (other == sched ||
+                        other.Record.RoomNum !=
+                            sched.Record.RoomNum ||
+                        other.Record.Face != sched.Record.Face)
+                        continue;
+                    if (other.Record.Stages.Count <
+                            sched.Record.Stages.Count)
+                        suppressed = true;
+                }
+                if (!suppressed && !sched.Started)
+                    StartSchedule(sched, "EVT_USE pass entry");
+            }
+        }
+
+        private static void RearmAfterIntervalReset(
+            ActiveSchedule interval)
+        {
+            // Reset texture applied: the checkpoint screen is
+            // back to insert-pass, so the EVT_USE schedule (and
+            // this interval) can fire on the next entry edge.
+            foreach (ActiveSchedule sched in s_schedules)
+            {
+                bool partner = sched == interval ||
+                    (sched.Record.TriggerEvent == "EVT_USE" &&
+                     sched.Record.RoomNum ==
+                         interval.Record.RoomNum &&
+                     sched.Record.Face == interval.Record.Face);
+                if (!partner)
+                    continue;
+                sched.Started = false;
+                sched.Finished = false;
+                sched.Elapsed = 0f;
+                sched.AppliedStage = -1;
+                sched.HeldStage = -1;
+            }
+            Debug.Log("[ScriptedFaceSwaps] checkpoint screen " +
+                "reset; EVT_USE re-armed room " +
+                interval.Record.RoomNum + " face " +
+                interval.Record.Face + ".");
+        }
+
         internal static void TickAll(float dt)
         {
             TickPendingDestroy();
+            PollPassUseSchedules();
             foreach (ActiveSchedule sched in s_schedules)
             {
                 if (!sched.Started || sched.Finished)
                     continue;
                 sched.Elapsed += dt;
                 TickSchedule(sched, dt);
+                if (sched.Finished &&
+                    sched.Record.TriggerKind == "interval")
+                    RearmAfterIntervalReset(sched);
             }
         }
 
         private static void TickSchedule(ActiveSchedule sched, float dt)
         {
-            int idx = FaceSwapScheduleMath.StageIndexAt(
+            int dueIdx = FaceSwapScheduleMath.StageIndexAt(
                 sched.AtS, sched.Elapsed);
-            if (idx < 0)
+            if (dueIdx < 0)
                 return;
+            bool[] guardPasses =
+                new bool[sched.Record.Stages.Count];
+            for (int i = 0; i < guardPasses.Length; i++)
+            {
+                D3Sidecar.FaceSwapStage st = sched.Record.Stages[i];
+                guardPasses[i] = st.GuardSupported &&
+                    ScriptState.GuardConditionsPass(
+                        st.GuardConditions);
+            }
+            int idx = FaceSwapScheduleMath.SelectStage(
+                sched.AtS, guardPasses, sched.Elapsed);
+            if (idx < 0)
+                idx = dueIdx; // held: no branch guard passes yet
             D3Sidecar.FaceSwapStage dueStage = sched.Record.Stages[idx];
-            bool guardPass = dueStage.GuardSupported &&
-                ScriptState.GuardConditionsPass(dueStage.GuardConditions);
+            bool guardPass = guardPasses[idx];
             if (FaceSwapScheduleMath.ShouldApplyStage(
                     sched.AppliedStage, idx, guardPass))
             {

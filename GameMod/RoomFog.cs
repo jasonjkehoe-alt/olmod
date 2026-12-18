@@ -480,6 +480,26 @@ namespace GameMod
                 }
         }
 
+        // External trigger-volume route (Dec 18 2026): an
+        // actor chain that owns a Dallas trigger volume
+        // (VatChain's chemical ball) fires it by name; the
+        // converter only activates such fog records when the
+        // chain exists in the same sidecar.
+        internal static void StartExternalTrigger(string name)
+        {
+            if (string.IsNullOrEmpty(name) || s_groups.Count == 0)
+                return;
+            foreach (FogGroup group in s_groups)
+                foreach (FogTransition tr in group.Transitions)
+                {
+                    if (tr.Fired)
+                        continue;
+                    foreach (D3Sidecar.FogTrigger ft in tr.TriggerSet)
+                        if (ft.Kind == "trigger" && ft.Name == name)
+                            FireMember(group, tr, ft.Name);
+                }
+        }
+
         internal static void OnDestroyableDamage(Destroyable instance)
         {
             if (instance == null || s_groups.Count == 0)
