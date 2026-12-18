@@ -466,16 +466,32 @@ namespace GameMod
                         col.Target.AddComponent<BoxCollider>();
                     if (mr != null)
                     {
+                        // Hit box = target+rod+ball bounds (Dec 18
+                        // 2026 flight: antennas read indestructible;
+                        // the D3 target alone is a 0.7x2.0 m box
+                        // 11 m up, rod/ball had no collider at all
+                        // so shots through the antenna did nothing
+                        // and Standard-shader parts show no damage
+                        // glow). The whole antenna above the body
+                        // now takes the target's damage.
+                        Bounds hb = mr.bounds;
+                        foreach (GameObject part in new[]
+                                 { col.Rod, col.Ball })
+                        {
+                            MeshRenderer pr = part == null ? null
+                                : part.GetComponent<MeshRenderer>();
+                            if (pr != null)
+                                hb.Encapsulate(pr.bounds);
+                        }
                         bc.center = col.Target.transform
-                            .InverseTransformPoint(
-                                mr.bounds.center);
+                            .InverseTransformPoint(hb.center);
                         // BoxCollider.size is local; bounds
                         // are world. Divide out the carrier
                         // scale (0.20) or the hit box shrinks
                         // 5x and shots pass through.
                         Vector3 ls = col.Target.transform
                             .lossyScale;
-                        Vector3 ws = mr.bounds.size;
+                        Vector3 ws = hb.size;
                         bc.size = new Vector3(
                             ws.x / Math.Max(0.001f,
                                 Math.Abs(ls.x)),
@@ -490,6 +506,13 @@ namespace GameMod
                     col.TargetDest =
                         col.Target.AddComponent<Destroyable>();
                     col.TargetDest.m_hp = s_spec.TargetHp;
+                    col.TargetDest.m_explode_type =
+                        Destroyable.ExplodeType.NONE;
+                    Debug.Log(kTag + " collector " + col.Name +
+                        " target armed hp=" + s_spec.TargetHp +
+                        " hitboxWorld=" +
+                        bc.size.ToString("0.00") + " layer=" +
+                        col.Target.layer);
                     bound++;
                 }
             }
@@ -517,8 +540,17 @@ namespace GameMod
         internal static void OnDestroyableDamage(
             Destroyable instance)
         {
-            if (s_spec == null || s_phase != Phase.Ambient ||
-                instance == null)
+            if (s_spec == null || instance == null)
+                return;
+            // Flight proof a hit landed (Dec 18 2026: no log
+            // line existed, so indestructible vs missed was
+            // indistinguishable from the log).
+            foreach (Collector col in s_spec.Collectors)
+                if (col.TargetDest == instance)
+                    Debug.Log(kTag + " collector " + col.Name +
+                        " target hit, hp left " +
+                        instance.m_hp.ToString("0.0"));
+            if (s_phase != Phase.Ambient)
                 return;
             float d = Vector3.Distance(
                 instance.transform.position,
@@ -560,18 +592,50 @@ namespace GameMod
                 !s_clips.TryGetValue(clipName, out clip) ||
                 clip == null || s_audio == null)
                 return;
-            s_audio.PlayOneShot(clip, volume);
+            try { s_audio.PlayOneShot(clip, volume); }
+            catch (Exception ex)
+            {
+                if (!s_clipFailLogged)
+                {
+                    s_clipFailLogged = true;
+                    Debug.Log(kTag + " clip play failed: " + ex);
+                }
+            }
         }
+
+        private static bool s_boltFailLogged;
+        private static bool s_clipFailLogged;
 
         private static void SpawnBolt(Vector3 from, Vector3 to,
             BoltSpec spec, string why)
         {
+            // Never throw into Tick (Dec 18 2026 flight: a bolt
+            // failure retried every frame -- 3416 tick-failed
+            // lines, cycle stuck in WaitSky, no bolts). Log the
+            // full exception once; the phase machine advances
+            // regardless.
+            try
+            {
             if (spec == null)
                 return;
             var go = new GameObject("D3LightningBolt");
             var lr = go.AddComponent<LineRenderer>();
-            lr.material = new Material(
-                Shader.Find("Particles/Additive"));
+            Shader boltShader =
+                Shader.Find("Particles/Additive") ??
+                Shader.Find("Particles/Alpha Blended");
+            if (boltShader == null)
+            {
+                if (!s_boltFailLogged)
+                {
+                    s_boltFailLogged = true;
+                    Debug.Log(kTag + " bolt shader missing " +
+                        "(Particles/Additive + Alpha Blended " +
+                        "both null); bolts skipped.");
+                }
+                UnityEngine.Object.Destroy(go);
+                return;
+            }
+            lr.material = new Material(boltShader);
             if (s_boltTex != null)
                 lr.material.mainTexture = s_boltTex;
             lr.useWorldSpace = true;
@@ -609,6 +673,16 @@ namespace GameMod
             Debug.Log(kTag + " bolt " + why + " " +
                 from.ToString("0") + " -> " + to.ToString("0") +
                 " len=" + len.ToString("0.0") + "m");
+            }
+            catch (Exception ex)
+            {
+                if (!s_boltFailLogged)
+                {
+                    s_boltFailLogged = true;
+                    Debug.Log(kTag + " bolt spawn failed (" +
+                        why + "): " + ex);
+                }
+            }
         }
 
         private static Vector3 BallPos(Collector col)
@@ -905,13 +979,24 @@ namespace GameMod
 
     internal class LightningChainDriver : MonoBehaviour
     {
+        private int m_failCount;
+        private float m_nextLog;
+
         private void Update()
         {
             try { LightningChain.Tick(); }
             catch (Exception ex)
             {
-                Debug.Log("[LightningChain] tick failed: " +
-                    ex.Message);
+                // Full exception (Message alone was empty in
+                // the Dec 18 2026 flight log), throttled so a
+                // per-frame failure cannot flood the log.
+                m_failCount++;
+                if (Time.time >= m_nextLog)
+                {
+                    m_nextLog = Time.time + 10f;
+                    Debug.Log("[LightningChain] tick failed x" +
+                        m_failCount + ": " + ex);
+                }
             }
         }
     }
