@@ -245,12 +245,29 @@ namespace GameMod
             }
         }
 
-        private static GameObject FindProp(Vector3 pos,
-            string childName)
+        // Composite prefab part names (export_lightning_props
+        // attach tree: carrier -> body -> target -> rod ->
+        // ball, carrier -> body -> gun/ball/gone).
+        private static bool IsPartName(string name)
         {
-            // Nearest scene object within bind radius that has
-            // a descendant named childName (composite prefab
-            // parts: body/target/rod/ball/gun/gone).
+            return name == "body" || name == "target" ||
+                name == "rod" || name == "ball" ||
+                name == "gun" || name == "gone";
+        }
+
+        private static GameObject FindProp(Vector3 pos,
+            string childName,
+            HashSet<int> usedRoots)
+        {
+            // Nearest carrier within bind radius that has a
+            // descendant named childName. Carrier = parent of
+            // the topmost composite part (ClutterAnimation
+            // pattern). The old climb to the topmost ancestor
+            // landed on the scene container root, whose
+            // position is nowhere near the sidecar pos, so
+            // every collector/tower failed to bind (bound
+            // tower=False collectors=0/4, chain OFF, antennas
+            // never got a Destroyable -- Dec 18 2026 flight).
             GameObject best = null;
             float bestDist = float.MaxValue;
             foreach (Transform t in
@@ -260,8 +277,15 @@ namespace GameMod
                 if (t == null || t.name != childName)
                     continue;
                 Transform root = t;
-                while (root.parent != null)
+                while (root.parent != null &&
+                       IsPartName(root.parent.name))
                     root = root.parent;
+                if (root.parent != null)
+                    root = root.parent;
+                if (usedRoots != null &&
+                    usedRoots.Contains(
+                        root.GetInstanceID()))
+                    continue;
                 float d = Vector3.Distance(
                     root.position, pos);
                 if (d < bestDist)
@@ -270,7 +294,22 @@ namespace GameMod
                     best = root.gameObject;
                 }
             }
-            return bestDist <= kBindRadius ? best : null;
+            if (best != null && bestDist <= kBindRadius)
+            {
+                if (usedRoots != null)
+                    usedRoots.Add(best.GetInstanceID());
+                Debug.Log(kTag + " carrier bind " +
+                    childName + " at " +
+                    best.transform.position.ToString("0.0") +
+                    " dist=" + bestDist.ToString("0.00") +
+                    "m name=" + best.name);
+                return best;
+            }
+            Debug.Log(kTag + " carrier MISS " + childName +
+                " nearestDist=" +
+                (best == null ? -1f : bestDist)
+                    .ToString("0.00") + "m");
+            return null;
         }
 
         private static GameObject Child(GameObject root,
@@ -392,7 +431,9 @@ namespace GameMod
             }
 
             // Bind composite props by position.
-            s_tower = FindProp(s_spec.TowerPos, "gun");
+            var usedRoots = new HashSet<int>();
+            s_tower = FindProp(s_spec.TowerPos, "gun",
+                usedRoots);
             if (s_tower != null)
             {
                 s_towerBody = Child(s_tower, "body");
@@ -405,7 +446,8 @@ namespace GameMod
             int bound = 0;
             foreach (Collector col in s_spec.Collectors)
             {
-                col.Root = FindProp(col.Pos, "target");
+                col.Root = FindProp(col.Pos, "target",
+                    usedRoots);
                 if (col.Root == null)
                     continue;
                 col.Target = Child(col.Root, "target");
@@ -427,7 +469,20 @@ namespace GameMod
                         bc.center = col.Target.transform
                             .InverseTransformPoint(
                                 mr.bounds.center);
-                        bc.size = mr.bounds.size;
+                        // BoxCollider.size is local; bounds
+                        // are world. Divide out the carrier
+                        // scale (0.20) or the hit box shrinks
+                        // 5x and shots pass through.
+                        Vector3 ls = col.Target.transform
+                            .lossyScale;
+                        Vector3 ws = mr.bounds.size;
+                        bc.size = new Vector3(
+                            ws.x / Math.Max(0.001f,
+                                Math.Abs(ls.x)),
+                            ws.y / Math.Max(0.001f,
+                                Math.Abs(ls.y)),
+                            ws.z / Math.Max(0.001f,
+                                Math.Abs(ls.z)));
                     }
                     Rigidbody rb =
                         col.Target.AddComponent<Rigidbody>();
@@ -560,21 +615,21 @@ namespace GameMod
         {
             return col.Ball != null
                 ? col.Ball.transform.position
-                : col.Pos + Vector3.up * 25f;
+                : col.Pos + Vector3.up * 5f;
         }
 
         private static Vector3 TowerBallPos()
         {
             return s_towerBall != null
                 ? s_towerBall.transform.position
-                : s_spec.TowerPos + Vector3.up * 42f;
+                : s_spec.TowerPos + Vector3.up * 8.4f;
         }
 
         private static Vector3 GunPos()
         {
             return s_gun != null
                 ? s_gun.transform.position
-                : s_spec.TowerPos + Vector3.up * 34f;
+                : s_spec.TowerPos + Vector3.up * 6.8f;
         }
 
         private static bool PlayerShieldPositive(PlayerShip ship)
