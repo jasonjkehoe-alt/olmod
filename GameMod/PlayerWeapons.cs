@@ -91,6 +91,15 @@ namespace GameMod
         private static readonly int[] s_ammo = new int[10];
         private static int s_selected; // D3 primary index
         private static bool s_quad;
+        // D3 quad persistence (Dec 18 2026): quad is a
+        // LEVELLAST inventory flag in D3 -- it carries
+        // across a level change, death spews/loses it, the
+        // thief steals it. s_quadCarry is the cross-level
+        // flag; s_lastLevelTag tells a level change apart
+        // from a same-level death restart / save load
+        // (where world derivation is the truth).
+        private static bool s_quadCarry;
+        private static string s_lastLevelTag;
         private static bool s_superLaser;
         private static int s_vaussStep;
         private static int s_pendingIdentity = -1;
@@ -305,6 +314,50 @@ namespace GameMod
             float scalar)
         {
             return quad ? cost * scalar : cost;
+        }
+
+        // Quad ownership at StartLevel (pure, verifier
+        // driven). First level this process (prevTag null):
+        // world derivation only (save load mid-level).
+        // Same tag (death restart / save load): derivation
+        // only -- the fresh world has the quad pickup back
+        // if it was collected, so a pre-death carry can
+        // never resurrect it. Different tag (level change):
+        // D3 LEVELLAST carry wins, derivation can only add
+        // (save loaded into a later level after collecting
+        // that level's quad in an earlier session).
+        internal static bool QuadCarryDecision(
+            string prevTag, string newTag, bool carry,
+            bool derived)
+        {
+            if (string.IsNullOrEmpty(prevTag) ||
+                prevTag == newTag)
+                return derived;
+            return carry || derived;
+        }
+
+        // D3 quad+rapidfire wait is additive, not
+        // multiplicative: quad recharge scalar 1.25 and
+        // rapidfire 0.7 combine as 1 + 0.25 - 0.30 = 0.95
+        // of base. Our rapidfire accelerates the refire
+        // countdown by 1/0.7, so the wait we set must be
+        // base * 0.95 / 0.7 for the effective wait to land
+        // at 0.95x (multiplicative stacking gave 0.875x).
+        internal static float QuadWait(float baseWait,
+            float quadScalar, bool rapidActive,
+            float rapidScalar)
+        {
+            if (!rapidActive || rapidScalar <= 0f)
+                return baseWait * quadScalar;
+            float additive = quadScalar - (1f - rapidScalar);
+            return baseWait * additive / rapidScalar;
+        }
+
+        // Already-have quad (D3 truth): refuse, leave the
+        // pickup, HUD -- never consume as energy. Pure.
+        internal static bool QuadGrantAccepted(bool hasQuad)
+        {
+            return !hasQuad;
         }
 
         // Omega per-second damage/leech (generic_damage per
@@ -648,7 +701,7 @@ namespace GameMod
             s_active = false;
             s_data = null;
             s_selected = 0;
-            s_quad = false;
+            s_quad = false; // carry decided in DeriveFromWorld
             s_superLaser = false;
             s_vaussStep = 0;
             s_pendingIdentity = -1;
@@ -703,7 +756,12 @@ namespace GameMod
             }
             s_data = data;
             s_active = true;
-            DeriveFromWorld(data);
+            string levelTag = null;
+            try { levelTag = GameplayManager.Level.FileName; }
+            catch (Exception) { }
+            DeriveFromWorld(data, levelTag);
+            if (!string.IsNullOrEmpty(levelTag))
+                s_lastLevelTag = levelTag;
             ApplyCarrierState("StartLevel");
             s_enforceUntil = Time.time + kEnforceSeconds;
             s_driver = new GameObject("PlayerWeaponsDriver");
@@ -820,7 +878,7 @@ namespace GameMod
         }
 
         private static void DeriveFromWorld(
-            D3Sidecar.SidecarData data)
+            D3Sidecar.SidecarData data, string levelTag)
         {
             Player player = GameManager.m_local_player;
             // Count placed vs present per identity/quad/super.
@@ -894,7 +952,15 @@ namespace GameMod
                 }
             }
             s_superLaser = s_owned[5];
-            s_quad = DeriveOwned(quadPlaced, quadPresent, false);
+            bool quadDerived = DeriveOwned(quadPlaced,
+                quadPresent, false);
+            s_quad = QuadCarryDecision(s_lastLevelTag,
+                levelTag, s_quadCarry, quadDerived);
+            s_quadCarry = s_quad;
+            Debug.Log(kTag + " quad state: level=" + levelTag +
+                " prev=" + s_lastLevelTag + " placed=" +
+                quadPlaced + " present=" + quadPresent +
+                " derived=" + quadDerived + " quad=" + s_quad);
             // Gunboy count re-derived like ammo: collected
             // pickups grant, capped (generous on reload, same
             // named rule as gun ammo). Companion redeploys in
@@ -1068,6 +1134,22 @@ namespace GameMod
         {
             if (!s_active)
                 return;
+            // D3 death spews/loses quad (Dec 18 2026).
+            // Clear on the dying edge state itself; the
+            // same-level restart then derives from the
+            // fresh world (quad pickup present again), and
+            // carry cannot resurrect it across the restart.
+            if (s_quad)
+            {
+                Player dp = GameManager.m_local_player;
+                if (dp != null && dp.c_player_ship != null &&
+                    dp.c_player_ship.m_dying)
+                {
+                    s_quad = false;
+                    s_quadCarry = false;
+                    Debug.Log(kTag + " quad lost (death)");
+                }
+            }
             if (Time.time <= s_enforceUntil)
             {
                 // Re-assert against late Deserialize/Initialize
@@ -1265,6 +1347,7 @@ namespace GameMod
             if (!s_active || !s_quad)
                 return false;
             s_quad = false;
+            s_quadCarry = false;
             Debug.Log(kTag + " thief stole quad");
             return true;
         }
@@ -1272,6 +1355,8 @@ namespace GameMod
         internal static void ThiefReturnQuad()
         {
             s_quad = true;
+            s_quadCarry = true;
+            Debug.Log(kTag + " thief returned quad");
         }
 
         internal static string ThiefPrimaryName(int index)
@@ -1318,6 +1403,7 @@ namespace GameMod
                 if (arg == "quad")
                 {
                     s_quad = true;
+                    s_quadCarry = true;
                     Debug.Log(kTag + " dev grant quad");
                     return;
                 }
@@ -1359,52 +1445,160 @@ namespace GameMod
 
         // ---- pickup grant ----
 
-        private static readonly MethodInfo s_itemIsReachable =
-            typeof(Item).GetMethod("ItemIsReachable",
-                BindingFlags.NonPublic | BindingFlags.Instance);
         private static readonly MethodInfo s_playItemPickupFX =
             typeof(Item).GetMethod("PlayItemPickupFX",
                 BindingFlags.NonPublic | BindingFlags.Instance);
+
+        // Nearest quad record distance (instrumentation for
+        // a quad-carrier touch that matched nothing: the
+        // carrier was touched but no quad record was within
+        // the match gate -- displaced placement class).
+        internal static float NearestQuadDist(
+            D3Sidecar.SidecarData data, Vector3 pos,
+            ItemType itemType)
+        {
+            float best = float.MaxValue;
+            if (data == null)
+                return best;
+            foreach (D3Sidecar.PickupRecord rec in data.Pickups)
+            {
+                if (rec.Role != "quad" ||
+                    !CarrierMatches(rec, itemType))
+                    continue;
+                float d = Vector3.Distance(pos, rec.Pos);
+                if (d < best)
+                    best = d;
+            }
+            return best;
+        }
 
         internal static bool TryGrantPickup(Item item,
             Collider other)
         {
             // Returns true when we own the pickup (original
-            // skipped), false to let stock run.
-            if (!s_active || item == null)
+            // skipped), false to let stock run. Dec 18 2026
+            // quad fix: a MATCHED identity pickup is never
+            // silently rejected and never handed to stock
+            // (stock consumed the carrier as energy). See
+            // PickupReach for the shared gate.
+            if (item == null)
                 return false;
+            if (!s_active)
+            {
+                // Refused/missing sidecar class: if this
+                // touch is at a placed identity pickup, say
+                // so loudly before stock consumes it.
+                try
+                {
+                    if (!GameplayManager.IsMultiplayer &&
+                        GameplayManager.Level != null &&
+                        GameplayManager.Level.IsAddOn)
+                    {
+                        D3Sidecar.SidecarData data =
+                            D3Sidecar.Get();
+                        D3Sidecar.PickupRecord m = data == null
+                            ? null : MatchPickup(data,
+                                item.transform.position,
+                                item.m_type);
+                        if (m != null &&
+                            PickupReach.ShouldLog(item))
+                            Debug.Log(kTag + " pickup touch " +
+                                "role=" + m.Role + " type=" +
+                                item.m_type + " at " +
+                                PickupReach.Fmt(
+                                    item.transform.position) +
+                                " but identity core NOT active" +
+                                " (sidecar refused/missing?)" +
+                                " -- stock will consume it");
+                    }
+                }
+                catch (Exception) { }
+                return false;
+            }
             D3Sidecar.PickupRecord rec = MatchPickup(s_data,
                 item.transform.position, item.m_type);
-            if (rec == null || rec.Role == "super_laser")
+            if (rec == null)
+            {
+                float nd = NearestQuadDist(s_data,
+                    item.transform.position, item.m_type);
+                if (nd != float.MaxValue &&
+                    PickupReach.ShouldLog(item))
+                    Debug.Log(kTag + " quad-carrier touch " +
+                        "type=" + item.m_type + " at " +
+                        PickupReach.Fmt(
+                            item.transform.position) +
+                        " matched NO quad record; nearest " +
+                        "quad dist=" + nd.ToString("F2") +
+                        " (match gate " + kGateRadius +
+                        "m) -- stock stands");
+                return false;
+            }
+            if (rec.Role == "super_laser")
                 return false; // LaserPickupUpgrade owns super
-            if (other == null || other.attachedRigidbody == null)
-                return false;
-            PlayerShip ship =
-                other.attachedRigidbody.GetComponent<PlayerShip>();
+            PlayerShip ship = other == null ||
+                other.attachedRigidbody == null ? null
+                : other.attachedRigidbody
+                    .GetComponent<PlayerShip>();
             if (ship == null || ship.c_player == null)
-                return false;
-            bool reachable = (bool)s_itemIsReachable.Invoke(item,
-                new object[] { other });
-            if (!reachable || ship.m_dying)
-                return false;
+            {
+                PickupReach.LogRefuse(kTag, rec.Role, item,
+                    other != null ? other.transform.position
+                        : item.transform.position,
+                    false, false, "no-player-ship");
+                return true; // matched: never stock-consume
+            }
+            Vector3 playerPos = ship.transform.position;
+            float dist = Vector3.Distance(playerPos,
+                item.transform.position);
+            bool reachable = PickupReach.IsReachable(item,
+                other);
+            int gate = PickupReach.Decide(true, reachable,
+                ship.m_dying, dist);
+            if (gate == PickupReach.kRefuseLog)
+            {
+                PickupReach.LogRefuse(kTag, rec.Role, item,
+                    playerPos, reachable, ship.m_dying,
+                    ship.m_dying ? "dying"
+                        : "unreachable-beyond-" +
+                          PickupReach.kBypassRadius + "m");
+                return true; // item left, stock skipped
+            }
+            if (!reachable)
+                PickupReach.LogBypass(kTag, rec.Role, item,
+                    playerPos);
             Player player = ship.c_player;
             bool accepted;
             string hud = null;
             if (rec.Role == "quad")
             {
-                accepted = !s_quad;
+                accepted = QuadGrantAccepted(s_quad);
                 if (accepted)
                 {
                     s_quad = true;
+                    s_quadCarry = true;
                     hud = "QUAD LASER";
                 }
                 else
-                    accepted = player.AddEnergy(kOwnedEnergyGrant);
+                {
+                    // D3: already-have refuses, pickup stays.
+                    player.CallTargetAddHUDMessage(
+                        player.connectionToClient,
+                        "QUAD LASER ALREADY INSTALLED", -1,
+                        priority: false);
+                    Debug.Log(kTag + " pickup quad REFUSED " +
+                        "already-have (item left in place)");
+                    return true;
+                }
             }
             else if (rec.Role == "gunboy")
             {
                 if (s_data.Gunboy == null)
-                    return false;
+                {
+                    PickupReach.LogRefuse(kTag, rec.Role,
+                        item, playerPos, reachable, false,
+                        "no-gunboy-sidecar-record");
+                    return true;
+                }
                 s_gunboyCount = GunboyGrant(s_gunboyCount,
                     s_data.Gunboy.Cap, s_data.Gunboy.Grant,
                     out accepted);
@@ -1432,14 +1626,24 @@ namespace GameMod
                 D3Sidecar.PlayerWeaponRecord gun =
                     Record(s_data, idx);
                 if (gun == null)
-                    return false;
+                {
+                    PickupReach.LogRefuse(kTag, rec.Role,
+                        item, playerPos, reachable, false,
+                        "no-weapon-record-idx-" + idx);
+                    return true;
+                }
                 bool wasOwned = s_owned[idx];
                 float energyGrant;
                 int pool = GrantDecision(wasOwned, s_ammo[idx],
                     gun.MaxAmmo, Math.Max(0, rec.D3AmmoCount),
                     out accepted, out energyGrant);
                 if (!accepted)
+                {
+                    Debug.Log(kTag + " pickup " + rec.Role +
+                        " idx=" + idx + " REFUSED full " +
+                        "(item left in place)");
                     return true; // full: leave item, skip stock
+                }
                 s_ammo[idx] = pool;
                 s_owned[idx] = true;
                 if (energyGrant > 0f)
@@ -1452,7 +1656,12 @@ namespace GameMod
                     SelectIdentity(idx, "auto-select");
             }
             if (!accepted)
+            {
+                Debug.Log(kTag + " pickup " + rec.Role +
+                    " REFUSED full/at-cap (item left in " +
+                    "place)");
                 return true;
+            }
             // Stock pickup tail (LaserPickupUpgrade template).
             if (Robot.m_guidebot_powerup_goal == ItemType.NUM ||
                 item.m_type == Robot.m_guidebot_powerup_goal)
@@ -2107,9 +2316,10 @@ namespace GameMod
                     MuzzleForGunpoint(ship, gp), rot, s_selected,
                     false, slot++, upgrade);
             }
-            float wait = QuadCost(
+            float wait = QuadWait(
                 rec.Waits.Length > 0 ? rec.Waits[0] : 0.25f,
-                true, rec.QuadWaitScalar);
+                rec.QuadWaitScalar, D3Rapidfire.IsActive,
+                D3Rapidfire.kRechargeScalar);
             ship.m_refire_time += wait;
             ship.c_player.PlayCameraShake(
                 CameraShakeType.FIRE_IMPULSE, 0.8f, 0.8f);

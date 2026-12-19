@@ -839,10 +839,6 @@ namespace GameMod
     [HarmonyPatch(typeof(Item), "OnTriggerEnter")]
     public class D3PickupCoverage_Item_OnTriggerEnter
     {
-        private static readonly MethodInfo s_itemIsReachable =
-            typeof(Item).GetMethod("ItemIsReachable",
-                BindingFlags.NonPublic |
-                BindingFlags.Instance);
         private static readonly MethodInfo s_playItemPickupFX =
             typeof(Item).GetMethod("PlayItemPickupFX",
                 BindingFlags.NonPublic |
@@ -891,20 +887,43 @@ namespace GameMod
                 spec.Grant == D3PickupCoverage.kGrantStock)
                 return true;
 
-            if (other == null ||
-                other.attachedRigidbody == null)
-                return true;
-            PlayerShip component = other.attachedRigidbody
-                .GetComponent<PlayerShip>();
-            if (component == null)
-                return true;
+            // Matched coverage identity (Dec 18 2026
+            // quad-fix class): PickupReach gate, never a
+            // silent stock consume.
+            PlayerShip component = other == null ||
+                other.attachedRigidbody == null ? null
+                : other.attachedRigidbody
+                    .GetComponent<PlayerShip>();
+            if (component == null ||
+                component.c_player == null)
+            {
+                PickupReach.LogRefuse("[D3PickupCov]",
+                    spec.Id, __instance,
+                    other != null ? other.transform.position
+                        : __instance.transform.position,
+                    false, false, "no-player-ship");
+                return false;
+            }
             Player c_player = component.c_player;
-            if (c_player == null)
-                return true;
-            bool reachable = (bool)s_itemIsReachable.Invoke(
-                __instance, new object[] { other });
-            if (!reachable || component.m_dying)
-                return true;
+            Vector3 playerPos = component.transform.position;
+            float dist = Vector3.Distance(playerPos,
+                __instance.transform.position);
+            bool reachable = PickupReach.IsReachable(
+                __instance, other);
+            if (PickupReach.Decide(true, reachable,
+                    component.m_dying, dist) ==
+                PickupReach.kRefuseLog)
+            {
+                PickupReach.LogRefuse("[D3PickupCov]",
+                    spec.Id, __instance, playerPos,
+                    reachable, component.m_dying,
+                    component.m_dying ? "dying"
+                        : "unreachable-beyond-3m");
+                return false; // item left, stock skipped
+            }
+            if (!reachable)
+                PickupReach.LogBypass("[D3PickupCov]",
+                    spec.Id, __instance, playerPos);
 
             if (Robot.m_guidebot_powerup_goal == ItemType.NUM ||
                 __instance.m_type ==

@@ -42,7 +42,6 @@ namespace GameMod
         // pickups[role=super_laser].
         private const float kGateRadius = 2.0f;
 
-        private static readonly MethodInfo s_itemIsReachable =
             typeof(Item).GetMethod("ItemIsReachable", BindingFlags.NonPublic | BindingFlags.Instance);
         private static readonly MethodInfo s_playItemPickupFX =
             typeof(Item).GetMethod("PlayItemPickupFX", BindingFlags.NonPublic | BindingFlags.Instance);
@@ -86,15 +85,46 @@ namespace GameMod
             if (!IsSuperLaserPickup(D3Sidecar.Get(),
                     __instance.transform.position)) return true;
 
-            // We own this pickup. Replicate the original's guards; if they
-            // fail, let the original run (it returns early the same way).
-            if (other == null || other.attachedRigidbody == null) return true;
-            PlayerShip component = other.attachedRigidbody.GetComponent<PlayerShip>();
-            if (component == null) return true;
+            // We own this pickup (matched super_laser
+            // identity). Dec 18 2026 quad-fix class: a
+            // matched pickup is never silently handed to
+            // stock; PickupReach gate decides (<=3m touch
+            // bypasses the segment veto, beyond that the
+            // item is left in place with a loud log).
+            PlayerShip component = other == null ||
+                other.attachedRigidbody == null ? null
+                : other.attachedRigidbody
+                    .GetComponent<PlayerShip>();
+            if (component == null ||
+                component.c_player == null)
+            {
+                PickupReach.LogRefuse("[LaserPickupUpgrade]",
+                    "super_laser", __instance,
+                    other != null ? other.transform.position
+                        : __instance.transform.position,
+                    false, false, "no-player-ship");
+                return false;
+            }
             Player c_player = component.c_player;
-            if (c_player == null) return true;
-            bool reachable = (bool)s_itemIsReachable.Invoke(__instance, new object[] { other });
-            if (!reachable || component.m_dying) return true;
+            Vector3 playerPos = component.transform.position;
+            float dist = Vector3.Distance(playerPos,
+                __instance.transform.position);
+            bool reachable = PickupReach.IsReachable(
+                __instance, other);
+            if (PickupReach.Decide(true, reachable,
+                    component.m_dying, dist) ==
+                PickupReach.kRefuseLog)
+            {
+                PickupReach.LogRefuse("[LaserPickupUpgrade]",
+                    "super_laser", __instance, playerPos,
+                    reachable, component.m_dying,
+                    component.m_dying ? "dying"
+                        : "unreachable-beyond-3m");
+                return false; // item left, stock skipped
+            }
+            if (!reachable)
+                PickupReach.LogBypass("[LaserPickupUpgrade]",
+                    "super_laser", __instance, playerPos);
 
             // GuideBot powerup-goal bookkeeping, same as the original.
             if (Robot.m_guidebot_powerup_goal == ItemType.NUM || __instance.m_type == Robot.m_guidebot_powerup_goal || (Robot.m_guidebot_powerup_goal == ItemType.POWERUP_ENERGY && __instance.m_type == ItemType.POWERUP_AMMO))
