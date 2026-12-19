@@ -42,7 +42,6 @@ namespace GameMod
         // pickups[role=super_laser].
         private const float kGateRadius = 2.0f;
 
-            typeof(Item).GetMethod("ItemIsReachable", BindingFlags.NonPublic | BindingFlags.Instance);
         private static readonly MethodInfo s_playItemPickupFX =
             typeof(Item).GetMethod("PlayItemPickupFX", BindingFlags.NonPublic | BindingFlags.Instance);
 

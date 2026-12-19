@@ -626,8 +626,6 @@ namespace GameMod
     [HarmonyPatch(typeof(Item), "OnTriggerEnter")]
     public class AfterburnerPickup_Item_OnTriggerEnter
     {
-            typeof(Item).GetMethod("ItemIsReachable",
-                BindingFlags.NonPublic | BindingFlags.Instance);
         private static readonly MethodInfo s_playItemPickupFX =
             typeof(Item).GetMethod("PlayItemPickupFX",
                 BindingFlags.NonPublic | BindingFlags.Instance);
