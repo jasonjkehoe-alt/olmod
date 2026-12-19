@@ -126,6 +126,14 @@ namespace GameMod
         private static bool s_foundMax, s_foundMin;
         private static bool s_evacSeen;
         private static bool s_upperSeen;
+        // Wrong-cell-block hint latches (Dec 18 2026 flight:
+        // after the transfer Jason searched the Maximum cell
+        // row -- twice within 2 m of the old locator -- with
+        // no feedback; the Minimum cell is on another level
+        // and closed, so nothing told him he was in the
+        // wrong block or that fly-up proximity counts).
+        private static bool s_wrongMaxHint, s_wrongMinHint;
+        private static float s_searchHintTimer;
         private static float s_timer, s_escortTimer;
         private static int s_node;
         private static readonly Dictionary<string, List<Mesh>>
@@ -192,6 +200,8 @@ namespace GameMod
             s_phase = Phase.Idle;
             s_foundMax = s_foundMin = s_evacSeen = false;
             s_upperSeen = false;
+            s_wrongMaxHint = s_wrongMinHint = false;
+            s_searchHintTimer = 0f;
             s_shuttle = s_sweitzerMax = null;
             s_sweitzerMin = s_actor = null;
             if (s_driver != null)
@@ -454,6 +464,36 @@ namespace GameMod
             return false;
         }
 
+        // D3 find trigger (scripts 34/38): the ghosted
+        // locator object sees the player -- 360-degree
+        // qObjCanSeePlayerAdvancedWithStore, range 80 D3
+        // units, no door-open requirement; the cell stays
+        // closed and flying up to it is the find. Our
+        // consumer keeps the D3 range (sidecar found_range_m)
+        // as proximity to the locator OR the prisoner
+        // himself, whichever is nearer, with no line-of-sight
+        // veto: strictly more generous than D3, never less.
+        private static float FindDistance(Vector3 player,
+            Vector3 locator, Vector3 prisoner)
+        {
+            return Mathf.Min(
+                Vector3.Distance(player, locator),
+                Vector3.Distance(player, prisoner));
+        }
+
+        private static string LevelHint()
+        {
+            // Universal direction from sidecar geometry: is
+            // the Minimum locator above the Maximum one?
+            float dy = s_spec.LocatorMinPos.y
+                - s_spec.LocatorMaxPos.y;
+            if (dy > 4f)
+                return "the upper cell level, above Maximum";
+            if (dy < -4f)
+                return "the lower cell level, below Maximum";
+            return "the Minimum Security cell level";
+        }
+
         internal static void Tick(float dt)
         {
             if (s_spec == null || s_phase == Phase.Idle ||
@@ -474,28 +514,43 @@ namespace GameMod
                     s_sweitzerMin.SetActive(true);
                 Debug.Log(kTag + " evacuation: Sweitzer " +
                     "Maximum -> Minimum actor swap.");
+                Hud("GUIDEBOT: \"Sweitzer has been " +
+                    "transferred to Minimum Security -- " +
+                    LevelHint() + ". Fly up to his closed " +
+                    "cell there; it does not need to open, " +
+                    "getting close counts.\"");
+                s_searchHintTimer = 45f;
             }
 
             // Found Sweitzer, Maximum (script 34): locator
             // proximity at the Dallas see-range. The Dallas
             // guard also needs Maximum clearance (flag 5);
             // reaching the locator implies it in practice.
-            if (!s_foundMax && !s_evacSeen &&
-                Vector3.Distance(player,
-                    s_spec.LocatorMaxPos) <=
-                    s_spec.FoundRangeM)
+            // No contamination guard in D3 script 34, so a
+            // late Maximum find still counts (never strand
+            // the locate goal if the vat went first).
+            float distMax = FindDistance(player,
+                s_spec.LocatorMaxPos, s_spec.SweitzerMaxPos);
+            float distMin = FindDistance(player,
+                s_spec.LocatorMinPos, s_spec.SweitzerMinPos);
+            if (!s_foundMax &&
+                distMax <= s_spec.FoundRangeM)
             {
                 s_foundMax = true;
                 Hud(s_spec.MsgFoundMax);
                 LevelGoals.CompleteExternal(s_spec.GoalLocate);
                 LevelGoals.EnableExternal(s_spec.GoalTransfer);
-                Debug.Log(kTag + " found Sweitzer Maximum.");
+                Debug.Log(kTag + " found Sweitzer Maximum " +
+                    "at " + distMax.ToString("F1") +
+                    " m (range " +
+                    s_spec.FoundRangeM.ToString("F1") +
+                    " m, closed-cell fly-up).");
             }
-            // Found Sweitzer, Minimum (script 38).
+            // Found Sweitzer, Minimum (script 38): gated on
+            // the contamination/transfer flag, exactly as
+            // D3 qUserFlag(7); proximity only, cell closed.
             if (!s_foundMin && s_evacSeen &&
-                Vector3.Distance(player,
-                    s_spec.LocatorMinPos) <=
-                    s_spec.FoundRangeM)
+                distMin <= s_spec.FoundRangeM)
             {
                 s_foundMin = true;
                 ScriptState.SetFlagExternal(
@@ -504,12 +559,87 @@ namespace GameMod
                 LevelGoals.CompleteExternal(
                     s_spec.GoalFindMin);
                 LevelGoals.EnableExternal(s_spec.GoalHangar);
-                Debug.Log(kTag + " found Sweitzer Minimum.");
+                Debug.Log(kTag + " found Sweitzer Minimum " +
+                    "at " + distMin.ToString("F1") +
+                    " m (range " +
+                    s_spec.FoundRangeM.ToString("F1") +
+                    " m, closed-cell fly-up).");
                 if (ScriptState.GetFlagExternal(
                         s_spec.FlagUpper))
                     Hud("SHUTTLE: \"The tower forcefield " +
                         "is already down -- coming in " +
                         "now. Cover me!\"");
+            }
+
+            // Wrong cell block: searching the old Maximum
+            // cell after the transfer (or the Minimum cells
+            // before it) gets one clear hint per visit, not
+            // silence. Latches reset once well away.
+            if (s_evacSeen && !s_foundMin &&
+                distMax <= s_spec.FoundRangeM)
+            {
+                if (!s_wrongMaxHint)
+                {
+                    s_wrongMaxHint = true;
+                    Hud("GUIDEBOT: \"That is his old " +
+                        "Maximum Security cell -- he is " +
+                        "not there any more. Sweitzer is " +
+                        "in Minimum Security now: " +
+                        LevelHint() + ". Fly up to the " +
+                        "closed cell there; getting " +
+                        "close counts.\"");
+                    Debug.Log(kTag + " wrong-block hint: " +
+                        "at Maximum locator (" +
+                        distMax.ToString("F1") +
+                        " m) after transfer, Minimum " +
+                        "cell " + distMin.ToString("F1") +
+                        " m away.");
+                }
+            }
+            else if (distMax > s_spec.FoundRangeM * 2f)
+                s_wrongMaxHint = false;
+            if (!s_evacSeen && !s_foundMax &&
+                distMin <= s_spec.FoundRangeM)
+            {
+                if (!s_wrongMinHint)
+                {
+                    s_wrongMinHint = true;
+                    Hud("GUIDEBOT: \"These are the " +
+                        "Minimum Security cells -- " +
+                        "Sweitzer is still in Maximum " +
+                        "Security. Find his closed cell " +
+                        "there first; flying up to it " +
+                        "counts.\"");
+                    Debug.Log(kTag + " wrong-block hint: " +
+                        "at Minimum locator (" +
+                        distMin.ToString("F1") +
+                        " m) before transfer, Maximum " +
+                        "cell " + distMax.ToString("F1") +
+                        " m away.");
+                }
+            }
+            else if (distMin > s_spec.FoundRangeM * 2f)
+                s_wrongMinHint = false;
+            // Still searching for the Minimum cell: periodic
+            // distance reminder so the goal is never a
+            // silent hunt through closed cells.
+            if (s_evacSeen && !s_foundMin)
+            {
+                s_searchHintTimer -= dt;
+                if (s_searchHintTimer <= 0f)
+                {
+                    s_searchHintTimer = 45f;
+                    Hud("GUIDEBOT: \"Sweitzer's Minimum " +
+                        "Security cell is about " +
+                        Mathf.RoundToInt(distMin) +
+                        " m away (" + LevelHint() +
+                        "). Fly up to the closed cell; " +
+                        "it does not need to open.\"");
+                    Debug.Log(kTag + " search reminder: " +
+                        "Minimum cell " +
+                        distMin.ToString("F1") +
+                        " m away, player " + player + ".");
+                }
             }
 
             // Upper-switch rising edge: never silent. If the
