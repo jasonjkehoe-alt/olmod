@@ -60,9 +60,32 @@ namespace GameMod
     // Real chunks keep stock array semantics. Name filter
     // sm_*/own only, so runtime-hidden non-level renderers
     // under a chunk are never force-enabled by culling.
+    //
+    // SPLIT ORACLE (Dec 19 2026): real chunks now read the
+    // render oracle (all-visible on sidecar-bound D3
+    // levels, dense and sparse alike) and the wafer bounds
+    // radius is effectively all-on there too -- terrain
+    // sightlines run to 420 m, so 45/60 m culling deleted
+    // Swatters and terrain the player was looking at
+    // (forcefields, never culled, rendered alone). Stock
+    // levels keep the exact 45 m oracle + 60 m wafer
+    // radius. Automap/lights/probes stay 45 m (see
+    // SparseSegmentVisibility header). Perf fallback is
+    // one constant: kWaferRenderRadiusD3 below (and the
+    // render oracle gate) -- L2 totals 123k tris / 2,157
+    // renderers, all-on was flown playable pre-Dec-17.
     [HarmonyPatch(typeof(ChunkManager), "ActivateChunks")]
     class MPFixGhostProjectiles_ChunkManager_ActivateChunks
     {
+        // Wafer bounds radius: stock levels keep the
+        // measured 60 m; D3 levels render as far as the
+        // player can see (far clip is 1023 m, longest
+        // measured terrain sightline 420 m), so 2000 m is
+        // all-on with margin. One-constant fallback if
+        // all-on ever costs FPS on a big level.
+        private const float kWaferRenderRadiusStock = 60f;
+        private const float kWaferRenderRadiusD3 = 2000f;
+
         // Renderer cache keyed by the master chunk array, so
         // the per-call loops do not GetComponent every chunk.
         private static GameObject[] s_cachedMaster;
@@ -182,6 +205,13 @@ namespace GameMod
                     " renderers=" + totalRenderers +
                     " waferChunks=" + waferChunks +
                     " terrainSkyExempt=" + exemptChunks);
+                if (SparseSegmentVisibility.RenderAllActive())
+                    Debug.Log("[RenderAll] D3 level: render/" +
+                        "entity visibility all-on, chunks=" +
+                        numChunks + " renderers=" +
+                        totalRenderers + " waferChunks=" +
+                        waferChunks + " (automap/lights/" +
+                        "probes stay 45m)");
             }
             return s_cachedRenderers;
         }
@@ -236,7 +266,7 @@ namespace GameMod
             bool[] array = new bool[numChunks];
             for (int k = 0; k < numSegments; k++)
             {
-                if (SparseSegmentVisibility.VisibleOrStock(GameManager.m_level_data.m_segment_visibility, segmentIndex, k) > 0)
+                if (SparseSegmentVisibility.RenderVisibleOrStock(GameManager.m_level_data.m_segment_visibility, segmentIndex, k) > 0)
                 {
                     int chunk = ChunkManager.Segments[k].ChunkNum;
                     if (chunk >= 0 && chunk < numChunks)
@@ -245,6 +275,10 @@ namespace GameMod
             }
 
             bool[] waferChunks = WaferChunksFor(numChunks);
+            float waferRadius =
+                SparseSegmentVisibility.RenderAllActive()
+                    ? kWaferRenderRadiusD3
+                    : kWaferRenderRadiusStock;
             Vector3 playerPos =
                 GameManager.m_player_ship.transform.position;
             for (int l = 0; l < numChunks; l++)
@@ -258,7 +292,7 @@ namespace GameMod
                     visible = s_cachedExempt[l] ||
                         (s_cachedHasBounds[l] &&
                          s_cachedBounds[l].SqrDistance(playerPos)
-                             <= 60f * 60f);
+                             <= waferRadius * waferRadius);
                 }
                 SetChunkVisible(___m_master_chunk_array,
                     renderers, l, visible);

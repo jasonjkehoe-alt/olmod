@@ -69,6 +69,34 @@ namespace GameMod
     // an FPS cost, never an exception storm or a black level.
     // Dense/stock levels (table length == N^2) never activate
     // this path.
+    //
+    // SPLIT ORACLE (Dec 19 2026, Jason: L2 terrain Swatters
+    // disappear leaving only their forcefield; L5 distant
+    // pink through a doorway resolves closer; "make sure
+    // everything renders as far as you can see"): the 45 m
+    // oracle above is a RELEVANCE/AUTOMAP oracle, not a
+    // render oracle. Terrain sightlines run 274-420 m (L2
+    // Swatter anchors; 45 m covers 4-5% of terrain centres,
+    // 300 m covers 85-100%) and L5 spawn sees terrain to
+    // 359 m, so render/entity consumers culling at 45 m
+    // delete exactly what the player is looking at, while
+    // forcefields (never in any relevance list) render
+    // alone. Raising the shared oracle is NOT the fix:
+    // automap reveal and the door-blocker explosion
+    // (>120 m visible pairs become blockers) depend on
+    // 45 m. So render/entity consumers get a second
+    // oracle, RenderVisibleOrStock: ALL-VISIBLE on
+    // sidecar-bound D3 levels (dense L1/L4 and sparse
+    // L2/L3/L5 alike), exact stock/45 m semantics on
+    // stock Overload levels. Total geometry is trivial
+    // (L2 123k tris / 2,157 renderers, L3 190k tris) and
+    // pre-Dec-17 all-renderers-on L1/L2 was flown
+    // playable; Unity frustum + depth still hide what is
+    // behind walls. Automap (MarkChunksAsVisible,
+    // MarkTotalChunksVisible, AutomapBlockerFix),
+    // DisableLights, DisableReflectionProbes, Challenge
+    // spawn, FindRandomNearbySegment and the get_Item
+    // belt stay on the 45 m oracle, unchanged.
     public static class SparseSegmentVisibility
     {
         private const string kTag = "[SparseVis]";
@@ -240,11 +268,67 @@ namespace GameMod
             return src[i, j];
         }
 
+        // ---- Render/entity oracle (split, Dec 19 2026) ----
+        // All-visible on sidecar-bound D3 levels; otherwise
+        // the exact 45 m/stock semantics above. The gate is
+        // cached per frame + geometry: D3Sidecar.Get()
+        // builds a level-key string per call, and render
+        // consumers ask per segment pair (ActivateChunks
+        // alone is O(N) per call), so an uncached gate
+        // would allocate thousands of strings a frame.
+        // Rechecking once a frame also means a sidecar that
+        // binds a frame late still turns render-all on.
+        private static object s_renderGeom;
+        private static int s_renderFrame = -1;
+        private static bool s_renderAll;
+
+        internal static bool RenderAllActive()
+        {
+            try
+            {
+                LevelData ld = GameManager.m_level_data;
+                object geom = ld != null ? ld.m_geometry : null;
+                int frame = Time.frameCount;
+                if (object.ReferenceEquals(s_renderGeom, geom) &&
+                    s_renderFrame == frame)
+                    return s_renderAll;
+                s_renderGeom = geom;
+                s_renderFrame = frame;
+                s_renderAll = geom != null &&
+                    D3Sidecar.Get() != null;
+                return s_renderAll;
+            }
+            catch
+            {
+                // Fail to stock/45 m culling, never to a
+                // crash in a relevance check.
+                return false;
+            }
+        }
+
+        // Transpiler target for render/entity consumers
+        // (Robot/Prop/Door/Trigger relevance, chunk
+        // activation). Public: rewritten call sites live
+        // in Assembly-CSharp. Out-of-range indices keep
+        // the 45 m oracle's answer (0 on sparse levels)
+        // instead of force-activating a bogus segment.
+        public static int RenderVisibleOrStock(
+            LevelData.IndexAs2D src, int i, int j)
+        {
+            if (i >= 0 && j >= 0 && RenderAllActive())
+                return 1;
+            return VisibleOrStock(src, i, j);
+        }
+
         private static readonly MethodInfo s_getItem =
             typeof(LevelData.IndexAs2D).GetMethod("get_Item");
         private static readonly MethodInfo s_oracle =
             typeof(SparseSegmentVisibility).GetMethod(
                 "VisibleOrStock",
+                BindingFlags.Public | BindingFlags.Static);
+        private static readonly MethodInfo s_renderOracle =
+            typeof(SparseSegmentVisibility).GetMethod(
+                "RenderVisibleOrStock",
                 BindingFlags.Public | BindingFlags.Static);
 
         // Rewrite every IndexAs2D.get_Item call in the
@@ -255,6 +339,27 @@ namespace GameMod
                 IEnumerable<CodeInstruction> instructions,
                 MethodInfo anchor)
         {
+            return RewriteIndexerCalls(
+                instructions, anchor, s_oracle);
+        }
+
+        // Render/entity consumers rewrite to the
+        // all-visible-on-D3 oracle instead (split oracle,
+        // Dec 19 2026; see header).
+        internal static IEnumerable<CodeInstruction>
+            RewriteIndexerCallsRender(
+                IEnumerable<CodeInstruction> instructions,
+                MethodInfo anchor)
+        {
+            return RewriteIndexerCalls(
+                instructions, anchor, s_renderOracle);
+        }
+
+        private static IEnumerable<CodeInstruction>
+            RewriteIndexerCalls(
+                IEnumerable<CodeInstruction> instructions,
+                MethodInfo anchor, MethodInfo oracle)
+        {
             foreach (CodeInstruction ins in instructions)
             {
                 if ((ins.opcode == OpCodes.Call ||
@@ -263,7 +368,7 @@ namespace GameMod
                     (MethodInfo)ins.operand == anchor)
                 {
                     yield return new CodeInstruction(
-                        OpCodes.Call, s_oracle);
+                        OpCodes.Call, oracle);
                 }
                 else
                 {
@@ -397,7 +502,7 @@ namespace GameMod
         static IEnumerable<CodeInstruction> Transpiler(
             IEnumerable<CodeInstruction> i)
         { return SparseSegmentVisibility
-              .RewriteIndexerCalls(i,
+              .RewriteIndexerCallsRender(i,
                   AccessTools.Method(
                       typeof(LevelData.IndexAs2D),
                       "get_Item")); }
@@ -410,7 +515,7 @@ namespace GameMod
         static IEnumerable<CodeInstruction> Transpiler(
             IEnumerable<CodeInstruction> i)
         { return SparseSegmentVisibility
-              .RewriteIndexerCalls(i,
+              .RewriteIndexerCallsRender(i,
                   AccessTools.Method(
                       typeof(LevelData.IndexAs2D),
                       "get_Item")); }
@@ -436,7 +541,7 @@ namespace GameMod
         static IEnumerable<CodeInstruction> Transpiler(
             IEnumerable<CodeInstruction> i)
         { return SparseSegmentVisibility
-              .RewriteIndexerCalls(i,
+              .RewriteIndexerCallsRender(i,
                   AccessTools.Method(
                       typeof(LevelData.IndexAs2D),
                       "get_Item")); }
@@ -449,7 +554,7 @@ namespace GameMod
         static IEnumerable<CodeInstruction> Transpiler(
             IEnumerable<CodeInstruction> i)
         { return SparseSegmentVisibility
-              .RewriteIndexerCalls(i,
+              .RewriteIndexerCallsRender(i,
                   AccessTools.Method(
                       typeof(LevelData.IndexAs2D),
                       "get_Item")); }
@@ -461,7 +566,7 @@ namespace GameMod
         static IEnumerable<CodeInstruction> Transpiler(
             IEnumerable<CodeInstruction> i)
         { return SparseSegmentVisibility
-              .RewriteIndexerCalls(i,
+              .RewriteIndexerCallsRender(i,
                   AccessTools.Method(
                       typeof(LevelData.IndexAs2D),
                       "get_Item")); }
