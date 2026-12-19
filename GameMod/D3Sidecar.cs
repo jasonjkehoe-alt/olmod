@@ -1150,6 +1150,26 @@ namespace GameMod
             public float StayS = 2f;
             public bool InitialLocked;
             public bool GbIgnoreLocked = true;
+            // Real-model circular door (Dec 19 2026 iris):
+            // kinematics.model/diameter_m/thickness_m/pani
+            // from the door model's own .oof (converter
+            // enrichment). Model null / no Pani = legacy
+            // carrier sectors. Pani keys are [frame, pos_m]
+            // in model-local axes, hierarchical (cumulative
+            // through the moving_smN parent chain).
+            public string Model;
+            public float DiameterM;
+            public float ThicknessM;
+            public float AnimFrames;
+            public List<CircularDoorPaniTrack> Pani =
+                new List<CircularDoorPaniTrack>();
+        }
+
+        internal class CircularDoorPaniTrack
+        {
+            public int Sm;
+            public float[] Frames;
+            public Vector3[] Pos;
         }
 
         // keyframes[] records (Wave 3 keyframes, Dec 14 2026):
@@ -2470,6 +2490,70 @@ namespace GameMod
                         kin["gb_ignore_locked"].Type !=
                             JTokenType.Boolean ||
                         (bool)kin["gb_ignore_locked"];
+                    // Real-model fields: lenient, never refuse
+                    // the sidecar for a visual upgrade hint.
+                    string cdModel = null;
+                    float diameterM = 0f, thicknessM = 0f;
+                    float animFrames = 0f;
+                    var pani = new List<CircularDoorPaniTrack>();
+                    if (kin != null)
+                    {
+                        if (kin["model"] != null &&
+                            kin["model"].Type == JTokenType.String)
+                            cdModel = (string)kin["model"];
+                        float fv;
+                        if (GetFloat(kin, "diameter_m", out fv) &&
+                            fv > 0.1f && fv < 100f)
+                            diameterM = fv;
+                        if (GetFloat(kin, "thickness_m", out fv) &&
+                            fv > 0.01f && fv < 20f)
+                            thicknessM = fv;
+                        if (GetFloat(kin, "anim_frames", out fv) &&
+                            fv > 0f && fv < 1000f)
+                            animFrames = fv;
+                        JArray paniArr = kin["pani"] as JArray;
+                        if (paniArr != null)
+                        {
+                            foreach (JToken tok in paniArr)
+                            {
+                                JObject tr = tok as JObject;
+                                JArray keys = tr == null ? null
+                                    : tr["keys"] as JArray;
+                                int sm;
+                                if (tr == null || keys == null ||
+                                    keys.Count == 0 ||
+                                    !GetInt(tr, "sm", out sm))
+                                    continue;
+                                var frames =
+                                    new List<float>();
+                                var poss =
+                                    new List<Vector3>();
+                                bool bad = false;
+                                foreach (JToken kt in keys)
+                                {
+                                    JArray ka = kt as JArray;
+                                    Vector3 pv;
+                                    if (ka == null ||
+                                        ka.Count != 2 ||
+                                        !GetPosArray(ka[1],
+                                            out pv))
+                                    { bad = true; break; }
+                                    frames.Add(
+                                        (float)ka[0]);
+                                    poss.Add(pv);
+                                }
+                                if (!bad && frames.Count > 0)
+                                    pani.Add(
+                                        new CircularDoorPaniTrack
+                                        {
+                                            Sm = sm,
+                                            Frames =
+                                                frames.ToArray(),
+                                            Pos = poss.ToArray(),
+                                        });
+                            }
+                        }
+                    }
                     data.CircularDoors.Add(new CircularDoorRecord
                     {
                         Pos = pos,
@@ -2486,6 +2570,11 @@ namespace GameMod
                         StayS = stayS,
                         InitialLocked = initialLocked,
                         GbIgnoreLocked = gbIgnore,
+                        Model = cdModel,
+                        DiameterM = diameterM,
+                        ThicknessM = thicknessM,
+                        AnimFrames = animFrames,
+                        Pani = pani,
                     });
                 }
 

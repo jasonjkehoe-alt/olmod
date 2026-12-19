@@ -10,6 +10,17 @@
 // start, hides the carrier's flat trapdoor mesh, builds a cylinder disc
 // that fills the round opening, and slides it open on player proximity.
 //
+// Real-model iris (Dec 19 2026, Jason L2 flight): when the
+// sidecar record carries a door model + PANI tracks and the
+// carrier prefab has moving_smN children (TransferDoor.OOF:
+// SHELL housing + 16 ring arcs in the poc, mine 73), the door
+// IS the D3 model at its D3 origin -- rings telescope radially
+// by the model's own PANI keys (hierarchical, staggered), and
+// a fill collider spans the shell thickness while closed,
+// clearing when open. The 4 procedural sectors below remain
+// only as the legacy fallback for circular doors with no
+// poc model prefab.
+//
 // Motion (Dec 17 2026 tower iris): with a sidecar portal normal
 // + in-plane basis, four quadrant sectors slide radially outward
 // in the portal plane -- the D3 TransferDoor PANI motion (ring
@@ -120,63 +131,12 @@ namespace GameMod
 
         private static void BuildDoor(Destroyable marker)
         {
-            // The opening diameter rides the carrier's localScale.x (set by
-            // transform_sp_for_flames from the intermediate door_diameter).
-            float opening = marker.transform.localScale.x;
-            if (opening < kMinDiameter || opening > kMaxDiameter)
-            {
-                Debug.Log("[CircularDoor] Marker at " + marker.transform.position
-                    + " has invalid diameter " + opening + " (expected " + kMinDiameter
-                    + "-" + kMaxDiameter + " m); skipping (fail open).");
-                return;
-            }
-            float diameter = opening * kCoverageMargin;
-
-            // Grab the carrier's material BEFORE hiding it, so the disc
-            // wears the same trapdoor look.
-            Material carrierMat = null;
-            MeshRenderer[] renderers = marker.GetComponentsInChildren<MeshRenderer>();
-            foreach (MeshRenderer r in renderers)
-            {
-                if (r != null && r.sharedMaterial != null) { carrierMat = r.sharedMaterial; break; }
-            }
-            // Hide the flat trapdoor mesh (the carrier is only a marker now).
-            int hidden = 0;
-            foreach (MeshRenderer r in renderers)
-            {
-                if (r != null) { r.enabled = false; hidden++; }
-            }
-            foreach (SkinnedMeshRenderer r in marker.GetComponentsInChildren<SkinnedMeshRenderer>())
-            {
-                if (r != null) { r.enabled = false; hidden++; }
-            }
-            // Carrier colliders OFF (Dec 17 2026 tower): the
-            // mine_26 carrier's _stump BoxCollider rides the
-            // carrier localScale = diameter (15.24 m), so its
-            // 5.66 x 0.30 x 5.06 box becomes ~86 x 4.6 x 77 m
-            // centred on the portal (bottom y46.2 on the L2
-            // hatch) -- an invisible slab blocking the shaft
-            // even with the iris open; Jason could not fly
-            // above y45 from below. The carrier is a marker
-            // only; the iris sectors / slab own collision.
-            int collidersOff = 0;
-            foreach (Collider c in marker.GetComponentsInChildren<Collider>(true))
-            {
-                if (c != null && c.enabled)
-                {
-                    c.enabled = false;
-                    collidersOff++;
-                }
-            }
-            if (collidersOff > 0)
-                Debug.Log("[CircularDoor] disabled " + collidersOff
-                    + " carrier collider(s) at "
-                    + marker.transform.position
-                    + " (marker only; iris/slab own collision).");
-
             // Sidecar record (identity by position) carries the
-            // portal-plane normal + door sounds. Match BEFORE
-            // building: orientation depends on it.
+            // portal-plane normal + door sounds + (real-model
+            // doors) diameter/PANI. Match BEFORE building:
+            // orientation and diameter depend on it. Real-model
+            // carriers sit at scale 1 (true D3 size), so their
+            // diameter comes from the sidecar, not localScale.
             D3Sidecar.CircularDoorRecord best = null;
             try
             {
@@ -203,6 +163,74 @@ namespace GameMod
                 Debug.Log("[CircularDoor] sidecar record match " +
                     "failed (fail open): " + ex.Message);
                 best = null;
+            }
+
+            // The opening diameter rides the carrier's localScale.x (set by
+            // transform_sp_for_flames from the intermediate door_diameter),
+            // or the sidecar kinematics for real-model doors.
+            float opening = (best != null && best.DiameterM > 0f)
+                ? best.DiameterM
+                : marker.transform.localScale.x;
+            if (opening < kMinDiameter || opening > kMaxDiameter)
+            {
+                Debug.Log("[CircularDoor] Marker at " + marker.transform.position
+                    + " has invalid diameter " + opening + " (expected " + kMinDiameter
+                    + "-" + kMaxDiameter + " m); skipping (fail open).");
+                return;
+            }
+            float diameter = opening * kCoverageMargin;
+
+            // Grab the carrier's material BEFORE hiding it, so the disc
+            // wears the same trapdoor look.
+            Material carrierMat = null;
+            MeshRenderer[] renderers = marker.GetComponentsInChildren<MeshRenderer>();
+            foreach (MeshRenderer r in renderers)
+            {
+                if (r != null && r.sharedMaterial != null) { carrierMat = r.sharedMaterial; break; }
+            }
+            // Carrier colliders OFF (Dec 17 2026 tower): the
+            // mine_26 carrier's _stump BoxCollider rides the
+            // carrier localScale = diameter (15.24 m), so its
+            // 5.66 x 0.30 x 5.06 box becomes ~86 x 4.6 x 77 m
+            // centred on the portal (bottom y46.2 on the L2
+            // hatch) -- an invisible slab blocking the shaft
+            // even with the iris open; Jason could not fly
+            // above y45 from below. The carrier is a marker
+            // only; the iris sectors / slab own collision.
+            int collidersOff = 0;
+            foreach (Collider c in marker.GetComponentsInChildren<Collider>(true))
+            {
+                if (c != null && c.enabled)
+                {
+                    c.enabled = false;
+                    collidersOff++;
+                }
+            }
+            if (collidersOff > 0)
+                Debug.Log("[CircularDoor] disabled " + collidersOff
+                    + " carrier collider(s) at "
+                    + marker.transform.position
+                    + " (marker only; iris/slab own collision).");
+
+            // Real-model iris: carrier prefab carries the D3
+            // model (SHELL + moving_smN rings); keep its
+            // renderers, animate PANI, fill-collide the shell.
+            if (best != null && best.HasNormal && best.HasBasis
+                && best.Pani != null && best.Pani.Count > 0
+                && BuildModelIris(marker, opening, best))
+            {
+                return;
+            }
+
+            // Hide the flat trapdoor mesh (the carrier is only a marker now).
+            int hidden = 0;
+            foreach (MeshRenderer r in renderers)
+            {
+                if (r != null) { r.enabled = false; hidden++; }
+            }
+            foreach (SkinnedMeshRenderer r in marker.GetComponentsInChildren<SkinnedMeshRenderer>())
+            {
+                if (r != null) { r.enabled = false; hidden++; }
             }
 
             if (best != null && best.HasNormal && best.HasBasis)
@@ -264,6 +292,70 @@ namespace GameMod
             Debug.Log("[CircularDoor] Built slab at " + marker.transform.position
                 + " diameter " + diameter.ToString("F2") + " m (opening " + opening.ToString("F2")
                 + " m), hid " + hidden + " carrier renderer(s).");
+        }
+
+        // Real-model iris build (Dec 19 2026): the carrier
+        // prefab IS the D3 door model at its D3 origin
+        // (SHELL housing + moving_smN PANI leaves). Bind every
+        // PANI track to its moving_smN child; if any leaf is
+        // missing, return false and the caller falls back to
+        // the legacy sectors (fail open, never a half door).
+        // Collision: one fill box spanning the shell
+        // thickness (sidecar thickness_m) across the opening
+        // diameter, centred on the origin; the controller clears
+        // it when the rings have telescoped open.
+        private static bool BuildModelIris(Destroyable marker,
+            float opening,
+            D3Sidecar.CircularDoorRecord rec)
+        {
+            var byName = new System.Collections.Generic
+                .Dictionary<string, Transform>();
+            foreach (Transform tr in
+                     marker.GetComponentsInChildren<Transform>(true))
+            {
+                if (tr != null && !byName.ContainsKey(tr.name))
+                    byName[tr.name] = tr;
+            }
+            int n = rec.Pani.Count;
+            Transform[] leaves = new Transform[n];
+            for (int i = 0; i < n; i++)
+            {
+                Transform leaf;
+                if (!byName.TryGetValue(
+                        "moving_sm" + rec.Pani[i].Sm, out leaf))
+                {
+                    Debug.Log("[CircularDoor] model iris at "
+                        + marker.transform.position
+                        + " missing moving_sm" + rec.Pani[i].Sm
+                        + " (falling back to legacy sectors).");
+                    return false;
+                }
+                leaves[i] = leaf;
+            }
+            float thick = rec.ThicknessM > 0f
+                ? rec.ThicknessM : kThickness;
+            GameObject fill = new GameObject("CircularDoorFill");
+            fill.transform.position = marker.transform.position;
+            fill.transform.rotation = Quaternion.LookRotation(
+                rec.Up.normalized, rec.Normal.normalized);
+            BoxCollider bc = fill.AddComponent<BoxCollider>();
+            bc.center = Vector3.zero;
+            bc.size = new Vector3(opening, thick, opening);
+            CircularDoorController ctl = marker.gameObject
+                .AddComponent<CircularDoorController>();
+            ctl.InitModel(leaves, rec, fill, opening);
+            ctl.Sounds = rec.Sounds;
+            Debug.Log("[CircularDoor] Built model iris ("
+                + (rec.Model ?? "?") + ") at "
+                + marker.transform.position
+                + " opening " + opening.ToString("F2")
+                + " m thickness " + thick.ToString("F2")
+                + " m leaves " + n
+                + " frames " + rec.AnimFrames
+                + " locked " + rec.InitialLocked
+                + " open/close/stay " + rec.OpenS + "/"
+                + rec.CloseS + "/" + rec.StayS + "s.");
+            return true;
         }
 
         // Iris build: 4 quadrant sectors in the portal plane.
@@ -391,6 +483,11 @@ namespace GameMod
         private float m_closeS = 1f;
         private float m_stayS = 2f;
         private bool m_gbIgnore = true;
+        // Real-model PANI mode (Dec 19 2026 iris).
+        private Transform[] m_leaves;
+        private Vector3[] m_leafClosed;
+        private D3Sidecar.CircularDoorRecord m_rec;
+        private GameObject m_fill;
 
         // D3 DF_LOCKED equivalent. Set only via SetLocked (script bridge).
         public bool Locked { get; private set; }
@@ -447,8 +544,72 @@ namespace GameMod
             m_farTimer = 0f;
         }
 
+        internal void InitModel(Transform[] leaves,
+            D3Sidecar.CircularDoorRecord rec,
+            GameObject fill, float opening)
+        {
+            m_leaves = leaves;
+            m_rec = rec;
+            m_fill = fill;
+            m_leafClosed = new Vector3[leaves.Length];
+            for (int i = 0; i < leaves.Length; i++)
+                m_leafClosed[i] = leaves[i].localPosition;
+            // m_parts/m_closedParts carry the fill box so the
+            // shared state machine + NearDoor work unchanged.
+            InitCommon(new[] { fill },
+                new[] { fill.transform.position },
+                opening, rec, true);
+            ApplyF();
+        }
+
         private void ApplyF()
         {
+            if (m_leaves != null && m_rec != null)
+            {
+                // D3 PANI: frame = f * anim_frames, keys are
+                // staggered per ring (tiny first), hierarchy
+                // makes offsets cumulative. Linear in f: the
+                // stagger IS the easing.
+                float frame = m_f * m_rec.AnimFrames;
+                for (int i = 0; i < m_leaves.Length; i++)
+                {
+                    if (m_leaves[i] == null) continue;
+                    var track = m_rec.Pani[i];
+                    Vector3 pos = track.Pos[track.Pos.Length - 1];
+                    if (frame <= track.Frames[0])
+                        pos = track.Pos[0];
+                    else
+                    {
+                        for (int k = 1; k < track.Frames.Length; k++)
+                        {
+                            if (frame <= track.Frames[k])
+                            {
+                                float span = track.Frames[k]
+                                    - track.Frames[k - 1];
+                                float a = span > 0f
+                                    ? (frame - track.Frames[k - 1])
+                                        / span
+                                    : 1f;
+                                pos = Vector3.Lerp(
+                                    track.Pos[k - 1],
+                                    track.Pos[k], a);
+                                break;
+                            }
+                        }
+                    }
+                    m_leaves[i].localPosition =
+                        m_leafClosed[i] + pos;
+                }
+                // Fill collision: solid while the rings cover
+                // the bore, clear once telescoped open.
+                if (m_fill != null)
+                {
+                    Collider c =
+                        m_fill.GetComponent<Collider>();
+                    if (c != null) c.enabled = m_f < 0.9f;
+                }
+                return;
+            }
             // Ease-out: D3 tiny rings move first, centre opens
             // early in the 4 s TransferDoor travel.
             float e = 1f - (1f - m_f) * (1f - m_f);
