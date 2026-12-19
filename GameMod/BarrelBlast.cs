@@ -497,8 +497,12 @@ namespace GameMod
             GameObject target, float maxDamage, float distM)
         {
             Vector3 dir = target.transform.position - wave.Center;
+            // Zero-vector push_dir normalized by stock
+            // ApplyDamage -> NaN velocity (Dec 18 crash).
             if (dir.sqrMagnitude > 0.0001f)
                 dir.Normalize();
+            else
+                dir = Vector3.up;
             return new DamageInfo
             {
                 owner = wave.Owner,

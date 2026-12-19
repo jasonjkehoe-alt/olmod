@@ -114,6 +114,24 @@ namespace GameMod
 
         internal static void Scale(Robot robot, ref DamageInfo di)
         {
+            // Universal NaN firewall (Dec 18 crash): stock
+            // ApplyDamage normalizes push_dir; a zero/NaN
+            // dir (blast at centre, burn/lightning ticks)
+            // made velocity NaN. Sanitize every hit.
+            if (float.IsNaN(di.damage) ||
+                float.IsInfinity(di.damage))
+                di.damage = 0f;
+            if (float.IsNaN(di.push_force) ||
+                float.IsInfinity(di.push_force))
+                di.push_force = 0f;
+            Vector3 pd = di.push_dir;
+            if (float.IsNaN(pd.x) || float.IsNaN(pd.y) ||
+                float.IsNaN(pd.z) ||
+                float.IsInfinity(pd.x) ||
+                float.IsInfinity(pd.y) ||
+                float.IsInfinity(pd.z) ||
+                pd.sqrMagnitude < 0.0001f)
+                di.push_dir = Vector3.up;
             if (!s_active || robot == null ||
                 robot.m_is_guide_bot || di.force_death)
                 return;

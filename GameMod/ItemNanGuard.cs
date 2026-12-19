@@ -60,6 +60,13 @@ namespace GameMod
         private const string kTag = "[D3ItemNanGuard]";
         private static readonly HashSet<int> s_seen =
             new HashSet<int>();
+        // Dec 18 crash: latch-once parked robots/moving_sm.
+        // Restoring colliders on the first finite frame
+        // looped 77,583x when AI re-NaNed velocity each
+        // frame -> Physics.Simulate AV. Parked = never
+        // restored, never re-logged this level.
+        private static readonly HashSet<int> s_parked =
+            new HashSet<int>();
         private static readonly Dictionary<int, Vector3>
             s_lastGood = new Dictionary<int, Vector3>();
         private static readonly Dictionary<int, Vector3>
@@ -283,9 +290,26 @@ namespace GameMod
                 int id = robot.GetInstanceID();
                 if (Finite(pos) && !badVel)
                 {
-                    s_lastGood[id] = pos;
-                    RestoreColliders(id,
-                        "robot type=" + robot.robot_type);
+                    if (!s_parked.Contains(id))
+                    {
+                        s_lastGood[id] = pos;
+                        RestoreColliders(id,
+                            "robot type=" + robot.robot_type);
+                    }
+                    continue;
+                }
+                if (s_parked.Contains(id))
+                {
+                    // Silent re-park, no restore/log loop.
+                    Vector3 pg;
+                    t.position = s_lastGood.TryGetValue(
+                        id, out pg) ? pg
+                        : new Vector3(0f, -10000f, 0f);
+                    if (rb != null)
+                    {
+                        rb.velocity = Vector3.zero;
+                        rb.angularVelocity = Vector3.zero;
+                    }
                     continue;
                 }
                 Vector3 good;
@@ -301,14 +325,22 @@ namespace GameMod
                 }
                 DisableCollidersTracked(id,
                     robot.gameObject);
+                // Park permanently: AI off, physics off.
+                s_parked.Add(id);
+                robot.enabled = false;
+                if (rb != null)
+                {
+                    rb.isKinematic = true;
+                    rb.detectCollisions = false;
+                }
                 if (s_seen.Add(id))
                 {
                     s_neutralized++;
                     Debug.Log(kTag + " bad robot type=" +
                         robot.robot_type + " pos=" + pos +
                         " badVel=" + badVel +
-                        "; restored last-good, velocity " +
-                        "zeroed, colliders off");
+                        "; PARKED latch-once (AI/physics/" +
+                        "colliders off, never restored)");
                 }
             }
         }
@@ -380,10 +412,23 @@ namespace GameMod
                 int id = t.GetInstanceID();
                 if (Finite(local))
                 {
-                    s_lastGoodLocal[id] = local;
-                    RestoreColliders(id, t.name);
+                    if (!s_parked.Contains(id))
+                    {
+                        s_lastGoodLocal[id] = local;
+                        RestoreColliders(id, t.name);
+                    }
                     continue;
                 }
+                if (s_parked.Contains(id))
+                {
+                    Vector3 pl;
+                    t.localPosition =
+                        s_lastGoodLocal.TryGetValue(id,
+                            out pl) ? pl
+                            : new Vector3(0f, -10000f, 0f);
+                    continue;
+                }
+                s_parked.Add(id);
                 s_nanMoving++;
                 Vector3 goodLocal;
                 t.localPosition =
@@ -413,6 +458,7 @@ namespace GameMod
             private static void Postfix()
             {
                 s_seen.Clear();
+                s_parked.Clear();
                 s_disabled.Clear();
                 s_lastGood.Clear();
                 s_lastGoodLocal.Clear();
