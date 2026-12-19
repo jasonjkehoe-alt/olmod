@@ -263,6 +263,86 @@ namespace GameMod
             }
         }
 
+        // Glow-init guard (Dec 18 2026, L5 flight): stock
+        // RobotMatcen.InitializeGlowMaterials computes
+        // num = FindSegmentContainingWorldPosition(m_spawn_pos)
+        // (pos + 2.5*forward) and indexes Segments[num]
+        // unchecked. A matcen whose spawn point sits outside
+        // every segment (L5 Matcen34 pos itself outside,
+        // Matcen5 spawn point outside seg 30) throws
+        // IndexOutOfRange inside PostChunkInit EVERY frame:
+        // 16,953 exceptions in Jason's Dec 18 16:33 L5 session,
+        // aborting UpdateStaticObjects each frame. Universal
+        // guard: skip glow init when the spawn segment is -1
+        // (ghosted D3 matcens are invisible; glow is moot),
+        // log once per matcen, fail open on any probe error.
+        // Finalizer belt: swallow only IndexOutOfRange from
+        // the stock body so PostChunkInit can complete.
+        internal static bool ShouldSkipGlowInit(int spawnSegment)
+        {
+            return spawnSegment < 0;
+        }
+
+        private static readonly HashSet<int> s_glowLogged =
+            new HashSet<int>();
+
+        [HarmonyPatch(typeof(RobotMatcen),
+            "InitializeGlowMaterials")]
+        public static class MatcenGlowGuardPatch
+        {
+            private static bool Prefix(RobotMatcen __instance)
+            {
+                try
+                {
+                    if (__instance == null ||
+                        __instance.transform == null)
+                        return true;
+                    LevelData ld = GameManager.m_level_data;
+                    if (ld == null)
+                        return true;
+                    Vector3 spawn = __instance.transform.position +
+                        2.5f * __instance.transform.forward;
+                    int seg =
+                        ld.FindSegmentContainingWorldPosition(spawn);
+                    if (!ShouldSkipGlowInit(seg))
+                        return true;
+                    int id = __instance.GetInstanceID();
+                    if (s_glowLogged.Add(id))
+                        Debug.Log(kTag + " glow init skipped: " +
+                            "matcen at " +
+                            __instance.transform.position +
+                            " spawn " + spawn +
+                            " outside every segment (stock " +
+                            "Segments[-1] exception flood guard)");
+                    return false;
+                }
+                catch (Exception)
+                {
+                    return true; // fail open: stock behaviour
+                }
+            }
+
+            private static Exception Finalizer(
+                RobotMatcen __instance, Exception __exception)
+            {
+                if (__exception is IndexOutOfRangeException)
+                {
+                    try
+                    {
+                        int id = __instance != null
+                            ? __instance.GetInstanceID() : 0;
+                        if (s_glowLogged.Add(id))
+                            Debug.Log(kTag + " glow init " +
+                                "IndexOutOfRange swallowed " +
+                                "(spawn outside segments)");
+                    }
+                    catch (Exception) { }
+                    return null;
+                }
+                return __exception;
+            }
+        }
+
         [HarmonyPatch(typeof(RobotMatcen), "ActivateMatcen")]
         public static class GhostOnActivatePatch
         {
