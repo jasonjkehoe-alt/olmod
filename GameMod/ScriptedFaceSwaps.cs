@@ -225,6 +225,8 @@ namespace GameMod
         internal class ActiveSchedule
         {
             public D3Sidecar.ScriptedLightingRecord Record;
+            public GameObject OverlayGo;
+            public Vector3 Centre;
             public Material Material;
             public Shader OriginalShader;
             public float[] AtS;
@@ -249,6 +251,9 @@ namespace GameMod
         // which matches D3 (one face, one texture).
         private static readonly Dictionary<string, Material> s_faceMaterials =
             new Dictionary<string, Material>();
+        private static readonly Dictionary<string, GameObject>
+            s_faceOverlayGos =
+                new Dictionary<string, GameObject>();
         private static GameObject s_driver;
 
         internal static void StartLevel()
@@ -256,6 +261,7 @@ namespace GameMod
             s_schedules.Clear();
             s_textures.Clear();
             s_faceMaterials.Clear();
+            s_faceOverlayGos.Clear();
             s_pendingDestroy.Clear();
             s_pendingTarget.Clear();
             if (s_driver != null)
@@ -363,11 +369,16 @@ namespace GameMod
                 Debug.Log("[ScriptedFaceSwaps] schedule for " +
                     rec.TriggerName + " shares overlay room " +
                     rec.RoomNum + " face " + rec.Face + ".");
+                GameObject sharedGo;
+                s_faceOverlayGos.TryGetValue(faceKey,
+                    out sharedGo);
                 return new ActiveSchedule
                 {
                     Record = rec,
                     Material = sharedMat,
                     AtS = sharedAtS,
+                    OverlayGo = sharedGo,
+                    Centre = rec.FaceCentre,
                 };
             }
             Material mat = CloneInitialMaterial(rec.InitialTexture);
@@ -418,7 +429,10 @@ namespace GameMod
             mr.receiveShadows = false;
 
             if (rec.RoomNum >= 0 && rec.Face >= 0)
+            {
                 s_faceMaterials[faceKey] = mat;
+                s_faceOverlayGos[faceKey] = go;
+            }
             float[] atS = new float[rec.Stages.Count];
             for (int i = 0; i < atS.Length; i++)
                 atS[i] = rec.Stages[i].AtS;
@@ -431,7 +445,60 @@ namespace GameMod
                 Record = rec,
                 Material = mat,
                 AtS = atS,
+                OverlayGo = go,
+                Centre = rec.FaceCentre,
             };
+        }
+
+        internal static int HideGlassOverlaysNear(
+            List<Vector3> positions)
+        {
+            int hidden = 0;
+            if (positions == null)
+                return 0;
+            foreach (ActiveSchedule sched in s_schedules)
+            {
+                if (sched == null || sched.OverlayGo == null ||
+                    sched.Record == null ||
+                    sched.Record.Stages == null)
+                    continue;
+                bool isGlass = false;
+                foreach (D3Sidecar.FaceSwapStage st in
+                         sched.Record.Stages)
+                {
+                    if (st.Texture != null &&
+                        st.Texture.IndexOf("glass",
+                            StringComparison.OrdinalIgnoreCase)
+                            >= 0)
+                        isGlass = true;
+                }
+                if (!isGlass)
+                    continue;
+                foreach (Vector3 pos in positions)
+                {
+                    if (Vector3.Distance(sched.Centre, pos)
+                            > 2.0f)
+                        continue;
+                    foreach (Renderer r in sched.OverlayGo
+                                 .GetComponentsInChildren
+                                     <Renderer>(true))
+                    {
+                        if (r != null && r.enabled)
+                        {
+                            r.enabled = false;
+                            hidden++;
+                        }
+                    }
+                    Debug.Log("[ScriptedFaceSwaps] glass " +
+                        "overlay hidden at " + sched.Centre +
+                        " room " + sched.Record.RoomNum +
+                        " face " + sched.Record.Face +
+                        " (scripted break; fly-through " +
+                        "visual clear).");
+                    break;
+                }
+            }
+            return hidden;
         }
 
         private static string[] StageLabels(
@@ -1047,6 +1114,28 @@ namespace GameMod
             if (stage.Alpha >= 0f && stage.Alpha < 0.999f)
             {
                 Material m = sched.Material;
+                bool glassStage = stage.Texture != null &&
+                    stage.Texture.IndexOf("glass",
+                        StringComparison.OrdinalIgnoreCase) >= 0;
+                if (glassStage &&
+                    GlassGuard.ApplyUnlitGlassBlend(m,
+                        stage.Alpha * 0.85f))
+                {
+                    // vat-glass4: Standard-alpha recipe never
+                    // blended in this build (opaque black
+                    // cover, alpha fixes were no-ops).
+                    // Unlit Particles/Alpha Blended is proven
+                    // in flight and reads identical both
+                    // sides. Texture already set above;
+                    // ApplyUnlitGlassBlend preserves it.
+                    Debug.Log("[ScriptedFaceSwaps] " +
+                        sched.Record.TriggerName +
+                        " face -> " + stage.Texture + " at " +
+                        stage.AtS + "s alpha=" + stage.Alpha +
+                        " unlit alpha-blend tintAlpha=" +
+                        (stage.Alpha * 0.85f) + ".");
+                    return;
+                }
                 // The cloned initial material can wear a custom
                 // opaque level shader with no _Mode/_SrcBlend
                 // properties, so the Standard transparent-mode

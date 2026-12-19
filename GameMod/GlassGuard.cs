@@ -254,6 +254,77 @@ namespace GameMod
             }
             c.a = alpha;
             m.color = c;
+            if (m.HasProperty("_TintColor"))
+            {
+                Color t = m.GetColor("_TintColor");
+                t.a = alpha;
+                m.SetColor("_TintColor", t);
+            }
+        }
+
+        // Unlit alpha-blended glass (Dec 18 2026 vat-glass4,
+        // Jason: glass look NEVER changed across every alpha
+        // fix; black from the player side at the vat window
+        // and black from BELOW / see-through from above at
+        // the final-switch circular platform, fly-through
+        // both). Measured stack: the Chemical aperture has
+        // NO baked chunk face (ray cast of live .sp
+        // 4afcdada: centre rays pass clean to the far wall;
+        // no meshglass1/dirty-glass chunk triangle in the
+        // corridor) and the pane-prop visual is hidden, so
+        // the only cover is the two ScriptedFaceSwaps
+        // overlay quads; the platform is two coplanar
+        // opposite-winding meshglass1 copies sharing
+        // transparent1. Both covers wear the runtime
+        // Standard-alpha recipe (_Mode 3 + _ALPHABLEND_ON +
+        // _Color alpha) and both render effectively OPAQUE,
+        // lit from one side and black from the other: the
+        // Standard alpha-blend variant is not blending in
+        // this build (no other runtime code uses it), so
+        // every alpha/tint adjustment was a no-op and only
+        // the tint cap changed the read (milky -> black).
+        // Fix universally: glass visuals use
+        // Particles/Alpha Blended, a shader proven blending
+        // in flight (weapon rings, HUD, lightning), unlit
+        // so both sides read identical, Cull/ZWrite off in
+        // the shader. D3 glass is unlit alpha over the room
+        // anyway. Falls back to the Standard recipe only if
+        // the shader is missing (logged by caller).
+        internal static bool ApplyUnlitGlassBlend(
+            Material m, float tintAlpha)
+        {
+            if (m == null)
+                return false;
+            Shader sh = Shader.Find("Particles/Alpha Blended");
+            if (sh == null)
+                return false;
+            Texture tex = m.mainTexture;
+            Vector2 scale = m.mainTextureScale;
+            Vector2 offset = m.mainTextureOffset;
+            m.shader = sh;
+            m.mainTexture = tex;
+            m.mainTextureScale = scale;
+            m.mainTextureOffset = offset;
+            Color tint = new Color(0.55f, 0.62f, 0.72f,
+                tintAlpha);
+            if (m.HasProperty("_TintColor"))
+                m.SetColor("_TintColor", tint);
+            if (m.HasProperty("_Color"))
+                m.SetColor("_Color", tint);
+            m.renderQueue = 3000;
+            return true;
+        }
+
+        internal static bool IsUnlitGlassBlend(
+            Material m, float tintAlpha)
+        {
+            if (m == null || m.shader == null ||
+                m.shader.name != "Particles/Alpha Blended")
+                return false;
+            if (!m.HasProperty("_TintColor"))
+                return true;
+            return Mathf.Abs(
+                m.GetColor("_TintColor").a - tintAlpha) < 0.01f;
         }
 
         internal static void ZeroGlassGloss(Material m)
@@ -838,7 +909,7 @@ namespace GameMod
         // opacity ~0.13 bg / ~0.21 wire -- clearly
         // see-through, faint wire read. Breakable/scripted
         // rules untouched (visual material only).
-        internal const float kBakedGlassAlpha = 0.10f;
+        internal const float kBakedGlassAlpha = 0.30f;
 
         internal static bool IsBakedGlassTexture(string texName)
         {
@@ -848,7 +919,8 @@ namespace GameMod
             return t == "meshglass1" || t == "dirty glass";
         }
 
-        private static void ForceBakedGlassTransparent()
+        private static void ForceBakedGlassTransparent(
+            bool quiet = false)
         {
             try
             {
@@ -888,6 +960,9 @@ namespace GameMod
                             mn.EndsWith("_scripted_face"))
                             continue;
                         renderers++;
+                        if (IsUnlitGlassBlend(m,
+                                kBakedGlassAlpha))
+                            continue;
                         if (!done.Add(m.GetInstanceID()))
                             continue;
                         Texture tex = m.mainTexture;
@@ -898,34 +973,45 @@ namespace GameMod
                             "' shader '" +
                             (m.shader != null ? m.shader.name : "null") +
                             "' queue " + m.renderQueue +
-                            " -> forced transparent Standard alpha " +
+                            " -> forced unlit alpha-blend tintAlpha " +
                             kBakedGlassAlpha);
-                        m.shader = std;
-                        m.mainTexture = tex;
-                        m.mainTextureScale = scale;
-                        m.mainTextureOffset = offset;
-                        ZeroGlassGloss(m);
-                        m.DisableKeyword("_EMISSION");
-                        if (m.HasProperty("_EmissionColor"))
-                            m.SetColor("_EmissionColor", Color.black);
-                        m.SetFloat("_Mode", 3f);
-                        m.SetInt("_SrcBlend", (int)
-                            UnityEngine.Rendering.BlendMode.SrcAlpha);
-                        m.SetInt("_DstBlend", (int)
-                            UnityEngine.Rendering.BlendMode
-                                .OneMinusSrcAlpha);
-                        m.SetInt("_ZWrite", 0);
-                        m.DisableKeyword("_ALPHATEST_ON");
-                        m.EnableKeyword("_ALPHABLEND_ON");
-                        m.DisableKeyword("_ALPHAPREMULTIPLY_ON");
-                        m.renderQueue = 3000;
-                        ApplySeeThroughTint(m, kBakedGlassAlpha);
+                        if (!ApplyUnlitGlassBlend(m,
+                                kBakedGlassAlpha))
+                        {
+                            // Shader missing: Standard recipe
+                            // fallback (fail open, logged above).
+                            m.shader = std;
+                            m.mainTexture = tex;
+                            m.mainTextureScale = scale;
+                            m.mainTextureOffset = offset;
+                            ZeroGlassGloss(m);
+                            m.DisableKeyword("_EMISSION");
+                            if (m.HasProperty("_EmissionColor"))
+                                m.SetColor("_EmissionColor",
+                                    Color.black);
+                            m.SetFloat("_Mode", 3f);
+                            m.SetInt("_SrcBlend", (int)
+                                UnityEngine.Rendering.BlendMode
+                                    .SrcAlpha);
+                            m.SetInt("_DstBlend", (int)
+                                UnityEngine.Rendering.BlendMode
+                                    .OneMinusSrcAlpha);
+                            m.SetInt("_ZWrite", 0);
+                            m.DisableKeyword("_ALPHATEST_ON");
+                            m.EnableKeyword("_ALPHABLEND_ON");
+                            m.DisableKeyword(
+                                "_ALPHAPREMULTIPLY_ON");
+                            m.renderQueue = 3000;
+                            ApplySeeThroughTint(m,
+                                kBakedGlassAlpha);
+                        }
                         forced++;
                     }
                 }
-                Debug.Log(kTag + " baked glass: forced " + forced +
-                    " material(s) transparent (" + renderers +
-                    " renderer slot(s))");
+                if (!quiet || forced > 0)
+                    Debug.Log(kTag + " baked glass: forced " +
+                        forced + " material(s) transparent (" +
+                        renderers + " renderer slot(s))");
             }
             catch (Exception ex)
             {
@@ -1114,6 +1200,14 @@ namespace GameMod
                     best.Record.Room + "->" + best.Record.CRoom +
                     " (aPortalBreakGlass; fly-through open)");
             }
+            try
+            {
+                ScriptedFaceSwaps.HideGlassOverlaysNear(positions);
+            }
+            catch
+            {
+                // Fail open: overlay hide never blocks break.
+            }
             return broken;
         }
 
@@ -1282,8 +1376,15 @@ namespace GameMod
             }
         }
 
+        private static float s_nextGlassReassert;
+
         internal static void Tick()
         {
+            if (Time.time >= s_nextGlassReassert)
+            {
+                s_nextGlassReassert = Time.time + 1f;
+                ForceBakedGlassTransparent(quiet: true);
+            }
             ApplyPendingAlpha();
             ApplyPendingHide();
             foreach (Pane pane in s_panes)
