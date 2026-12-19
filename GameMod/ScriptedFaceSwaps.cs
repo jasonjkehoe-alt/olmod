@@ -1119,21 +1119,27 @@ namespace GameMod
                         StringComparison.OrdinalIgnoreCase) >= 0;
                 if (glassStage &&
                     GlassGuard.ApplyUnlitGlassBlend(m,
-                        stage.Alpha * 0.85f))
+                        GlassGuard.kClearGlassStageAlpha))
                 {
                     // vat-glass4: Standard-alpha recipe never
                     // blended in this build (opaque black
                     // cover, alpha fixes were no-ops).
                     // Unlit Particles/Alpha Blended is proven
                     // in flight and reads identical both
-                    // sides. Texture already set above;
-                    // ApplyUnlitGlassBlend preserves it.
+                    // sides. Dec 19 2026 clear glass: Jason
+                    // could see the vat but the MeshGlass1
+                    // hatch on two misaligned panes blocked
+                    // the view, so ApplyUnlitGlassBlend now
+                    // REMOVES the stage texture (uniform
+                    // white + faint tint, effective 0.06
+                    // per pane, 0.116 for the vat pair).
                     Debug.Log("[ScriptedFaceSwaps] " +
                         sched.Record.TriggerName +
                         " face -> " + stage.Texture + " at " +
                         stage.AtS + "s alpha=" + stage.Alpha +
-                        " unlit alpha-blend tintAlpha=" +
-                        (stage.Alpha * 0.85f) + ".");
+                        " CLEAR unlit alpha-blend alpha=" +
+                        GlassGuard.kClearGlassStageAlpha +
+                        " (hatch texture removed).");
                     return;
                 }
                 // The cloned initial material can wear a custom
@@ -1183,8 +1189,14 @@ namespace GameMod
                         StringComparison.OrdinalIgnoreCase) >= 0;
                 if (isGlass)
                 {
+                    // Fallback (Particles shader missing)
+                    // is clear too: hatch texture off,
+                    // faint alpha only.
+                    m.mainTexture = Texture2D.whiteTexture;
+                    m.mainTextureScale = Vector2.one;
+                    m.mainTextureOffset = Vector2.zero;
                     GlassGuard.ApplySeeThroughTint(m,
-                        GlassGuard.SeeThroughAlpha(stage.Alpha));
+                        GlassGuard.kClearGlassStageAlpha);
                 }
                 else if (m.HasProperty("_Color"))
                 {

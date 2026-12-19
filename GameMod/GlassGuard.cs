@@ -227,6 +227,20 @@ namespace GameMod
         internal const float kGlassAlphaScale = 0.38f;
         internal const float kGlassTintMax = 0.35f;
         internal const float kGlassPaneAlphaMax = 0.16f;
+        // Clear glass (Jason Dec 19 2026: vat visible now,
+        // but the MeshGlass1 hatch/wire texture on two
+        // misaligned panes is hard to see through; remove
+        // the hatch, plain clear glass, faint tint only).
+        // Effective opacity per single layer / per overlay
+        // pane. Particles/Alpha Blended multiplies
+        // 2.0 * _TintColor * tex (PlayerWeapons ring note),
+        // so ApplyUnlitGlassBlend stores alpha/2 in
+        // _TintColor and the tint RGB below is halved too.
+        // Vat stack: two overlay panes at 0.06 = 0.116
+        // total. Platform: two baked copies at 0.08 =
+        // 0.154 total. Single pane/baked window: 0.08.
+        internal const float kClearGlassAlpha = 0.08f;
+        internal const float kClearGlassStageAlpha = 0.06f;
 
         internal static float SeeThroughAlpha(float d3Alpha)
         {
@@ -290,41 +304,55 @@ namespace GameMod
         // the shader. D3 glass is unlit alpha over the room
         // anyway. Falls back to the Standard recipe only if
         // the shader is missing (logged by caller).
+        // alpha is the EFFECTIVE opacity wanted. Clear
+        // glass (Dec 19 2026): the hatch/wire pattern is
+        // the MeshGlass1 texture itself (alpha 130 bg /
+        // 220 wire, 38.5% wire pixels), so no alpha value
+        // can remove it -- the texture goes. Uniform
+        // white texture + faint blue-grey tint only,
+        // identical both sides (unlit, Cull off).
         internal static bool ApplyUnlitGlassBlend(
-            Material m, float tintAlpha)
+            Material m, float alpha)
         {
             if (m == null)
                 return false;
             Shader sh = Shader.Find("Particles/Alpha Blended");
             if (sh == null)
                 return false;
-            Texture tex = m.mainTexture;
-            Vector2 scale = m.mainTextureScale;
-            Vector2 offset = m.mainTextureOffset;
             m.shader = sh;
-            m.mainTexture = tex;
-            m.mainTextureScale = scale;
-            m.mainTextureOffset = offset;
-            Color tint = new Color(0.55f, 0.62f, 0.72f,
-                tintAlpha);
+            m.mainTexture = Texture2D.whiteTexture;
+            m.mainTextureScale = Vector2.one;
+            m.mainTextureOffset = Vector2.zero;
+            // Shader: 2.0 * _TintColor * tex, hence the
+            // halved RGB (effective 0.84/0.94/1.10) and
+            // halved alpha (effective opacity == alpha).
+            Color tint = new Color(0.42f, 0.47f, 0.55f,
+                alpha * 0.5f);
             if (m.HasProperty("_TintColor"))
                 m.SetColor("_TintColor", tint);
             if (m.HasProperty("_Color"))
-                m.SetColor("_Color", tint);
+                m.SetColor("_Color", new Color(
+                    0.84f, 0.94f, 1.0f, alpha));
             m.renderQueue = 3000;
             return true;
         }
 
         internal static bool IsUnlitGlassBlend(
-            Material m, float tintAlpha)
+            Material m, float alpha)
         {
             if (m == null || m.shader == null ||
                 m.shader.name != "Particles/Alpha Blended")
                 return false;
+            // Hatch texture back on the material (sweep /
+            // retexture) means not clear, whatever the
+            // tint says: re-force.
+            if (m.mainTexture != Texture2D.whiteTexture)
+                return false;
             if (!m.HasProperty("_TintColor"))
                 return true;
             return Mathf.Abs(
-                m.GetColor("_TintColor").a - tintAlpha) < 0.01f;
+                m.GetColor("_TintColor").a -
+                alpha * 0.5f) < 0.005f;
         }
 
         internal static void ZeroGlassGloss(Material m)
@@ -364,11 +392,19 @@ namespace GameMod
                         continue;
                     Material clone = new Material(mats[i]);
                     clone.name = mats[i].name + "_d3glass";
-                    float paneAlpha = clone.HasProperty("_Color")
-                        ? Mathf.Min(clone.color.a,
-                              kGlassPaneAlphaMax)
-                        : kGlassPaneAlphaMax;
-                    ApplySeeThroughTint(clone, paneAlpha);
+                    // Clear glass Dec 19: pane props wear
+                    // the same unlit clear recipe (was lit
+                    // Standard, alpha capped 0.16, Dirty
+                    // glass texture). Fallback keeps the
+                    // hatch texture off too.
+                    if (!ApplyUnlitGlassBlend(clone,
+                            kClearGlassAlpha))
+                    {
+                        clone.mainTexture =
+                            Texture2D.whiteTexture;
+                        ApplySeeThroughTint(clone,
+                            kClearGlassAlpha);
+                    }
                     mats[i] = clone;
                     dirty = true;
                 }
@@ -809,6 +845,16 @@ namespace GameMod
                     c.a = 0.296f; // 0.2 + 0.12 * 0.8 (D3)
                     mat.color = c;
                 }
+                // Clear-glass pane material is Particles/
+                // Alpha Blended (2.0 * _TintColor * tex):
+                // halve into _TintColor so shard effective
+                // opacity stays the D3 0.296, fade included.
+                if (mat.HasProperty("_TintColor"))
+                {
+                    Color tc = mat.GetColor("_TintColor");
+                    tc.a = 0.296f * 0.5f;
+                    mat.SetColor("_TintColor", tc);
+                }
                 go.AddComponent<MeshRenderer>().material = mat;
                 var shard = go.AddComponent<GlassShard>();
                 shard.Velocity = shardVec *
@@ -909,7 +955,12 @@ namespace GameMod
         // opacity ~0.13 bg / ~0.21 wire -- clearly
         // see-through, faint wire read. Breakable/scripted
         // rules untouched (visual material only).
-        internal const float kBakedGlassAlpha = 0.30f;
+        // Dec 19 2026 clear glass: effective 0.08, hatch
+        // texture removed in ApplyUnlitGlassBlend (was
+        // tintAlpha 0.30 x tex alpha, and the shader 2x
+        // made the wire read ~0.52 on the vat stack).
+        internal const float kBakedGlassAlpha =
+            kClearGlassAlpha;
 
         internal static bool IsBakedGlassTexture(string texName)
         {
@@ -966,24 +1017,27 @@ namespace GameMod
                         if (!done.Add(m.GetInstanceID()))
                             continue;
                         Texture tex = m.mainTexture;
-                        Vector2 scale = m.mainTextureScale;
-                        Vector2 offset = m.mainTextureOffset;
                         Debug.Log(kTag + " baked glass material '" +
                             mn + "' tex '" + tex.name +
                             "' shader '" +
                             (m.shader != null ? m.shader.name : "null") +
                             "' queue " + m.renderQueue +
-                            " -> forced unlit alpha-blend tintAlpha " +
-                            kBakedGlassAlpha);
+                            " -> forced CLEAR unlit alpha-blend" +
+                            " alpha " + kBakedGlassAlpha +
+                            " (hatch texture removed)");
                         if (!ApplyUnlitGlassBlend(m,
                                 kBakedGlassAlpha))
                         {
                             // Shader missing: Standard recipe
                             // fallback (fail open, logged above).
                             m.shader = std;
-                            m.mainTexture = tex;
-                            m.mainTextureScale = scale;
-                            m.mainTextureOffset = offset;
+                            // Fallback is clear too: no
+                            // hatch texture either way.
+                            m.mainTexture =
+                                Texture2D.whiteTexture;
+                            m.mainTextureScale = Vector2.one;
+                            m.mainTextureOffset =
+                                Vector2.zero;
                             ZeroGlassGloss(m);
                             m.DisableKeyword("_EMISSION");
                             if (m.HasProperty("_EmissionColor"))
@@ -1256,7 +1310,10 @@ namespace GameMod
                      s_pendingAlpha)
             {
                 Vector3 pos = req.Key;
-                float alpha = SeeThroughAlpha(req.Value);
+                // Clear glass Dec 19: faint fixed alpha,
+                // not the D3 page alpha scaled (req.Value
+                // was MeshGlass1 0.21 -> 0.08 Standard).
+                float alpha = kClearGlassAlpha;
                 Pane best = null;
                 float bestDist = 2.0f;
                 foreach (Pane pane in s_panes)
@@ -1285,13 +1342,16 @@ namespace GameMod
                             continue;
                         if (mats[i].name != null &&
                             mats[i].name.EndsWith("_seethrough") &&
-                            mats[i].HasProperty("_Color") &&
-                            Mathf.Abs(mats[i].color.a - alpha) <
-                                0.001f)
+                            IsUnlitGlassBlend(mats[i], alpha))
                             continue;
                         Material clone = new Material(mats[i]);
                         clone.name = mats[i].name + "_seethrough";
-                        ApplySeeThroughTint(clone, alpha);
+                        if (!ApplyUnlitGlassBlend(clone, alpha))
+                        {
+                            clone.mainTexture =
+                                Texture2D.whiteTexture;
+                            ApplySeeThroughTint(clone, alpha);
+                        }
                         mats[i] = clone;
                     }
                     r.sharedMaterials = mats;
@@ -1538,12 +1598,20 @@ namespace GameMod
             }
             transform.position += Velocity * dt;
             transform.Rotate(RotVelDeg * dt, Space.Self);
-            if (Mat != null && Mat.HasProperty("_Color") &&
-                m_age > kLifeS - 1f)
+            if (Mat != null && m_age > kLifeS - 1f)
             {
-                Color c = Mat.color;
-                c.a = 0.296f * (kLifeS - m_age);
-                Mat.color = c;
+                if (Mat.HasProperty("_Color"))
+                {
+                    Color c = Mat.color;
+                    c.a = 0.296f * (kLifeS - m_age);
+                    Mat.color = c;
+                }
+                if (Mat.HasProperty("_TintColor"))
+                {
+                    Color tc = Mat.GetColor("_TintColor");
+                    tc.a = 0.296f * 0.5f * (kLifeS - m_age);
+                    Mat.SetColor("_TintColor", tc);
+                }
             }
         }
     }
