@@ -38,7 +38,10 @@ namespace GameMod
     // blast radius is the carrier's (no radius field on
     // Projectile; D3 explode_size_m rides the sidecar for
     // the record), explosion/trail/smoke art is the
-    // carrier's (D3 explode_image/smoke named in sidecar),
+    // carrier's (D3 explode_image/smoke named in sidecar,
+    // not staged in poc), Smart/Cyclone/Mega/Impact spawn
+    // is the carrier's hard-coded pattern (Explode() spawns
+    // by prefab type only; m_spawn_proj_* is never read),
     // homing strength is the primaries named tuning, mines
     // (ProxMine/Betty/Seeker) are countermeasures, not
     // secondary identities -- Gunboy covers that slot.
@@ -83,6 +86,36 @@ namespace GameMod
             new HashSet<string>();
         private static readonly List<Projectile> s_guided =
             new List<Projectile>();
+        // Spawn-on-explode consumer (Dec 20 2026, Jason:
+        // Frag "doesn't work quite right"). Stock
+        // Projectile.Explode() hard-codes submunitions by
+        // prefab type (devastator/smart/timebomb only) and
+        // never reads m_spawn_proj_count/type, so the Frag
+        // particles x20 and Napalm Rocket blobs x10 set in
+        // ApplyShot never spawned. Worse, Frag rides
+        // CREEPER: stock Fire() gives it random torque +
+        // rigidbody.drag 0.8 (35 m/s decays to a crawl) and
+        // ProcessCollision bounces it off walls (only robot
+        // layers explode) -- a proximity mine, not a D3
+        // dumbfire fragment missile. Fix, universal by
+        // kind: neutralise carrier drag/torque/accel,
+        // explode on wall impact, and spawn the D3 spawn
+        // page's count/damage/speed/life ourselves on
+        // Explode (wall, robot, or lifetime expiry).
+        private class SpawnState
+        {
+            public string Kind;
+            public string Name;
+            public int Count;
+            public float GenericDamage;
+            public float SpeedMps;
+            public float LifeS;
+            public Player OwnerPlayer;
+        }
+        private static readonly Dictionary<int, SpawnState>
+            s_spawnTracked = new Dictionary<int, SpawnState>();
+        private static SpawnState s_pendingSpawn;
+        private static bool s_spawnLogged;
 
         private class OrigLight
         {
@@ -153,6 +186,30 @@ namespace GameMod
                     StringComparison.OrdinalIgnoreCase))
                 return sec.PickupPackItemMeshKey;
             return sec.MeshKey + "_item";
+        }
+
+        // Which kinds get the D3 spawn consumer: kinds whose
+        // carrier has no hard-coded Explode spawn matching
+        // the D3 spawn page. Smart (nova pattern), Cyclone
+        // (pod swarm), Mega (devastator minis) and Impact
+        // Mortar (timebomb blast) keep carrier behaviour,
+        // named earmark in the header.
+        internal static bool SpawnConsumerKind(string kind)
+        {
+            return kind == "frag"
+                || kind == "napalm_rocket";
+        }
+
+        // Wall-impact explode gate: stock creeper/timebomb
+        // bounce off everything except damage layers
+        // (11 robot, 9, 16, 18) and special layers 24
+        // (forcefield/lava handling) / 26 (lava). D3 Frag
+        // and Napalm Rocket explode on any solid impact.
+        internal static bool WallExplodeLayer(int layer)
+        {
+            return layer != 11 && layer != 9
+                && layer != 16 && layer != 18
+                && layer != 24 && layer != 26;
         }
 
         internal static bool TryCarrier(string name,
@@ -333,6 +390,8 @@ namespace GameMod
             s_selected = -1;
             s_pendingIdentity = -1;
             s_guided.Clear();
+            s_spawnTracked.Clear();
+            s_pendingSpawn = null;
             s_origLights.Clear();
             for (int i = 0; i < 10; i++)
             {
@@ -1117,6 +1176,40 @@ namespace GameMod
         {
             if (proj == null)
                 return;
+            // Submunition fired by SpawnSubmunitions: apply
+            // the D3 spawn page numbers, nothing else. Its
+            // visual is stock flak (orangespark.oaf /
+            // Napalm.oaf art is not staged in poc -- named
+            // earmark, no silent substitute art).
+            if (s_pendingSpawn != null
+                && team == ProjTeam.PLAYER
+                && proj.m_type == ProjPrefab.proj_flak_cannon)
+            {
+                SpawnState sp = s_pendingSpawn;
+                s_pendingSpawn = null;
+                SetPrivateFloat(proj, "m_damage",
+                    sp.GenericDamage);
+                proj.m_damage_robot = sp.GenericDamage;
+                proj.m_damage_player = sp.GenericDamage;
+                if (sp.LifeS > 0f)
+                    SetPrivateFloat(proj, "m_lifetime",
+                        sp.LifeS);
+                if (sp.SpeedMps > 0f
+                    && proj.c_rigidbody != null)
+                {
+                    Vector3 vel = proj.c_rigidbody.velocity;
+                    if (vel.sqrMagnitude > 0.0001f)
+                        proj.c_rigidbody.velocity =
+                            vel.normalized * sp.SpeedMps;
+                    proj.c_rigidbody.drag = 0f;
+                    proj.c_rigidbody.angularVelocity =
+                        Vector3.zero;
+                }
+                proj.m_homing_strength = 0f;
+                HideVisual(proj);
+                RestoreOrigLight(proj);
+                return;
+            }
             if (!s_active || s_pendingIdentity < 0 ||
                 team != ProjTeam.PLAYER)
             {
@@ -1162,9 +1255,12 @@ namespace GameMod
                 SetPrivateFloat(proj, "m_homing_cur_strength",
                     0f);
             }
-            // Submunitions (D3 spawn page): Smart homers,
-            // Frag particles, Napalm blobs ride the carrier
-            // spawn pattern with D3 count/type.
+            // Submunitions (D3 spawn page): Smart homers
+            // ride the carrier nova pattern; Frag particles
+            // and Napalm blobs are spawned by our Explode
+            // consumer below (stock never reads the spawn
+            // fields -- see SpawnState note). The fields are
+            // still set for the record / MP data readers.
             if (rec.SpawnCount > 0)
             {
                 if (rec.Kind == "smart")
@@ -1173,8 +1269,7 @@ namespace GameMod
                     proj.m_spawn_proj_type =
                         ProjPrefab.missile_smart_mini;
                 }
-                else if (rec.Kind == "frag" ||
-                         rec.Kind == "napalm_rocket")
+                else if (SpawnConsumerKind(rec.Kind))
                 {
                     proj.m_spawn_proj_count = rec.SpawnCount;
                     proj.m_spawn_proj_type =
@@ -1182,6 +1277,37 @@ namespace GameMod
                 }
                 // Cyclone/Mega/Impact spawn is the carrier's
                 // own swarm/blast class; count stands.
+            }
+            if (SpawnConsumerKind(rec.Kind)
+                && rec.SpawnCount > 0)
+            {
+                // Neutralise the mine/lobbed carrier physics
+                // stock Fire() just applied (creeper: drag
+                // 0.8 + random torque; timebomb: roll/bounce
+                // + slow-mo/stun on explode). D3 Frag is a
+                // straight dumbfire at page speed; Napalm
+                // Rocket likewise explodes on impact.
+                if (proj.c_rigidbody != null)
+                {
+                    proj.c_rigidbody.drag = 0f;
+                    proj.c_rigidbody.angularVelocity =
+                        Vector3.zero;
+                }
+                proj.m_acceleration = 0f;
+                Player ownerPlayer = owner != null
+                    ? owner.GetComponent<Player>() : null;
+                s_spawnTracked[proj.GetInstanceID()] =
+                    new SpawnState
+                    {
+                        Kind = rec.Kind,
+                        Name = rec.Name,
+                        Count = rec.SpawnCount,
+                        GenericDamage =
+                            rec.SpawnGenericDamage,
+                        SpeedMps = rec.SpawnSpeedMps,
+                        LifeS = rec.SpawnLifeS,
+                        OwnerPlayer = ownerPlayer,
+                    };
             }
             if (rec.Guided && !s_guided.Contains(proj))
                 s_guided.Add(proj);
@@ -1197,6 +1323,74 @@ namespace GameMod
                 " mesh=" + rec.MeshKey + " dmg=" +
                 rec.GenericDamage + " speed=" + rec.SpeedMps +
                 " life=" + rec.LifeS);
+        }
+
+        // ProcessCollision prefix gate: tracked Frag /
+        // Napalm Rocket hitting a wall explodes (D3)
+        // instead of bouncing like the creeper/timebomb
+        // carrier. Robot-layer hits run stock (direct
+        // damage + Explode, whose postfix spawns).
+        internal static bool BeforeCollision(Projectile proj,
+            GameObject collider)
+        {
+            if (proj == null || collider == null
+                || !s_spawnTracked.ContainsKey(
+                    proj.GetInstanceID()))
+                return true;
+            if (!WallExplodeLayer(collider.layer))
+                return true;
+            proj.Explode(false);
+            return false;
+        }
+
+        // Explode postfix: spawn the D3 submunitions once.
+        // Directions are a uniform sphere burst (D3 frag
+        // particles / napalm blobs spray outward from the
+        // burst point; per-particle drag is not carried in
+        // the sidecar spawn block -- named earmark).
+        internal static void AfterExplode(Projectile proj)
+        {
+            if (proj == null)
+                return;
+            SpawnState sp;
+            if (!s_spawnTracked.TryGetValue(
+                    proj.GetInstanceID(), out sp))
+                return;
+            s_spawnTracked.Remove(proj.GetInstanceID());
+            Player player = sp.OwnerPlayer != null
+                ? sp.OwnerPlayer
+                : GameManager.m_local_player;
+            if (player == null || sp.Count <= 0)
+                return;
+            Vector3 pos = proj.c_transform != null
+                ? proj.c_transform.position
+                : proj.transform.position;
+            for (int i = 0; i < sp.Count; i++)
+            {
+                Vector3 dir =
+                    UnityEngine.Random.onUnitSphere;
+                s_pendingSpawn = sp;
+                try
+                {
+                    ProjectileManager.PlayerFire(player,
+                        ProjPrefab.proj_flak_cannon, pos,
+                        Quaternion.LookRotation(dir), 0f,
+                        WeaponUnlock.LEVEL_0, true, 0);
+                }
+                finally
+                {
+                    s_pendingSpawn = null;
+                }
+            }
+            if (!s_spawnLogged)
+            {
+                s_spawnLogged = true;
+                Debug.Log(kTag + " spawn burst " + sp.Name +
+                    " kind=" + sp.Kind + " count=" +
+                    sp.Count + " dmg=" + sp.GenericDamage +
+                    " speed=" + sp.SpeedMps + " life=" +
+                    sp.LifeS);
+            }
         }
 
         private static void ApplyWeaponLight(Projectile proj,
@@ -1475,6 +1669,46 @@ namespace GameMod
             {
                 Debug.Log("[D3Missiles] Projectile.Fire " +
                     "postfix failed (fail open): " + ex.Message);
+            }
+        }
+    }
+
+    [HarmonyPatch(typeof(Projectile), "ProcessCollision")]
+    public class PlayerSecondaries_ProcessCollision
+    {
+        [HarmonyPriority(500)]
+        static bool Prefix(Projectile __instance,
+            GameObject collider, Vector3 collision_normal)
+        {
+            try
+            {
+                return PlayerSecondaries.BeforeCollision(
+                    __instance, collider);
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[D3Missiles] ProcessCollision " +
+                    "prefix failed (fail open): " +
+                    ex.Message);
+                return true;
+            }
+        }
+    }
+
+    [HarmonyPatch(typeof(Projectile), "Explode")]
+    public class PlayerSecondaries_Explode
+    {
+        [HarmonyPriority(500)]
+        static void Postfix(Projectile __instance)
+        {
+            try
+            {
+                PlayerSecondaries.AfterExplode(__instance);
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[D3Missiles] Explode postfix " +
+                    "failed (fail open): " + ex.Message);
             }
         }
     }

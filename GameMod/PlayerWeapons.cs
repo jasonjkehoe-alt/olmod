@@ -127,6 +127,9 @@ namespace GameMod
         private static float s_zoomRestoreAt;
         private static bool s_omegaFiring;
         private static LineRenderer s_arc;
+        private static LineRenderer s_arcHalo1;
+        private static LineRenderer s_arcHalo2;
+        private static Light s_arcLight;
         private static GameObject s_arcGo;
         private static int s_gunboyCount;
         private static GameObject s_gunboyGo;
@@ -138,6 +141,22 @@ namespace GameMod
             s_meshMats = new Dictionary<string, Material[]>();
         private static Material s_ringMat;
         private static Mesh s_ringMesh;
+        // Napalm stream visual (Dec 20 2026, Jason: fire
+        // visual missing): identity 7 had no mesh key, so
+        // ApplyGunVisual hid the visual and stock flak stood
+        // alone. The real D3 art is already in poc for the
+        // bot FlameRAS battery: NapalmGunBlob.oaf frames
+        // mat_napalm_blob_0..12 (Dec 15). Player stream now
+        // draws the same frames (pipeline gates: real art,
+        // alpha-blend bot-proven, neutral 0.5-grey fold,
+        // clamp/no-mip 64x64, page light, stock hidden).
+        private static readonly List<Material> s_napalmMats =
+            new List<Material>();
+        private static bool s_napalmLogged;
+        // EMD spinner rate: D3 rotvel is not carried in the
+        // sidecar (full_rotthrust 4000 / rotdrag 0 on the
+        // page); 540 deg/s is named tuning, flight-tunable.
+        private const float kEmdSpinDegS = 540f;
         private static bool s_ringLogged;
         private static Material s_ringMatClone;
         // Original carrier light per pool slot (pipeline gate
@@ -156,6 +175,9 @@ namespace GameMod
             public Component Target; // Robot or Destroyable
             public float SecondsLeft;
             public float NextTickAt;
+            // Burn visual quad on the victim (Dec 20): real
+            // NapalmGunBlob.oaf frames, removed with the burn.
+            public GameObject Visual;
         }
 
         private static readonly Dictionary<int, BurnState> s_burn =
@@ -266,6 +288,15 @@ namespace GameMod
             float secondsPerHit, float capS)
         {
             return Math.Min(capS, current + secondsPerHit);
+        }
+
+        // Omega arc strand offsets (Dec 20): core + two
+        // halo strands; pure so the verifier can pin shape.
+        internal static float ArcStrandOffset(int strand,
+            float widthM)
+        {
+            if (strand == 0) return 0f;
+            return (strand == 1 ? 1f : -1f) * widthM * 1.5f;
         }
 
         internal static float BurnTickDamage(float dps,
@@ -601,6 +632,28 @@ namespace GameMod
                 Debug.Log(kTag + " preloaded ringMat=" +
                     (s_ringMat != null) + " redBolt=" +
                     s_meshes.ContainsKey("laser_red"));
+                if (s_napalmMats.Count == 0)
+                {
+                    foreach (AssetBundle bundle in
+                             AssetBundle.GetAllLoadedAssetBundles())
+                    {
+                        if (bundle == null)
+                            continue;
+                        for (int i = 0; i < 13; i++)
+                        {
+                            Material nm =
+                                bundle.LoadAsset<Material>(
+                                    "mat_napalm_blob_" + i);
+                            if (nm == null)
+                                break;
+                            s_napalmMats.Add(nm);
+                        }
+                        if (s_napalmMats.Count > 0)
+                            break;
+                    }
+                    Debug.Log(kTag + " preloaded napalm blob" +
+                        " frames=" + s_napalmMats.Count);
+                }
             }
             catch (Exception ex)
             {
@@ -1210,6 +1263,60 @@ namespace GameMod
             }
             state.SecondsLeft = BurnAdd(state.SecondsLeft,
                 rec.BurnSecondsPerHit, rec.BurnCapS);
+            // Burn visual (Dec 20): victim wears the real
+            // NapalmGunBlob.oaf frames while burning. Player
+            // ship skipped (first-person quad would block
+            // the view; HUD/burn tick still apply).
+            if (!(target is PlayerShip)
+                && s_napalmMats.Count > 0
+                && (state.Visual == null
+                    || !state.Visual.activeSelf))
+            {
+                try
+                {
+                    GameObject go = state.Visual;
+                    if (go == null)
+                    {
+                        go = new GameObject("D3NapalmBurn");
+                        go.transform.SetParent(
+                            target.transform, false);
+                        go.AddComponent<MeshFilter>();
+                        go.AddComponent<MeshRenderer>();
+                        state.Visual = go;
+                    }
+                    go.GetComponent<MeshFilter>().sharedMesh =
+                        QuadMesh();
+                    MeshRenderer mr =
+                        go.GetComponent<MeshRenderer>();
+                    mr.sharedMaterials = new Material[]
+                        { s_napalmMats[0] };
+                    mr.enabled = true;
+                    Vector3 lossy =
+                        target.transform.lossyScale;
+                    float d = 1.2f;
+                    go.transform.localPosition = Vector3.zero;
+                    go.transform.localScale = new Vector3(
+                        d / Mathf.Max(0.0001f,
+                            Mathf.Abs(lossy.x)),
+                        d / Mathf.Max(0.0001f,
+                            Mathf.Abs(lossy.y)),
+                        d / Mathf.Max(0.0001f,
+                            Mathf.Abs(lossy.z)));
+                    NapalmBlobAnimator anim =
+                        go.GetComponent<NapalmBlobAnimator>();
+                    if (anim == null)
+                        anim = go.AddComponent<
+                            NapalmBlobAnimator>();
+                    anim.enabled = true;
+                    anim.Begin(s_napalmMats.ToArray(), 0.07f);
+                    go.SetActive(true);
+                }
+                catch (Exception ex)
+                {
+                    Debug.Log(kTag + " burn visual failed " +
+                        "(fail open): " + ex.Message);
+                }
+            }
         }
 
         private static void TickBurn()
@@ -1237,6 +1344,9 @@ namespace GameMod
                     (robot != null && robot.m_dying) ||
                     (dest != null && dest.m_dying))
                 {
+                    if (state.Visual != null)
+                        UnityEngine.Object.Destroy(
+                            state.Visual);
                     done.Add(kv.Key);
                     continue;
                 }
@@ -1278,7 +1388,12 @@ namespace GameMod
                     }
                 }
                 if (state.SecondsLeft <= 0f)
+                {
+                    if (state.Visual != null)
+                        UnityEngine.Object.Destroy(
+                            state.Visual);
                     done.Add(kv.Key);
+                }
             }
             foreach (int id in done)
                 s_burn.Remove(id);
@@ -2551,40 +2666,91 @@ namespace GameMod
             DrawArc(origin, bestPos, rec);
         }
 
+        private static LineRenderer MakeArcStrand(
+            string name, float widthScale, Color col)
+        {
+            var go = new GameObject(name);
+            go.transform.SetParent(s_arcGo.transform, false);
+            LineRenderer lr = go.AddComponent<LineRenderer>();
+            // Pipeline gate 2: glow is additive, not
+            // alpha-blended (arc shape itself remains a
+            // named approximation of D3 electrical; the
+            // D3 IceCap119.ogf art is not staged in poc).
+            lr.material = new Material(
+                Shader.Find("Particles/Additive"));
+            lr.useWorldSpace = true;
+            lr.startColor = col;
+            lr.endColor = col;
+            return lr;
+        }
+
         private static void DrawArc(Vector3 from, Vector3 to,
             D3Sidecar.PlayerWeaponRecord rec)
         {
             if (s_arcGo == null)
             {
                 s_arcGo = new GameObject("D3OmegaArc");
-                s_arc = s_arcGo.AddComponent<LineRenderer>();
-                // Pipeline gate 2: glow is additive, not
-                // alpha-blended (arc shape itself remains a
-                // named approximation of D3 electrical).
-                s_arc.material = new Material(
-                    Shader.Find("Particles/Additive"));
-                s_arc.useWorldSpace = true;
+                Color core = rec.LightColor;
+                core.a = 0.95f;
+                Color halo = rec.LightColor;
+                halo.a = 0.35f;
+                s_arc = MakeArcStrand("core", 1f, core);
+                s_arcHalo1 = MakeArcStrand("halo1", 2.5f, halo);
+                s_arcHalo2 = MakeArcStrand("halo2", 2.5f, halo);
+                // Gate 5 light at the strike point: page
+                // light_dist 40 x 0.2 = 8 m, intensity 0.5.
+                // Omega had no light at all before Dec 20.
+                var lgo = new GameObject("arcLight");
+                lgo.transform.SetParent(
+                    s_arcGo.transform, false);
+                s_arcLight = lgo.AddComponent<Light>();
+                s_arcLight.type = LightType.Point;
+                s_arcLight.intensity = 0.5f;
             }
             s_arcGo.SetActive(true);
             const int segments = 20;
-            s_arc.positionCount = segments + 1;
-            s_arc.startWidth = Math.Max(0.01f, rec.ElecArcWidthM);
-            s_arc.endWidth = s_arc.startWidth;
-            Color col = rec.LightColor;
-            col.a = 0.8f;
-            s_arc.startColor = col;
-            s_arc.endColor = col;
+            float width = Math.Max(0.01f, rec.ElecArcWidthM);
             Vector3 dir = to - from;
             float len = dir.magnitude;
+            Vector3 side = len > 0.001f
+                ? Vector3.Cross(dir / len, Vector3.up) : Vector3.right;
+            if (side.sqrMagnitude < 0.001f)
+                side = Vector3.right;
+            side.Normalize();
+            var pts = new Vector3[segments + 1];
             for (int i = 0; i <= segments; i++)
             {
-                float t = (float)i / segments;
-                Vector3 p = from + dir * t;
+                float tt = (float)i / segments;
+                Vector3 p = from + dir * tt;
                 if (i > 0 && i < segments)
                     p += UnityEngine.Random.insideUnitSphere *
                         (0.05f * len) *
-                        Mathf.Sin(t * Mathf.PI);
-                s_arc.SetPosition(i, p);
+                        Mathf.Sin(tt * Mathf.PI);
+                pts[i] = p;
+            }
+            LineRenderer[] strands =
+                { s_arc, s_arcHalo1, s_arcHalo2 };
+            for (int s = 0; s < strands.Length; s++)
+            {
+                LineRenderer lr = strands[s];
+                lr.positionCount = segments + 1;
+                float w = s == 0 ? width : width * 2.5f;
+                lr.startWidth = w;
+                lr.endWidth = w * 0.4f;
+                float off = ArcStrandOffset(s, width);
+                for (int i = 0; i <= segments; i++)
+                {
+                    float tt = (float)i / segments;
+                    lr.SetPosition(i, pts[i] + side * off *
+                        Mathf.Sin(tt * Mathf.PI));
+                }
+            }
+            if (s_arcLight != null)
+            {
+                s_arcLight.transform.position = to;
+                s_arcLight.color = rec.LightColor;
+                s_arcLight.range = rec.LightRangeM > 0f
+                    ? rec.LightRangeM : 8f;
             }
         }
 
@@ -2713,6 +2879,17 @@ namespace GameMod
                 proj.transform.Find(kVisualName);
             if (child == null)
                 return;
+            // Pool restore: napalm/EMD animators and the
+            // napalm child light must not fight the next
+            // identity reusing this slot.
+            NapalmBlobAnimator na =
+                child.GetComponent<NapalmBlobAnimator>();
+            if (na != null) na.enabled = false;
+            D3SpinAnimator sa =
+                child.GetComponent<D3SpinAnimator>();
+            if (sa != null) sa.enabled = false;
+            Light li = child.GetComponent<Light>();
+            if (li != null) li.enabled = false;
             if (!child.gameObject.activeSelf)
                 return;
             child.gameObject.SetActive(false);
@@ -2732,10 +2909,33 @@ namespace GameMod
                     ApplyRingVisual(proj, rec);
                     return;
                 }
+                if (identity == 7)
+                {
+                    ApplyNapalmVisual(proj, rec);
+                    return;
+                }
                 string key = MeshKeyForIdentity(identity);
                 if (key == null
                     || !ApplyMeshVisual(proj, key))
                     HideGunVisual(proj);
+                else if (identity == 8)
+                {
+                    // EMD spinner (Dec 20): rotate the true
+                    // EMDspinner.OOF mesh about its forward
+                    // axis. Rate is named tuning (above).
+                    Transform child = proj.transform.Find(
+                        kVisualName);
+                    if (child != null)
+                    {
+                        D3SpinAnimator spin = child
+                            .GetComponent<D3SpinAnimator>();
+                        if (spin == null)
+                            spin = child.gameObject
+                                .AddComponent<D3SpinAnimator>();
+                        spin.enabled = true;
+                        spin.Begin(kEmdSpinDegS);
+                    }
+                }
             }
             catch (Exception ex)
             {
@@ -2776,12 +2976,131 @@ namespace GameMod
             go.transform.localPosition = Vector3.zero;
             go.transform.localRotation = Quaternion.identity;
             go.transform.localScale = Vector3.one;
+            NapalmBlobAnimator na =
+                go.GetComponent<NapalmBlobAnimator>();
+            if (na != null) na.enabled = false;
+            Light li = go.GetComponent<Light>();
+            if (li != null) li.enabled = false;
             go.SetActive(true);
             foreach (Renderer mr in
                      proj.GetComponentsInChildren<Renderer>(true))
                 if (mr.gameObject != go)
                     mr.enabled = false;
             return true;
+        }
+
+        // Shared unit quad for ring/napalm/burn visuals.
+        private static Mesh QuadMesh()
+        {
+            if (s_ringMesh == null)
+            {
+                s_ringMesh = new Mesh();
+                s_ringMesh.vertices = new[]
+                {
+                    new Vector3(-0.5f, -0.5f, 0f),
+                    new Vector3(0.5f, -0.5f, 0f),
+                    new Vector3(0.5f, 0.5f, 0f),
+                    new Vector3(-0.5f, 0.5f, 0f),
+                };
+                s_ringMesh.uv = new[]
+                {
+                    new Vector2(0f, 0f), new Vector2(1f, 0f),
+                    new Vector2(1f, 1f), new Vector2(0f, 1f),
+                };
+                s_ringMesh.triangles =
+                    new[] { 0, 2, 1, 0, 3, 2 };
+                s_ringMesh.bounds = new Bounds(Vector3.zero,
+                    new Vector3(4f, 4f, 4f));
+            }
+            return s_ringMesh;
+        }
+
+        // Player Napalm stream visual (Dec 20 2026): the
+        // bot FlameRAS bitmap path, player side. Billboard
+        // quad at the page diameter (recipe diameter_m
+        // 0.8 = 2*custom_size 2.0 x 0.2), NapalmGunBlob.oaf
+        // frames cycled at the .oaf frametime 0.07 s, stock
+        // flak carrier hidden whole (gate 6), page light
+        // (light_rgb [1,0.75,0.25], range 20x0.2=4 m,
+        // intensity 0.5) as a child Light because the flak
+        // carrier has no light of its own. Missing poc
+        // frames fail open to stock flak, logged once.
+        private static void ApplyNapalmVisual(
+            Projectile proj,
+            D3Sidecar.PlayerWeaponRecord rec)
+        {
+            if (s_napalmMats.Count == 0)
+            {
+                if (!s_napalmLogged)
+                {
+                    s_napalmLogged = true;
+                    Debug.Log(kTag + " napalm blob materials" +
+                        " missing; stock flak stands" +
+                        " (earmark)");
+                }
+                HideGunVisual(proj);
+                return;
+            }
+            Transform child =
+                proj.transform.Find(kVisualName);
+            GameObject go;
+            if (child == null)
+            {
+                go = new GameObject(kVisualName);
+                go.transform.SetParent(proj.transform,
+                    false);
+                go.AddComponent<MeshFilter>();
+                go.AddComponent<MeshRenderer>();
+            }
+            else
+                go = child.gameObject;
+            go.GetComponent<MeshFilter>().sharedMesh =
+                QuadMesh();
+            MeshRenderer mr =
+                go.GetComponent<MeshRenderer>();
+            mr.sharedMaterials = new Material[]
+                { s_napalmMats[0] };
+            mr.enabled = true;
+            go.transform.localPosition = Vector3.zero;
+            go.transform.localRotation = Quaternion.identity;
+            Vector3 lossy = proj.transform.lossyScale;
+            float d = rec.VisualDiameterM > 0f
+                ? rec.VisualDiameterM : 0.8f;
+            go.transform.localScale = new Vector3(
+                d / Mathf.Max(0.0001f, Mathf.Abs(lossy.x)),
+                d / Mathf.Max(0.0001f, Mathf.Abs(lossy.y)),
+                d / Mathf.Max(0.0001f, Mathf.Abs(lossy.z)));
+            D3SpinAnimator spin =
+                go.GetComponent<D3SpinAnimator>();
+            if (spin != null) spin.enabled = false;
+            NapalmBlobAnimator anim =
+                go.GetComponent<NapalmBlobAnimator>();
+            if (anim == null)
+                anim = go.AddComponent<NapalmBlobAnimator>();
+            anim.enabled = true;
+            anim.Begin(s_napalmMats.ToArray(), 0.07f);
+            Light li = go.GetComponent<Light>();
+            if (li == null)
+                li = go.AddComponent<Light>();
+            li.type = LightType.Point;
+            li.color = rec.LightColor;
+            li.range = rec.LightRangeM > 0f
+                ? rec.LightRangeM : 4f;
+            li.intensity = 0.5f;
+            li.enabled = true;
+            go.SetActive(true);
+            foreach (Renderer r in
+                     proj.GetComponentsInChildren<Renderer>(true))
+                if (r.gameObject != go)
+                    r.enabled = false;
+            if (!s_napalmLogged)
+            {
+                s_napalmLogged = true;
+                Debug.Log(kTag + " player napalm visual: frames=" +
+                    s_napalmMats.Count + " diameter=" + d +
+                    "m lightRange=" + li.range +
+                    "m trueTex=NapalmGunBlob.oaf");
+            }
         }
 
         // Microwave planar ring (weapon pipeline Dec 14):
@@ -2806,25 +3125,7 @@ namespace GameMod
                 HideGunVisual(proj);
                 return;
             }
-            if (s_ringMesh == null)
-            {
-                s_ringMesh = new Mesh();
-                s_ringMesh.vertices = new[]
-                {
-                    new Vector3(-0.5f, -0.5f, 0f),
-                    new Vector3(0.5f, -0.5f, 0f),
-                    new Vector3(0.5f, 0.5f, 0f),
-                    new Vector3(-0.5f, 0.5f, 0f),
-                };
-                s_ringMesh.uv = new[]
-                {
-                    new Vector2(0f, 0f), new Vector2(1f, 0f),
-                    new Vector2(1f, 1f), new Vector2(0f, 1f),
-                };
-                s_ringMesh.triangles = new[] { 0, 2, 1, 0, 3, 2 };
-                s_ringMesh.bounds = new Bounds(Vector3.zero,
-                    new Vector3(4f, 4f, 4f));
-            }
+            QuadMesh();
             float alpha = rec.VisualAlpha > 0f
                 ? rec.VisualAlpha : 0.8f;
             if (s_ringMatClone == null)
@@ -2872,6 +3173,14 @@ namespace GameMod
             }
             else
                 go = child.gameObject;
+            NapalmBlobAnimator na =
+                go.GetComponent<NapalmBlobAnimator>();
+            if (na != null) na.enabled = false;
+            D3SpinAnimator sa =
+                go.GetComponent<D3SpinAnimator>();
+            if (sa != null) sa.enabled = false;
+            Light li = go.GetComponent<Light>();
+            if (li != null) li.enabled = false;
             go.GetComponent<MeshFilter>().sharedMesh = s_ringMesh;
             go.GetComponent<MeshRenderer>().sharedMaterials =
                 new Material[] { mat };
@@ -3109,6 +3418,28 @@ namespace GameMod
                 Debug.Log("[D3PlayerWeapons] burn destroyable " +
                     "hook failed (fail open): " + ex.Message);
             }
+        }
+    }
+
+    // EMD spinner rotation (Dec 20 2026): rotates the
+    // grafted EMDspinner.OOF visual about its local
+    // forward axis. Pool-safe: disabled on visual hide.
+    public class D3SpinAnimator : MonoBehaviour
+    {
+        private float m_degPerSec;
+
+        internal void Begin(float degPerSec)
+        {
+            m_degPerSec = degPerSec;
+        }
+
+        private void LateUpdate()
+        {
+            if (m_degPerSec != 0f)
+                transform.localRotation *=
+                    Quaternion.AngleAxis(
+                        m_degPerSec * Time.deltaTime,
+                        Vector3.forward);
         }
     }
 }

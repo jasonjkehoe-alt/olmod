@@ -5140,6 +5140,46 @@ namespace GameMod
                                 SoundImportVolume(s0);
                         }
                     }
+                    // Fire-sound fallback (Dec 20 2026): Frag,
+                    // Guided, Napalm Rocket, Cyclone and
+                    // Black Shark have an empty weapon-page
+                    // sound[0]; their real fire sound sits on
+                    // the ship gunpoints (WpnFragFire ->
+                    // concmissilefire5.wav etc), the same
+                    // trap as Plasma gp0. Without this the
+                    // stock carrier cue stood silently. The
+                    // clips are not staged in poc yet, so the
+                    // consumer now logs the missing clip by
+                    // name (named earmark) and staging the
+                    // wav later needs no code change.
+                    if (string.IsNullOrEmpty(fireSoundFile)
+                        || fireSoundFile == "Default.wav")
+                    {
+                        JObject soundsObj =
+                            rec["sounds"] as JObject;
+                        JArray perGp = soundsObj != null
+                            ? soundsObj["per_gunpoint"]
+                                as JArray
+                            : null;
+                        if (perGp != null)
+                        {
+                            foreach (JToken tok in perGp)
+                            {
+                                JObject gp = tok as JObject;
+                                string f = gp != null
+                                    ? GetString(gp, "file")
+                                    : null;
+                                if (!string.IsNullOrEmpty(f)
+                                    && f != "Default.wav")
+                                {
+                                    fireSoundFile = f;
+                                    fireSoundVol =
+                                        SoundImportVolume(gp);
+                                    break;
+                                }
+                            }
+                        }
+                    }
                     var outRec = new PlayerSecondaryRecord
                     {
                         Index = index,
