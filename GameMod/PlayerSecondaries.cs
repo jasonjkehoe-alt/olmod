@@ -429,6 +429,47 @@ namespace GameMod
                 "] selected=" + s_selected);
         }
 
+        // Campaign carry (Dec 20 2026): snapshot/restore of
+        // the D3 secondary identity layer across a mission
+        // level transition (shared-carrier ownership and
+        // ammo cannot re-derive from the stock save).
+        internal static void CampaignSnapshot(
+            out bool[] owned, out int[] ammo,
+            out int selected)
+        {
+            owned = (bool[])s_owned.Clone();
+            ammo = (int[])s_ammo.Clone();
+            selected = s_selected;
+        }
+
+        internal static bool CampaignRestore(bool[] owned,
+            int[] ammo, int selected)
+        {
+            if (!s_active || s_data == null || owned == null)
+                return false;
+            for (int i = 0; i < 10 && i < owned.Length; i++)
+            {
+                D3Sidecar.PlayerSecondaryRecord rec =
+                    Record(s_data, i);
+                int maxAmmo = rec == null ? 0 : rec.MaxAmmo;
+                int carryAmmo = ammo != null && i < ammo.Length
+                    ? ammo[i] : 0;
+                s_ammo[i] = CampaignCarry.MergeAmmo(owned[i],
+                    carryAmmo, s_owned[i], s_ammo[i], maxAmmo);
+                s_owned[i] = CampaignCarry.MergeOwned(owned[i],
+                    s_owned[i]);
+            }
+            if (selected >= 0 && selected < 10 &&
+                s_owned[selected])
+                s_selected = selected;
+            ApplyCarrierState("campaign carry");
+            s_enforceUntil = Time.time + kEnforceSeconds;
+            Debug.Log(kTag + " campaign carry restored: " +
+                "owned=[" + OwnedList() + "] selected=" +
+                s_selected);
+            return true;
+        }
+
         private static string OwnedList()
         {
             var names = new List<string>();
