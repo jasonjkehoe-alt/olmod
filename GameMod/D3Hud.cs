@@ -63,10 +63,12 @@ namespace GameMod
     // Debugging Prefix (seg text, no state), FrameTime
     // Transpiler (average_fps calc only), HUDVelocity
     // Postfix (velocity text), RearView Postfix (rear-view
-    // tile). Our Transpiler only retargets five stock HUD
-    // callvirts to gates that call the originals when not
-    // suppressing; our Postfix draws the D3 HUD after stock
-    // HUD. No shared state with the other patches.
+    // tile, url[1] single-texture layer). Our Transpiler
+    // only retargets five stock HUD callvirts to gates
+    // that call the originals when not suppressing; our
+    // Postfix snapshots HUD state and the driver draws
+    // it in OnGUI, bypassing url[1] entirely so RearView
+    // and the D3 HUD never fight over one texture.
     internal static class D3Hud
     {
         private const string kTag = "[D3Hud]";
@@ -751,29 +753,73 @@ namespace GameMod
             return clip;
         }
 
-        // ---- final-state drawing (DrawHUD Postfix) ----
+        // ---- final-state drawing ----
+        //
+        // Dec 20 flight bug (Jason screenshot 14:37 CT): HUD
+        // boxes were world-view tiles. Root cause, proven
+        // from Assembly-CSharp IL: UIManager.url[1] is a
+        // single-texture render layer. SetTexture binds
+        // that layer's one material mainTexture; DrawTile
+        // only writes quads/UVs into the layer mesh. Every
+        // tile in the layer samples whichever texture was
+        // bound LAST that frame. Our six DrawTileTex calls
+        // bound six different textures (last: reticle),
+        // then the RearView DrawHUD postfix -- enabled in
+        // Jason's Soup profile (O_PM_REARVIEW:T) -- bound
+        // its rear-camera RenderTexture, so every HUD tile
+        // sampled the rear view. Stock DrawCryotubeImage
+        // uses the same sequence for ONE tile/one texture;
+        // a multi-texture HUD cannot live on url[1].
+        //
+        // Fix: bypass url[1]/DrawTile entirely. The
+        // DrawHUD postfix captures a snapshot (art, labels,
+        // live values, settle ease); the driver draws it
+        // in OnGUI with GUI.DrawTexture, each texture
+        // bound per-draw. RearView keeps url[1] to itself.
+        // Snapshot goes stale after 0.25 s, so menus/pause
+        // (no DrawHUD) never show a frozen HUD.
 
-        private static Vector2 UiPos(float fx, float fy, float uiW,
-            float uiH)
+        private class HudSnapshot
         {
-            return new Vector2((fx - 0.5f) * uiW,
-                (fy - 0.5f) * uiH);
+            public float stamp;
+            public float ease;
+            public Texture2D housing;
+            public Texture2D primIcon;
+            public Texture2D secIcon;
+            public Texture2D gauge;
+            public Texture2D reticle;
+            public string primLabel;
+            public string secLabel;
+            public int shield;
+            public int energy;
+            public int burn;
         }
 
-        private static void DrawTileTex(Texture2D tex, Vector2 pos,
-            float w, float h, float alpha, bool flipU = false)
+        private static HudSnapshot s_snapshot;
+        private static GUIStyle s_panelStyle;
+        private static GUIStyle s_numberStyle;
+
+        // Pure layout (screen fractions, verifier-driven):
+        // panel rect x/y/w/h for primary (left) / secondary.
+        internal static float PanelX(bool primary)
         {
-            if (tex == null) return;
-            UIManager.SetTexture(tex);
-            UIManager.PauseMainDrawing();
-            UIManager.StartDrawing(UIManager.url[1], false, 750f);
-            // DrawTile IL: top edge samples v1, left edge u0,
-            // so (0,0,1,1) is upright. flipU mirrors the art
-            // left-right (monitor housing, below).
-            UIManager.DrawTile(pos, w, h,
-                new Color(1f, 1f, 1f, alpha), 1,
-                flipU ? 1 : 0, 0, flipU ? 0 : 1, 1);
-            UIManager.ResumeMainDrawing();
+            return primary ? kPanelMargin
+                : 1f - kPanelMargin - kPanelW;
+        }
+
+        internal static float PanelY(float ease)
+        {
+            return kPanelTop + (1f - ease) * 0.34f;
+        }
+
+        internal static float GaugeCy(float ease)
+        {
+            return kGaugeCy + (1f - ease) * 0.20f;
+        }
+
+        internal static bool SnapshotFresh(float stamp, float now)
+        {
+            return now - stamp <= 0.25f;
         }
 
         internal static void DrawPanels(UIElement ui)
@@ -786,23 +832,17 @@ namespace GameMod
                 // the first F3 could never be heard.
                 if (s_driver == null && !s_failed && Bound())
                     EnsureDriver();
-                if (!s_enabled || s_failed || !HudStatesOk())
-                    return;
-                if (!PanelsVisible(s_enabled, Bound(), s_open,
+                if (!s_enabled || s_failed || !HudStatesOk() ||
+                    !PanelsVisible(s_enabled, Bound(), s_open,
                         s_frame, s_failed))
+                {
+                    s_snapshot = null;
                     return;
+                }
                 EnsureDriver();
                 LoadData();
                 Player player = GameManager.m_local_player;
                 PlayerShip ship = GameManager.m_player_ship;
-                float uiW = UIManager.UI_RIGHT - UIManager.UI_LEFT;
-                float uiH = UIManager.UI_BOTTOM - UIManager.UI_TOP;
-                float ease = SettleEase(s_frame);
-                float panelDy = (1f - ease) * 0.34f;  // fy offset
-                float gaugeDy = (1f - ease) * 0.20f;
-
-                DrawPanel(ui, true, player, uiW, uiH, panelDy);
-                DrawPanel(ui, false, player, uiW, uiH, panelDy);
 
                 int shield = player != null
                     ? Mathf.RoundToInt((float)player.m_hitpoints) : 0;
@@ -820,54 +860,42 @@ namespace GameMod
                     s_gaugeBurn = burn;
                     GaugeTexture(shield, energy, burn);
                 }
-                float gd = kGaugeD * uiH;
-                DrawTileTex(s_gaugeTex,
-                    UiPos(0.5f, kGaugeCy + gaugeDy, uiW, uiH),
-                    gd, gd, 1f);
 
-                ui.DrawStringSmall(energy.ToString(),
-                    UiPos(kNumEnergyX, kNumSideY + gaugeDy, uiW, uiH),
-                    0.55f, StringOffset.CENTER,
-                    new Color(1f, 0.75f, 0.15f, 1f), 1f);
-                ui.DrawStringSmall(shield.ToString(),
-                    UiPos(kNumShieldX, kNumSideY + gaugeDy, uiW, uiH),
-                    0.55f, StringOffset.CENTER,
-                    new Color(0.8f, 0.85f, 0.95f, 1f), 1f);
-                ui.DrawStringSmall(burn.ToString(),
-                    UiPos(0.5f, kNumBurnY + gaugeDy, uiW, uiH),
-                    0.55f, StringOffset.CENTER,
-                    new Color(1f, 0.25f, 0.2f, 1f), 1f);
+                Texture2D primIcon;
+                string primLabel;
+                PanelArt(true, player, out primIcon, out primLabel);
+                Texture2D secIcon;
+                string secLabel;
+                PanelArt(false, player, out secIcon, out secLabel);
 
-                float rd = 0.155f * uiH;
-                DrawTileTex(ReticleTexture(),
-                    UiPos(0.5f, 0.5f, uiW, uiH), rd, rd, ease);
+                s_snapshot = new HudSnapshot
+                {
+                    stamp = Time.realtimeSinceStartup,
+                    ease = SettleEase(s_frame),
+                    housing = Tex("monitorhousing"),
+                    primIcon = primIcon,
+                    secIcon = secIcon,
+                    gauge = s_gaugeTex,
+                    reticle = ReticleTexture(),
+                    primLabel = primLabel,
+                    secLabel = secLabel,
+                    shield = shield,
+                    energy = energy,
+                    burn = burn,
+                };
             }
             catch (Exception ex)
             {
                 s_failed = true;
-                Debug.Log(kTag + " panel draw failed, stock HUD " +
-                    "stands (fail open): " + ex);
+                s_snapshot = null;
+                Debug.Log(kTag + " panel snapshot failed, stock " +
+                    "HUD stands (fail open): " + ex);
             }
         }
 
-        private static void DrawPanel(UIElement ui, bool primary,
-            Player player, float uiW, float uiH, float dy)
+        private static void PanelArt(bool primary, Player player,
+            out Texture2D icon, out string label)
         {
-            float fx = primary ? kPanelMargin
-                : 1f - kPanelMargin - kPanelW;
-            float pw = kPanelW * uiW;
-            float ph = kPanelH * uiH;
-            Vector2 centre = UiPos(fx + kPanelW * 0.5f,
-                kPanelTop + kPanelH * 0.5f + dy, uiW, uiH);
-            // Housing art is mirrored vs the D3 final state
-            // (Jason flight Dec 20: boxes reverse view; hose
-            // must sit on the right, window centre-left, both
-            // panels). Icons/gauge/reticle are not flipped.
-            DrawTileTex(Tex("monitorhousing"), centre, pw, ph, 1f,
-                true);
-
-            Texture2D icon;
-            string label;
             if (primary)
             {
                 int sel = PlayerWeapons.IsActive
@@ -892,26 +920,143 @@ namespace GameMod
                 if (label == null && player != null)
                     label = player.CurrentMissileName;
             }
-            // Screen window inside the flipped housing frame:
-            // window spans ~0.05..0.70 of panel width.
-            float sw = pw * 0.52f;
-            float screenCx = centre.x - pw * 0.125f;
-            float topY = centre.y - ph * 0.5f + ph * 0.20f;
+        }
+
+        // Driver OnGUI: per-draw texture binding, no url[1].
+        internal static void DrawGui()
+        {
+            HudSnapshot s = s_snapshot;
+            if (s == null || s_failed ||
+                !SnapshotFresh(s.stamp, Time.realtimeSinceStartup))
+                return;
+            if (Event.current == null ||
+                Event.current.type != EventType.Repaint)
+                return;
+            float W = Screen.width;
+            float H = Screen.height;
+            if (W <= 0f || H <= 0f)
+                return;
+            EnsureStyles(H);
+            Color prev = GUI.color;
+            try
+            {
+                DrawPanelGui(s, true, W, H);
+                DrawPanelGui(s, false, W, H);
+
+                float gd = kGaugeD * H;
+                float gcy = GaugeCy(s.ease) * H;
+                if (s.gauge != null)
+                    GUI.DrawTexture(new Rect(0.5f * W - gd * 0.5f,
+                        gcy - gd * 0.5f, gd, gd), s.gauge);
+
+                float dy = (1f - s.ease) * 0.20f;
+                DrawNumber(s.energy.ToString(), kNumEnergyX,
+                    kNumSideY + dy, W, H,
+                    new Color(1f, 0.75f, 0.15f, 1f));
+                DrawNumber(s.shield.ToString(), kNumShieldX,
+                    kNumSideY + dy, W, H,
+                    new Color(0.8f, 0.85f, 0.95f, 1f));
+                DrawNumber(s.burn.ToString(), 0.5f,
+                    kNumBurnY + dy, W, H,
+                    new Color(1f, 0.25f, 0.2f, 1f));
+
+                float rd = 0.155f * H;
+                if (s.reticle != null)
+                {
+                    GUI.color = new Color(1f, 1f, 1f, s.ease);
+                    GUI.DrawTexture(new Rect(0.5f * W - rd * 0.5f,
+                        0.5f * H - rd * 0.5f, rd, rd), s.reticle);
+                    GUI.color = prev;
+                }
+            }
+            catch (Exception ex)
+            {
+                s_failed = true;
+                s_snapshot = null;
+                Debug.Log(kTag + " OnGUI draw failed, stock " +
+                    "HUD stands (fail open): " + ex);
+            }
+            finally
+            {
+                GUI.color = prev;
+            }
+        }
+
+        private static void EnsureStyles(float H)
+        {
+            int panelSize = Mathf.Max(10,
+                Mathf.RoundToInt(H * 0.030f));
+            int numberSize = Mathf.Max(10,
+                Mathf.RoundToInt(H * 0.026f));
+            if (s_panelStyle == null)
+            {
+                s_panelStyle = new GUIStyle(GUI.skin.label);
+                s_panelStyle.alignment = TextAnchor.MiddleCenter;
+                s_panelStyle.fontStyle = FontStyle.Bold;
+            }
+            if (s_numberStyle == null)
+            {
+                s_numberStyle = new GUIStyle(GUI.skin.label);
+                s_numberStyle.alignment = TextAnchor.MiddleCenter;
+                s_numberStyle.fontStyle = FontStyle.Bold;
+            }
+            s_panelStyle.fontSize = panelSize;
+            s_numberStyle.fontSize = numberSize;
+        }
+
+        private static void DrawNumber(string text, float fx,
+            float fy, float W, float H, Color col)
+        {
+            float w = 0.10f * W;
+            float h = 0.045f * H;
+            s_numberStyle.normal.textColor = col;
+            GUI.Label(new Rect(fx * W - w * 0.5f,
+                fy * H - h * 0.5f, w, h), text, s_numberStyle);
+        }
+
+        private static void DrawPanelGui(HudSnapshot s,
+            bool primary, float W, float H)
+        {
+            float pw = kPanelW * W;
+            float ph = kPanelH * H;
+            float px = PanelX(primary) * W;
+            float py = PanelY(s.ease) * H;
+            // Housing art is mirrored vs the D3 final state
+            // (hose must sit on the right, window
+            // centre-left, both panels; Dec 20 flip).
+            // Icons/gauge/reticle are not flipped.
+            if (s.housing != null)
+                GUI.DrawTextureWithTexCoords(
+                    new Rect(px, py, pw, ph), s.housing,
+                    new Rect(1f, 0f, -1f, 1f), true);
+
+            Texture2D icon = primary ? s.primIcon : s.secIcon;
+            string label = primary ? s.primLabel : s.secLabel;
+            // Screen window inside the flipped housing:
+            // measured from the art (render proof Dec 20):
+            // window spans ~0.30..0.83 of panel width,
+            // centre 0.565. Hose sits on the right.
+            float sw = pw * 0.50f;
+            float screenCx = px + pw * 0.565f;
+            float topY = py + ph * 0.20f;
             List<string> lines = PanelLines(
                 label != null ? label.ToUpperInvariant() : "");
-            Color green = new Color(0.15f, 1f, 0.35f, 1f);
+            s_panelStyle.normal.textColor =
+                new Color(0.15f, 1f, 0.35f, 1f);
             for (int i = 0; i < lines.Count; i++)
-                ui.DrawStringSmall(lines[i],
-                    new Vector2(screenCx, topY + i * ph * 0.11f),
-                    0.55f, StringOffset.CENTER, green, 1f);
+            {
+                float lh = ph * 0.11f;
+                GUI.Label(new Rect(screenCx - sw * 0.5f,
+                    topY + i * lh - lh * 0.5f, sw, lh),
+                    lines[i], s_panelStyle);
+            }
             if (icon != null)
             {
                 float iw = sw * 0.96f;
                 float ih = iw * 0.42f;
-                DrawTileTex(icon,
-                    new Vector2(screenCx,
-                        centre.y + ph * 0.5f - ph * 0.16f),
-                    iw, ih, 1f);
+                float icy = py + ph - ph * 0.16f;
+                GUI.DrawTexture(new Rect(screenCx - iw * 0.5f,
+                    icy - ih * 0.5f, iw, ih), icon);
             }
         }
     }
@@ -922,6 +1067,11 @@ namespace GameMod
         {
             D3Hud.Tick();
         }
+
+        private void OnGUI()
+        {
+            D3Hud.DrawGui();
+        }
     }
 
     [HarmonyPatch(typeof(UIElement), "DrawHUD")]
@@ -929,8 +1079,10 @@ namespace GameMod
     {
         // Retarget five stock HUD callvirts to gates. Stack
         // trace: Debugging Prefix / FrameTime Transpiler /
-        // HUDVelocity Postfix / RearView Postfix share no
-        // state with this; FrameTime only rewrites FPS calc.
+        // HUDVelocity Postfix / RearView Postfix (url[1]
+        // rear tile); our snapshot+OnGUI draw shares no
+        // render layer with RearView. FrameTime only
+        // rewrites FPS calc.
         static IEnumerable<CodeInstruction> Transpiler(
             IEnumerable<CodeInstruction> codes)
         {
