@@ -220,6 +220,7 @@
     <Compile Include="CampaignCarry.cs" />
     <Compile Include="PlayerWeapons.cs" />
     <Compile Include="PlayerSecondaries.cs" />
+    <Compile Include="D3Homing.cs" />
     <Compile Include="DoorBotSounds.cs" />
     <Compile Include="AfterburnerPickup.cs" />
     <Compile Include="ForcefieldGates.cs" />

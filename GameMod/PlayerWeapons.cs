@@ -2238,12 +2238,23 @@ namespace GameMod
                 s_pendingScalar);
             if (rec.HasHoming)
             {
-                proj.m_homing_strength = rec.HomingStrength;
-                SetPrivateFloat(proj, "m_homing_cur_strength",
-                    rec.HomingStrength);
-                proj.m_homing_min_dot = rec.HomingFovDot;
-                proj.m_homing_max_dist = rec.HomingMaxDistM;
+                // D3 homing consumer (Dec 20 2026): EMD
+                // turn is full_rotthrust 4000 angle
+                // units/s = 22 deg/s, not stock strength
+                // 2.0 (= 240 deg/s at 120 Hz fixed).
                 proj.m_lockon_sound = !rec.HomingSilent;
+                D3Homing.Track(proj, rec.Name,
+                    rec.HomingFovDot,
+                    rec.HomingMaxDistM,
+                    rec.HomingThrustTimeS,
+                    rec.AppliedSpeedMps > 0f
+                        ? rec.AppliedSpeedMps
+                        : rec.SpeedMps,
+                    rec.PhysFullRotthrust,
+                    rec.PhysRotdrag,
+                    rec.PhysMass,
+                    rec.PhysDrag,
+                    rec.PhysFullThrust);
             }
             else if (proj.m_homing_strength > 0f)
             {
