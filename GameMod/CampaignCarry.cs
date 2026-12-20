@@ -73,6 +73,22 @@ namespace GameMod
         private static bool s_afterburner;
         private static GameObject s_driver;
         private static float s_retryUntil;
+        // Post-derive gate (Dec 20 2026 flight: restore ran
+        // BEFORE PlayerWeapons' StartLevel derivation in the
+        // same postfix chain despite priority 822 > 700, and
+        // derivation wiped owned=[0,5] selected=5 back to
+        // owned=[0] selected=0 -- yellow Super Laser reverted
+        // blue L1->L2). Restore now waits until every identity
+        // consumer has marked its derivation settled for the
+        // current level tag, whatever order hooks run in.
+        internal const int DerivedPlayerWeapons = 1;
+        internal const int DerivedPlayerSecondaries = 2;
+        internal const int DerivedAfterburner = 4;
+        private const int kDerivedAll =
+            DerivedPlayerWeapons | DerivedPlayerSecondaries |
+            DerivedAfterburner;
+        private static string s_derivedTag;
+        private static int s_derivedMask;
 
         // ---- Pure decisions (offline verifier driven) ----
 
@@ -95,6 +111,28 @@ namespace GameMod
             if (maxAmmo > 0)
                 pool = Math.Min(pool, maxAmmo);
             return pool;
+        }
+
+        internal static bool DerivedComplete(int mask)
+        {
+            return (mask & kDerivedAll) == kDerivedAll;
+        }
+
+        // Consumer derivation settled for the current level.
+        // Candidate-but-unbound derivations do NOT call this:
+        // the rebind re-assert derivation marks instead, so a
+        // late bind cannot wipe a restored carry either.
+        internal static void NoteDerived(int bit, string name)
+        {
+            string tag = CurrentTag();
+            if (tag != s_derivedTag)
+            {
+                s_derivedTag = tag;
+                s_derivedMask = 0;
+            }
+            s_derivedMask |= bit;
+            if (s_hasSnapshot)
+                TryRestore("post-derive " + name);
         }
 
         internal static bool ShouldRestore(bool hasSnapshot,
@@ -138,6 +176,8 @@ namespace GameMod
                     AfterburnerPickup.CampaignCollected;
                 s_snapshotTag = tag;
                 s_hasSnapshot = !string.IsNullOrEmpty(tag);
+                s_derivedTag = null;
+                s_derivedMask = 0;
                 Debug.Log(kTag + " snapshot (" + why +
                     ") level=" + tag +
                     " primaries=[" + Describe(po, pa) + "]" +
@@ -158,6 +198,8 @@ namespace GameMod
                     ") snapshot level=" + s_snapshotTag);
             s_hasSnapshot = false;
             s_snapshotTag = null;
+            s_derivedTag = null;
+            s_derivedMask = 0;
             PlayerWeapons.CampaignClearCarry();
         }
 
@@ -213,6 +255,14 @@ namespace GameMod
                 Debug.Log(kTag + " restore deferred (" + why +
                     ") snapshot=" + s_snapshotTag +
                     " level=" + tag + " sidecarBound=" + bound);
+                return false;
+            }
+            if (tag != s_derivedTag ||
+                !DerivedComplete(s_derivedMask))
+            {
+                Debug.Log(kTag + " restore deferred (" + why +
+                    ") awaiting consumer derivation level=" +
+                    tag + " derivedMask=" + s_derivedMask);
                 return false;
             }
             bool primOk = PlayerWeapons.CampaignRestore(

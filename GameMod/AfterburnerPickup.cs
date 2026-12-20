@@ -186,6 +186,9 @@ namespace GameMod
                 !GameplayManager.Level.IsAddOn)
             {
                 RestoreBoostSound();
+                CampaignCarry.NoteDerived(
+                    CampaignCarry.DerivedAfterburner,
+                    "AfterburnerPickup");
                 return;
             }
             D3Sidecar.SidecarData data = D3Sidecar.Get();
@@ -201,13 +204,21 @@ namespace GameMod
             {
                 Debug.Log(kTag + " no afterburner record; " +
                     "stock boost stands (D3 boost sound).");
+                CampaignCarry.NoteDerived(
+                    CampaignCarry.DerivedAfterburner,
+                    "AfterburnerPickup");
                 return;
             }
             bool itemPresent = ItemPresent(data);
             bool? unlock = DecideStartUnlock(
                 data.AfterburnerCount, itemPresent, false);
             if (!unlock.HasValue)
+            {
+                CampaignCarry.NoteDerived(
+                    CampaignCarry.DerivedAfterburner,
+                    "AfterburnerPickup");
                 return;
+            }
             s_active = true;
             s_collected = unlock.Value;
             s_data = data;
@@ -217,6 +228,9 @@ namespace GameMod
             s_enforceUntil = Time.time + kEnforceSeconds;
             s_driver = new GameObject("AfterburnerPickupDriver");
             s_driver.AddComponent<AfterburnerPickupDriver>();
+            CampaignCarry.NoteDerived(
+                CampaignCarry.DerivedAfterburner,
+                "AfterburnerPickup");
         }
 
         private static bool ItemPresent(

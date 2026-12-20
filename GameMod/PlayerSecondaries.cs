@@ -405,17 +405,25 @@ namespace GameMod
                 UnityEngine.Object.Destroy(s_driver);
                 s_driver = null;
             }
-            if (GameplayManager.IsMultiplayer)
-                return;
-            if (GameplayManager.Level == null ||
+            if (GameplayManager.IsMultiplayer ||
+                GameplayManager.Level == null ||
                 !GameplayManager.Level.IsAddOn)
+            {
+                CampaignCarry.NoteDerived(
+                    CampaignCarry.DerivedPlayerSecondaries,
+                    "PlayerSecondaries");
                 return;
+            }
             D3Sidecar.SidecarData data = D3Sidecar.Get();
             if (data == null ||
                 data.PlayerSecondaries.Count != 10)
             {
                 Debug.Log(kTag + " no player_secondaries " +
                     "section; stock missiles stand.");
+                if (data != null)
+                    CampaignCarry.NoteDerived(
+                        CampaignCarry.DerivedPlayerSecondaries,
+                        "PlayerSecondaries");
                 return;
             }
             s_data = data;
@@ -428,6 +436,9 @@ namespace GameMod
             ApplyPickupVisuals(data);
             Debug.Log(kTag + " active: owned=[" + OwnedList() +
                 "] selected=" + s_selected);
+            CampaignCarry.NoteDerived(
+                CampaignCarry.DerivedPlayerSecondaries,
+                "PlayerSecondaries");
         }
 
         // Campaign carry (Dec 20 2026): snapshot/restore of

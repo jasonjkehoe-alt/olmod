@@ -761,14 +761,18 @@ namespace GameMod
         }
 
         private static void DrawTileTex(Texture2D tex, Vector2 pos,
-            float w, float h, float alpha)
+            float w, float h, float alpha, bool flipU = false)
         {
             if (tex == null) return;
             UIManager.SetTexture(tex);
             UIManager.PauseMainDrawing();
             UIManager.StartDrawing(UIManager.url[1], false, 750f);
+            // DrawTile IL: top edge samples v1, left edge u0,
+            // so (0,0,1,1) is upright. flipU mirrors the art
+            // left-right (monitor housing, below).
             UIManager.DrawTile(pos, w, h,
-                new Color(1f, 1f, 1f, alpha), 1, 0, 0, 1, 1);
+                new Color(1f, 1f, 1f, alpha), 1,
+                flipU ? 1 : 0, 0, flipU ? 0 : 1, 1);
             UIManager.ResumeMainDrawing();
         }
 
@@ -855,7 +859,12 @@ namespace GameMod
             float ph = kPanelH * uiH;
             Vector2 centre = UiPos(fx + kPanelW * 0.5f,
                 kPanelTop + kPanelH * 0.5f + dy, uiW, uiH);
-            DrawTileTex(Tex("monitorhousing"), centre, pw, ph, 1f);
+            // Housing art is mirrored vs the D3 final state
+            // (Jason flight Dec 20: boxes reverse view; hose
+            // must sit on the right, window centre-left, both
+            // panels). Icons/gauge/reticle are not flipped.
+            DrawTileTex(Tex("monitorhousing"), centre, pw, ph, 1f,
+                true);
 
             Texture2D icon;
             string label;
@@ -883,10 +892,10 @@ namespace GameMod
                 if (label == null && player != null)
                     label = player.CurrentMissileName;
             }
-            // screen inside housing frame (render proof bounds)
-            float sx = centre.x - pw * 0.5f + pw * 0.24f;
+            // Screen window inside the flipped housing frame:
+            // window spans ~0.05..0.70 of panel width.
             float sw = pw * 0.52f;
-            float screenCx = sx + sw * 0.5f;
+            float screenCx = centre.x - pw * 0.125f;
             float topY = centre.y - ph * 0.5f + ph * 0.20f;
             List<string> lines = PanelLines(
                 label != null ? label.ToUpperInvariant() : "");

@@ -833,16 +833,27 @@ namespace GameMod
                 UnityEngine.Object.Destroy(s_driver);
                 s_driver = null;
             }
-            if (GameplayManager.IsMultiplayer)
-                return;
-            if (GameplayManager.Level == null ||
+            if (GameplayManager.IsMultiplayer ||
+                GameplayManager.Level == null ||
                 !GameplayManager.Level.IsAddOn)
+            {
+                CampaignCarry.NoteDerived(
+                    CampaignCarry.DerivedPlayerWeapons,
+                    "PlayerWeapons");
                 return;
+            }
             D3Sidecar.SidecarData data = D3Sidecar.Get();
             if (data == null || data.PlayerWeapons.Count == 0)
             {
                 Debug.Log(kTag + " no player_weapons section; " +
                     "stock weapons stand.");
+                // Bound but sectionless = settled. Unbound on
+                // an add-on level = not settled; the rebind
+                // re-assert derivation marks instead.
+                if (data != null)
+                    CampaignCarry.NoteDerived(
+                        CampaignCarry.DerivedPlayerWeapons,
+                        "PlayerWeapons");
                 return;
             }
             s_data = data;
@@ -862,6 +873,9 @@ namespace GameMod
             Debug.Log(kTag + " active: owned=[" +
                 OwnedList() + "] selected=" + s_selected +
                 " quad=" + s_quad + " super=" + s_superLaser);
+            CampaignCarry.NoteDerived(
+                CampaignCarry.DerivedPlayerWeapons,
+                "PlayerWeapons");
         }
 
         // Campaign carry (Dec 20 2026): snapshot/restore of
