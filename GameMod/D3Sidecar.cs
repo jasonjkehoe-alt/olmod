@@ -638,6 +638,66 @@ namespace GameMod
                 new List<BotWeaponInstanceRecord>();
             public List<BotWeaponBatteryRecord> Batteries =
                 new List<BotWeaponBatteryRecord>();
+            // D3 melee + script burst (Dec 20 2026 Tubbs
+            // burst): null when the generic has no AIF_MELEE
+            // flag or is steal-only. ConsumerActive false =
+            // census (armed melee bot; stock carrier impulse
+            // stands, named earmark).
+            public BotMeleeRecord Melee; // may be null
+        }
+
+        // bot_weapons[].melee (Dec 20 2026): engine melee
+        // (AImain.cpp AiMelee/do_melee_attack) + optional
+        // script burst weapon (TubbsHitBlast et al). Attacks
+        // [MELEE1, MELEE2] from AIF_MELEE1/2; Damage/LatencyS
+        // per attack; SizeM is the generic collision radius
+        // (size x SCALE); RangeGapM is AI_MAX_MELEE_RANGE
+        // (5 D3 units = 1 m surface gap). SwingCycleS may
+        // carry nulls (no authored range). ConsumerActive is
+        // re-derived at parse: unarmed in D3 or an active
+        // burst recipe.
+        internal class BotMeleeSoundRecord
+        {
+            public string Name; // may be null
+            public string Clip; // poc clip, may be null
+            public float Volume = 1f;
+        }
+
+        internal class BotMeleeBurstRecord
+        {
+            public string Trigger; // attack_frame|melee_hit
+            public int AttackNum; // -1 = any attack
+            public string Weapon;
+            public bool WeaponPageMissing;
+            public bool ConsumerActive;
+            public string ExplodeImage; // may be null
+            public float RingRadiusM;
+            public float RingTimeS;
+            public float ImpactRadiusM;
+            public float ImpactTimeS;
+            public float ImpactPlayerDamage;
+            public float ImpactGenericDamage;
+            public float ImpactForce;
+            public Color LightColor = Color.white;
+            public float LightRangeM;
+            public BotMeleeSoundRecord Sound;
+        }
+
+        internal class BotMeleeRecord
+        {
+            public bool[] Attacks = new bool[2];
+            public float[] Damage = new float[2];
+            public float[] LatencyS = new float[2];
+            public float SizeM;
+            public float RangeGapM;
+            public float[] SwingCycleS = new float[2]; // 0=none
+            public BotMeleeSoundRecord[] SwingSounds =
+                new BotMeleeSoundRecord[2];
+            public BotMeleeSoundRecord[] RecoilSounds =
+                new BotMeleeSoundRecord[2];
+            public string[] HitSoundClips = new string[2];
+            public BotMeleeBurstRecord Burst; // may be null
+            public bool ConsumerActive;
         }
 
         // robots[] records (contract section 4, added Dec 13
@@ -1187,6 +1247,10 @@ namespace GameMod
             public int End;
             public float CycleS;
             public string Sound; // may be null
+            // Bot-voice slice (Dec 20 2026): playable anim
+            // sound (clip/volume/distances), null on older
+            // sidecars or silent slots.
+            public SoundRecord SoundRec; // may be null
         }
 
         internal class KeyframeRaniKey
@@ -3976,6 +4040,18 @@ namespace GameMod
                             }
                             bwRecord.Batteries.Add(batRecord);
                         }
+                        // D3 melee + script burst (Dec 20
+                        // 2026): absent on older sidecars
+                        // (Melee null, stock impulse stands).
+                        // Present but malformed refuses whole.
+                        string meleeRefusal;
+                        if (!TryParseBotMelee(rec, unarmed, i,
+                                out bwRecord.Melee,
+                                out meleeRefusal))
+                        {
+                            refusalReason = meleeRefusal;
+                            return null;
+                        }
                         if (claimedActive != allMapped)
                         {
                             refusalReason = "bot_weapons[" + i +
@@ -5518,6 +5594,295 @@ namespace GameMod
         // Any disagreement refuses the whole sidecar -- an
         // active lie would silently play nothing (or a census
         // record claiming active would play a guess).
+        // bot_weapons[].melee deep validation (Dec 20 2026
+        // Tubbs burst). Absent/null = older sidecar or no
+        // melee (Melee null, not a refusal). Present must be
+        // exact: attacks/damage/latency pairs, positive size
+        // and range gap, burst recipe consistent with its
+        // weapon-page claim, and consumer_active re-derived
+        // (unarmed OR active burst) -- a lie refuses whole,
+        // like every other section.
+        private static bool TryParseBotMelee(JObject rec,
+            bool unarmed, int index, out BotMeleeRecord melee,
+            out string refusal)
+        {
+            melee = null;
+            refusal = null;
+            JToken token = rec["melee"];
+            if (token == null || token.Type == JTokenType.Null)
+                return true;
+            JObject obj = token as JObject;
+            string where = "bot_weapons[" + index + "] melee";
+            if (obj == null)
+            {
+                refusal = where + " is not an object or null";
+                return false;
+            }
+            var m = new BotMeleeRecord();
+            JArray attacks = obj["attacks"] as JArray;
+            JArray damage = obj["damage"] as JArray;
+            JArray latency = obj["latency_s"] as JArray;
+            JArray cycles = obj["swing_cycle_s"] as JArray;
+            JArray swingSounds = obj["swing_sounds"] as JArray;
+            JArray recoilSounds = obj["recoil_sounds"] as JArray;
+            JArray hitClips = obj["hit_sound_clips"] as JArray;
+            bool claimedActive;
+            if (attacks == null || attacks.Count != 2 ||
+                damage == null || damage.Count != 2 ||
+                latency == null || latency.Count != 2 ||
+                cycles == null || cycles.Count != 2 ||
+                swingSounds == null || swingSounds.Count != 2 ||
+                recoilSounds == null || recoilSounds.Count != 2 ||
+                hitClips == null || hitClips.Count != 2 ||
+                !GetNonNegativeFloat(obj, "size_m", out m.SizeM) ||
+                m.SizeM <= 0f ||
+                !GetNonNegativeFloat(obj, "range_gap_m",
+                    out m.RangeGapM) ||
+                m.RangeGapM <= 0f ||
+                !GetBool(obj, "consumer_active",
+                    out claimedActive))
+            {
+                refusal = where + " malformed pairs/size/range";
+                return false;
+            }
+            for (int a = 0; a < 2; a++)
+            {
+                if (attacks[a].Type != JTokenType.Boolean)
+                {
+                    refusal = where + " attacks[" + a +
+                        "] is not a boolean";
+                    return false;
+                }
+                m.Attacks[a] = (bool)attacks[a];
+                float dmg, lat;
+                if (!TokenNonNegativeFloat(damage[a], out dmg) ||
+                    !TokenNonNegativeFloat(latency[a], out lat))
+                {
+                    refusal = where + " damage/latency[" + a +
+                        "] malformed";
+                    return false;
+                }
+                m.Damage[a] = dmg;
+                m.LatencyS[a] = lat;
+                if (cycles[a].Type == JTokenType.Null)
+                {
+                    m.SwingCycleS[a] = 0f;
+                }
+                else
+                {
+                    float cyc;
+                    if (!TokenNonNegativeFloat(cycles[a],
+                            out cyc) || cyc <= 0f || cyc > 60f)
+                    {
+                        refusal = where + " swing_cycle_s[" + a +
+                            "] malformed";
+                        return false;
+                    }
+                    m.SwingCycleS[a] = cyc;
+                }
+                if (!TryParseMeleeSound(swingSounds[a],
+                        out m.SwingSounds[a]) ||
+                    !TryParseMeleeSound(recoilSounds[a],
+                        out m.RecoilSounds[a]))
+                {
+                    refusal = where + " swing/recoil sound[" + a +
+                        "] malformed";
+                    return false;
+                }
+                if (hitClips[a].Type == JTokenType.Null)
+                    m.HitSoundClips[a] = null;
+                else if (hitClips[a].Type == JTokenType.String &&
+                    !string.IsNullOrEmpty((string)hitClips[a]))
+                    m.HitSoundClips[a] = (string)hitClips[a];
+                else
+                {
+                    refusal = where + " hit_sound_clips[" + a +
+                        "] malformed";
+                    return false;
+                }
+            }
+            if (!m.Attacks[0] && !m.Attacks[1])
+            {
+                refusal = where + " has no attack flag";
+                return false;
+            }
+            JToken burstToken = obj["burst"];
+            if (burstToken != null &&
+                burstToken.Type != JTokenType.Null)
+            {
+                JObject b = burstToken as JObject;
+                if (b == null)
+                {
+                    refusal = where + " burst is not an object";
+                    return false;
+                }
+                var burst = new BotMeleeBurstRecord();
+                burst.Trigger = GetString(b, "trigger");
+                burst.Weapon = GetString(b, "weapon");
+                bool pageMissing, burstActive;
+                int attackNum;
+                if (!GetNullableInt(b, "attack_num",
+                        out attackNum) ||
+                    !GetBool(b, "weapon_page_missing",
+                        out pageMissing) ||
+                    !GetBool(b, "consumer_active",
+                        out burstActive) ||
+                    (burst.Trigger != "attack_frame" &&
+                        burst.Trigger != "melee_hit") ||
+                    string.IsNullOrEmpty(burst.Weapon) ||
+                    attackNum < -1 || attackNum > 1)
+                {
+                    refusal = where + " burst header malformed";
+                    return false;
+                }
+                burst.AttackNum = attackNum;
+                burst.WeaponPageMissing = pageMissing;
+                burst.ConsumerActive = burstActive;
+                if (pageMissing)
+                {
+                    // No weapon page in either hog (Creeper):
+                    // census only, never invented numbers.
+                    if (burstActive)
+                    {
+                        refusal = where + " burst claims active "
+                            + "with no weapon page";
+                        return false;
+                    }
+                }
+                else
+                {
+                    string explodeImage, soundName, soundClip;
+                    float ringR, ringT, impactR, impactT;
+                    float impactPlayer, impactGeneric, force;
+                    float lightRange;
+                    JArray lightColor = b["light_color"] as JArray;
+                    if (!burstActive ||
+                        !GetNullableString(b, "explode_image",
+                            out explodeImage) ||
+                        !GetNonNegativeFloat(b, "ring_radius_m",
+                            out ringR) ||
+                        !GetNonNegativeFloat(b, "ring_time_s",
+                            out ringT) ||
+                        !GetNonNegativeFloat(b, "impact_radius_m",
+                            out impactR) ||
+                        !GetNonNegativeFloat(b, "impact_time_s",
+                            out impactT) ||
+                        !GetNonNegativeFloat(b,
+                            "impact_player_damage",
+                            out impactPlayer) ||
+                        !GetNonNegativeFloat(b,
+                            "impact_generic_damage",
+                            out impactGeneric) ||
+                        !GetFloat(b, "impact_force", out force) ||
+                        !GetNonNegativeFloat(b, "light_range_m",
+                            out lightRange) ||
+                        lightColor == null ||
+                        lightColor.Count != 3 ||
+                        !GetNullableString(b, "sound_name",
+                            out soundName) ||
+                        !GetNullableString(b, "sound_clip",
+                            out soundClip))
+                    {
+                        refusal = where + " burst recipe "
+                            + "malformed";
+                        return false;
+                    }
+                    float[] rgb = new float[3];
+                    for (int c = 0; c < 3; c++)
+                    {
+                        if (!TokenNonNegativeFloat(lightColor[c],
+                                out rgb[c]) || rgb[c] > 1f)
+                        {
+                            refusal = where + " burst "
+                                + "light_color malformed";
+                            return false;
+                        }
+                    }
+                    float soundVolume;
+                    JToken volToken = b["sound_volume"];
+                    if (volToken == null ||
+                        volToken.Type == JTokenType.Null)
+                        soundVolume = 1f;
+                    else if (!TokenNonNegativeFloat(volToken,
+                            out soundVolume))
+                    {
+                        refusal = where + " burst sound_volume "
+                            + "malformed";
+                        return false;
+                    }
+                    burst.ExplodeImage = explodeImage;
+                    burst.RingRadiusM = ringR;
+                    burst.RingTimeS = ringT;
+                    burst.ImpactRadiusM = impactR;
+                    burst.ImpactTimeS = impactT;
+                    burst.ImpactPlayerDamage = impactPlayer;
+                    burst.ImpactGenericDamage = impactGeneric;
+                    burst.ImpactForce = force;
+                    burst.LightColor = new Color(rgb[0], rgb[1],
+                        rgb[2], 1f);
+                    burst.LightRangeM = lightRange;
+                    burst.Sound = new BotMeleeSoundRecord
+                    {
+                        Name = soundName,
+                        Clip = soundClip,
+                        Volume = soundVolume,
+                    };
+                }
+                m.Burst = burst;
+            }
+            bool derivable = unarmed ||
+                (m.Burst != null && m.Burst.ConsumerActive);
+            if (claimedActive != derivable)
+            {
+                refusal = where + " consumer_active " +
+                    claimedActive + " disagrees with its fields ("
+                    + derivable + ")";
+                return false;
+            }
+            m.ConsumerActive = derivable;
+            melee = m;
+            return true;
+        }
+
+        private static bool TokenNonNegativeFloat(JToken token,
+            out float value)
+        {
+            value = 0f;
+            if (token == null ||
+                (token.Type != JTokenType.Integer &&
+                    token.Type != JTokenType.Float))
+                return false;
+            double v = (double)token;
+            if (double.IsNaN(v) || double.IsInfinity(v) || v < 0.0)
+                return false;
+            value = (float)v;
+            return true;
+        }
+
+        private static bool TryParseMeleeSound(JToken token,
+            out BotMeleeSoundRecord rec)
+        {
+            rec = null;
+            JObject obj = token as JObject;
+            if (obj == null)
+                return false;
+            string name, clip;
+            if (!GetNullableString(obj, "name", out name) ||
+                !GetNullableString(obj, "clip", out clip))
+                return false;
+            float volume = 1f;
+            JToken volToken = obj["volume"];
+            if (volToken != null &&
+                volToken.Type != JTokenType.Null &&
+                !TokenNonNegativeFloat(volToken, out volume))
+                return false;
+            rec = new BotMeleeSoundRecord
+            {
+                Name = name, Clip = clip, Volume = volume,
+            };
+            return true;
+        }
+
         private static bool TryParseSoundRecord(JToken token,
             string slot, bool hook, string where,
             out SoundRecord rec, out string refusal)
@@ -6891,11 +7256,39 @@ namespace GameMod
                             + a + "] malformed";
                         return false;
                     }
-                    record.Anims.Add(new KeyframeAnimRecord
+                    var animRec = new KeyframeAnimRecord
                     {
                         Class = cls, Anim = idx, Start = start,
                         End = end, CycleS = cycle, Sound = sound,
-                    });
+                    };
+                    // Bot-voice slice (Dec 20 2026): optional
+                    // playable anim sound. Absent = older
+                    // sidecar (silent anim); present must
+                    // validate like every sound record and
+                    // name the same sound as the raw slot.
+                    JToken soundRecToken = anim["sound_rec"];
+                    if (soundRecToken != null &&
+                        soundRecToken.Type != JTokenType.Null)
+                    {
+                        SoundRecord soundRec;
+                        string soundRefusal;
+                        if (!TryParseSoundRecord(soundRecToken,
+                                "anim" + idx, true,
+                                "keyframes[" + i + "] anims["
+                                    + a + "]",
+                                out soundRec, out soundRefusal) ||
+                            soundRec == null ||
+                            soundRec.Name != sound)
+                        {
+                            refusal = soundRefusal ??
+                                ("keyframes[" + i + "] anims["
+                                    + a + "] sound_rec name "
+                                    + "disagrees with sound");
+                            return false;
+                        }
+                        animRec.SoundRec = soundRec;
+                    }
+                    record.Anims.Add(animRec);
                 }
                 var seenSm = new HashSet<int>();
                 for (int t = 0; t < tracks.Count; t++)

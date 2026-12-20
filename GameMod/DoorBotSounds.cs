@@ -127,6 +127,26 @@ namespace GameMod
                 now - lastPlayed > 5.0f && rng01 < 0.25f;
         }
 
+        // D3 see vocalization (AImain.cpp AISeeTarget,
+        // Dec 20 2026 bot voices): on seeing the player
+        // after >7 s without seeing them
+        // (CHECK_VIS_INFREQUENTLY_TIME) or while unaware,
+        // 90% chance, at most once per 7 s. The stock
+        // MaybePlayAlertSound path (visibility transition +
+        // 8-12 s timer, burned by PrepareToFight at spawn)
+        // left Jason never hearing Tubbs' see line; the
+        // ticker owns the trigger now and the stock cue is
+        // suppressed for latched see bots.
+        internal static bool SeeDecision(bool wasVisible,
+            bool visible, float now, float lastSeenAt,
+            float lastSeeSoundAt, float rng01)
+        {
+            return visible && !wasVisible &&
+                now - lastSeenAt > 7.0f &&
+                now - lastSeeSoundAt >= 7.0f &&
+                rng01 < 0.9f;
+        }
+
         // D3 turret servo (AImain.cpp): heading change with a
         // 0.8 s minimum spacing. The 25-degree threshold is the
         // Overload analogue tuning (Swatter aim tracking), flight
@@ -219,6 +239,9 @@ namespace GameMod
             public AudioSource Ambient;
             public bool WasFlee;
             public float LastFlee = -100f;
+            public bool WasVisible;
+            public float LastSeenAt = -100f;
+            public float LastSeeSoundAt = -100f;
             public float LastTurret = -100f;
             public Vector3 TurretRefForward;
             public bool HasTurretRef;
@@ -893,17 +916,29 @@ namespace GameMod
                 out state) ? state : null;
         }
 
-        // D3 see -> stock alert vocalization, D3 clip.
+        // D3 see vocalization is ticker-owned (AISeeTarget
+        // semantics, Dec 20 2026); the stock alert cue is
+        // suppressed for latched see bots so the D3 line is
+        // the only voice and its page volume/distance stand.
         [HarmonyPatch(typeof(Robot), "MaybePlayAlertSound")]
         public static class MaybePlayAlertSoundPatch
         {
-            public static void Prefix(Robot __instance)
+            public static bool Prefix(Robot __instance)
             {
                 BotState state = StateFor(__instance);
+                if (state != null &&
+                    IsActive(state.Record.Sounds.See))
+                {
+                    // Finalizer still pops the cue stack:
+                    // push the null marker it expects.
+                    s_cueStack.Add(null);
+                    return false;
+                }
                 BeginCueSwap(__instance,
                     __instance.m_sound_alert,
                     state != null ? state.Record.Sounds.See
                         : null, "alert");
+                return true;
             }
 
             public static Exception Finalizer(
@@ -1261,6 +1296,39 @@ namespace GameMod
 
                     if (!alive)
                         continue;
+
+                    // See vocalization (D3 AISeeTarget).
+                    D3Sidecar.SoundRecord seeRec =
+                        state.Record.Sounds.See;
+                    if (IsActive(seeRec))
+                    {
+                        bool visible = false;
+                        try
+                        {
+                            visible = robot.TargetVisible();
+                        }
+                        catch
+                        {
+                        }
+                        if (SeeDecision(state.WasVisible,
+                                visible, now, state.LastSeenAt,
+                                state.LastSeeSoundAt,
+                                UnityEngine.Random.value) &&
+                            playerDist <= seeRec.MaxDistM)
+                        {
+                            if (PlayRecordAt(seeRec, pos))
+                            {
+                                state.LastSeeSoundAt = now;
+                                Debug.Log(kTag + " see " +
+                                    state.Record.Gname + " " +
+                                    seeRec.Name + " dist=" +
+                                    playerDist.ToString("0.0"));
+                            }
+                        }
+                        if (visible)
+                            state.LastSeenAt = now;
+                        state.WasVisible = visible;
+                    }
 
                     // Flee transition.
                     bool flee = IsFleeMode(robot);

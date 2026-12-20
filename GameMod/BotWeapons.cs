@@ -658,6 +658,7 @@ namespace GameMod
             s_hiddenRenderers.Clear();
             BotKeyframeDriver.ClearAll(why);
             ThiefSteal.ClearAll(why);
+            BotMelee.ClearAll(why);
         }
 
         private static void ClearAll(string why)
@@ -801,6 +802,7 @@ namespace GameMod
                    + "suppressed)" : ""));
             BotKeyframeDriver.OnLatched(robot, bestRecord.Gname);
             ThiefSteal.OnLatched(robot, bestRecord.Gname);
+            BotMelee.OnLatched(robot, bestRecord.Gname);
             return true;
         }
 
@@ -2410,6 +2412,7 @@ namespace GameMod
                         " type=" + spawned.robot_type);
                     BotKeyframeDriver.OnLatched(spawned, prod);
                     ThiefSteal.OnLatched(spawned, prod);
+                    BotMelee.OnLatched(spawned, prod);
                 }
                 catch (Exception ex)
                 {

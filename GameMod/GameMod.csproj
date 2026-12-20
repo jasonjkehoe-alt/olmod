@@ -239,7 +239,7 @@
     <Compile Include="DestroyableNullMaterialFix.cs" />
     <Compile Include="GlassGuard.cs" />
     <Compile Include="VatChain.cs" /><Compile Include="LightningChain.cs" /><Compile Include="RescueChain.cs" />
-    <Compile Include="KeyframePlayer.cs" /><Compile Include="BotKeyframeDriver.cs" /><Compile Include="ThiefSteal.cs" />
+    <Compile Include="KeyframePlayer.cs" /><Compile Include="BotKeyframeDriver.cs" /><Compile Include="ThiefSteal.cs" /><Compile Include="BotMelee.cs" />
     <Compile Include="PickupAmounts.cs" />
     <Compile Include="LevelError.cs" />
     <Compile Include="LevelLifecycle.cs" />
