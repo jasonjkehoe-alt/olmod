@@ -53,6 +53,11 @@ namespace GameMod
 {
     internal static class LevelLifecycle
     {
+        // D3Rebind prime (Dec 20 2026 fail-open fix): force
+        // the sidecar bind before ANY consumer reads Get(), so
+        // a cached refusal / transient defer can never leave
+        // one-shot consumers stock for the whole level.
+        internal const int PrioPostLoadPrefixRebind = 990;
         // PostLoadCleanup prefixes (snapshot/apply before cleanup body).
         internal const int PrioPostLoadPrefixCustomMaterial = 960;
         internal const int PrioPostLoadPrefixDoorSkin = 950;
@@ -87,6 +92,12 @@ namespace GameMod
         // StartLevel postfixes: laser lifecycle first, then D3
         // consumers, sky, nav/beams; GuideBot default 400 untouched;
         // stock multiplayer below it; probes (DEBUG only) last.
+        // D3Rebind StartLevel prime runs before the laser
+        // lifecycle check; its verify postfix runs after every
+        // D3 consumer (below MP hooks is fine: it only logs,
+        // arms the re-assert watcher, and fails closed).
+        internal const int PrioStartLevelRebindPrime = 990;
+        internal const int PrioStartLevelRebindVerify = 100;
         internal const int PrioStartLevelLaser = 900;
         internal const int PrioStartLevelReflectionProbeFix = 890;
         internal const int PrioStartLevelMaybeFireIndexFix = 880;
