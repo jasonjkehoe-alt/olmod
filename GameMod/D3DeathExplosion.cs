@@ -251,6 +251,38 @@ namespace GameMod
             }
         }
 
+        // Upward explosion column (Dec 20 2026, L3
+        // center tower): stacked D3 fireballs rising
+        // heightM, diameter tapering -- the tower does
+        // not just disappear. Pure count helper for the
+        // verifier.
+        public static int ColumnCount(float heightM)
+        {
+            int n = (int)(heightM / 2.5f);
+            if (n < 3) n = 3;
+            if (n > 8) n = 8;
+            return n;
+        }
+
+        internal static void SpawnColumn(Vector3 basePos,
+            float heightM, float diameterM, string label)
+        {
+            int n = ColumnCount(heightM);
+            for (int i = 0; i < n; i++)
+            {
+                float f = n <= 1 ? 0f : i / (float)(n - 1);
+                Vector3 pos = basePos + Vector3.up *
+                    (2f + f * heightM) +
+                    UnityEngine.Random.insideUnitSphere *
+                    (1.5f * f);
+                float d = diameterM * (1.15f - 0.55f * f);
+                Spawn(pos, d, label + "-" + i);
+            }
+            Debug.Log(kTag + " column " + label +
+                " count=" + n + " height=" + heightM +
+                "m");
+        }
+
         internal static Mesh SharedQuadMesh()
         {
             return QuadMesh();

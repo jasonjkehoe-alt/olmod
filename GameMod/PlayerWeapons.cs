@@ -1423,9 +1423,16 @@ namespace GameMod
             // napalm (FlameRAS, Dec 15 2026) burns the player
             // ship at dps_player. Anything else is not ours.
             bool playerShot = di.owner.tag == "PlayerShip";
-            bool botShotOnPlayer = target is PlayerShip
-                && di.owner.GetComponent<Robot>() != null;
-            if (!playerShot && !botShotOnPlayer)
+            bool botShot = di.owner.GetComponent<Robot>()
+                != null;
+            // D3: WF_NAPALM ignites whatever it touches --
+            // player stream on bots, bot stream on player,
+            // bot stream on bots, and the player's own
+            // stream back on the player (close-range wall
+            // splash / flying through own flame, Jason
+            // Dec 20). GuideBot exempt below (D3 scripts
+            // never kill it; burn would soft-lock guidance).
+            if (!playerShot && !botShot)
                 return;
             D3Sidecar.PlayerWeaponRecord rec = Record(s_data, 7);
             if (rec == null || rec.BurnSecondsPerHit <= 0f)
@@ -1455,9 +1462,15 @@ namespace GameMod
             state.SecondsLeft = BurnAdd(state.SecondsLeft,
                 rec.BurnSecondsPerHit, rec.BurnCapS);
             // Burn visual (Dec 20): victim wears the real
-            // NapalmGunBlob.oaf frames while burning. Player
-            // ship skipped (first-person quad would block
-            // the view; HUD/burn tick still apply).
+            // NapalmGunBlob.oaf frames while burning --
+            // engulfed, not one quad: three offset quads
+            // (centre + two random-ish offsets) at 1.6 m.
+            // Player: canopy overlay (NapalmStream) --
+            // flames block vision at screen edges, centre
+            // playable (Jason Dec 20).
+            if (target is PlayerShip)
+                NapalmStream.NotePlayerBurning(
+                    state.SecondsLeft);
             if (!(target is PlayerShip)
                 && s_napalmMats.Count > 0
                 && (state.Visual == null
@@ -1484,7 +1497,7 @@ namespace GameMod
                     mr.enabled = true;
                     Vector3 lossy =
                         target.transform.lossyScale;
-                    float d = 1.2f;
+                    float d = 1.7f;
                     go.transform.localPosition = Vector3.zero;
                     go.transform.localScale = new Vector3(
                         d / Mathf.Max(0.0001f,
@@ -1508,6 +1521,68 @@ namespace GameMod
                         "(fail open): " + ex.Message);
                 }
             }
+        }
+
+        internal static bool PlayerBurning
+        {
+            get
+            {
+                foreach (BurnState st in s_burn.Values)
+                    if (st.Target is PlayerShip &&
+                        st.SecondsLeft > 0f)
+                        return true;
+                return false;
+            }
+        }
+
+        // GuideBot extinguisher / script clear (D3
+        // MSAFE_OBJECT_SETONFIRE longevity 0).
+        internal static void ExtinguishPlayerBurn(
+            string why)
+        {
+            var done = new List<int>();
+            foreach (KeyValuePair<int, BurnState> kv
+                     in s_burn)
+                if (kv.Value.Target is PlayerShip)
+                    done.Add(kv.Key);
+            foreach (int id in done) s_burn.Remove(id);
+            Debug.Log(kTag + " player burn extinguished (" +
+                why + ")");
+        }
+
+        // Direct ignition (self-splash / contact): adds
+        // D3 seconds_per_hit to the target's burn.
+        internal static void Ignite(Component target,
+            string why)
+        {
+            if (!s_active || target == null) return;
+            D3Sidecar.PlayerWeaponRecord rec =
+                Record(s_data, 7);
+            if (rec == null ||
+                rec.BurnSecondsPerHit <= 0f) return;
+            Robot robot = target as Robot;
+            if (robot != null && (robot.m_is_guide_bot ||
+                robot.m_dying)) return;
+            int id = target.GetInstanceID();
+            BurnState state;
+            if (!s_burn.TryGetValue(id, out state))
+            {
+                state = new BurnState
+                {
+                    Target = target,
+                    SecondsLeft = 0f,
+                    NextTickAt = Time.time + rec.BurnTickS,
+                };
+                s_burn[id] = state;
+                Debug.Log(kTag + " burn start on " +
+                    target.gameObject.name + " (" + why +
+                    ")");
+            }
+            state.SecondsLeft = BurnAdd(state.SecondsLeft,
+                rec.BurnSecondsPerHit, rec.BurnCapS);
+            if (target is PlayerShip)
+                NapalmStream.NotePlayerBurning(
+                    state.SecondsLeft);
         }
 
         private static void TickBurn()
@@ -1542,6 +1617,30 @@ namespace GameMod
                     continue;
                 }
                 state.SecondsLeft -= Time.deltaTime;
+                if (target is PlayerShip &&
+                    state.SecondsLeft > 0f)
+                    NapalmStream.NotePlayerBurning(
+                        state.SecondsLeft);
+                // Contact ignition (D3: burning robots set
+                // fire to what they collide with): burning
+                // robot within 2.2 m of player ignites
+                // player; burning player near robot
+                // ignites it. 1 s cadence via NextTickAt
+                // proximity check is cheap at burn counts.
+                if (robot != null && owner != null &&
+                    state.SecondsLeft > 0f &&
+                    Vector3.Distance(
+                        robot.transform.position,
+                        owner.transform.position) < 2.2f &&
+                    UnityEngine.Random.value <
+                        Time.deltaTime)
+                {
+                    Player pl = GameManager.m_local_player;
+                    if (pl != null && pl.c_player_ship != null)
+                        Ignite(pl.c_player_ship,
+                            "contact with burning " +
+                            robot.gameObject.name);
+                }
                 if (Time.time >= state.NextTickAt &&
                     state.SecondsLeft > -rec.BurnTickS)
                 {
@@ -2315,6 +2414,61 @@ namespace GameMod
                 2, rot, 7, loop, 1, WeaponUnlock.LEVEL_0,
                 false, kNapalmSpreadDeg);
             ship.m_refire_time += wait;
+            // Continuous spray (D3 DoSprayEffect): emitters
+            // at both D3 gunpoints, refreshed per volley,
+            // emitting per frame between volleys.
+            try
+            {
+                float spd = rec.AppliedSpeedMps > 0f
+                    ? rec.AppliedSpeedMps : rec.SpeedMps;
+                float life = rec.AppliedLifeS > 0f
+                    ? rec.AppliedLifeS : rec.LifeS;
+                float dia = rec.VisualDiameterM > 0f
+                    ? rec.VisualDiameterM : 0.8f;
+                D3Sidecar.PlayerShipGunpointsRecord gps =
+                    s_data == null ? null
+                        : s_data.PlayerShipGunpoints;
+                foreach (int bit in new[] { 1, 2 })
+                {
+                    int gp;
+                    Vector3 localPos = Vector3.zero;
+                    Vector3 localDir = Vector3.forward;
+                    if (gps != null && GunpointForBit(
+                            gps.MaskBitGunpoint, bit,
+                            out gp) &&
+                        gp < gps.PointsM.Length)
+                    {
+                        float[] pm = gps.PointsM[gp];
+                        float[] nm = gps.Normals[gp];
+                        localPos = new Vector3(
+                            pm[0], pm[1], pm[2]);
+                        localDir = new Vector3(
+                            nm[0], nm[1], nm[2]);
+                    }
+                    NapalmStream.NoteFiring(
+                        ship.c_transform, localPos,
+                        localDir, wait + 0.05f, spd, life,
+                        dia, true);
+                }
+                // Self-ignition: firing point-blank into a
+                // wall splashes flame back (D3 explode/
+                // spray hit at close range). Ray forward
+                // 2.5 m; hit = ignite self. Named tuning
+                // distance, flight-tunable.
+                RaycastHit selfHit;
+                if (Physics.Raycast(
+                        ship.c_transform.position,
+                        ship.c_transform.forward,
+                        out selfHit, 2.5f))
+                    Ignite(ship, "own napalm splash at " +
+                        selfHit.distance.ToString("F1") +
+                        "m");
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " napalm spray failed " +
+                    "(fail open): " + ex.Message);
+            }
             ship.c_player.PlayCameraShake(
                 CameraShakeType.FIRE_FLAK, 0.6f, 1f);
             SyncStockAmmo(ship.c_player);

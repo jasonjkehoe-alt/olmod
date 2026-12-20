@@ -530,6 +530,7 @@ namespace GameMod
                 return;
             }
             s_phase = Phase.Ambient;
+            NapalmStream.SetRainEnabled(true);
             s_ambientTimer = s_spec.AmbientCheckS;
             s_driver = new GameObject("LightningChainDriver");
             s_driver.AddComponent<LightningChainDriver>();
@@ -811,6 +812,18 @@ namespace GameMod
                 towerBoom = (towerBoom +
                     s_towerBall.transform.position) * 0.5f;
             D3DeathExplosion.Spawn(towerBoom, 9f, "tower");
+            // Center tower upward column (Dec 20 2026,
+            // Jason: four collectors explode awesome,
+            // center tower just disappeared). D3 scripted
+            // death: gun blasts + ball flings + collapse;
+            // column of fireballs up the tower + sky bolt
+            // back down + shake carries the read. Chain
+            // state below unchanged.
+            D3DeathExplosion.SpawnColumn(
+                s_spec.TowerPos, 14f, 7f, "tower-column");
+            SpawnBolt(s_spec.SkyPos, TowerBallPos(),
+                s_spec.BoltSky, "tower-death sky bolt");
+            PlayClip(s_spec.BoltSound, 1f);
             bool dropped = ForcefieldGates.DropExternal(
                 s_spec.FfRoom, s_spec.FfPortal, s_spec.FfPos);
             Hud(s_spec.FfMsg);

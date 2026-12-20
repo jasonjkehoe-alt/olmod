@@ -110,8 +110,34 @@ namespace GameMod
         // entities) is unaffected. Fail-open: any failure is logged.
         internal static void DisableGlobalFogIfSky()
         {
+            // Dec 20 2026 (L3 cataract): do NOT once-guard.
+            // On a large level the sky chunk may not be
+            // loaded at StartLevel, so skyPresent was false
+            // at load, the handled flag stayed set from the
+            // previous level, and GlobalFog was never
+            // disabled in L3 -- the inverted-cataract
+            // circle. Re-asserting is cheap (one
+            // GetComponent) and idempotent: disable
+            // whenever it is found enabled. The ticker
+            // calls this every 5 s, so a late sky/camera
+            // is covered within one tick, every level,
+            // no level literal.
             if (s_globalFogHandled)
-                return;
+            {
+                try
+                {
+                    Camera c0 = Camera.main;
+                    Behaviour g0 = c0 == null ? null
+                        : c0.GetComponent("GlobalFog")
+                            as Behaviour;
+                    if (g0 == null || !g0.enabled)
+                        return;
+                    // Re-enabled (fresh camera / late load):
+                    // fall through and disable again.
+                    s_globalFogHandled = false;
+                }
+                catch (Exception) { return; }
+            }
             try
             {
                 Camera cam = null;
@@ -280,12 +306,16 @@ namespace GameMod
             try
             {
                 bool skyPresent = skyPresentAtLoad;
+                // Always reset per load (Dec 20 L3): a
+                // missed sky scan at load must not inherit
+                // the previous level's handled state.
+                s_globalFogHandled = false;
                 if (skyPresent && RenderSettings.fog)
                 {
                     RenderSettings.fog = false;
                     Debug.Log(kTag + " RenderSettings.fog was ON with a D3 sky present -> set OFF (Fog Mode Off for the sky; D3 room fog is a separate effect and is unaffected)");
                 }
-                if (skyPresent)
+                if (true)
                 {
                     // Nov 28 reload bug: each level load builds a FRESH
                     // Main Camera whose GlobalFog comes back enabled

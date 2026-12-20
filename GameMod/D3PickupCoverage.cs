@@ -344,6 +344,11 @@ namespace GameMod
         private static readonly HashSet<string> s_mission =
             new HashSet<string>();
 
+        internal static bool HasBuddy(string id)
+        {
+            return s_buddy.Contains(id);
+        }
+
         internal static bool HasConverter
         {
             get { return s_hasConverter; }

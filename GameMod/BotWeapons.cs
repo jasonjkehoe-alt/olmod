@@ -495,6 +495,19 @@ namespace GameMod
         // Latched bots by robot instance ID; claimed sidecar
         // instances ("gname#index") so two same-type bots never
         // claim one record instance.
+        // D3 identity name for a latched robot (kill-feed
+        // relabel, Dec 20 2026). Null = unknown, stock
+        // label stands.
+        internal static string D3NameFor(Robot robot)
+        {
+            if (robot == null) return null;
+            BotState state;
+            if (s_bots.TryGetValue(robot.GetInstanceID(),
+                    out state) && state.Record != null)
+                return state.Record.Gname;
+            return null;
+        }
+
         private static readonly Dictionary<int, BotState> s_bots =
             new Dictionary<int, BotState>();
         private static readonly HashSet<string> s_claimed =
@@ -2190,6 +2203,42 @@ namespace GameMod
                     // still applies when there is no visual,
                     // the visual failed open (missing poc
                     // assets), or it does not hide the stock.
+                    // Continuous napalm spray (Dec 20 2026,
+                    // D3 DoSprayEffect per-frame): bot
+                    // FlameRAS/Stormtrooper stream emits
+                    // between damage bolts, same consumer
+                    // as player. Emitter at robot origin
+                    // toward projectile velocity.
+                    if (bat.Record.Weapon == "Napalm" &&
+                        owner != null)
+                    {
+                        try
+                        {
+                            Vector3 vel =
+                                __instance.c_rigidbody != null
+                                ? __instance.c_rigidbody
+                                    .velocity
+                                : Vector3.forward;
+                            Vector3 dirW = vel.sqrMagnitude >
+                                0.01f ? vel.normalized
+                                : owner.transform.forward;
+                            NapalmStream.NoteFiring(
+                                owner.transform,
+                                owner.transform
+                                    .InverseTransformPoint(
+                                        __instance.transform
+                                            .position),
+                                owner.transform
+                                    .InverseTransformDirection(
+                                        dirW),
+                                0.2f,
+                                bat.Record.SpeedMps,
+                                bat.Record.LifeS,
+                                bat.Record.VisualDiameterM,
+                                false);
+                        }
+                        catch (Exception) { }
+                    }
                     string effKind =
                         EffectiveVisualKind(bat.Record);
                     bool visualApplied = effKind != null

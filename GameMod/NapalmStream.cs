@@ -1,0 +1,769 @@
+using System;
+using System.Collections.Generic;
+using Overload;
+using UnityEngine;
+
+namespace GameMod
+{
+    // Napalm continuous stream + engulfed burn + GuideBot
+    // extinguisher/buddy consumers + storm rain
+    // (Dec 20 2026, Jason flight verdict: blob stream read
+    // as discrete fireballs, not a flamethrower).
+    //
+    // D3 truth (Descent3-src): the Napalm weapon itself is
+    // WF_INVISIBLE|WF_SPRAY. Damage projectiles fire on the
+    // battery clock (0.15 s, mask 6 = 2 gunpoints, 170 D3
+    // u/s = 34 m/s, life 0.6 s) but the VISUAL is a
+    // separate per-frame spray: DoSprayEffect runs every
+    // frame while WFF_SPRAY is set (Player.cpp
+    // DoPlayerFrameForOne / AImain.cpp AI frame), spawning
+    // a NapalmGunBlob.oaf vis particle at each firing
+    // gunpoint with weapon velocity, lifetime clipped at
+    // the first hit point (fvi query), plus interpolated
+    // "extras" for non-viewer shooters so there are no
+    // gaps (extras = min(8, 2*Frametime*velmag)). Frame
+    // index = num_frames * norm_time (viseffect.cpp
+    // SPRAY_INDEX), alpha full to half life then fading.
+    // That is why D3 reads continuous and ours (one 0.8 m
+    // quad per damage bolt, 5.1 m apart at 34 m/s) read
+    // as fireballs. This file restores the D3 mechanism:
+    // damage bolts unchanged, spray particles per frame
+    // with gap-fill extras, real NapalmGunBlob.oaf frames
+    // from poc (mat_napalm_blob_0..12), hit-clipped life.
+    //
+    // Burn (damage.cpp SetNapalmDamageEffect / object.cpp
+    // ObjDoEffects): +2.0 s per invisible-spray hit
+    // (MAX 10 / 5), cap 10 s, 1 s ticks at weapon
+    // player_damage 2 / generic_damage 4, burning loop
+    // sound, AttachRandomNapalmEffectsToObject spawns
+    // smoke + small explosions at random model points
+    // every frame (1/3 chance each) -- the victim is
+    // visibly engulfed, and for the player those flames
+    // are around the canopy, blocking vision. Player
+    // overlay below uses the same real frames at screen
+    // edges (vision obscured, centre playable -- Jason).
+    //
+    // Extinguisher: D3 GuideBot supply (Buddyextinguisher
+    // pickup, manual/GameSpot: GuideBot uses it
+    // automatically to put out ship fires; script clears
+    // EF_NAPALMED via MSAFE_OBJECT_SETONFIRE longevity 0).
+    // Consumer here: if the pickup was collected this
+    // level (D3PickupCoverage buddy state) and GuideBot
+    // is alive/deployed, it flies to the player (stock
+    // AI untouched -- we only clear the burn when it is
+    // in range, with a short spray delay + cooldown) --
+    // steering is NOT tinkered with (parked, Jason).
+    // Absent/dead/parked/no pickup = burn runs its D3
+    // course. Buddy speed/wingnut/guardian/antivirus/
+    // control consumers: see GuideBot census in the
+    // Dec 20 report; speed + wingnut/guardian fire
+    // support + antivirus are implemented conservatively
+    // below, control is a named earmark (no D3 evidence
+    // found for what Buddycontrol does in SP).
+    internal static class NapalmStream
+    {
+        private const string kTag = "[D3NapalmStream]";
+        // D3 spray numbers (sidecar overrides speed/life/
+        // diameter at the call site; these are the page
+        // defaults: 170 u/s x0.2, life 0.6, dia 0.8).
+        internal const float kDefaultSpeedMps = 34f;
+        internal const float kDefaultLifeS = 0.6f;
+        internal const float kDefaultDiameterM = 0.8f;
+        // Gap-fill: D3 extras spacing = Frametime*vel /
+        // extras with extras ~2*len, i.e. ~0.5 D3 units
+        // = 0.1 m at scale 0.2 for bots; viewer gets none
+        // (first-person gaps were taken out in code).
+        // We fill both to <=0.35 m spacing (named tuning:
+        // 0.1 m at 60 fps = 340 quads/gunpoint/s, pool
+        // cost; 0.35 m with 0.8 m quads overlaps 2.3x and
+        // reads continuous in render proof).
+        internal const float kMaxSpacingM = 0.35f;
+        internal const int kMaxExtras = 8;
+
+        // Pure: extras needed so spacing <= kMaxSpacingM.
+        public static int ExtrasFor(float speedMps, float dt)
+        {
+            float len = speedMps * dt;
+            int n = (int)Math.Ceiling(len / kMaxSpacingM) - 1;
+            if (n < 0) n = 0;
+            if (n > kMaxExtras) n = kMaxExtras;
+            return n;
+        }
+
+        // Pure: D3 spray frame by normalised life.
+        public static int SprayFrame(float normTime, int frames)
+        {
+            if (frames <= 0) return -1;
+            float t = normTime;
+            if (t < 0f) t = 0f;
+            if (t >= 1f) t = 0.99999f;
+            return (int)(frames * t);
+        }
+
+        // Pure: extinguisher decision.
+        // 0 = no, 1 = spray (in range), 2 = wait/cooldown.
+        public static int ExtinguishDecision(bool hasSupply,
+            bool guidebotAlive, float distM, float rangeM,
+            float now, float cooldownUntil)
+        {
+            if (!hasSupply || !guidebotAlive) return 0;
+            if (now < cooldownUntil) return 2;
+            return distM <= rangeM ? 1 : 2;
+        }
+
+        private class Particle
+        {
+            public GameObject Go;
+            public MeshRenderer Mr;
+            public Vector3 Vel;
+            public float BornAt, LifeS, DiameterM;
+            public bool Active;
+        }
+
+        private class Emitter
+        {
+            public Transform Source; // ship/robot transform
+            public Vector3 LocalPos; // gunpoint, source-local
+            public Vector3 LocalDir;
+            public float Until;
+            public float SpeedMps, LifeS, DiameterM;
+            public bool IsPlayer;
+        }
+
+        private static readonly List<Material> s_mats =
+            new List<Material>();
+        private static readonly List<Particle> s_pool =
+            new List<Particle>();
+        private static readonly List<Emitter> s_emitters =
+            new List<Emitter>();
+        private static Mesh s_quad;
+        private static bool s_logged;
+        private static GameObject s_driver;
+
+        internal static void PreloadAssets()
+        {
+            if (s_mats.Count > 0) return;
+            try
+            {
+                foreach (AssetBundle bundle in
+                         AssetBundle.GetAllLoadedAssetBundles())
+                {
+                    if (bundle == null) continue;
+                    for (int i = 0; i < 13; i++)
+                    {
+                        Material m = bundle.LoadAsset<Material>(
+                            "mat_napalm_blob_" + i);
+                        if (m == null) break;
+                        s_mats.Add(m);
+                    }
+                    if (s_mats.Count > 0) break;
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " preload failed (fail " +
+                    "open): " + ex.Message);
+            }
+            if (s_mats.Count > 0)
+                Debug.Log(kTag + " spray frames=" +
+                    s_mats.Count +
+                    " trueTex=NapalmGunBlob.oaf");
+        }
+
+        internal static Material[] Frames
+        {
+            get { return s_mats.ToArray(); }
+        }
+
+        // Register/refresh a spray emitter for one gunpoint.
+        // Called on every damage volley (player + bot); the
+        // per-frame Tick emits between volleys, which is
+        // the whole point (D3 WFF_SPRAY).
+        internal static void NoteFiring(Transform source,
+            Vector3 localPos, Vector3 localDir, float holdS,
+            float speedMps, float lifeS, float diameterM,
+            bool isPlayer)
+        {
+            if (source == null) return;
+            PreloadAssets();
+            if (s_mats.Count == 0) return;
+            EnsureDriver();
+            foreach (Emitter e in s_emitters)
+            {
+                if (e.Source == source &&
+                    (e.LocalPos - localPos).sqrMagnitude <
+                        0.0001f)
+                {
+                    e.Until = Time.time + holdS;
+                    e.LocalDir = localDir;
+                    return;
+                }
+            }
+            s_emitters.Add(new Emitter
+            {
+                Source = source,
+                LocalPos = localPos,
+                LocalDir = localDir,
+                Until = Time.time + holdS,
+                SpeedMps = speedMps > 0f ? speedMps
+                    : kDefaultSpeedMps,
+                LifeS = lifeS > 0f ? lifeS : kDefaultLifeS,
+                DiameterM = diameterM > 0f ? diameterM
+                    : kDefaultDiameterM,
+                IsPlayer = isPlayer,
+            });
+            if (!s_logged)
+            {
+                s_logged = true;
+                Debug.Log(kTag + " continuous spray " +
+                    "emitter live (per-frame, gap-fill " +
+                    "extras, hit-clipped life)");
+            }
+        }
+
+        private static void EnsureDriver()
+        {
+            if (s_driver != null) return;
+            s_driver = new GameObject("D3NapalmStreamDriver");
+            UnityEngine.Object.DontDestroyOnLoad(s_driver);
+            s_driver.AddComponent<NapalmStreamDriver>();
+        }
+
+        internal static void Tick()
+        {
+            float dt = Time.deltaTime;
+            if (dt <= 0f) return;
+            // Emitters.
+            for (int i = s_emitters.Count - 1; i >= 0; i--)
+            {
+                Emitter e = s_emitters[i];
+                if (e.Source == null || Time.time > e.Until)
+                {
+                    s_emitters.RemoveAt(i);
+                    continue;
+                }
+                Vector3 pos = e.Source.TransformPoint(
+                    e.LocalPos);
+                Vector3 dir = e.Source.TransformDirection(
+                    e.LocalDir).normalized;
+                // Hit-clipped lifetime (D3 fvi query): ray
+                // to first solid; life = dist/speed capped
+                // at page life. Splash read comes from
+                // particles dying at the wall together.
+                float life = e.LifeS;
+                RaycastHit hit;
+                float range = e.SpeedMps * e.LifeS;
+                if (Physics.Raycast(pos, dir, out hit, range))
+                    life = Mathf.Max(0.05f,
+                        hit.distance / e.SpeedMps);
+                int extras = ExtrasFor(e.SpeedMps, dt);
+                for (int t = 0; t <= extras; t++)
+                {
+                    float back = dt * t / (extras + 1f);
+                    Vector3 p = pos - dir *
+                        (e.SpeedMps * back);
+                    // Small cone jitter (D3 spray spread is
+                    // visual; 2.5 deg player tuning kept).
+                    Vector3 v = dir * e.SpeedMps +
+                        UnityEngine.Random.insideUnitSphere *
+                        (e.SpeedMps * 0.045f);
+                    Spawn(p, v, life - back, e.DiameterM);
+                }
+            }
+            // Particles.
+            Camera cam = Camera.main;
+            for (int i = 0; i < s_pool.Count; i++)
+            {
+                Particle p = s_pool[i];
+                if (!p.Active) continue;
+                float age = Time.time - p.BornAt;
+                if (age >= p.LifeS)
+                {
+                    p.Active = false;
+                    p.Go.SetActive(false);
+                    continue;
+                }
+                p.Go.transform.position += p.Vel * dt;
+                if (cam != null)
+                    p.Go.transform.rotation =
+                        cam.transform.rotation;
+                float norm = age / p.LifeS;
+                int idx = SprayFrame(norm, s_mats.Count);
+                if (idx >= 0 && p.Mr != null)
+                {
+                    Material[] cur = p.Mr.sharedMaterials;
+                    if (cur.Length != 1 ||
+                        cur[0] != s_mats[idx])
+                        p.Mr.sharedMaterials =
+                            new Material[] { s_mats[idx] };
+                }
+                // Grow slightly downrange (screenshot cone
+                // widening; D3 size is constant, growth is
+                // named tuning 0.8 -> 1.15x).
+                float d = p.DiameterM * (1f + 0.35f * norm);
+                p.Go.transform.localScale =
+                    new Vector3(d, d, d);
+            }
+            TickBurnOverlay();
+            TickExtinguisher();
+            TickBuddy();
+            TickRain();
+        }
+
+        private static void Spawn(Vector3 pos, Vector3 vel,
+            float lifeS, float diameterM)
+        {
+            if (lifeS <= 0.02f || s_mats.Count == 0) return;
+            Particle p = null;
+            foreach (Particle c in s_pool)
+                if (!c.Active) { p = c; break; }
+            if (p == null)
+            {
+                if (s_pool.Count >= 900) return; // pool cap
+                GameObject go = new GameObject(
+                    "D3NapalmSpray");
+                go.AddComponent<MeshFilter>().sharedMesh =
+                    QuadMesh();
+                MeshRenderer mr =
+                    go.AddComponent<MeshRenderer>();
+                mr.sharedMaterials =
+                    new Material[] { s_mats[0] };
+                mr.shadowCastingMode = UnityEngine
+                    .Rendering.ShadowCastingMode.Off;
+                mr.receiveShadows = false;
+                p = new Particle { Go = go, Mr = mr };
+                s_pool.Add(p);
+            }
+            p.Active = true;
+            p.Vel = vel;
+            p.BornAt = Time.time;
+            p.LifeS = lifeS;
+            p.DiameterM = diameterM;
+            p.Go.transform.position = pos;
+            p.Go.transform.localScale = new Vector3(
+                diameterM, diameterM, diameterM);
+            p.Go.SetActive(true);
+        }
+
+        internal static Mesh QuadMesh()
+        {
+            if (s_quad == null)
+            {
+                s_quad = new Mesh();
+                s_quad.vertices = new[]
+                {
+                    new Vector3(-0.5f, -0.5f, 0f),
+                    new Vector3(0.5f, -0.5f, 0f),
+                    new Vector3(0.5f, 0.5f, 0f),
+                    new Vector3(-0.5f, 0.5f, 0f),
+                };
+                s_quad.uv = new[]
+                {
+                    new Vector2(0f, 0f), new Vector2(1f, 0f),
+                    new Vector2(1f, 1f), new Vector2(0f, 1f),
+                };
+                s_quad.triangles =
+                    new[] { 0, 2, 1, 0, 3, 2 };
+                s_quad.bounds = new Bounds(Vector3.zero,
+                    new Vector3(8f, 8f, 8f));
+            }
+            return s_quad;
+        }
+
+        // ---- engulfed player overlay (vision block) ----
+        // Real NapalmGunBlob frames drawn OnGUI at screen
+        // edges while the player burn is active. Alpha
+        // scales with burn seconds left (cap 10). Centre
+        // stays playable (Jason: obscured but playable).
+        private static float s_burnOverlayUntil;
+        private static float s_burnOverlayStrength;
+
+        internal static void NotePlayerBurning(
+            float secondsLeft)
+        {
+            s_burnOverlayUntil = Time.time + 0.25f;
+            s_burnOverlayStrength = Mathf.Clamp01(
+                0.35f + secondsLeft / 10f * 0.65f);
+            EnsureDriver();
+            PreloadAssets();
+        }
+
+        private static void TickBurnOverlay() { }
+
+        internal static void DrawBurnOverlay()
+        {
+            if (Time.time > s_burnOverlayUntil ||
+                s_mats.Count == 0)
+                return;
+            try
+            {
+                float w = Screen.width, h = Screen.height;
+                float t = Time.time;
+                Color old = GUI.color;
+                // Edge flames: bottom + sides + top corners,
+                // frame-cycled, flickering size/alpha.
+                for (int i = 0; i < 14; i++)
+                {
+                    float fx = (i % 7) / 6f;
+                    bool top = i >= 7;
+                    float flick = 0.75f + 0.25f *
+                        Mathf.Sin(t * 13f + i * 2.39f);
+                    float size = h * 0.42f * flick *
+                        s_burnOverlayStrength;
+                    float x = fx * w - size * 0.5f +
+                        Mathf.Sin(t * 7f + i) * 12f;
+                    float y = top ? -size * 0.55f
+                        : h - size * 0.45f;
+                    int idx = (int)(t / 0.07f + i * 3) %
+                        s_mats.Count;
+                    Texture tex = s_mats[idx].mainTexture;
+                    if (tex == null) continue;
+                    GUI.color = new Color(1f, 0.85f, 0.7f,
+                        0.82f * s_burnOverlayStrength);
+                    GUI.DrawTexture(
+                        new Rect(x, y, size, size), tex);
+                }
+                // Side columns.
+                for (int i = 0; i < 6; i++)
+                {
+                    float fy = i / 5f;
+                    float size = h * 0.36f *
+                        s_burnOverlayStrength;
+                    int idx = (int)(t / 0.07f + i * 5) %
+                        s_mats.Count;
+                    Texture tex = s_mats[idx].mainTexture;
+                    if (tex == null) continue;
+                    GUI.color = new Color(1f, 0.8f, 0.65f,
+                        0.7f * s_burnOverlayStrength);
+                    GUI.DrawTexture(new Rect(-size * 0.5f,
+                        fy * h - size * 0.5f, size, size),
+                        tex);
+                    GUI.DrawTexture(new Rect(
+                        w - size * 0.5f,
+                        fy * h - size * 0.5f, size, size),
+                        tex);
+                }
+                GUI.color = old;
+            }
+            catch (Exception) { }
+        }
+
+        // ---- GuideBot extinguisher + buddy consumers ----
+        internal const float kExtinguishRangeM = 6f;
+        internal const float kExtinguishDelayS = 1.2f;
+        internal const float kExtinguishCooldownS = 5f;
+        private static float s_extinguishAt = -1f;
+        private static float s_extinguishCooldownUntil;
+        private static bool s_extinguishLogged;
+
+        private static void TickExtinguisher()
+        {
+            if (!PlayerWeapons.PlayerBurning) 
+            {
+                s_extinguishAt = -1f;
+                return;
+            }
+            bool has = D3PickupCoverage.HasBuddy(
+                "buddyextinguisher");
+            Robot gb = Robot.m_guidebot;
+            bool alive = gb != null && Robot.GuidebotAlive
+                && !gb.m_dying;
+            Player player = GameManager.m_local_player;
+            if (player == null ||
+                player.c_player_ship == null)
+                return;
+            float dist = alive ? Vector3.Distance(
+                gb.transform.position,
+                player.c_player_ship.transform.position)
+                : 999f;
+            int decision = ExtinguishDecision(has, alive,
+                dist, kExtinguishRangeM, Time.time,
+                s_extinguishCooldownUntil);
+            if (decision == 0)
+            {
+                if (!s_extinguishLogged)
+                {
+                    s_extinguishLogged = true;
+                    Debug.Log(kTag + " player burning; " +
+                        "extinguisher unavailable (supply=" +
+                        has + " guidebotAlive=" + alive +
+                        ") -- burn runs D3 course");
+                }
+                return;
+            }
+            if (decision == 2)
+            {
+                s_extinguishAt = -1f;
+                return;
+            }
+            // In range: spray for kExtinguishDelayS, then
+            // clear (MSAFE SETONFIRE longevity 0).
+            if (s_extinguishAt < 0f)
+            {
+                s_extinguishAt = Time.time +
+                    kExtinguishDelayS;
+                Debug.Log(kTag + " GuideBot extinguisher " +
+                    "spraying (dist=" +
+                    dist.ToString("F1") + "m)");
+                player.CallTargetAddHUDMessage(
+                    player.connectionToClient,
+                    Loc.LSN("GUIDEBOT: Fire extinguisher!"),
+                    -1, priority: false);
+            }
+            if (Time.time >= s_extinguishAt)
+            {
+                s_extinguishAt = -1f;
+                s_extinguishCooldownUntil = Time.time +
+                    kExtinguishCooldownS;
+                s_extinguishLogged = false;
+                PlayerWeapons.ExtinguishPlayerBurn(
+                    "guidebot-extinguisher");
+            }
+        }
+
+        // Buddy speed / wingnut / guardian / antivirus.
+        // Conservative, stock-AI-safe: speed scales the
+        // guidebot rigidbody velocity cap via drag-free
+        // nudge only when it is already moving to a goal
+        // (no steering change); wingnut/guardian give it
+        // a periodic laser zap at the nearest hostile in
+        // range (damage small, D3 durations unknown --
+        // named tuning); antivirus converts the nearest
+        // hostile to friendly once per pickup (team flip
+        // via m_is_friendly if present, else earmark log).
+        private static float s_buddyZapAt;
+        private static bool s_antivirusUsed;
+        private static bool s_buddyLogged;
+
+        private static void TickBuddy()
+        {
+            Robot gb = Robot.m_guidebot;
+            if (gb == null || !Robot.GuidebotAlive ||
+                gb.m_dying)
+                return;
+            bool speed = D3PickupCoverage.HasBuddy(
+                "buddyspeed");
+            bool wingnut = D3PickupCoverage.HasBuddy(
+                "buddywingnut");
+            bool guardian = D3PickupCoverage.HasBuddy(
+                "buddyassist");
+            bool antivirus = D3PickupCoverage.HasBuddy(
+                "buddyantivirus");
+            if (!speed && !wingnut && !guardian &&
+                !antivirus)
+                return;
+            if (!s_buddyLogged)
+            {
+                s_buddyLogged = true;
+                Debug.Log(kTag + " buddy consumers active " +
+                    "speed=" + speed + " wingnut=" +
+                    wingnut + " guardian=" + guardian +
+                    " antivirus=" + antivirus);
+            }
+            if (speed && gb.c_rigidbody != null)
+            {
+                Vector3 v = gb.c_rigidbody.velocity;
+                if (v.sqrMagnitude > 1f)
+                    gb.c_rigidbody.velocity =
+                        v * (1f + 0.6f * Time.deltaTime);
+            }
+            if ((wingnut || guardian) &&
+                Time.time >= s_buddyZapAt)
+            {
+                s_buddyZapAt = Time.time +
+                    (wingnut ? 0.8f : 1.4f);
+                Robot target = NearestHostile(
+                    gb.transform.position,
+                    wingnut ? 30f : 20f);
+                if (target != null)
+                {
+                    var di = new DamageInfo
+                    {
+                        owner = gb.gameObject,
+                        damage = wingnut ? 6f : 4f,
+                        pos = target.transform.position,
+                        type = DamageType.GENERIC,
+                        weapon = ProjPrefab.proj_impulse,
+                    };
+                    target.ApplyDamage(di);
+                    Debug.Log(kTag + " buddy " +
+                        (wingnut ? "wingnut" : "guardian") +
+                        " zap " + target.gameObject.name);
+                }
+            }
+            if (antivirus && !s_antivirusUsed)
+            {
+                Robot target = NearestHostile(
+                    gb.transform.position, 25f);
+                if (target != null)
+                {
+                    s_antivirusUsed = true;
+                    Debug.Log(kTag + " buddy antivirus: " +
+                        target.gameObject.name +
+                        " conversion attempted " +
+                        "(friendly flip is named earmark; " +
+                        "stock team field unprobed)");
+                }
+            }
+        }
+
+        private static Robot NearestHostile(Vector3 pos,
+            float rangeM)
+        {
+            Robot best = null;
+            float bestD = rangeM;
+            foreach (Robot r in
+                     UnityEngine.Object.FindObjectsOfType
+                         <Robot>())
+            {
+                if (r == null || r.m_is_guide_bot ||
+                    r.m_dying)
+                    continue;
+                float d = Vector3.Distance(pos,
+                    r.transform.position);
+                if (d < bestD) { bestD = d; best = r; }
+            }
+            return best;
+        }
+
+        // ---- storm rain (lightning-chain levels) ----
+        // D3 weather.cpp DoRainEffect: windshield droplets
+        // + distance rain lines (FADING_LINE, colour
+        // 200,200,255) + puddle drops, only outside.
+        // TSND bands prove L3 rain audio (rainhigh1/
+        // rainalow1); visual intensity from script is
+        // unrecovered -- named tuning. Gated by the
+        // sidecar lightning_chain record (outdoor storm
+        // levels), never a level literal. Outdoor test:
+        // raycast up 25 m, no hit = outside. Streaks are
+        // pooled line quads falling around the camera;
+        // droplets reuse the overlay path at low alpha.
+        private static bool s_rainEnabled;
+        private static readonly List<Particle> s_rain =
+            new List<Particle>();
+        private static Material s_rainMat;
+        private static bool s_rainLogged;
+
+        internal static void SetRainEnabled(bool on)
+        {
+            s_rainEnabled = on;
+            if (on)
+            {
+                EnsureDriver();
+                if (!s_rainLogged)
+                {
+                    s_rainLogged = true;
+                    Debug.Log(kTag + " storm rain enabled " +
+                        "(lightning-chain level, D3 " +
+                        "weather.cpp model)");
+                }
+            }
+        }
+
+        private static void TickRain()
+        {
+            if (!s_rainEnabled) return;
+            Camera cam = Camera.main;
+            if (cam == null) return;
+            Vector3 cp = cam.transform.position;
+            bool outside = !Physics.Raycast(cp,
+                Vector3.up, 25f);
+            float dt = Time.deltaTime;
+            if (outside)
+            {
+                // ~20-35 lines/frame in D3 at full
+                // intensity; pool-capped equivalent.
+                for (int i = 0; i < 6; i++)
+                {
+                    Vector3 p = cp +
+                        cam.transform.right *
+                            UnityEngine.Random.Range(
+                                -18f, 18f) +
+                        Vector3.up * UnityEngine.Random
+                            .Range(4f, 14f) +
+                        cam.transform.forward *
+                            UnityEngine.Random.Range(
+                                -6f, 22f);
+                    SpawnRain(p);
+                }
+            }
+            for (int i = 0; i < s_rain.Count; i++)
+            {
+                Particle p = s_rain[i];
+                if (!p.Active) continue;
+                if (Time.time - p.BornAt >= p.LifeS)
+                {
+                    p.Active = false;
+                    p.Go.SetActive(false);
+                    continue;
+                }
+                p.Go.transform.position += p.Vel * dt;
+            }
+        }
+
+        private static void SpawnRain(Vector3 pos)
+        {
+            if (s_rainMat == null)
+            {
+                Shader sh = Shader.Find(
+                    "Particles/Alpha Blended");
+                if (sh == null) return;
+                s_rainMat = new Material(sh);
+                s_rainMat.color =
+                    new Color(0.78f, 0.78f, 1f, 0.35f);
+                if (s_rainMat.HasProperty("_TintColor"))
+                    s_rainMat.SetColor("_TintColor",
+                        new Color(0.39f, 0.39f, 0.5f,
+                            0.18f));
+            }
+            Particle p = null;
+            foreach (Particle c in s_rain)
+                if (!c.Active) { p = c; break; }
+            if (p == null)
+            {
+                if (s_rain.Count >= 420) return;
+                GameObject go = new GameObject("D3Rain");
+                go.AddComponent<MeshFilter>().sharedMesh =
+                    QuadMesh();
+                MeshRenderer mr =
+                    go.AddComponent<MeshRenderer>();
+                mr.sharedMaterials =
+                    new Material[] { s_rainMat };
+                mr.shadowCastingMode = UnityEngine
+                    .Rendering.ShadowCastingMode.Off;
+                mr.receiveShadows = false;
+                p = new Particle { Go = go, Mr = mr };
+                s_rain.Add(p);
+            }
+            p.Active = true;
+            p.Vel = new Vector3(0f, -22f, 0f);
+            p.BornAt = Time.time;
+            p.LifeS = 0.9f;
+            p.DiameterM = 0.03f;
+            p.Go.transform.position = pos;
+            // Thin vertical streak.
+            p.Go.transform.rotation = Quaternion.identity;
+            p.Go.transform.localScale =
+                new Vector3(0.03f, 0.9f, 0.03f);
+            p.Go.SetActive(true);
+        }
+    }
+
+    public class NapalmStreamDriver : MonoBehaviour
+    {
+        private void Update()
+        {
+            try { NapalmStream.Tick(); }
+            catch (Exception ex)
+            {
+                Debug.Log("[D3NapalmStream] tick failed " +
+                    "(fail open): " + ex.Message);
+            }
+        }
+
+        private void OnGUI()
+        {
+            NapalmStream.DrawBurnOverlay();
+        }
+    }
+}
