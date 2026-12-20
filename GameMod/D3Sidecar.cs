@@ -1709,6 +1709,34 @@ namespace GameMod
         private static bool s_refused;
         private static string s_transientLoggedKey;
 
+        // Last refusal/defer reason for the current level key
+        // (D3Rebind fail-closed HUD/log, Dec 20 2026). Null
+        // when bound.
+        internal static string LastRefusal;
+
+        // Force a fresh bind attempt (D3Rebind entry prime,
+        // Dec 20 2026): drop the cached result -- data,
+        // refusal, or transient-defer log gate -- and re-read
+        // the sidecar for the level now loading. Without
+        // this, a refusal cached under a level key survived
+        // same-level restart/reload/quickload and every
+        // consumer stayed stock with no new log line. The
+        // re-read is one small JSON + one .sp hash per level
+        // entry, never per frame.
+        internal static SidecarData ForceRebind(string entry)
+        {
+            s_data = null;
+            s_refused = false;
+            s_levelKey = null;
+            s_transientLoggedKey = null;
+            LastRefusal = null;
+            SidecarData data = Get();
+            if (data == null && LastRefusal == null)
+                LastRefusal = "deferred at " + entry +
+                    " (geometry not ready)";
+            return data;
+        }
+
         // The bound sidecar for the loaded level, or null when
         // absent / refused (feature off; the refusal has been
         // logged loudly, once per level). Never throws.
@@ -1897,6 +1925,7 @@ namespace GameMod
             }
 
             data.SpHashVerified = spHash != null;
+            LastRefusal = null;
             s_data = data;
             s_refused = false;
             s_levelKey = key;
@@ -1943,6 +1972,7 @@ namespace GameMod
             s_data = null;
             s_refused = true;
             s_levelKey = key;
+            LastRefusal = reason;
             Log("[D3Sidecar] REFUSED for level " + levelName + ": " +
                 reason + " -- D3 sidecar behaviour OFF for this level " +
                 "(no fallback to literals or another file).");
