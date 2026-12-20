@@ -503,6 +503,29 @@ namespace GameMod
 
         // gunboy section (Wave 3 rest): countermeasure
         // companion cap/grant + robot battery/weapon data.
+        // player_ship_gunpoints (Dec 20 2026 quad spacing):
+        // D3 ship model GPNT points (metres, ship-local x
+        // right / y up / z forward at converter SCALE) +
+        // WBAT mask-bit -> gunpoint index map. Additive
+        // section, schema stays 1; absent in older sidecars
+        // = null, DLL stock-muzzle fallback whole. A present
+        // but malformed section degrades to null with a log
+        // line, never a whole-sidecar refusal (Dec 17 lesson:
+        // one bad optional section must not kill the level).
+        internal class PlayerShipGunpointsRecord
+        {
+            public string Ship;
+            public string Model;
+            // float[3] per gunpoint, NOT Vector3: the
+            // sidecar parse path must stay ECall-free so
+            // the offline smoke harness can bind the shipped
+            // DLL (Vector3 magnitude/normalized are ECalls;
+            // Dec 20 2026 smoke-gate catch).
+            public float[][] PointsM;   // by gunpoint index
+            public float[][] Normals;   // by gunpoint index
+            public int[] MaskBitGunpoint; // by mask bit
+        }
+
         internal class GunboyRecord
         {
             public int Cap;
@@ -1422,6 +1445,8 @@ namespace GameMod
                 PlayerSecondaries =
                 new List<PlayerSecondaryRecord>();
             public GunboyRecord Gunboy; // null = older sidecar
+            public PlayerShipGunpointsRecord
+                PlayerShipGunpoints; // null = older sidecar
             public List<RelentlessSpawnRecord> RelentlessSpawns =
                 new List<RelentlessSpawnRecord>();
             public List<MatcenRecord> Matcens =
@@ -4659,6 +4684,8 @@ namespace GameMod
                     !ParseKeyframes(root, data,
                         out wave2aRefusal) ||
                     !ParseGunboy(root, data,
+                        out wave2aRefusal) ||
+                    !ParsePlayerShipGunpoints(root, data,
                         out wave2aRefusal))
                 {
                     refusalReason = wave2aRefusal;
@@ -5562,6 +5589,134 @@ namespace GameMod
         // gunboy section: absent = older sidecar (no
         // companion); present must be well-formed or refuse
         // whole, same rule as player_weapons.
+        // player_ship_gunpoints parse (Dec 20 2026): absent
+        // = null (older sidecar, stock muzzles stand).
+        // Present but malformed degrades to null + loud log,
+        // never refuses the sidecar: gunpoint geometry is an
+        // optional refinement, and the Dec 17 refusal took
+        // every D3 system down with one bad record.
+        private static bool ParsePlayerShipGunpoints(
+            JObject root, SidecarData data, out string refusal)
+        {
+            refusal = null;
+            JToken token = root["player_ship_gunpoints"];
+            if (token == null || token.Type == JTokenType.Null)
+                return true;
+            try
+            {
+                JObject rec = token as JObject;
+                JArray gps = rec == null ? null
+                    : rec["gunpoints"] as JArray;
+                JArray bits = rec == null ? null
+                    : rec["mask_bit_gunpoint"] as JArray;
+                if (rec == null || gps == null || bits == null ||
+                    gps.Count == 0 || gps.Count > 16 ||
+                    bits.Count == 0 || bits.Count > 8)
+                {
+                    Log("[D3Sidecar] player_ship_gunpoints" +
+                        " malformed; stock muzzles stand");
+                    return true;
+                }
+                var points = new float[gps.Count][];
+                var normals = new float[gps.Count][];
+                for (int i = 0; i < gps.Count; i++)
+                {
+                    JObject gp = gps[i] as JObject;
+                    int index;
+                    float[] point, normal;
+                    if (gp == null ||
+                        !GetInt(gp, "index", out index) ||
+                        index != i ||
+                        !GetVec3(gp, "point_m", out point) ||
+                        !GetVec3(gp, "normal", out normal) ||
+                        SqrLen(point) > 25f ||
+                        SqrLen(normal) < 0.25f ||
+                        SqrLen(normal) > 4f)
+                    {
+                        Log("[D3Sidecar] player_ship_gunpoints[" + i +
+                            "] malformed; stock muzzles stand");
+                        return true;
+                    }
+                    points[i] = point;
+                    float inv = 1f / (float)Math.Sqrt(
+                        SqrLen(normal));
+                    normals[i] = new float[]
+                    {
+                        normal[0] * inv, normal[1] * inv,
+                        normal[2] * inv,
+                    };
+                }
+                var map = new int[bits.Count];
+                for (int b = 0; b < bits.Count; b++)
+                {
+                    if (bits[b].Type != JTokenType.Integer)
+                    {
+                        Log("[D3Sidecar] player_ship_gunpoints mask bit " +
+                            b + " malformed; stock muzzles" +
+                            " stand");
+                        return true;
+                    }
+                    map[b] = (int)(long)bits[b];
+                    if (map[b] < 0 || map[b] >= gps.Count)
+                    {
+                        Log("[D3Sidecar] player_ship_gunpoints mask bit " +
+                            b + " out of range; stock" +
+                            " muzzles stand");
+                        return true;
+                    }
+                }
+                data.PlayerShipGunpoints =
+                    new PlayerShipGunpointsRecord
+                    {
+                        Ship = GetString(rec, "ship"),
+                        Model = GetString(rec, "model"),
+                        PointsM = points,
+                        Normals = normals,
+                        MaskBitGunpoint = map,
+                    };
+                Log("[D3Sidecar] player_ship_gunpoints ship=" +
+                    data.PlayerShipGunpoints.Ship + " model=" +
+                    data.PlayerShipGunpoints.Model +
+                    " gunpoints=" + points.Length +
+                    " mask_bits=" + map.Length);
+            }
+            catch (Exception ex)
+            {
+                data.PlayerShipGunpoints = null;
+                Log("[D3Sidecar] player_ship_gunpoints parse" +
+                    " failed (stock muzzles stand): " +
+                    ex.Message);
+            }
+            return true;
+        }
+
+        private static float SqrLen(float[] v)
+        {
+            return v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
+        }
+
+        private static bool GetVec3(JObject obj, string field,
+            out float[] value)
+        {
+            value = null;
+            JArray arr = obj[field] as JArray;
+            if (arr == null || arr.Count != 3)
+                return false;
+            float[] v = new float[3];
+            for (int i = 0; i < 3; i++)
+            {
+                if (arr[i].Type != JTokenType.Integer &&
+                    arr[i].Type != JTokenType.Float)
+                    return false;
+                double d = (double)arr[i];
+                if (double.IsNaN(d) || double.IsInfinity(d))
+                    return false;
+                v[i] = (float)d;
+            }
+            value = v;
+            return true;
+        }
+
         private static bool ParseGunboy(JObject root,
             SidecarData data, out string refusal)
         {

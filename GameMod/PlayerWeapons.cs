@@ -34,15 +34,24 @@ namespace GameMod
     // Microwave ring volley, Fusion charge-release, MassDriver
     // zoom-release, EMD homing volley, Omega electrical arc,
     // quad laser pattern, Gunboy countermeasure companion.
-    // All 10 primaries are fire_built; Laser/Super Laser
-    // non-quad fire stays LaserLookSound's for visual/sound,
+    // All 10 primaries are fire_built. Laser/Super Laser
+    // fire (quad and non-quad) is owned here for SPAWN
+    // GEOMETRY only when the sidecar carries
+    // player_ship_gunpoints (Dec 20 2026 quad spacing:
+    // mask bits used to map to Overload muzzles, and
+    // gp3/gp4 landed on the stock missile launchers --
+    // upper/behind -- instead of the D3 outer guns,
+    // lower/forward). Visual/sound stay LaserLookSound's,
     // but its DAMAGE is patched here (Dec 16 2026 evening):
     // stock IMPULSE dealt 13/bolt vs D3 Laser 7.5 / Super
     // 9.0, so every bot died at 1.73x the D3 rate. The
     // Projectile.Fire postfix sets m_damage from the sidecar
     // record for proj_impulse player shots with no pending
     // identity; bolt visual, cadence, speed and life stay
-    // stock/LaserLookSound exactly as flight-proven. Input shapes are
+    // stock/LaserLookSound exactly as flight-proven
+    // (non-quad laser keeps stock energy/speed/wait; only
+    // the spawn points move to the D3 gunpoints). Input
+    // shapes are
     // carrier-driven (ProcessFiringControls): THUNDERBOLT
     // fires on release (Fusion fits), LANCER/CRUSHER are
     // semi-auto JustPressed (MassDriver release and EMD/Omega
@@ -103,6 +112,11 @@ namespace GameMod
         private static bool s_superLaser;
         private static int s_vaussStep;
         private static int s_pendingIdentity = -1;
+        // Non-quad laser spawn-geometry ownership (Dec 20
+        // 2026): pending shot gets damage patch only, stock
+        // speed/life/visual stand.
+        private static bool s_pendingSpacingOnly;
+        private static bool s_gunpointPatternLogged;
         private static float s_enforceUntil;
         private static GameObject s_driver;
         private static readonly Dictionary<string, AudioClip>
@@ -432,6 +446,28 @@ namespace GameMod
             return n;
         }
 
+        // Laser firing mask (pure, verifier driven): quad
+        // replaces the normal mask whole (robotfire.cpp
+        // WBFireBattery fire_mask selection), never adds.
+        internal static int LaserMask(bool quad, int mask,
+            int quadMask)
+        {
+            return quad ? quadMask : mask;
+        }
+
+        // Mask bit -> model gunpoint index via the WBAT map
+        // (pure, verifier driven). False = no geometry for
+        // this bit, caller falls back to the stock muzzle.
+        internal static bool GunpointForBit(int[] map, int bit,
+            out int gunpoint)
+        {
+            gunpoint = -1;
+            if (map == null || bit < 0 || bit >= map.Length)
+                return false;
+            gunpoint = map[bit];
+            return gunpoint >= 0;
+        }
+
         internal static bool TryCarrier(string name,
             out WeaponType carrier)
         {
@@ -758,6 +794,8 @@ namespace GameMod
             s_superLaser = false;
             s_vaussStep = 0;
             s_pendingIdentity = -1;
+            s_pendingSpacingOnly = false;
+            s_gunpointPatternLogged = false;
             s_plasmaDryLogged = false;
             s_burn.Clear();
             s_dryLogged.Clear();
@@ -1878,9 +1916,11 @@ namespace GameMod
             {
                 case 0:
                 case 5:
-                    // Quad pattern only; non-quad Laser fire
-                    // is LaserLookSound's, untouched.
-                    return s_quad && TryFireQuad(ship);
+                    // Laser/Super Laser: D3 gunpoint spawn
+                    // geometry when the sidecar carries it;
+                    // older sidecar = stock non-quad fire +
+                    // muzzle-mapped quad, exactly as before.
+                    return TryFireLaser(ship);
                 case 1: return TryFireVauss(ship);
                 case 2:
                     return TryFireVolley(ship, 2,
@@ -1947,12 +1987,83 @@ namespace GameMod
             }
         }
 
+        private static void FireBoltAt(PlayerShip ship,
+            ProjPrefab prefab, Vector3 pos, Quaternion rot,
+            int identity, bool noSound, int slot,
+            WeaponUnlock upgrade, bool spacingOnly)
+        {
+            s_pendingIdentity = identity;
+            s_pendingSpacingOnly = spacingOnly;
+            try
+            {
+                ProjectileManager.PlayerFire(ship.c_player,
+                    prefab, pos, rot, 0f, upgrade, noSound,
+                    slot);
+            }
+            finally
+            {
+                s_pendingIdentity = -1;
+                s_pendingSpacingOnly = false;
+            }
+        }
+
+        // Fire one bolt from a D3 ship gunpoint (Dec 20 2026
+        // quad spacing). D3 truth (robotfire.cpp
+        // WBFireBattery + WeaponFire.cpp FireWeaponFromObject
+        // / WeaponCalcGun): mask bit b spawns at model
+        // gunpoint WBAT gp_index[b], direction = that
+        // gunpoint's GPNT normal (no WBF_FIRE_FVEC on these
+        // batteries), so bolts fly parallel and spacing is
+        // constant downrange -- no convergence. Geometry
+        // rides the sidecar (player_ship_gunpoints, metres
+        // ship-local); absent/malformed = stock muzzle
+        // fallback whole, the pre-fix behaviour.
+        private static void FireFromGunpoint(PlayerShip ship,
+            ProjPrefab prefab, int maskBit, Quaternion shipRot,
+            int identity, bool noSound, int slot,
+            WeaponUnlock upgrade, bool spacingOnly,
+            float spreadDeg)
+        {
+            D3Sidecar.PlayerShipGunpointsRecord gps =
+                s_data == null ? null
+                    : s_data.PlayerShipGunpoints;
+            int gp;
+            if (gps != null &&
+                GunpointForBit(gps.MaskBitGunpoint, maskBit,
+                    out gp) &&
+                gp < gps.PointsM.Length)
+            {
+                float[] pm = gps.PointsM[gp];
+                float[] nm = gps.Normals[gp];
+                Vector3 pos = ship.c_transform.position +
+                    shipRot * new Vector3(pm[0], pm[1], pm[2]);
+                Quaternion rot = shipRot *
+                    Quaternion.LookRotation(
+                        new Vector3(nm[0], nm[1], nm[2]),
+                        Vector3.up);
+                if (spreadDeg > 0f)
+                    rot = Spread(rot, spreadDeg);
+                FireBoltAt(ship, prefab, pos, rot, identity,
+                    noSound, slot, upgrade, spacingOnly);
+                return;
+            }
+            Quaternion fallbackRot = spreadDeg > 0f
+                ? Spread(shipRot, spreadDeg) : shipRot;
+            FireBolt(ship, prefab,
+                MuzzleForGunpoint(ship, maskBit), fallbackRot,
+                identity, noSound, slot, upgrade);
+        }
+
         private static Transform MuzzleForGunpoint(
             PlayerShip ship, int gunpoint)
         {
-            // Named gunpoint->muzzle assumption (D3 ship
-            // gunpoint geometry not staged): gp0 centre,
-            // gp1 right, gp2 left, gp3 right2, gp4 left2.
+            // Stock-muzzle FALLBACK for older sidecars with
+            // no player_ship_gunpoints section (Dec 20 2026):
+            // gp0 centre, gp1 right, gp2 left, gp3 right2,
+            // gp4 left2. right2/left2 are the missile
+            // launchers (upper/behind) -- the quad-spacing
+            // bug -- so this path must never run when the
+            // sidecar carries real gunpoint geometry.
             switch (gunpoint)
             {
                 case 1: return ship.m_muzzle_right;
@@ -2009,15 +2120,20 @@ namespace GameMod
             bool loop = PlayLoop("MicrowaveSQ_loop",
                 "stock DRILLER cue", wait,
                 rec.FiringSoundVolume);
-            // Masks [4,2] alternate gunpoints; right/left muzzle
-            // mapping is the named assumption until poc gunpoint
-            // geometry is staged.
-            Transform muzzle = (s_vaussStep % 2 == 0)
-                ? ship.m_muzzle_right : ship.m_muzzle_left;
+            // Masks [4,2] alternate gunpoints (bit2 then
+            // bit1); spawn at the D3 gunpoint for the bit.
+            int step = rec.Masks.Length > 0
+                ? s_vaussStep % rec.Masks.Length : 0;
+            int mask = rec.Masks.Length > 0
+                ? rec.Masks[step] : 4;
+            int bit = 1;
+            for (int b = 0; b < 8; b++)
+                if ((mask & (1 << b)) != 0) { bit = b; break; }
             s_vaussStep++;
-            FireBolt(ship, ProjPrefab.proj_driller, muzzle,
-                ship.c_transform.localRotation, 1, loop,
-                s_vaussStep % 2);
+            FireFromGunpoint(ship, ProjPrefab.proj_driller,
+                bit, ship.c_transform.localRotation, 1, loop,
+                s_vaussStep % 2, WeaponUnlock.LEVEL_0, false,
+                0f);
             ship.m_refire_time += wait;
             ship.c_player.PlayCameraShake(
                 CameraShakeType.FIRE_DRILLER, 0.7f, 0.7f);
@@ -2056,12 +2172,12 @@ namespace GameMod
                 "stock FLAK cue", wait,
                 rec.FiringSoundVolume);
             Quaternion rot = ship.c_transform.localRotation;
-            FireBolt(ship, ProjPrefab.proj_flak_cannon,
-                ship.m_muzzle_right, Spread(rot, kNapalmSpreadDeg),
-                7, true, 0);
-            FireBolt(ship, ProjPrefab.proj_flak_cannon,
-                ship.m_muzzle_left, Spread(rot, kNapalmSpreadDeg),
-                7, loop, 1);
+            FireFromGunpoint(ship, ProjPrefab.proj_flak_cannon,
+                1, rot, 7, true, 0, WeaponUnlock.LEVEL_0,
+                false, kNapalmSpreadDeg);
+            FireFromGunpoint(ship, ProjPrefab.proj_flak_cannon,
+                2, rot, 7, loop, 1, WeaponUnlock.LEVEL_0,
+                false, kNapalmSpreadDeg);
             ship.m_refire_time += wait;
             ship.c_player.PlayCameraShake(
                 CameraShakeType.FIRE_FLAK, 0.6f, 1f);
@@ -2099,10 +2215,12 @@ namespace GameMod
             bool shot = PlayOneShot("Lazor1HitB",
                 "stock CYCLONE cue", PerGpVolume(rec, 0));
             Quaternion rot = ship.c_transform.localRotation;
-            FireBolt(ship, ProjPrefab.proj_vortex,
-                ship.m_muzzle_right, rot, 3, true, 0);
-            FireBolt(ship, ProjPrefab.proj_vortex,
-                ship.m_muzzle_left, rot, 3, shot, 1);
+            FireFromGunpoint(ship, ProjPrefab.proj_vortex,
+                1, rot, 3, true, 0, WeaponUnlock.LEVEL_0,
+                false, 0f);
+            FireFromGunpoint(ship, ProjPrefab.proj_vortex,
+                2, rot, 3, shot, 1, WeaponUnlock.LEVEL_0,
+                false, 0f);
             ship.m_refire_time += wait;
             ship.c_player.PlayCameraShake(
                 CameraShakeType.FIRE_CYCLONE, 0.8f, 0.8f);
@@ -2160,6 +2278,26 @@ namespace GameMod
         {
             if (proj == null)
                 return;
+            // Non-quad laser spacing-only ownership (Dec 20
+            // 2026): spawn moved to the D3 gunpoints, but
+            // speed/life/visual/light stay stock exactly as
+            // flight-proven -- damage patch only, same value
+            // the no-pending-identity path below applies.
+            if (s_pendingSpacingOnly &&
+                s_pendingIdentity >= 0 &&
+                team == ProjTeam.PLAYER &&
+                proj.m_type == ProjPrefab.proj_impulse)
+            {
+                HideGunVisual(proj);
+                RestoreOrigLight(proj);
+                D3Sidecar.PlayerWeaponRecord laserRec =
+                    Record(s_data, s_pendingIdentity);
+                if (laserRec != null)
+                    SetPrivateFloat(proj, "m_damage",
+                        laserRec.GenericDamage *
+                        laserRec.DamageFactor);
+                return;
+            }
             // Pool restore first: a slot wearing our gun
             // visual reused by stock/bot/other fire sheds it
             // on every Fire, before any early return.
@@ -2360,9 +2498,9 @@ namespace GameMod
             {
                 if ((mask & (1 << gp)) == 0)
                     continue;
-                FireBolt(ship, prefab,
-                    MuzzleForGunpoint(ship, gp), rot, identity,
-                    loop || shot, slot++);
+                FireFromGunpoint(ship, prefab, gp, rot,
+                    identity, loop || shot, slot++,
+                    WeaponUnlock.LEVEL_0, false, 0f);
             }
             s_step[identity]++;
             ship.m_refire_time += wait;
@@ -2408,9 +2546,10 @@ namespace GameMod
                 {
                     if ((mask & (1 << gp)) == 0)
                         continue;
-                    FireBolt(ship, ProjPrefab.proj_thunderbolt,
-                        MuzzleForGunpoint(ship, gp), rot, 4,
-                        shot, slot++);
+                    FireFromGunpoint(ship,
+                        ProjPrefab.proj_thunderbolt, gp, rot, 4,
+                        shot, slot++, WeaponUnlock.LEVEL_0,
+                        false, 0f);
                 }
             }
             finally
@@ -2451,9 +2590,9 @@ namespace GameMod
             s_ammo[6] -= cost;
             bool shot = PlayOneShot("MDfireB",
                 "stock LANCER cue", rec.ReleaseSoundVolume);
-            FireBolt(ship, ProjPrefab.proj_beam,
-                ship.m_muzzle_center,
-                ship.c_transform.localRotation, 6, shot, 0);
+            FireFromGunpoint(ship, ProjPrefab.proj_beam, 0,
+                ship.c_transform.localRotation, 6, shot, 0,
+                WeaponUnlock.LEVEL_0, false, 0f);
             float wait = rec.Waits.Length > 0 ? rec.Waits[0]
                 : 1.5f;
             ship.m_refire_time += wait;
@@ -2464,12 +2603,103 @@ namespace GameMod
             SyncStockAmmo(ship.c_player);
         }
 
-        // Quad laser: 4 impulse bolts at quad-mask gunpoints,
-        // energy x quad_ammo_scalar, wait x quad_wait_scalar.
-        // Bolt visual/sound stay LaserLookSound's (upgrade
-        // tier passed for Super Laser yellow). Non-quad fire
-        // never reaches here.
-        internal static bool TryFireQuad(PlayerShip ship)
+        // Laser/Super Laser fire (Dec 20 2026 quad spacing).
+        // Spawn geometry is D3-true when the sidecar carries
+        // player_ship_gunpoints: normal mask 6 = inner pair
+        // gp1/gp2, quad mask 30 adds outer pair gp3/gp4
+        // (lower + forward), all normals +Z so bolts fly
+        // parallel, spacing constant downrange (D3 has no
+        // convergence here). Older sidecar: non-quad stock
+        // fire stands, quad keeps the muzzle-mapped pattern.
+        // Economy/speed preserved per mode: non-quad keeps
+        // stock IMPULSE energy/wait/speed (spacing-only
+        // ownership, damage patched in ApplyShot); quad
+        // keeps the Dec 14 consumer (D3 energy x2, wait
+        // x1.25 with additive rapidfire, D3 bolt speed/life
+        // via the pending-identity path).
+        private const float kStockImpulseEnergy = 0.4f;
+
+        internal static bool TryFireLaser(PlayerShip ship)
+        {
+            D3Sidecar.PlayerShipGunpointsRecord gps =
+                s_data == null ? null
+                    : s_data.PlayerShipGunpoints;
+            if (gps == null)
+                return s_quad && TryFireQuadFallback(ship);
+            D3Sidecar.PlayerWeaponRecord rec =
+                Record(s_data, s_selected);
+            if (rec == null)
+                return false;
+            int mask = LaserMask(s_quad,
+                rec.Masks.Length > 0 ? rec.Masks[0] : 6,
+                rec.QuadMask);
+            if (mask <= 0)
+                return false;
+            if (OwnCadence(ship))
+                return true;
+            float cost = s_quad
+                ? QuadCost(rec.EnergyUsage, true,
+                    rec.QuadAmmoScalar)
+                : kStockImpulseEnergy;
+            float energy = (float)ship.c_player.m_energy;
+            if (!EnergyDecision(energy, cost))
+            {
+                ship.m_refire_time = 0.25f;
+                if (s_dryLogged.Add(s_selected))
+                    Debug.Log(kTag + " Laser energy dry (" +
+                        energy + "); holding identity");
+                return true;
+            }
+            s_dryLogged.Remove(s_selected);
+            ship.c_player.UseEnergy(cost);
+            Quaternion rot = ship.c_transform.localRotation;
+            WeaponUnlock upgrade = s_selected == 5
+                ? WeaponUnlock.LEVEL_1 : WeaponUnlock.LEVEL_0;
+            int slot = 0;
+            for (int bit = 0; bit < 8; bit++)
+            {
+                if ((mask & (1 << bit)) == 0)
+                    continue;
+                // Stock non-quad slot/sound shape: gp1 slot
+                // 0 silent, gp2 slot 2 sounding. Quad keeps
+                // sequential slots, all sounding (Dec 14).
+                int boltSlot = s_quad ? slot++
+                    : (bit == 1 ? 0 : 2);
+                bool noSound = !s_quad && bit == 1;
+                FireFromGunpoint(ship,
+                    ProjPrefab.proj_impulse, bit, rot,
+                    s_selected, noSound, boltSlot, upgrade,
+                    !s_quad, 0f);
+            }
+            float baseWait = rec.Waits.Length > 0
+                ? rec.Waits[0] : 0.25f;
+            ship.m_refire_time += s_quad
+                ? QuadWait(baseWait, rec.QuadWaitScalar,
+                    D3Rapidfire.IsActive,
+                    D3Rapidfire.kRechargeScalar)
+                : baseWait;
+            if (s_quad)
+                ship.c_player.PlayCameraShake(
+                    CameraShakeType.FIRE_IMPULSE, 0.8f, 0.8f);
+            else
+                ship.c_player.PlayCameraShake(
+                    CameraShakeType.FIRE_IMPULSE, 1f, 1f);
+            if (!s_gunpointPatternLogged)
+            {
+                s_gunpointPatternLogged = true;
+                Debug.Log(kTag + " laser gunpoint pattern" +
+                    " identity=" + s_selected + " quad=" +
+                    s_quad + " mask=" + mask + " ship=" +
+                    gps.Ship + " model=" + gps.Model);
+            }
+            return true;
+        }
+
+        // Pre-Dec-20 quad pattern, kept ONLY as the older-
+        // sidecar fallback (no player_ship_gunpoints):
+        // 4 impulse bolts at quad-mask stock muzzles.
+        internal static bool TryFireQuadFallback(
+            PlayerShip ship)
         {
             D3Sidecar.PlayerWeaponRecord rec =
                 Record(s_data, s_selected);
