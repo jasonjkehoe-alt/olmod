@@ -328,9 +328,9 @@ namespace GameMod
             bool black = rec.EffectType == 8;
             main.startColor = black
                 ? new ParticleSystem.MinMaxGradient(
-                    new Color(0.15f, 0.15f, 0.15f, 0.55f))
+                    new Color(0.15f, 0.15f, 0.15f, 0.65f))
                 : new ParticleSystem.MinMaxGradient(
-                    new Color(0.90f, 0.92f, 0.95f, 0.50f));
+                    new Color(0.95f, 0.97f, 1.0f, 0.65f));
             Material mat = black ? s_matSteamBlack
                 : s_matSteamWhite;
             if (mat != null)
