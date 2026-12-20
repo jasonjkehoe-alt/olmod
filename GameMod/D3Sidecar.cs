@@ -1104,6 +1104,19 @@ namespace GameMod
             public bool InitialOn;
             public bool SteamCarrier;
             public bool ConsumerActive;
+            // Dallas aTurnOnSpew tuning (Dec 20 steam vents):
+            // additive sidecar fields, all-or-nothing. HasTuning
+            // false on pre-Dec20 sidecars / off-census records.
+            public bool HasTuning;
+            public int Gunpoint; // -1 = object centre
+            public int PhysicsFlags; // PF_GRAVITY 0x80 etc.
+            public bool IsReal; // D3 damage blobs (flame only)
+            public float BlobLifetimeS;
+            public float BlobIntervalS;
+            public float SpewLifeS; // -1/0 = infinite
+            public float BlobSizeD3; // D3 units, x0.20 = metres
+            public float BlobSpeedD3; // D3 units/s, x0.20 = m/s
+            public bool Randomize; // D3 +-25% size/speed/life
             public List<GoalEventRecord> Events =
                 new List<GoalEventRecord>();
         }
@@ -6840,6 +6853,39 @@ namespace GameMod
                 int effectType;
                 if (GetInt(rec, "effect_type", out effectType))
                     spewer.EffectType = effectType;
+                // Dallas tuning (Dec 20): additive, all-or-
+                // nothing, fail-open to untuned (poc defaults)
+                // on any missing/invalid field. Never a refusal:
+                // pre-Dec20 sidecars simply have no tuning.
+                float blobLife, blobInterval, spewLife;
+                float blobSize, blobSpeed;
+                if (GetFloat(rec, "blob_lifetime_s", out blobLife) &&
+                    GetFloat(rec, "blob_interval_s",
+                        out blobInterval) &&
+                    GetFloat(rec, "spew_life_s", out spewLife) &&
+                    GetFloat(rec, "blob_size_d3", out blobSize) &&
+                    GetFloat(rec, "blob_speed_d3", out blobSpeed) &&
+                    blobLife > 0f && blobInterval > 0f &&
+                    blobSize > 0f && blobSpeed >= 0f)
+                {
+                    spewer.HasTuning = true;
+                    spewer.BlobLifetimeS = blobLife;
+                    spewer.BlobIntervalS = blobInterval;
+                    spewer.SpewLifeS = spewLife;
+                    spewer.BlobSizeD3 = blobSize;
+                    spewer.BlobSpeedD3 = blobSpeed;
+                    int gp;
+                    spewer.Gunpoint =
+                        GetInt(rec, "gunpoint", out gp) ? gp : -1;
+                    int pf;
+                    spewer.PhysicsFlags =
+                        GetInt(rec, "physics_flags", out pf) ? pf : 0;
+                    bool flag;
+                    spewer.IsReal =
+                        GetBool(rec, "is_real", out flag) && flag;
+                    spewer.Randomize =
+                        GetBool(rec, "randomize", out flag) && flag;
+                }
                 Vector3 pos;
                 if (GetPosArray(rec["pos"], out pos))
                 {
@@ -8141,3 +8187,4 @@ namespace GameMod
         }
     }
 }
+

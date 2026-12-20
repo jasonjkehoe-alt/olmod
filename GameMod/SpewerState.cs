@@ -41,6 +41,26 @@ namespace GameMod
         }
     }
 
+    // Steam material cache (Dec 20): mat_steam_white/black
+    // (real D3 smokepuff/black_smoke frames) live in the poc
+    // bundle, which PostLoadCleanup's body unloads -- load
+    // them in a Prefix while the bundle is still loaded
+    // (BotWeapons/LaserLookSound pattern). Fail-open: no
+    // material = carrier keeps the poc soft-particle look.
+    [HarmonyPatch(typeof(UserLevelLoader), "PostLoadCleanup")]
+    public class UserLevelLoader_PostLoadCleanup_SpewerState
+    {
+        static void Prefix()
+        {
+            try { SpewerState.LoadSteamMaterials(); }
+            catch (Exception ex)
+            {
+                Debug.Log("[SpewerState] material cache " +
+                    "failed (fail open): " + ex.Message);
+            }
+        }
+    }
+
     [HarmonyPatch(typeof(TriggerBase), "OnTrigger")]
     public class TriggerBase_OnTrigger_SpewerState
     {
@@ -100,6 +120,63 @@ namespace GameMod
             public bool On;
             public List<ParticleSystem> Carriers =
                 new List<ParticleSystem>();
+            // D3 spew_life expiry (Time.time); -1 = infinite.
+            public float ExpiresAt = -1f;
+        }
+
+        // Dec 20 steam tuning: D3 aTurnOnSpew args -> carrier.
+        // L1 is exempt: Jason measured its density in flight
+        // (BlackSteamDouble black x2 / white /4) against the
+        // poc plume shape; D3-true shape there needs a flight
+        // A/B first (named earmark). Every other level gets
+        // D3 rate/life/size/speed/gravity + real D3 texture.
+        private const string kMeasuredSteamLevel =
+            "d3_sp_level01";
+        private const float kD3Scale = 0.20f; // converter scale
+        private const int kMaxParticlesPerVent = 64; // perf
+        private const float kMaxRatePerVent = 60f; // perf
+        private const int kPfGravity = 0x80;
+        private static Material s_matSteamWhite;
+        private static Material s_matSteamBlack;
+
+        internal static void LoadSteamMaterials()
+        {
+            foreach (AssetBundle bundle in
+                AssetBundle.GetAllLoadedAssetBundles())
+            {
+                if (bundle == null)
+                    continue;
+                if (s_matSteamWhite == null)
+                    s_matSteamWhite =
+                        bundle.LoadAsset<Material>(
+                            "mat_steam_white");
+                if (s_matSteamBlack == null)
+                    s_matSteamBlack =
+                        bundle.LoadAsset<Material>(
+                            "mat_steam_black");
+            }
+            if (s_matSteamWhite != null ||
+                s_matSteamBlack != null)
+                Debug.Log("[SpewerState] steam materials " +
+                    "cached: white=" +
+                    (s_matSteamWhite != null) + " black=" +
+                    (s_matSteamBlack != null));
+        }
+
+        // Pure tuning math (offline-verifier mirror):
+        // rate = 1/interval capped; cap = ceil(rate*life)+2
+        // capped; size/speed D3 units x0.20.
+        internal static void TuningFor(
+            D3Sidecar.SpewerRecord rec, out float rate,
+            out int cap, out float sizeM, out float speedM)
+        {
+            rate = Mathf.Min(1f / rec.BlobIntervalS,
+                kMaxRatePerVent);
+            cap = Mathf.Min(
+                Mathf.CeilToInt(rate * rec.BlobLifetimeS) + 2,
+                kMaxParticlesPerVent);
+            sizeM = rec.BlobSizeD3 * kD3Scale;
+            speedM = rec.BlobSpeedD3 * kD3Scale;
         }
 
         private static readonly List<State> s_states =
@@ -125,7 +202,20 @@ namespace GameMod
             ParticleSystem[] systems =
                 UnityEngine.Object.FindObjectsOfType<
                     ParticleSystem>();
+            string levelName = null;
+            try { levelName = GameplayManager.Level.FileName; }
+            catch (Exception) { }
+            bool measuredLevel = levelName != null &&
+                levelName.ToLowerInvariant() ==
+                    kMeasuredSteamLevel;
+            // Distinct claim (Dec 20): co-located streams
+            // (LTdeadspew x3) each need their own carrier;
+            // the old nearest-wins claim stacked them all on
+            // one system and left the rest untoggled.
+            var claimed = new HashSet<ParticleSystem>();
             int active = 0;
+            int tuned = 0;
+            int totalCap = 0;
             foreach (D3Sidecar.SpewerRecord rec in data.Spewers)
             {
                 if (!rec.ConsumerActive)
@@ -140,7 +230,7 @@ namespace GameMod
                 float bestDist = float.MaxValue;
                 foreach (ParticleSystem ps in systems)
                 {
-                    if (ps == null)
+                    if (ps == null || claimed.Contains(ps))
                         continue;
                     float d = Vector3.Distance(
                         ps.transform.position, rec.Pos);
@@ -152,7 +242,17 @@ namespace GameMod
                 }
                 if (best != null && bestDist <= kClaimRadius)
                 {
+                    claimed.Add(best);
                     state.Carriers.Add(best);
+                    if (!measuredLevel && rec.HasTuning)
+                    {
+                        TuneCarrier(best, rec);
+                        tuned++;
+                        float r; int c; float sz; float sp;
+                        TuningFor(rec, out r, out c,
+                            out sz, out sp);
+                        totalCap += c;
+                    }
                     Debug.Log("[SpewerState] claimed carrier " +
                         best.gameObject.name + " for " +
                         rec.ObjectName + " at " +
@@ -168,17 +268,100 @@ namespace GameMod
                             : bestDist.ToString("F2") + " m") +
                         "); state tracked, nothing toggled.");
                 }
+                ArmExpiry(state);
                 s_states.Add(state);
                 Apply(state);
             }
             Debug.Log("[SpewerState] " + active + "/" +
                 data.Spewers.Count +
-                " spewer(s) consumer-active.");
+                " spewer(s) consumer-active; " + tuned +
+                " D3-tuned (total particle cap " + totalCap +
+                ")" + (measuredLevel
+                    ? " [measured level: poc shape + " +
+                      "BlackSteam density kept]"
+                    : "") + ".");
             if (s_states.Count > 0)
             {
                 s_driver = new GameObject("SpewerStateDriver");
                 s_driver.AddComponent<SpewerStateDriver>();
             }
+        }
+
+        // D3-true carrier tuning (Dec 20). Shape stays the
+        // poc cone (gunpoint normal direction is baked into
+        // carrier orientation by the converter); size curve
+        // on the prefab already grows ~x3 over life, matching
+        // D3 smoke growth. Gravity: D3 PF_GRAVITY blobs fall
+        // at 32.2 D3 u/s^2 x0.20 = 6.44 m/s^2 -> Unity
+        // gravityModifier 0.66; no flag = no gravity (the poc
+        // -0.2 buoyant default is not D3).
+        private static void TuneCarrier(ParticleSystem ps,
+            D3Sidecar.SpewerRecord rec)
+        {
+            float rate; int cap; float sizeM; float speedM;
+            TuningFor(rec, out rate, out cap, out sizeM,
+                out speedM);
+            var emission = ps.emission;
+            emission.rateOverTime = rate;
+            var main = ps.main;
+            main.maxParticles = cap;
+            main.startLifetime = rec.Randomize
+                ? new ParticleSystem.MinMaxCurve(
+                    rec.BlobLifetimeS * 0.75f,
+                    rec.BlobLifetimeS * 1.25f)
+                : new ParticleSystem.MinMaxCurve(
+                    rec.BlobLifetimeS);
+            main.startSpeed = rec.Randomize
+                ? new ParticleSystem.MinMaxCurve(
+                    speedM * 0.75f, speedM * 1.25f)
+                : new ParticleSystem.MinMaxCurve(speedM);
+            main.startSize = rec.Randomize
+                ? new ParticleSystem.MinMaxCurve(
+                    sizeM * 0.75f, sizeM * 1.25f)
+                : new ParticleSystem.MinMaxCurve(sizeM);
+            main.gravityModifier =
+                (rec.PhysicsFlags & kPfGravity) != 0
+                    ? 0.66f : 0f;
+            // Colour class preserved (BlackSteam gate reads
+            // it): white stays bright, black stays dark;
+            // alpha toward D3 SMOKE_ALPHA translucency.
+            bool black = rec.EffectType == 8;
+            main.startColor = black
+                ? new ParticleSystem.MinMaxGradient(
+                    new Color(0.15f, 0.15f, 0.15f, 0.55f))
+                : new ParticleSystem.MinMaxGradient(
+                    new Color(0.90f, 0.92f, 0.95f, 0.50f));
+            Material mat = black ? s_matSteamBlack
+                : s_matSteamWhite;
+            if (mat != null)
+            {
+                ParticleSystemRenderer renderer =
+                    ps.GetComponent<ParticleSystemRenderer>();
+                if (renderer != null)
+                    renderer.material = mat;
+                // D3 frame animation: 9 white / 12 black
+                // frames over blob life (sheet 3x3 / 4x3).
+                var sheet = ps.textureSheetAnimation;
+                sheet.enabled = true;
+                sheet.numTilesX = black ? 4 : 3;
+                sheet.numTilesY = 3;
+                sheet.animation =
+                    ParticleSystemAnimationType.WholeSheet;
+                sheet.frameOverTime =
+                    new ParticleSystem.MinMaxCurve(0f, 1f);
+            }
+        }
+
+        // D3 spew_life: >0 expires that many seconds after
+        // turn-on; -1/0 infinite; huge values (1e9 volcano)
+        // treated as infinite. Re-armed on every turn-on.
+        private static void ArmExpiry(State state)
+        {
+            float life = state.Record.HasTuning
+                ? state.Record.SpewLifeS : -1f;
+            state.ExpiresAt = state.On && life > 0f &&
+                life < 3600f
+                ? Time.time + life : -1f;
         }
 
         private static void Apply(State state)
@@ -222,6 +405,7 @@ namespace GameMod
                     if (!ShouldToggle(state.On, ev.On))
                         continue;
                     state.On = ev.On;
+                    ArmExpiry(state);
                     Apply(state);
                     Debug.Log("[SpewerState] " +
                         state.Record.ObjectName + " -> " +
@@ -268,6 +452,19 @@ namespace GameMod
         {
             if (s_states.Count == 0)
                 return;
+            foreach (State state in s_states)
+            {
+                if (state.On && state.ExpiresAt > 0f &&
+                    Time.time >= state.ExpiresAt)
+                {
+                    state.On = false;
+                    state.ExpiresAt = -1f;
+                    Apply(state);
+                    Debug.Log("[SpewerState] " +
+                        state.Record.ObjectName +
+                        " -> OFF (D3 spew_life expired)");
+                }
+            }
             PlayerShip ship = GameManager.m_player_ship;
             if (ship == null)
                 return;
@@ -300,3 +497,4 @@ namespace GameMod
         }
     }
 }
+
