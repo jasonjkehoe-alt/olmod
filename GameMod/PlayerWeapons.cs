@@ -858,6 +858,7 @@ namespace GameMod
             s_driver = new GameObject("PlayerWeaponsDriver");
             s_driver.AddComponent<PlayerWeaponsDriver>();
             ApplyQuadVisuals(data);
+            CorrectPickupSegments(data);
             Debug.Log(kTag + " active: owned=[" +
                 OwnedList() + "] selected=" + s_selected +
                 " quad=" + s_quad + " super=" + s_superLaser);
@@ -1028,6 +1029,69 @@ namespace GameMod
             }
         }
 
+        // Pickup segment correction (Dec 20 2026, L2 quad
+        // hunt): the converter's stored entity segnum can
+        // point at a segment that does not contain the
+        // item (L2: both QuadLasers -- room 193 stored
+        // 2112, exact containing 2109; room 188 stored
+        // 2894, exact containing 4374; 12/98 L2 ITEMs in
+        // the live .sp). ItemIsReachable and relevance
+        // read m_current_segment, so re-derive it from the
+        // position for every matched identity pickup at
+        // StartLevel. Universal, data-driven, no literals.
+        private static void CorrectPickupSegments(
+            D3Sidecar.SidecarData data)
+        {
+            try
+            {
+                LevelData ld = GameManager.m_level_data;
+                if (ld == null)
+                    return;
+                int checkedCount = 0, corrected = 0;
+                foreach (Item item in
+                         UnityEngine.Object
+                             .FindObjectsOfType<Item>())
+                {
+                    if (item == null ||
+                        item.transform == null)
+                        continue;
+                    D3Sidecar.PickupRecord rec =
+                        MatchPickup(data,
+                            item.transform.position,
+                            item.m_type);
+                    if (rec == null)
+                        continue;
+                    checkedCount++;
+                    int fresh = ld
+                        .FindSegmentContainingWorldPosition(
+                            item.transform.position,
+                            item.m_current_segment);
+                    if (fresh >= 0 &&
+                        fresh != item.m_current_segment)
+                    {
+                        Debug.Log(kTag +
+                            " pickup segment corrected role=" +
+                            rec.Role + " pos=" +
+                            PickupReach.Fmt(
+                                item.transform.position) +
+                            " seg " + item.m_current_segment +
+                            " -> " + fresh);
+                        item.m_current_segment = fresh;
+                        corrected++;
+                    }
+                }
+                Debug.Log(kTag +
+                    " pickup segment correction checked=" +
+                    checkedCount + " corrected=" + corrected);
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag +
+                    " CorrectPickupSegments failed " +
+                    "(fail open): " + ex.Message);
+            }
+        }
+
         private static void DeriveFromWorld(
             D3Sidecar.SidecarData data, string levelTag)
         {
@@ -1134,7 +1198,11 @@ namespace GameMod
                     if (rec != null && s_owned[i] &&
                         TryCarrier(rec.Carrier, out carrier) &&
                         carrier == player.m_weapon_type &&
-                        carrier != WeaponType.CRUSHER)
+                        carrier != WeaponType.CRUSHER &&
+                        (i != 5 ||
+                         player.m_weapon_level[
+                             (int)WeaponType.IMPULSE] >=
+                             WeaponUnlock.LEVEL_1))
                     {
                         s_selected = i;
                         break;
@@ -1254,6 +1322,17 @@ namespace GameMod
                     ? WeaponUnlock.LEVEL_0
                     : WeaponUnlock.LOCKED;
             }
+            // Laser colour tier follows the selected
+            // identity: Super Laser (5) is LEVEL_1 yellow,
+            // Laser (0) is LEVEL_0 blue. This also colours
+            // the stock fire path on older sidecars with no
+            // gunpoint geometry. (Dec 20 2026: the Super
+            // Laser pickup set this tier but never entered
+            // the identity layer, so fire stayed blue.)
+            player.m_weapon_level[(int)WeaponType.IMPULSE] =
+                LaserTierForIdentity(s_selected) == 1
+                    ? WeaponUnlock.LEVEL_1
+                    : WeaponUnlock.LEVEL_0;
             D3Sidecar.PlayerWeaponRecord sel =
                 Record(s_data, s_selected);
             WeaponType selCarrier;
@@ -1578,6 +1657,49 @@ namespace GameMod
                 Record(s_data, index);
             return rec != null && rec.Name != null
                 ? rec.Name : "primary " + index;
+        }
+
+        // Laser colour decision (pure, harness-driven):
+        // identity 5 Super Laser = tier 1 (yellow, D3
+        // "Laser Level 5 -Yellow"), identity 0 Laser =
+        // tier 0 (blue, "Laser Level 2 - Blue").
+        internal static int LaserTierForIdentity(int identity)
+        {
+            return identity == 5 ? 1 : 0;
+        }
+
+        // Super Laser grant selection (pure): a first
+        // grant auto-selects identity 5 (like every other
+        // D3 gun pickup); an already-owned grant keeps the
+        // current selection and pays energy in the caller.
+        internal static int SuperGrantSelect(bool wasOwned,
+            int selected)
+        {
+            return wasOwned ? selected : 5;
+        }
+
+        // Super Laser pickup grant (Dec 20 2026 fix):
+        // LaserPickupUpgrade owns the touch, but the grant
+        // must land in the identity layer -- owned[5],
+        // super flag, auto-select -- or TryFireLaser
+        // (upgrade by selected identity), HudName and the
+        // campaign snapshot all keep seeing plain Laser
+        // and the bolt stays blue. Returns wasOwned.
+        internal static bool GrantSuperLaser(string why)
+        {
+            bool wasOwned = s_owned[5];
+            s_owned[5] = true;
+            s_superLaser = true;
+            int want = SuperGrantSelect(wasOwned, s_selected);
+            if (s_active && want != s_selected)
+                SelectIdentity(want, why);
+            else if (s_active)
+                ApplyCarrierState(why);
+            Debug.Log(kTag + " super laser grant wasOwned=" +
+                wasOwned + " owned=[" + OwnedList() +
+                "] selected=" + s_selected + " quad=" + s_quad +
+                " active=" + s_active);
+            return wasOwned;
         }
 
         internal static void SelectIdentity(int index, string why)
@@ -2653,8 +2775,10 @@ namespace GameMod
             s_dryLogged.Remove(s_selected);
             ship.c_player.UseEnergy(cost);
             Quaternion rot = ship.c_transform.localRotation;
-            WeaponUnlock upgrade = s_selected == 5
-                ? WeaponUnlock.LEVEL_1 : WeaponUnlock.LEVEL_0;
+            WeaponUnlock upgrade =
+                LaserTierForIdentity(s_selected) == 1
+                    ? WeaponUnlock.LEVEL_1
+                    : WeaponUnlock.LEVEL_0;
             int slot = 0;
             for (int bit = 0; bit < 8; bit++)
             {
@@ -2721,8 +2845,10 @@ namespace GameMod
             s_dryLogged.Remove(s_selected);
             ship.c_player.UseEnergy(cost);
             Quaternion rot = ship.c_transform.localRotation;
-            WeaponUnlock upgrade = s_selected == 5
-                ? WeaponUnlock.LEVEL_1 : WeaponUnlock.LEVEL_0;
+            WeaponUnlock upgrade =
+                LaserTierForIdentity(s_selected) == 1
+                    ? WeaponUnlock.LEVEL_1
+                    : WeaponUnlock.LEVEL_0;
             int slot = 0;
             for (int gp = 0; gp < 8; gp++)
             {
@@ -3512,9 +3638,11 @@ namespace GameMod
                 Record(s_data, s_selected);
             if (rec == null)
                 return null;
+            // Name follows the selected identity (record
+            // name is "Super Laser" for identity 5); the
+            // old selected-0 + super-flag rename named a
+            // blue-firing Laser "SUPER LASER".
             string name = rec.Name.ToUpperInvariant();
-            if (s_selected == 0 && s_superLaser)
-                name = "SUPER LASER";
             if ((s_selected == 0 || s_selected == 5) && s_quad)
                 name += " QUAD";
             string ammo = HudAmmoText(s_ammo[s_selected],

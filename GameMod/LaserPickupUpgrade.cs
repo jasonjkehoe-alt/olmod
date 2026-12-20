@@ -132,25 +132,40 @@ namespace GameMod
             }
 
             c_player.AddXP(1);
+            // Dec 20 2026: grant into the identity layer
+            // (owned[5] + super flag + auto-select 5), not
+            // just the stock IMPULSE tier. The tier-only
+            // grant left selected=0, so TryFireLaser kept
+            // firing identity 0 blue and the campaign
+            // snapshot carried primaries=[0:0] into L2.
+            bool wasOwned =
+                PlayerWeapons.GrantSuperLaser(
+                    "super laser pickup");
             bool flag;
-            if (c_player.m_weapon_level[(int)WeaponType.IMPULSE] == WeaponUnlock.LEVEL_0)
+            if (!wasOwned)
             {
-                // Laser 1 -> 2. The tier set is the whole effect — no Reflex
-                // unlock, no other weapon. Mirror the menu's LEVEL_1 purchase
-                // feedback (MapCamera.UpgradeUpdate case 0): upgrade sound.
+                // First Super Laser: identity 5 selected,
+                // tier LEVEL_1 yellow (ApplyCarrierState
+                // syncs the tier; set it here too for the
+                // identity-core-inactive fallback).
                 c_player.m_weapon_level[(int)WeaponType.IMPULSE] = WeaponUnlock.LEVEL_1;
                 SFXCueManager.PlayCue2D(SFXCue.ui_upgrade, 0.8f, 0f);
-                c_player.CallTargetAddHUDMessage(c_player.connectionToClient, Loc.LSN("LASER UPGRADED"), -1, priority: false);
+                c_player.CallTargetAddHUDMessage(c_player.connectionToClient, Loc.LSN("SUPER LASER"), -1, priority: false);
                 flag = true;
             }
             else
             {
-                // Already LEVEL_1+ (or LOCKED — cannot happen in SP, the player
-                // starts with Impulse): consume as a normal owned-weapon
-                // pickup. Reflex is an energy weapon, so the owned behaviour
-                // is +20 energy. No tier set, no Reflex unlock.
+                // Already have the Super Laser: D3 owned
+                // energy-gun behaviour, +20 energy, current
+                // selection kept. No Reflex unlock.
                 flag = c_player.AddEnergy(20f);
             }
+            Debug.Log("[LaserPickupUpgrade] pickup " +
+                "super_laser wasOwned=" + wasOwned +
+                " tier=" +
+                c_player.m_weapon_level[
+                    (int)WeaponType.IMPULSE] +
+                " selected=" + PlayerWeapons.Selected);
 
             GameplayManager.AddStatsPowerup(__instance.m_type, __instance.m_secret);
             if (flag)
