@@ -480,9 +480,30 @@ namespace GameMod
         {
             public D3Sidecar.BotWeaponBatteryRecord Record;
             public ProjPrefab Proj;
+            // Per-step projectiles aligned with Record.Steps
+            // (Dec 20 2026 tank/turret); null = battery Proj
+            // governs every step.
+            public List<ProjPrefab> StepProjs;
             public float NextReady;
             public int MaskIndex;
             public bool LoggedFirstShot;
+
+            // Recipe governing the current step.
+            public D3Sidecar.BotWeaponBatteryRecord StepRecord()
+            {
+                if (Record.Steps != null && MaskIndex >= 0 &&
+                    MaskIndex < Record.Steps.Count)
+                    return Record.Steps[MaskIndex];
+                return Record;
+            }
+
+            public ProjPrefab StepProj()
+            {
+                if (StepProjs != null && MaskIndex >= 0 &&
+                    MaskIndex < StepProjs.Count)
+                    return StepProjs[MaskIndex];
+                return Proj;
+            }
         }
 
         private class BotState
@@ -521,6 +542,9 @@ namespace GameMod
         private static BatteryState s_pendingBattery;
         private static BotState s_pendingBot;
         private static int s_pendingExtraShots;
+        // Declined-fire probe throttle, per robot instance.
+        private static readonly Dictionary<int, float>
+            s_declinedLogAt = new Dictionary<int, float>();
 
         // Robot fields mutated for the pending shot, restored in the
         // MaybeFire postfix.
@@ -727,6 +751,32 @@ namespace GameMod
                         " -- record not driven");
                     return null;
                 }
+                List<ProjPrefab> stepProjs = null;
+                if (bat.Steps != null)
+                {
+                    stepProjs = new List<ProjPrefab>();
+                    foreach (D3Sidecar.BotWeaponBatteryRecord
+                                 step in bat.Steps)
+                    {
+                        ProjPrefab sp;
+                        try
+                        {
+                            sp = (ProjPrefab)Enum.Parse(
+                                typeof(ProjPrefab), step.Proj);
+                        }
+                        catch { sp = ProjPrefab.none; }
+                        if (sp == ProjPrefab.none ||
+                            !Enum.IsDefined(typeof(ProjPrefab), sp))
+                        {
+                            Debug.Log(kTag + " unknown step proj '"
+                                + step.Proj + "' for "
+                                + record.Gname + " " + step.Weapon
+                                + " -- record not driven");
+                            return null;
+                        }
+                        stepProjs.Add(sp);
+                    }
+                }
                 int mask;
                 float ready = InitialReady(bat.Waits, bat.RandomOrder,
                     now, UnityEngine.Random.value, out mask);
@@ -734,6 +784,7 @@ namespace GameMod
                 {
                     Record = bat,
                     Proj = proj,
+                    StepProjs = stepProjs,
                     NextReady = ready,
                     MaskIndex = mask,
                 });
@@ -959,10 +1010,10 @@ namespace GameMod
             {
                 if (s_pendingBattery == null || owner == null)
                     return false;
-                if (!s_pendingBattery.Record.HasTint &&
+                var stepRec = s_pendingBattery.StepRecord();
+                if (!stepRec.HasTint &&
                     string.IsNullOrEmpty(ClipForStep(
-                        s_pendingBattery.Record.Clip,
-                        s_pendingBattery.Record.Clips,
+                        stepRec.Clip, stepRec.Clips,
                         s_pendingBattery.MaskIndex)))
                     return false;
                 Robot robot = owner.GetComponent<Robot>();
@@ -2038,7 +2089,7 @@ namespace GameMod
                         "refire_time", 0f);
                     s_savedValid = true;
 
-                    __instance.m_fire_projectile = due.Proj;
+                    __instance.m_fire_projectile = due.StepProj();
                     __instance.m_fire_proj_level = WeaponUnlock.LEVEL_0;
                     __instance.m_burst_fire_min = 1;
                     __instance.m_burst_fire_max = 1;
@@ -2072,6 +2123,66 @@ namespace GameMod
                     {
                         // Stock declined the shot (no LOS/angle/dist):
                         // battery stays ready, clock does not advance.
+                        // Probe (Dec 20 2026 derelict Squid):
+                        // throttled 2 s/robot, player inside
+                        // fire range only. LOS raycast uses
+                        // the stock mask; facing dot separates
+                        // angle from occlusion in the log.
+                        try
+                        {
+                            int rid = __instance.GetInstanceID();
+                            float lastLog;
+                            PlayerShip ship =
+                                GameManager.m_player_ship;
+                            if (ship != null &&
+                                s_pendingBot != null &&
+                                (!s_declinedLogAt.TryGetValue(
+                                     rid, out lastLog) ||
+                                 Time.time - lastLog >= 2f))
+                            {
+                                Vector3 toPlayer =
+                                    ship.transform.position -
+                                    __instance.transform.position;
+                                float dist = toPlayer.magnitude;
+                                if (dist <=
+                                    __instance.AI_fire_dist)
+                                {
+                                    s_declinedLogAt[rid] =
+                                        Time.time;
+                                    float facing = dist > 0.01f
+                                        ? Vector3.Dot(
+                                            __instance.transform
+                                                .forward,
+                                            toPlayer / dist)
+                                        : 1f;
+                                    bool los = !Physics.Raycast(
+                                        __instance.transform
+                                            .position,
+                                        toPlayer.normalized,
+                                        dist, 67256320);
+                                    Debug.Log(kTag +
+                                        " declined-fire probe " +
+                                        s_pendingBot.Record.Gname +
+                                        " mode=" +
+                                        __instance.AI_mode +
+                                        " dist=" +
+                                        dist.ToString("F1") +
+                                        " facingDot=" +
+                                        facing.ToString("F2") +
+                                        " losClear=" + los +
+                                        " awaken=" +
+                                        __instance.AI_awaken_dist +
+                                        " fire=" +
+                                        __instance.AI_fire_dist +
+                                        " fov=" +
+                                        __instance.AI_fov +
+                                        " pos=" +
+                                        __instance.transform
+                                            .position);
+                                }
+                            }
+                        }
+                        catch (Exception) { }
                         s_pendingRobotId = -1;
                         s_pendingBattery = null;
                         s_pendingBot = null;
@@ -2122,9 +2233,9 @@ namespace GameMod
                     if (robot == null ||
                         robot.GetInstanceID() != s_pendingRobotId)
                         return;
+                    var stepRec = s_pendingBattery.StepRecord();
                     SwapCue(__instance, ClipForStep(
-                        s_pendingBattery.Record.Clip,
-                        s_pendingBattery.Record.Clips,
+                        stepRec.Clip, stepRec.Clips,
                         s_pendingBattery.MaskIndex),
                         VolumeForStep(
                             s_pendingBattery.Record
@@ -2171,6 +2282,10 @@ namespace GameMod
                     RestoreCue();
                     BatteryState bat = s_pendingBattery;
                     BotState bot = s_pendingBot;
+                    // Per-step recipe (Dec 20 2026):
+                    // captured before ScheduleNext
+                    // advances MaskIndex.
+                    var rec = bat.StepRecord();
                     if (s_pendingExtraShots > 0)
                     {
                         // Stock fired more than the one configured
@@ -2180,7 +2295,7 @@ namespace GameMod
                         // same battery's shot.
                         Debug.Log(kTag + " extra stock shot inside " +
                             "battery MaybeFire (" + bot.Record.Gname +
-                            " " + bat.Record.Weapon + ")");
+                            " " + rec.Weapon + ")");
                         SuppressTrails(__instance);
                         if (EffectiveVisualKind(bat.Record)
                                 != null)
@@ -2209,7 +2324,7 @@ namespace GameMod
                     // between damage bolts, same consumer
                     // as player. Emitter at robot origin
                     // toward projectile velocity.
-                    if (bat.Record.Weapon == "Napalm" &&
+                    if (rec.Weapon == "Napalm" &&
                         owner != null)
                     {
                         try
@@ -2232,9 +2347,9 @@ namespace GameMod
                                     .InverseTransformDirection(
                                         dirW),
                                 0.2f,
-                                bat.Record.SpeedMps,
-                                bat.Record.LifeS,
-                                bat.Record.VisualDiameterM,
+                                rec.SpeedMps,
+                                rec.LifeS,
+                                rec.VisualDiameterM,
                                 false);
                         }
                         catch (Exception) { }
@@ -2249,9 +2364,9 @@ namespace GameMod
                     {
                         RestoreOrigMats(__instance);
                     }
-                    else if (bat.Record.HasTint)
+                    else if (rec.HasTint)
                     {
-                        ApplyTint(__instance, bat.Record.Tint);
+                        ApplyTint(__instance, rec.Tint);
                     }
                     else
                         // Untinted driven shot (concussion):
@@ -2269,21 +2384,21 @@ namespace GameMod
                     // the prefab every shot (IL-verified), so these
                     // writes cannot leak into pooled stock shots.
                     SetPrivateFloat(__instance, "m_damage",
-                        bat.Record.Damage);
-                    if (bat.Record.LifeS > 0f)
+                        rec.Damage);
+                    if (rec.LifeS > 0f)
                         SetPrivateFloat(__instance, "m_lifetime",
-                            bat.Record.LifeS);
+                            rec.LifeS);
                     int difficulty =
                         D3Difficulty.CurrentDifficulty();
-                    if (bat.Record.HasHoming)
+                    if (rec.HasHoming)
                     {
                         float homing = D3Difficulty.DrivenHoming(
-                            bat.Record.Homing, difficulty);
+                            rec.Homing, difficulty);
                         __instance.m_homing_strength = homing;
                         SetPrivateFloat(__instance,
                             "m_homing_cur_strength", homing);
                     }
-                    if (bat.Record.SpeedMps > 0f &&
+                    if (rec.SpeedMps > 0f &&
                         __instance.c_rigidbody != null)
                     {
                         Vector3 vel = __instance.c_rigidbody.velocity;
@@ -2291,7 +2406,7 @@ namespace GameMod
                             __instance.c_rigidbody.velocity =
                                 vel.normalized *
                                 D3Difficulty.DrivenSpeed(
-                                    bat.Record.SpeedMps, difficulty);
+                                    rec.SpeedMps, difficulty);
                     }
 
                     int nextMask;
@@ -2304,24 +2419,24 @@ namespace GameMod
                         bat.LoggedFirstShot = true;
                         Debug.Log(kTag + " first shot " +
                             bot.Record.Gname + " battery " +
-                            bat.Record.Index + " " + bat.Record.Weapon +
+                            bat.Record.Index + " " + rec.Weapon +
                             " proj=" + __instance.m_type + " clip=" +
-                            (bat.Record.Clip ?? "stock") +
-                            (bat.Record.Clips != null
+                            (rec.Clip ?? "stock") +
+                            (rec.Clips != null
                                 ? " clips=" + string.Join(",",
-                                    bat.Record.Clips)
+                                    rec.Clips)
                                 : "") + " damage=" +
-                            bat.Record.Damage + " speed=" +
+                            rec.Damage + " speed=" +
                             D3Difficulty.DrivenSpeed(
-                                bat.Record.SpeedMps, difficulty) +
-                            " (recipe " + bat.Record.SpeedMps +
+                                rec.SpeedMps, difficulty) +
+                            " (recipe " + rec.SpeedMps +
                             " difficulty " + difficulty +
                             ") visual=" +
                             (effKind != null
                                 ? effKind +
                                   (effKind == "bolt"
                                       ? " len=" +
-                                        bat.Record.VisualLengthM
+                                        rec.VisualLengthM
                                       : " d=" +
                                         (effKind == "plasma"
                                             && bat.Record

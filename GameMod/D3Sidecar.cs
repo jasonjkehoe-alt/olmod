@@ -632,6 +632,13 @@ namespace GameMod
             // the recipe carries only the single Clip (older
             // sidecars parse unchanged).
             public string[] Clips;
+            // Per-step recipes (Dec 20 2026 tank/turret):
+            // steps[] aligned with Waits when a battery's
+            // steps carry different weapons (multi-weapon /
+            // multi-gunpoint D3 batteries expanded per
+            // gunpoint). Null on older sidecars: the battery
+            // recipe above governs every step.
+            public List<BotWeaponBatteryRecord> Steps;
             // Per-step fire-sound import_volume aligned with
             // Waits (fire_sounds[] sound-page tail, Dec 17
             // 2026 audio volumes). Null = older sidecar with
@@ -3952,7 +3959,7 @@ namespace GameMod
                                 !GetBool(bat, "random_order",
                                     out randomOrder) ||
                                 waits == null || waits.Count == 0 ||
-                                waits.Count > 8)
+                                waits.Count > 64)
                             {
                                 refusalReason = "bot_weapons[" + i +
                                     "] batteries[" + j + "] malformed";
@@ -3970,20 +3977,31 @@ namespace GameMod
                                     break;
                                 }
                                 double wv = (double)w;
+                                // Zero waits are the expanded
+                                // simultaneous-gunpoint steps
+                                // (Dec 20 2026); negative /
+                                // non-finite still refuse, and
+                                // an all-zero battery refuses
+                                // below.
                                 if (double.IsNaN(wv) ||
-                                    double.IsInfinity(wv) || wv <= 0.0)
+                                    double.IsInfinity(wv) || wv < 0.0)
                                 {
                                     waitsOk = false;
                                     break;
                                 }
                                 waitVals[k] = (float)wv;
                             }
-                            if (!waitsOk)
+                            float waitSum = 0f;
+                            if (waitsOk)
+                                foreach (float wv2 in waitVals)
+                                    waitSum += wv2;
+                            if (!waitsOk || waitSum <= 0f)
                             {
                                 refusalReason = "bot_weapons[" + i +
                                     "] batteries[" + j +
-                                    "] waits are not positive " +
-                                    "finite numbers";
+                                    "] waits are not non-negative " +
+                                    "finite numbers with a " +
+                                    "positive sum";
                                 return null;
                             }
                             string fsName, fsFile;
@@ -4254,6 +4272,71 @@ namespace GameMod
                             else
                             {
                                 allMapped = false;
+                            }
+                            // Per-step recipes (Dec 20 2026
+                            // tank/turret): steps[] aligned
+                            // with waits. Present but
+                            // malformed refuses whole; every
+                            // step must carry a recipe or
+                            // the battery is not allMapped
+                            // (undriven whole, never half).
+                            JToken stepsToken = bat["steps"];
+                            if (stepsToken != null &&
+                                stepsToken.Type != JTokenType.Null)
+                            {
+                                JArray stepsArr =
+                                    stepsToken as JArray;
+                                if (stepsArr == null ||
+                                    stepsArr.Count !=
+                                        waitVals.Length)
+                                {
+                                    refusalReason =
+                                        "bot_weapons[" + i +
+                                        "] batteries[" + j +
+                                        "] steps is not an array " +
+                                        "aligned with waits";
+                                    return null;
+                                }
+                                batRecord.Steps =
+                                    new List<BotWeaponBatteryRecord>();
+                                for (int k = 0;
+                                     k < stepsArr.Count; k++)
+                                {
+                                    JObject stepObj =
+                                        stepsArr[k] as JObject;
+                                    string stepRefusal = null;
+                                    var stepRecord =
+                                        new BotWeaponBatteryRecord
+                                    {
+                                        Index = batIndex,
+                                        Weapon = stepObj == null
+                                            ? null
+                                            : GetString(stepObj,
+                                                "weapon"),
+                                        Waits = waitVals,
+                                        RandomOrder = randomOrder,
+                                    };
+                                    if (stepObj == null ||
+                                        string.IsNullOrEmpty(
+                                            stepRecord.Weapon) ||
+                                        !TryParseBatteryRecipe(
+                                            stepObj, stepRecord,
+                                            waitVals.Length,
+                                            out stepRefusal))
+                                    {
+                                        refusalReason =
+                                            "bot_weapons[" + i +
+                                            "] batteries[" + j +
+                                            "] steps[" + k + "] " +
+                                            (stepRefusal ??
+                                                "malformed");
+                                        return null;
+                                    }
+                                    if (!stepRecord.HasOverload)
+                                        allMapped = false;
+                                    batRecord.Steps.Add(
+                                        stepRecord);
+                                }
                             }
                             bwRecord.Batteries.Add(batRecord);
                         }
@@ -6049,6 +6132,171 @@ namespace GameMod
         // weapon-page claim, and consumer_active re-derived
         // (unarmed OR active burst) -- a lie refuses whole,
         // like every other section.
+        // Per-step battery recipe (Dec 20 2026 tank/turret):
+        // weapon_fields + overload from a steps[] entry, same
+        // validation as the battery-level recipe. Absent
+        // overload = HasOverload false (caller marks the
+        // battery not allMapped); malformed = refusal.
+        private static bool TryParseBatteryRecipe(JObject src,
+            BotWeaponBatteryRecord rec, int waitCount,
+            out string refusal)
+        {
+            refusal = null;
+            JObject wf = src["weapon_fields"] as JObject;
+            if (wf != null)
+            {
+                rec.WeaponFireImage =
+                    GetString(wf, "fire_image");
+                float wfAlpha, wfLightDist;
+                if (GetNonNegativeFloat(wf, "alpha", out wfAlpha)
+                    && wfAlpha <= 1f)
+                    rec.WeaponAlpha = wfAlpha;
+                if (GetNonNegativeFloat(wf, "light_dist",
+                        out wfLightDist))
+                    rec.LightRangeM = wfLightDist * 0.2f;
+                Vector3 wfLight;
+                if (GetPosArray(wf["light_rgb"], out wfLight))
+                    rec.LightColor = new Color(wfLight.x,
+                        wfLight.y, wfLight.z, 1f);
+            }
+            JToken overloadToken = src["overload"];
+            if (overloadToken == null ||
+                overloadToken.Type == JTokenType.Null)
+                return true;
+            JObject ov = overloadToken as JObject;
+            string proj = ov == null ? null : GetString(ov, "proj");
+            float damage, impactDamage, speed, life;
+            if (ov == null || string.IsNullOrEmpty(proj) ||
+                !GetNonNegativeFloat(ov, "damage", out damage) ||
+                !GetNonNegativeFloat(ov, "impact_damage",
+                    out impactDamage) ||
+                !GetNonNegativeFloat(ov, "speed_mps", out speed) ||
+                !GetNonNegativeFloat(ov, "life_s", out life))
+            {
+                refusal = "overload recipe malformed";
+                return false;
+            }
+            rec.HasOverload = true;
+            rec.Proj = proj;
+            rec.Damage = damage;
+            rec.ImpactDamage = impactDamage;
+            rec.SpeedMps = speed;
+            rec.LifeS = life;
+            JToken tintToken = ov["tint"];
+            if (tintToken != null &&
+                tintToken.Type != JTokenType.Null)
+            {
+                Vector3 tint;
+                if (!GetPosArray(tintToken, out tint))
+                {
+                    refusal = "tint is not 3 numbers";
+                    return false;
+                }
+                rec.HasTint = true;
+                rec.Tint = new Color(tint.x, tint.y, tint.z, 1f);
+            }
+            string clip;
+            if (!GetNullableString(ov, "clip", out clip))
+            {
+                refusal = "clip is not a string or null";
+                return false;
+            }
+            rec.Clip = clip;
+            JToken clipsToken = ov["clips"];
+            if (clipsToken != null &&
+                clipsToken.Type != JTokenType.Null)
+            {
+                JArray clipsArr = clipsToken as JArray;
+                bool clipsOk = clipsArr != null &&
+                    clipsArr.Count == waitCount;
+                string[] clipVals = clipsOk
+                    ? new string[clipsArr.Count] : null;
+                if (clipsOk)
+                {
+                    for (int k = 0; k < clipsArr.Count; k++)
+                    {
+                        JToken ct = clipsArr[k];
+                        if (ct.Type == JTokenType.Null)
+                            clipVals[k] = null;
+                        else if (ct.Type == JTokenType.String)
+                            clipVals[k] = (string)ct;
+                        else { clipsOk = false; break; }
+                    }
+                }
+                if (!clipsOk)
+                {
+                    refusal = "clips is not a string/null " +
+                        "array aligned with waits";
+                    return false;
+                }
+                rec.Clips = clipVals;
+            }
+            JToken visualToken = ov["visual"];
+            if (visualToken != null &&
+                visualToken.Type != JTokenType.Null)
+            {
+                JObject vis = visualToken as JObject;
+                string kind = vis == null
+                    ? null : GetString(vis, "kind");
+                float diameter = 0f, alpha, spin;
+                bool saturate, hideStock;
+                Vector3 vcolor;
+                string sizeField = kind == "bolt"
+                    ? "length_m" : "diameter_m";
+                bool sizedKind = kind == "bolt" ||
+                    kind == "planar_ring" || kind == "bitmap";
+                if (vis == null ||
+                    (kind != "planar_ring" && kind != "bolt" &&
+                     kind != "model" && kind != "bitmap" &&
+                     kind != "plasma") ||
+                    (sizedKind &&
+                     (!GetNonNegativeFloat(vis, sizeField,
+                         out diameter) ||
+                      diameter <= 0f || diameter > 5f)) ||
+                    !GetNonNegativeFloat(vis, "alpha", out alpha) ||
+                    alpha > 1f ||
+                    !GetPosArray(vis["color"], out vcolor) ||
+                    !GetBool(vis, "saturate", out saturate) ||
+                    !GetBool(vis, "hide_stock_mesh", out hideStock) ||
+                    !GetNonNegativeFloat(vis, "spin_deg_s", out spin))
+                {
+                    refusal = "visual recipe malformed";
+                    return false;
+                }
+                rec.HasVisual = true;
+                rec.VisualKind = kind;
+                if (kind == "bolt")
+                    rec.VisualLengthM = diameter;
+                else
+                    rec.VisualDiameterM = diameter;
+                rec.VisualAlpha = alpha;
+                rec.VisualColor = new Color(vcolor.x, vcolor.y,
+                    vcolor.z, 1f);
+                rec.VisualSaturate = saturate;
+                rec.VisualSpinDegS = spin;
+                rec.VisualHideStockMesh = hideStock;
+                rec.VisualMeshKey = GetString(vis, "mesh_key");
+                float visLightRange;
+                if (GetNonNegativeFloat(vis, "light_range_m",
+                        out visLightRange) && visLightRange > 0f)
+                    rec.LightRangeM = visLightRange;
+            }
+            JToken homingToken = ov["homing"];
+            if (homingToken != null &&
+                homingToken.Type != JTokenType.Null)
+            {
+                float homing;
+                if (!GetNonNegativeFloat(ov, "homing", out homing))
+                {
+                    refusal = "homing malformed";
+                    return false;
+                }
+                rec.HasHoming = true;
+                rec.Homing = homing;
+            }
+            return true;
+        }
+
         private static bool TryParseBotMelee(JObject rec,
             bool unarmed, int index, out BotMeleeRecord melee,
             out string refusal)

@@ -123,6 +123,7 @@ namespace GameMod
             public D3Sidecar.BarrelBlastRecord Record;
             public PropGeneric Prop; // null for mine -1 carriers
             public Destroyable[] Destroyables;
+            public Robot Robot; // robot carrier
             public bool Blasted;
             // KillObject roll (Dec 20 2026), taken once at
             // StartExploding/ExplodeNow.
@@ -228,6 +229,8 @@ namespace GameMod
             new List<Bound>();
         private static readonly Dictionary<int, Bound>
             s_byDestroyable = new Dictionary<int, Bound>();
+        private static readonly Dictionary<int, Bound>
+            s_byRobot = new Dictionary<int, Bound>();
         private static readonly List<Shockwave> s_waves =
             new List<Shockwave>();
         private static GameObject s_tickerGo;
@@ -251,8 +254,10 @@ namespace GameMod
         {
             s_bound.Clear();
             s_byDestroyable.Clear();
+            s_byRobot.Clear();
             s_waves.Clear();
             s_pending.Clear();
+            s_pendingBlasts.Clear();
             D3Sidecar.SidecarData data = D3Sidecar.Get();
             if (data == null || data.BarrelBlasts == null ||
                 data.BarrelBlasts.Count == 0)
@@ -353,7 +358,8 @@ namespace GameMod
             for (int i = 0; i < data.BarrelBlasts.Count; i++)
             {
                 if (usedRec.Contains(i)
-                    || data.BarrelBlasts[i].MineIndex >= 0)
+                    || data.BarrelBlasts[i].MineIndex >= 0
+                    || data.BarrelBlasts[i].Carrier == "robot")
                     continue;
                 Destroyable.ExplodeType want =
                     data.BarrelBlasts[i].Carrier
@@ -393,12 +399,69 @@ namespace GameMod
                 s_bound.Add(bound);
                 s_byDestroyable[dest.GetInstanceID()] = bound;
             }
+            // Phase 3 (Dec 20 2026 tank/turret robots):
+            // carrier "robot" binds the nearest unbound Robot
+            // within 3 m of the D3 placed pos (stationary
+            // floor-snap moves the robot up to 2 m; walkers
+            // sit exact). Greedy global nearest, guidebot
+            // never claimed.
+            int robotBound = 0;
+            var robotsAll = new List<Robot>();
+            foreach (Robot robot in
+                UnityEngine.Object.FindObjectsOfType<Robot>())
+            {
+                if (robot != null && !robot.m_is_guide_bot
+                    && !s_byRobot.ContainsKey(
+                        robot.GetInstanceID()))
+                    robotsAll.Add(robot);
+            }
+            var pairs3 = new List<KeyValuePair<float,
+                KeyValuePair<int, int>>>();
+            for (int i = 0; i < data.BarrelBlasts.Count; i++)
+            {
+                if (usedRec.Contains(i)
+                    || data.BarrelBlasts[i].Carrier != "robot")
+                    continue;
+                for (int j = 0; j < robotsAll.Count; j++)
+                {
+                    float d = Vector3.Distance(
+                        data.BarrelBlasts[i].Pos,
+                        robotsAll[j].transform.position);
+                    if (d <= 3.0f)
+                        pairs3.Add(new KeyValuePair<float,
+                            KeyValuePair<int, int>>(d,
+                            new KeyValuePair<int, int>(i, j)));
+                }
+            }
+            pairs3.Sort((a, b) => a.Key.CompareTo(b.Key));
+            var usedRobot = new HashSet<int>();
+            foreach (var pair in pairs3)
+            {
+                int i = pair.Value.Key;
+                int j = pair.Value.Value;
+                if (usedRec.Contains(i) || usedRobot.Contains(j))
+                    continue;
+                usedRec.Add(i);
+                usedRobot.Add(j);
+                Robot robot = robotsAll[j];
+                var bound = new Bound
+                {
+                    Record = data.BarrelBlasts[i],
+                    Prop = null,
+                    Destroyables = null,
+                    Robot = robot,
+                };
+                s_bound.Add(bound);
+                s_byRobot[robot.GetInstanceID()] = bound;
+                robotBound++;
+            }
             Debug.Log(kTag + " bound " + s_bound.Count + " of "
                 + data.BarrelBlasts.Count
                 + " destroyable-death record(s) ("
                 + mineBound + " mine/prop_clutter, "
                 + (s_bound.Count - mineBound)
                 + " nearest-Destroyable, "
+                + robotBound + " robot-carrier, "
                 + noDestroyable + " inert/no-Destroyable, "
                 + (data.BarrelBlasts.Count - usedRec.Count)
                 + " unmatched)");
@@ -516,64 +579,12 @@ namespace GameMod
                         !s_byDestroyable.TryGetValue(
                             __instance.GetInstanceID(), out bound))
                         return;
-                    if (bound.Blasted)
-                        return;
-                    bound.Blasted = true;
-                    RollOnce(bound);
-                    Vector3 center =
-                        __instance.transform.position;
-                    GameObject owner = __instance.gameObject;
-                    D3Sidecar.BarrelBlastRecord r = bound.Record;
-                    // Shockwave iff D3 impact > 0 and the
-                    // KillObject outcome carries
-                    // DF_FIREBALL/DF_BREAKS_APART. Impact-0
-                    // classes (Squatcrate, guys, cameras,
-                    // small repeater) get fireball only.
-                    if (r.RadiusM > 0f && r.ImpactDamage > 0f
-                        && bound.RolledShockwave)
-                    {
-                        StartWave(center, owner, r.RadiusM,
-                            r.ImpactTimeS, r.ImpactDamage,
-                            r.ImpactDamage,
-                            r.Gname + " death");
-                    }
-                    // D3 death fireball visual/sound (Dec 20
-                    // 2026): every bound clutter generic dies
-                    // DF_FIREBALL in D3; stock carrier
-                    // particles alone were the placeholder.
-                    // Diameter from the prop's own bounds.
-                    float boomDia = 2.2f;
-                    Renderer[] rends = bound.Prop != null
-                        ? bound.Prop.gameObject
-                            .GetComponentsInChildren<Renderer>(
-                                true)
-                        : __instance.gameObject
-                            .GetComponentsInChildren<Renderer>(
-                                true);
-                    if (rends != null && rends.Length > 0)
-                    {
-                        Bounds bb = rends[0].bounds;
-                        foreach (Renderer rend in rends)
-                            bb.Encapsulate(rend.bounds);
-                        float maxDim = Mathf.Max(bb.size.x,
-                            Mathf.Max(bb.size.y, bb.size.z));
-                        boomDia = Mathf.Clamp(maxDim * 2.2f,
-                            1.2f, 4.0f);
-                    }
-                    D3DeathExplosion.Spawn(center, boomDia,
-                        r.Gname);
-                    if (r.ScriptWeaponRadiusM > 0f &&
-                        (r.ScriptWeaponPlayerDamage > 0f ||
-                         r.ScriptWeaponGenericDamage > 0f))
-                    {
-                        StartWave(center, owner,
-                            r.ScriptWeaponRadiusM,
-                            r.ScriptWeaponImpactTimeS,
-                            r.ScriptWeaponPlayerDamage,
-                            r.ScriptWeaponGenericDamage,
-                            r.Gname + " script weapon "
-                                + r.ScriptWeaponName);
-                    }
+                    BlastBound(bound,
+                        __instance.transform.position,
+                        __instance.gameObject,
+                        bound.Prop != null
+                            ? bound.Prop.gameObject
+                            : __instance.gameObject);
                 }
                 catch (Exception ex)
                 {
@@ -582,6 +593,134 @@ namespace GameMod
                 }
             }
         }
+
+        // Shared death blast (Dec 20 2026): Destroyable
+        // carriers and robot carriers (tank/turret robots)
+        // land here. Center is the death position, so a
+        // walker tank blasts where it dies.
+        private static void BlastBound(Bound bound,
+            Vector3 center, GameObject owner,
+            GameObject renderSource)
+        {
+                if (bound.Blasted)
+                    return;
+                bound.Blasted = true;
+                RollOnce(bound);
+                // center/owner/renderSource supplied by
+                // the carrier (Destroyable or Robot).
+                D3Sidecar.BarrelBlastRecord r = bound.Record;
+                // Shockwave iff D3 impact > 0 and the
+                // KillObject outcome carries
+                // DF_FIREBALL/DF_BREAKS_APART. Impact-0
+                // classes (Squatcrate, guys, cameras,
+                // small repeater) get fireball only.
+                if (r.RadiusM > 0f && r.ImpactDamage > 0f
+                    && bound.RolledShockwave)
+                {
+                    StartWave(center, owner, r.RadiusM,
+                        r.ImpactTimeS, r.ImpactDamage,
+                        r.ImpactDamage,
+                        r.Gname + " death");
+                }
+                // D3 death fireball visual/sound (Dec 20
+                // 2026): every bound clutter generic dies
+                // DF_FIREBALL in D3; stock carrier
+                // particles alone were the placeholder.
+                // Diameter from the prop's own bounds.
+                float boomDia = 2.2f;
+                Renderer[] rends = renderSource != null
+                    ? renderSource
+                        .GetComponentsInChildren<Renderer>(
+                            true)
+                    : null;
+                if (rends != null && rends.Length > 0)
+                {
+                    Bounds bb = rends[0].bounds;
+                    foreach (Renderer rend in rends)
+                        bb.Encapsulate(rend.bounds);
+                    float maxDim = Mathf.Max(bb.size.x,
+                        Mathf.Max(bb.size.y, bb.size.z));
+                    boomDia = Mathf.Clamp(maxDim * 2.2f,
+                        1.2f, 4.0f);
+                }
+                D3DeathExplosion.Spawn(center, boomDia,
+                    r.Gname);
+                if (r.ScriptWeaponRadiusM > 0f &&
+                    (r.ScriptWeaponPlayerDamage > 0f ||
+                     r.ScriptWeaponGenericDamage > 0f))
+                {
+                    StartWave(center, owner,
+                        r.ScriptWeaponRadiusM,
+                        r.ScriptWeaponImpactTimeS,
+                        r.ScriptWeaponPlayerDamage,
+                        r.ScriptWeaponGenericDamage,
+                        r.Gname + " script weapon "
+                            + r.ScriptWeaponName);
+                }
+        }
+
+        // Robot carrier death (Dec 20 2026 tank/turret):
+        // stock robot death is instant (D3Flight2Fixes), so
+        // a D3 death delay > 0 (finaltank 0.8-1.2 s)
+        // schedules the blast at the delay from the death
+        // position; delay 0 blasts now. Earmark: the corpse
+        // is gone during the delay, unlike D3's dying tank.
+        [HarmonyPatch(typeof(Robot), "ExplodeNow")]
+        public static class RobotExplodeNowPatch
+        {
+            static void Postfix(Robot __instance)
+            {
+                try
+                {
+                    Bound bound;
+                    if (__instance == null ||
+                        !s_byRobot.TryGetValue(
+                            __instance.GetInstanceID(), out bound))
+                        return;
+                    if (bound.Blasted)
+                        return;
+                    RollOnce(bound);
+                    Vector3 center =
+                        __instance.transform.position;
+                    if (bound.RolledDelayS > 0.05f)
+                    {
+                        bound.Blasted = true;
+                        s_pendingBlasts.Add(new PendingBlast
+                        {
+                            Bound = bound,
+                            Center = center,
+                            AtTime = Time.time +
+                                bound.RolledDelayS,
+                        });
+                        Debug.Log(kTag + " " +
+                            bound.Record.Gname +
+                            " robot death blast delayed " +
+                            bound.RolledDelayS.ToString("F2") +
+                            "s at " + center);
+                        EnsureTicker();
+                        return;
+                    }
+                    BlastBound(bound, center,
+                        __instance.gameObject,
+                        __instance.gameObject);
+                }
+                catch (Exception ex)
+                {
+                    Debug.Log(kTag + " robot ExplodeNow " +
+                        "failed (fail open): " + ex.Message);
+                }
+            }
+        }
+
+        private class PendingBlast
+        {
+            public Bound Bound;
+            public Vector3 Center;
+            public float AtTime;
+        }
+
+        private static readonly List<PendingBlast>
+            s_pendingBlasts = new List<PendingBlast>();
 
         private static void StartWave(Vector3 center,
             GameObject owner, float radiusM, float impactTimeS,
@@ -619,6 +758,27 @@ namespace GameMod
 
         internal static void Tick()
         {
+            for (int i = s_pendingBlasts.Count - 1; i >= 0; i--)
+            {
+                if (Time.time < s_pendingBlasts[i].AtTime)
+                    continue;
+                PendingBlast pend = s_pendingBlasts[i];
+                s_pendingBlasts.RemoveAt(i);
+                try
+                {
+                    // Blasted was set at schedule time; the
+                    // shared body re-checks it, so clear for
+                    // the actual blast.
+                    pend.Bound.Blasted = false;
+                    BlastBound(pend.Bound, pend.Center, null,
+                        null);
+                }
+                catch (Exception ex)
+                {
+                    Debug.Log(kTag + " delayed robot blast " +
+                        "failed (fail open): " + ex.Message);
+                }
+            }
             for (int i = s_pending.Count - 1; i >= 0; i--)
             {
                 if (Time.time < s_pending[i].AtTime)
