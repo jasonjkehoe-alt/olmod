@@ -217,6 +217,7 @@
     <Compile Include="LaserLookSound.cs" />
     <Compile Include="BotWeapons.cs" />
     <Compile Include="PickupReach.cs" />
+    <Compile Include="CampaignCarry.cs" />
     <Compile Include="PlayerWeapons.cs" />
     <Compile Include="PlayerSecondaries.cs" />
     <Compile Include="DoorBotSounds.cs" />

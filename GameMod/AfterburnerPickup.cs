@@ -552,6 +552,28 @@ namespace GameMod
                 " deg/s Y, visualScale=" + kVisualScale + ").");
         }
 
+        // Campaign carry (Dec 20 2026): the collected flag
+        // carries across a mission level transition instead
+        // of re-deriving from the new level's placed pickup.
+        internal static bool CampaignCollected
+        {
+            get { return s_active && s_collected; }
+        }
+
+        internal static bool CampaignRestore(bool collected)
+        {
+            if (!collected)
+                return true; // nothing to restore
+            if (!s_active)
+                return false; // consumer not bound yet; retry
+            s_collected = true;
+            s_enforceUntil = Time.time + kEnforceSeconds;
+            ApplyUnlock(true, "campaign carry");
+            Debug.Log(kTag + " campaign carry restored: " +
+                "afterburner collected.");
+            return true;
+        }
+
         internal static void OnCollected(Player player)
         {
             s_active = true;
