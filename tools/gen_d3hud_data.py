@@ -88,6 +88,10 @@ for i, stem in enumerate(SEC):
 add_tex('hudship', 'art', 'Hudship')
 add_tex('hudenergy', 'art', 'hudenergy')
 add_tex('hudburn', 'art', 'hudburn')
+# Real D3 reticle art (Dec 20 final-state HUD): quadrant +
+# centre pieces, mirrored/composited at runtime.
+add_tex('retquad', 'art', 'Ret_pr1b')
+add_tex('retcenter', 'art', 'ret_pr5b')
 
 # Monitor submodels wear live weapon/gauge art at runtime; seed them
 # with representative real art so first frame is never black.

@@ -863,6 +863,66 @@ namespace GameMod
                 " quad=" + s_quad + " super=" + s_superLaser);
         }
 
+        // Campaign carry (Dec 20 2026): snapshot/restore of
+        // the D3 primary identity layer across a mission
+        // level transition. Restore merges max/union over
+        // the StartLevel world derivation, never downgrades.
+        internal static void CampaignSnapshot(
+            out bool[] owned, out int[] ammo,
+            out int selected, out bool quad, out int gunboy)
+        {
+            owned = (bool[])s_owned.Clone();
+            ammo = (int[])s_ammo.Clone();
+            selected = s_selected;
+            quad = s_quad;
+            gunboy = s_gunboyCount;
+        }
+
+        internal static bool CampaignRestore(bool[] owned,
+            int[] ammo, int selected, bool quad, int gunboy)
+        {
+            if (!s_active || s_data == null || owned == null)
+                return false;
+            for (int i = 0; i < 10 && i < owned.Length; i++)
+            {
+                D3Sidecar.PlayerWeaponRecord rec =
+                    Record(s_data, i);
+                int maxAmmo = rec == null ? 0 : rec.MaxAmmo;
+                int carryAmmo = ammo != null && i < ammo.Length
+                    ? ammo[i] : 0;
+                s_ammo[i] = CampaignCarry.MergeAmmo(owned[i],
+                    carryAmmo, s_owned[i], s_ammo[i], maxAmmo);
+                s_owned[i] = CampaignCarry.MergeOwned(owned[i],
+                    s_owned[i]);
+            }
+            s_owned[0] = true; // Laser always
+            s_superLaser = s_owned[5];
+            s_quad = s_quad || quad;
+            s_quadCarry = s_quad;
+            int cap = s_data.Gunboy == null
+                ? gunboy : s_data.Gunboy.Cap;
+            s_gunboyCount = Math.Min(cap,
+                Math.Max(s_gunboyCount, gunboy));
+            if (selected >= 0 && selected < 10 &&
+                s_owned[selected])
+                s_selected = selected;
+            ApplyCarrierState("campaign carry");
+            s_enforceUntil = Time.time + kEnforceSeconds;
+            Debug.Log(kTag + " campaign carry restored: " +
+                "owned=[" + OwnedList() + "] selected=" +
+                s_selected + " quad=" + s_quad +
+                " gunboy=" + s_gunboyCount);
+            return true;
+        }
+
+        // Menu/new-game reset: no quad leak into a fresh
+        // game started in the same process (Dec 18 earmark).
+        internal static void CampaignClearCarry()
+        {
+            s_quadCarry = false;
+            s_lastLevelTag = null;
+        }
+
         private static string OwnedList()
         {
             var names = new List<string>();

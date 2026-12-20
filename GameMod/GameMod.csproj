@@ -203,6 +203,7 @@
     <Compile Include="D3KeyPickups.cs" />
     <Compile Include="D3Rapidfire.cs" />
     <Compile Include="D3Sidecar.cs" />
+    <Compile Include="D3Rebind.cs" />
     <Compile Include="D3Hud.cs" />
     <Compile Include="SwatterHp.cs" />
     <Compile Include="SwatterAim.cs" />
@@ -216,6 +217,7 @@
     <Compile Include="LaserLookSound.cs" />
     <Compile Include="BotWeapons.cs" />
     <Compile Include="PickupReach.cs" />
+    <Compile Include="CampaignCarry.cs" />
     <Compile Include="PlayerWeapons.cs" />
     <Compile Include="PlayerSecondaries.cs" />
     <Compile Include="DoorBotSounds.cs" />

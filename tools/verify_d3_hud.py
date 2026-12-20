@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verifier for the D3 HUD build (Dec 16 2026).
+"""Verifier for the D3 HUD final-state build (Dec 20 2026).
 
 Usage: python tools/verify_d3_hud.py [GameMod.dll] [D3Hud.cs] [d3hud_data.bin]
 Defaults: GameMod/bin/Release/GameMod.dll, GameMod/D3Hud.cs,
@@ -28,9 +28,12 @@ def check(ok, label):
 dll = dll_path.read_bytes()
 # .NET strings heap is UTF-16LE; embedded resource name is ASCII-ish
 for s in ['D3Hud', 'DrawPrimaryGate', 'DrawSecondaryGate',
-          'CockpitSequenceTest', 'd3hud_data', 'D3Cockpit',
-          'SHIELD ', 'QuickOpen', 'DrawHUDPrimaryWeapon',
-          'DrawHUDSecondaryWeapon']:
+          'DrawArmorGate', 'DrawEnergyGate', 'DrawReticleGate',
+          'CockpitSequenceTest', 'd3hud_data', 'QuickOpen',
+          'DrawHUDPrimaryWeapon', 'DrawHUDSecondaryWeapon',
+          'DrawHUDArmor', 'DrawHUDEnergyAmmo',
+          'DrawHUDWeaponReticle', 'monitorhousing',
+          'retquad', 'retcenter']:
     check(s.encode('utf-16le') in dll or s.encode() in dll,
           'DLL contains %r' % s)
 check(b'D3HUD1' in dll, 'DLL embeds d3hud_data.bin magic D3HUD1')
@@ -40,6 +43,15 @@ if cs_path.exists():
     check('d3_sp_level' not in cs,
           'no hardcoded level literals in D3Hud.cs')
     check('KeyCode.F3' in cs, 'F3 toggle present')
+    check('kPanelW = 0.240f' in cs and 'kPanelH = 0.320f' in cs
+          and 'kGaugeD = 0.270f' in cs
+          and 'kGaugeCy = 0.885f' in cs,
+          'final-state layout constants match render proof')
+    check('SettleEase' in cs and 'BurnCharge' in cs
+          and 'PanelLines' in cs,
+          'settle/burn/panel-text helpers present')
+    check('D3Cockpit' not in cs and 'BuildCockpit' not in cs,
+          'no 3D cockpit arms in final state')
     check('D3Sidecar.Get()' in cs, 'bound-level gate via D3Sidecar')
     check('private static bool s_enabled;' in cs and 's_open = true' not in cs, 'HUD default-off (Jason Dec 16)')
     check('DevCommand' in cs and 'd3hud on' in cs, 'explicit d3hud dev enable present')
@@ -64,11 +76,12 @@ if bin_path.exists():
     tex = u32(); names = []
     for _ in range(tex):
         names.append(name()); n=u32(); pos += n
-    check(tex == 39, 'bin texture count 39 (got %d)' % tex)
+    check(tex == 41, 'bin texture count 41 (got %d)' % tex)
     check(names[:3] == ['bubble', 'CockptiCylinder', 'Cylinderface'],
           'bin texture order head matches EmbeddedTextureOrder')
-    check(names[-3:] == ['hudship', 'hudenergy', 'hudburn'],
-          'bin texture order tail matches')
+    check(names[-5:] == ['hudship', 'hudenergy', 'hudburn',
+          'retquad', 'retcenter'],
+          'bin texture order tail matches (incl reticle art)')
     subs = u32(); sub_names = []
     for _ in range(subs):
         sub_names.append(name())
