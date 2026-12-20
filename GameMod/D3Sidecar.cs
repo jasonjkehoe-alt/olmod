@@ -483,8 +483,13 @@ namespace GameMod
         {
             public string Ship;
             public string Model;
-            public Vector3[] PointsM;   // by gunpoint index
-            public Vector3[] Normals;   // by gunpoint index
+            // float[3] per gunpoint, NOT Vector3: the
+            // sidecar parse path must stay ECall-free so
+            // the offline smoke harness can bind the shipped
+            // DLL (Vector3 magnitude/normalized are ECalls;
+            // Dec 20 2026 smoke-gate catch).
+            public float[][] PointsM;   // by gunpoint index
+            public float[][] Normals;   // by gunpoint index
             public int[] MaskBitGunpoint; // by mask bit
         }
 
@@ -5399,39 +5404,45 @@ namespace GameMod
                     gps.Count == 0 || gps.Count > 16 ||
                     bits.Count == 0 || bits.Count > 8)
                 {
-                    Debug.Log("[D3Sidecar] player_ship_gunpoints" +
+                    Log("[D3Sidecar] player_ship_gunpoints" +
                         " malformed; stock muzzles stand");
                     return true;
                 }
-                var points = new Vector3[gps.Count];
-                var normals = new Vector3[gps.Count];
+                var points = new float[gps.Count][];
+                var normals = new float[gps.Count][];
                 for (int i = 0; i < gps.Count; i++)
                 {
                     JObject gp = gps[i] as JObject;
                     int index;
-                    Vector3 point, normal;
+                    float[] point, normal;
                     if (gp == null ||
                         !GetInt(gp, "index", out index) ||
                         index != i ||
                         !GetVec3(gp, "point_m", out point) ||
                         !GetVec3(gp, "normal", out normal) ||
-                        point.magnitude > 5f ||
-                        normal.sqrMagnitude < 0.25f ||
-                        normal.sqrMagnitude > 4f)
+                        SqrLen(point) > 25f ||
+                        SqrLen(normal) < 0.25f ||
+                        SqrLen(normal) > 4f)
                     {
-                        Debug.Log("[D3Sidecar] player_ship_gunpoints[" + i +
+                        Log("[D3Sidecar] player_ship_gunpoints[" + i +
                             "] malformed; stock muzzles stand");
                         return true;
                     }
                     points[i] = point;
-                    normals[i] = normal.normalized;
+                    float inv = 1f / (float)Math.Sqrt(
+                        SqrLen(normal));
+                    normals[i] = new float[]
+                    {
+                        normal[0] * inv, normal[1] * inv,
+                        normal[2] * inv,
+                    };
                 }
                 var map = new int[bits.Count];
                 for (int b = 0; b < bits.Count; b++)
                 {
                     if (bits[b].Type != JTokenType.Integer)
                     {
-                        Debug.Log("[D3Sidecar] player_ship_gunpoints mask bit " +
+                        Log("[D3Sidecar] player_ship_gunpoints mask bit " +
                             b + " malformed; stock muzzles" +
                             " stand");
                         return true;
@@ -5439,7 +5450,7 @@ namespace GameMod
                     map[b] = (int)(long)bits[b];
                     if (map[b] < 0 || map[b] >= gps.Count)
                     {
-                        Debug.Log("[D3Sidecar] player_ship_gunpoints mask bit " +
+                        Log("[D3Sidecar] player_ship_gunpoints mask bit " +
                             b + " out of range; stock" +
                             " muzzles stand");
                         return true;
@@ -5454,7 +5465,7 @@ namespace GameMod
                         Normals = normals,
                         MaskBitGunpoint = map,
                     };
-                Debug.Log("[D3Sidecar] player_ship_gunpoints ship=" +
+                Log("[D3Sidecar] player_ship_gunpoints ship=" +
                     data.PlayerShipGunpoints.Ship + " model=" +
                     data.PlayerShipGunpoints.Model +
                     " gunpoints=" + points.Length +
@@ -5463,17 +5474,22 @@ namespace GameMod
             catch (Exception ex)
             {
                 data.PlayerShipGunpoints = null;
-                Debug.Log("[D3Sidecar] player_ship_gunpoints parse" +
+                Log("[D3Sidecar] player_ship_gunpoints parse" +
                     " failed (stock muzzles stand): " +
                     ex.Message);
             }
             return true;
         }
 
-        private static bool GetVec3(JObject obj, string field,
-            out Vector3 value)
+        private static float SqrLen(float[] v)
         {
-            value = Vector3.zero;
+            return v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
+        }
+
+        private static bool GetVec3(JObject obj, string field,
+            out float[] value)
+        {
+            value = null;
             JArray arr = obj[field] as JArray;
             if (arr == null || arr.Count != 3)
                 return false;
@@ -5488,7 +5504,7 @@ namespace GameMod
                     return false;
                 v[i] = (float)d;
             }
-            value = new Vector3(v[0], v[1], v[2]);
+            value = v;
             return true;
         }
 

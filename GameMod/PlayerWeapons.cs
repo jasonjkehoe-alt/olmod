@@ -2033,10 +2033,13 @@ namespace GameMod
                     out gp) &&
                 gp < gps.PointsM.Length)
             {
+                float[] pm = gps.PointsM[gp];
+                float[] nm = gps.Normals[gp];
                 Vector3 pos = ship.c_transform.position +
-                    shipRot * gps.PointsM[gp];
+                    shipRot * new Vector3(pm[0], pm[1], pm[2]);
                 Quaternion rot = shipRot *
-                    Quaternion.LookRotation(gps.Normals[gp],
+                    Quaternion.LookRotation(
+                        new Vector3(nm[0], nm[1], nm[2]),
                         Vector3.up);
                 if (spreadDeg > 0f)
                     rot = Spread(rot, spreadDeg);
