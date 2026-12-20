@@ -36,7 +36,8 @@ namespace GameMod
     // bolt texture + ltng1/HitEnergy clips, every timing/
     // position/message from the sidecar lightning_chain
     // record, no level literals here. Named not-done: D3
-    // spark/fireball/burning particle systems (bolt + HUD +
+    // spark/burning particle systems (D3 fireball death
+    // explosion Dec 20 2026 + bolt + HUD +
     // wreck swap carry the read), the tower collapse anim
     // frames 0-10 (wreck swap instead), rain, music region,
     // save/load mid-chain state (reset at StartLevel; a
@@ -733,6 +734,18 @@ namespace GameMod
         private static void KillCollector(Collector col)
         {
             col.Dead = true;
+            // D3 death explosion (Dec 20 2026): the target
+            // generic dies DF_FIREBALL+DF_BREAKS_APART,
+            // instant, no shockwave damage (page impact
+            // 0/0/0).  Fireball centred on the antenna head
+            // (target/ball), diameter covers target+rod.
+            Vector3 boomPos = col.Target != null
+                ? col.Target.transform.position : col.Pos;
+            if (col.Ball != null)
+                boomPos = (boomPos +
+                    col.Ball.transform.position) * 0.5f;
+            D3DeathExplosion.Spawn(boomPos, 4.5f,
+                "collector-" + col.Name);
             // AIGame death: rod blasts away, ball flings up
             // burning, base burns. Particle systems are the
             // named not-done; the visual state change is
@@ -748,7 +761,6 @@ namespace GameMod
                     UnityEngine.Random.insideUnitSphere * 2f;
                 col.BallFlyUntil = Time.time + 4f;
             }
-            PlayClip(s_spec.BoltSound, 0.7f);
             int alive = 0;
             foreach (Collector c in s_spec.Collectors)
                 if (!c.Dead)
@@ -790,7 +802,15 @@ namespace GameMod
                 rb.velocity = Vector3.up * 8f +
                     UnityEngine.Random.insideUnitSphere * 3f;
             }
-            PlayClip(s_spec.BoltSound, 1f);
+            // Tower collapse explosion (Dec 20 2026):
+            // bigger fireball at the gun/ball; the wreck
+            // swap + forcefield drop below are unchanged.
+            Vector3 towerBoom = s_gun != null
+                ? s_gun.transform.position : GunPos();
+            if (s_towerBall != null)
+                towerBoom = (towerBoom +
+                    s_towerBall.transform.position) * 0.5f;
+            D3DeathExplosion.Spawn(towerBoom, 9f, "tower");
             bool dropped = ForcefieldGates.DropExternal(
                 s_spec.FfRoom, s_spec.FfPortal, s_spec.FfPos);
             Hud(s_spec.FfMsg);

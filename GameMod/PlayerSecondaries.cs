@@ -390,6 +390,7 @@ namespace GameMod
             s_selected = -1;
             s_pendingIdentity = -1;
             s_guided.Clear();
+            D3Homing.Clear();
             s_spawnTracked.Clear();
             s_pendingSpawn = null;
             s_origLights.Clear();
@@ -709,6 +710,7 @@ namespace GameMod
 
         internal static void Tick()
         {
+            D3Homing.Tick(Time.deltaTime);
             if (!s_active)
                 return;
             if (Time.time <= s_enforceUntil)
@@ -739,6 +741,7 @@ namespace GameMod
                     if (toAim.sqrMagnitude < 0.01f ||
                         speed < 0.01f)
                         continue;
+                    D3Homing.SuppressCarrier(proj);
                     Vector3 want = toAim.normalized * speed;
                     proj.c_rigidbody.velocity = Vector3.Slerp(
                         proj.c_rigidbody.velocity, want,
@@ -1254,6 +1257,66 @@ namespace GameMod
             if (!s_active || s_pendingIdentity < 0 ||
                 team != ProjTeam.PLAYER)
             {
+                // Smart/Cyclone spawn homers (Dec 20 2026):
+                // carrier submunitions fired by Explode
+                // reach here with no pending identity.
+                // D3 spawn pages carry PF_HOMING
+                // (SmartPlasmaHomers fov -0.7071, Swarm);
+                // track them with the D3 consumer. Spawn
+                // phys fields are absent in older
+                // sidecars: fall back to the main page
+                // phys + carrier speed (named earmark,
+                // converter now emits spawn phys).
+                if (s_active && team == ProjTeam.PLAYER &&
+                    s_data != null &&
+                    (proj.m_type ==
+                        ProjPrefab.missile_smart_mini ||
+                     proj.m_type ==
+                        ProjPrefab.missile_pod))
+                {
+                    bool smartMini = proj.m_type ==
+                        ProjPrefab.missile_smart_mini;
+                    D3Sidecar.PlayerSecondaryRecord parent =
+                        Record(s_data, smartMini ? 3 : 8);
+                    if (parent != null &&
+                        parent.SpawnCount > 0)
+                    {
+                        float velMag = proj.c_rigidbody !=
+                            null
+                            ? proj.c_rigidbody.velocity
+                                .magnitude : 0f;
+                        bool spawnPhys =
+                            parent.SpawnPhysFullRotthrust >
+                            0f;
+                        D3Homing.Track(proj,
+                            parent.SpawnName ?? parent.Name,
+                            parent.SpawnHomingFov,
+                            100f,
+                            parent.SpawnThrustTimeS > 0f
+                                ? parent.SpawnThrustTimeS
+                                : parent.HomingThrustTimeS,
+                            spawnPhys
+                                ? parent.SpawnSpeedMps
+                                : velMag,
+                            spawnPhys
+                                ? parent
+                                    .SpawnPhysFullRotthrust
+                                : parent.PhysFullRotthrust,
+                            spawnPhys
+                                ? parent.SpawnPhysRotdrag
+                                : parent.PhysRotdrag,
+                            spawnPhys
+                                ? parent.SpawnPhysMass
+                                : parent.PhysMass,
+                            spawnPhys
+                                ? parent.SpawnPhysDrag
+                                : 0f,
+                            spawnPhys
+                                ? parent
+                                    .SpawnPhysFullThrust
+                                : 0f);
+                    }
+                }
                 HideVisual(proj);
                 RestoreOrigLight(proj);
                 return;
@@ -1276,25 +1339,46 @@ namespace GameMod
                     proj.c_rigidbody.velocity =
                         vel.normalized * rec.SpeedMps;
             }
-            if (rec.HasHoming)
+            // D3 homing (Dec 20 2026): PF_HOMING on the
+            // weapon page decides, not the kind table.
+            // Homing/Mega/Cyclone/Guided carry it; Smart
+            // main does not (its spawn homers do, tracked
+            // above); Mega's homing block was null in
+            // older sidecars so page fields are the
+            // fallback. Guided stays player-steered.
+            // Stock carrier homing is disabled on every
+            // D3 secondary; D3Homing steers tracked
+            // shots at the D3 turn rate.
+            const int kPfHoming = 0x80000;
+            bool pageHoming =
+                (rec.PhysFlags & kPfHoming) != 0;
+            if (rec.Guided)
             {
-                proj.m_homing_strength = rec.HomingStrength;
-                SetPrivateFloat(proj, "m_homing_cur_strength",
-                    rec.HomingStrength);
-                proj.m_homing_min_dot = rec.HomingFovDot;
-                proj.m_homing_max_dist = rec.HomingMaxDistM;
-                proj.m_lockon_sound = !rec.Guided;
+                D3Homing.SuppressCarrier(proj);
+                proj.m_lockon_sound = false;
             }
-            else if (rec.Kind == "dumbfire" ||
-                     rec.Kind == "mortar" ||
-                     rec.Kind == "mega" ||
-                     rec.Kind == "frag" ||
-                     rec.Kind == "napalm_rocket" ||
-                     rec.Kind == "blackshark")
+            else if (pageHoming)
             {
-                proj.m_homing_strength = 0f;
-                SetPrivateFloat(proj, "m_homing_cur_strength",
-                    0f);
+                proj.m_lockon_sound = true;
+                D3Homing.Track(proj, rec.Name,
+                    rec.HasHoming
+                        ? rec.HomingFovDot
+                        : rec.PageHomingFov,
+                    rec.HasHoming
+                        ? rec.HomingMaxDistM : 100f,
+                    rec.HomingThrustTimeS > 0f
+                        ? rec.HomingThrustTimeS
+                        : rec.PageThrustTimeS,
+                    rec.SpeedMps,
+                    rec.PhysFullRotthrust,
+                    rec.PhysRotdrag,
+                    rec.PhysMass,
+                    rec.PhysDrag,
+                    rec.PhysFullThrust);
+            }
+            else
+            {
+                D3Homing.SuppressCarrier(proj);
             }
             // Submunitions (D3 spawn page): Smart homers
             // ride the carrier nova pattern; Frag particles

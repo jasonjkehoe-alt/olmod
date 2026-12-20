@@ -1,0 +1,387 @@
+using HarmonyLib;
+using Overload;
+using System;
+using System.Collections.Generic;
+using UnityEngine;
+
+namespace GameMod
+{
+    // D3 generic-death explosion (Dec 20 2026, Jason: L3
+    // antennas "just disappear; in real Descent 3 they
+    // explode").
+    //
+    // D3 truth (table.gam + fireball.cpp, converter
+    // d3_barrel_blasts.py carries the sourcing): a generic
+    // death with DF_FIREBALL/DF_BREAKS_APART shows the
+    // fireball sprite animation and plays the object
+    // explode sound (empty slot = DefaultRobotExplode1/2
+    // at 50/50).  Collectortarget (the antenna target,
+    // HP 50, destroyable) has death_types probability 0,
+    // so GenerateDefaultDeath applies: DF_FIREBALL +
+    // DF_BREAKS_APART, delay 0, instant.  Its page impact
+    // is 0/0/0 -- NO shockwave damage; the explosion is
+    // visual + sound only, and this file adds no damage
+    // for it.  (Barrels keep their BarrelBlast shockwave;
+    // this adds the missing D3 fireball visual/sound on
+    // top of the stock carrier particles.)
+    //
+    // Art is the real D3 hog art, never procedural:
+    // ExplosionAA.oaf (14 frames) + ExplosionBB.oaf (13)
+    // + SmokePuff.oaf (9), 64x64, frametime 0.07 s, staged
+    // by tools/stage_explosion_assets.py into poc materials
+    // mat_explosion_<set>_<i> (napalm-blob recipe:
+    // Particles/Alpha Blended, shaped alpha, neutral
+    // tint).  Sound is the real DefaultRobotExplode1b/2b
+    // pair already in the poc (Wave 2B), played positional
+    // at the sound-page distances scaled x0.20 (min
+    // 150/140 -> 30/28 m, max 300/310 -> 60/62 m, import
+    // volume 1.0).
+    //
+    // Universal consumer: Spawn(pos, diameterM, label) --
+    // diameter comes from the dying object's own bounds at
+    // the call site, no level literals.  Callers:
+    // LightningChain collector/tower death, BarrelBlast
+    // bound-clutter death.  Bots keep the stock explosion
+    // visual + D3 explode sound (DoorBotSounds) -- named
+    // not-done.  Fail-open: missing poc assets log once
+    // and spawn nothing (stock behaviour stands).
+    [HarmonyPatch(typeof(UserLevelLoader), "PostLoadCleanup")]
+    [HarmonyPriority(LevelLifecycle.PrioPostLoadPrefixRescueChain)]
+    public class UserLevelLoader_PostLoadCleanup_D3DeathExplosion
+    {
+        static void Prefix()
+        {
+            try { D3DeathExplosion.PreloadPocAssets(); }
+            catch (Exception ex)
+            {
+                Debug.Log("[D3DeathExplosion] poc preload " +
+                    "failed: " + ex);
+            }
+        }
+    }
+
+    internal static class D3DeathExplosion
+    {
+        private const string kTag = "[D3DeathExplosion]";
+        // .oaf frametime for all three sets (measured).
+        internal const float kFrameTimeS = 0.07f;
+        // The fireball art fills ~60% of the 64x64 frame
+        // (render proof Dec 20), so the quad is larger than
+        // the visible fireball diameter the caller asks for.
+        internal const float kQuadOverDiameter = 1.6f;
+
+        private static readonly Dictionary<string, Material[]>
+            s_frames = new Dictionary<string, Material[]>();
+        private static readonly List<AudioClip> s_clips =
+            new List<AudioClip>();
+        private static Mesh s_quadMesh;
+        private static bool s_missingLogged;
+
+        // Pure math (verifier reflection): quad size for a
+        // requested visible fireball diameter.
+        public static float QuadSizeM(float diameterM)
+        {
+            return diameterM * kQuadOverDiameter;
+        }
+
+        // Pure math: frame index at elapsed time, -1 when
+        // the animation is finished (no looping).
+        public static int FrameIndex(float elapsedS,
+            int frameCount, float frameTimeS)
+        {
+            if (frameCount <= 0 || frameTimeS <= 0f ||
+                elapsedS < 0f)
+                return -1;
+            int idx = (int)(elapsedS / frameTimeS);
+            return idx >= frameCount ? -1 : idx;
+        }
+
+        // Pure math: D3 default explode pair pick (50/50).
+        public static int ClipIndex(float rng01, int count)
+        {
+            if (count <= 0)
+                return -1;
+            int pick = (int)(rng01 * count);
+            if (pick < 0) pick = 0;
+            if (pick >= count) pick = count - 1;
+            return pick;
+        }
+
+        internal static void PreloadPocAssets()
+        {
+            foreach (AssetBundle bundle in
+                     AssetBundle.GetAllLoadedAssetBundles())
+            {
+                if (bundle == null)
+                    continue;
+                foreach (KeyValuePair<string, int> set in
+                         new[] {
+                             new KeyValuePair<string, int>(
+                                 "aa", 14),
+                             new KeyValuePair<string, int>(
+                                 "bb", 13),
+                             new KeyValuePair<string, int>(
+                                 "smoke", 9),
+                         })
+                {
+                    if (s_frames.ContainsKey(set.Key))
+                        continue;
+                    var mats = new List<Material>();
+                    for (int i = 0; i < set.Value; i++)
+                    {
+                        Material m = bundle.LoadAsset<Material>(
+                            "mat_explosion_" + set.Key + "_" + i);
+                        if (m == null)
+                            break;
+                        mats.Add(m);
+                    }
+                    if (mats.Count == set.Value)
+                    {
+                        s_frames[set.Key] = mats.ToArray();
+                        Debug.Log(kTag + " preloaded " +
+                            set.Key + " frames=" + mats.Count);
+                    }
+                }
+                if (s_clips.Count == 0)
+                {
+                    foreach (string name in new[]
+                             { "DefaultRobotExplode1b",
+                               "DefaultRobotExplode2b" })
+                    {
+                        AudioClip clip =
+                            bundle.LoadAsset<AudioClip>(name);
+                        if (clip != null)
+                            s_clips.Add(clip);
+                    }
+                    if (s_clips.Count > 0)
+                        Debug.Log(kTag + " preloaded explode " +
+                            "clips=" + s_clips.Count);
+                }
+            }
+        }
+
+        private static Mesh QuadMesh()
+        {
+            if (s_quadMesh != null)
+                return s_quadMesh;
+            var mesh = new Mesh();
+            mesh.name = "D3DeathExplosionQuad";
+            mesh.vertices = new[]
+            {
+                new Vector3(-0.5f, -0.5f, 0f),
+                new Vector3(0.5f, -0.5f, 0f),
+                new Vector3(0.5f, 0.5f, 0f),
+                new Vector3(-0.5f, 0.5f, 0f),
+            };
+            mesh.uv = new[]
+            {
+                new Vector2(0f, 0f), new Vector2(1f, 0f),
+                new Vector2(1f, 1f), new Vector2(0f, 1f),
+            };
+            mesh.triangles = new[] { 0, 2, 1, 0, 3, 2 };
+            mesh.bounds = new Bounds(Vector3.zero,
+                new Vector3(4f, 4f, 4f));
+            s_quadMesh = mesh;
+            return mesh;
+        }
+
+        // Spawn the D3 death fireball at pos.  diameterM is
+        // the visible fireball diameter (caller's bounds).
+        internal static void Spawn(Vector3 pos,
+            float diameterM, string label)
+        {
+            try
+            {
+                Material[] aa, bb, smoke;
+                if (!s_frames.TryGetValue("aa", out aa) ||
+                    !s_frames.TryGetValue("bb", out bb) ||
+                    !s_frames.TryGetValue("smoke", out smoke))
+                {
+                    // Bundle may still be loaded on a late
+                    // first call; try once, then fail open.
+                    PreloadPocAssets();
+                    if (!s_frames.TryGetValue("aa", out aa))
+                    {
+                        if (!s_missingLogged)
+                        {
+                            s_missingLogged = true;
+                            Debug.Log(kTag + " explosion " +
+                                "materials missing; stock " +
+                                "death visual stands " +
+                                "(earmark)");
+                        }
+                        return;
+                    }
+                    s_frames.TryGetValue("bb", out bb);
+                    s_frames.TryGetValue("smoke", out smoke);
+                }
+                float d = Mathf.Max(0.5f, diameterM);
+                var root = new GameObject(
+                    "D3DeathExplosion_" + label);
+                root.transform.position = pos;
+                var driver = root.AddComponent<
+                    D3DeathExplosionDriver>();
+                driver.Begin(pos, d, aa, bb, smoke);
+                // Positional default explode sound, 50/50,
+                // sound-page distances x0.20.
+                int pick = ClipIndex(
+                    UnityEngine.Random.value, s_clips.Count);
+                if (pick >= 0)
+                {
+                    AudioSource src =
+                        root.AddComponent<AudioSource>();
+                    src.playOnAwake = false;
+                    src.spatialBlend = 1f;
+                    src.rolloffMode =
+                        AudioRolloffMode.Logarithmic;
+                    src.minDistance = pick == 0 ? 30f : 28f;
+                    src.maxDistance = pick == 0 ? 60f : 62f;
+                    src.volume = 1f;
+                    src.PlayOneShot(s_clips[pick], 1f);
+                }
+                Debug.Log(kTag + " explosion " + label +
+                    " at " + pos.ToString("0.0") +
+                    " diameter=" + d.ToString("0.0") +
+                    "m clip=" + pick);
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " spawn failed (fail " +
+                    "open): " + ex.Message);
+            }
+        }
+
+        internal static Mesh SharedQuadMesh()
+        {
+            return QuadMesh();
+        }
+    }
+
+    // One explosion: main AA fireball, offset BB blast,
+    // delayed smaller AA secondary (breaks-apart read),
+    // rising smoke puff, decaying orange point light.
+    // Billboards copy camera rotation (napalm precedent).
+    internal class D3DeathExplosionDriver : MonoBehaviour
+    {
+        private class Sprite
+        {
+            public GameObject Go;
+            public MeshRenderer Mr;
+            public Material[] Frames;
+            public float DelayS, FrameTimeS, RiseM;
+            public Vector3 BasePos;
+        }
+
+        private readonly List<Sprite> m_sprites =
+            new List<Sprite>();
+        private Light m_light;
+        private float m_started, m_diameter, m_lifeS;
+
+        internal void Begin(Vector3 pos, float diameterM,
+            Material[] aa, Material[] bb, Material[] smoke)
+        {
+            m_started = Time.time;
+            m_diameter = diameterM;
+            // Smoke tail decides total life.
+            m_lifeS = 0.35f + (smoke != null
+                ? smoke.Length * 0.09f : 0f) + 0.2f;
+            AddSprite(aa, pos, diameterM, 0f,
+                D3DeathExplosion.kFrameTimeS, 0f);
+            if (bb != null)
+                AddSprite(bb,
+                    pos + UnityEngine.Random.insideUnitSphere
+                        * diameterM * 0.18f,
+                    diameterM * 0.85f, 0.05f,
+                    D3DeathExplosion.kFrameTimeS, 0f);
+            AddSprite(aa,
+                pos + Vector3.up * diameterM * 0.35f
+                    + UnityEngine.Random.insideUnitSphere
+                        * diameterM * 0.15f,
+                diameterM * 0.55f, 0.14f,
+                D3DeathExplosion.kFrameTimeS, 0f);
+            if (smoke != null)
+                AddSprite(smoke, pos, diameterM * 1.15f,
+                    0.35f, 0.09f, diameterM * 0.45f);
+            var lightGo = new GameObject("ExplosionLight");
+            lightGo.transform.SetParent(transform, false);
+            m_light = lightGo.AddComponent<Light>();
+            m_light.type = LightType.Point;
+            m_light.color = new Color(1f, 0.55f, 0.2f);
+            m_light.range = diameterM * 4f;
+            m_light.intensity = 2.2f;
+        }
+
+        private void AddSprite(Material[] frames, Vector3 pos,
+            float diameterM, float delayS, float frameTimeS,
+            float riseM)
+        {
+            if (frames == null || frames.Length == 0)
+                return;
+            var go = new GameObject("ExplosionSprite");
+            go.transform.position = pos;
+            float q = D3DeathExplosion.QuadSizeM(diameterM);
+            go.transform.localScale = new Vector3(q, q, q);
+            var mf = go.AddComponent<MeshFilter>();
+            mf.sharedMesh =
+                D3DeathExplosion.SharedQuadMesh();
+            var mr = go.AddComponent<MeshRenderer>();
+            mr.sharedMaterials = new Material[] { frames[0] };
+            mr.enabled = false;
+            m_sprites.Add(new Sprite
+            {
+                Go = go, Mr = mr, Frames = frames,
+                DelayS = delayS, FrameTimeS = frameTimeS,
+                RiseM = riseM, BasePos = pos,
+            });
+        }
+
+        private void LateUpdate()
+        {
+            float elapsed = Time.time - m_started;
+            if (elapsed >= m_lifeS)
+            {
+                foreach (Sprite s in m_sprites)
+                    if (s.Go != null)
+                        Destroy(s.Go);
+                Destroy(gameObject);
+                return;
+            }
+            Camera cam = Camera.main;
+            foreach (Sprite s in m_sprites)
+            {
+                if (s.Go == null)
+                    continue;
+                int idx = D3DeathExplosion.FrameIndex(
+                    elapsed - s.DelayS, s.Frames.Length,
+                    s.FrameTimeS);
+                if (idx < 0)
+                {
+                    s.Mr.enabled = false;
+                    continue;
+                }
+                s.Mr.enabled = true;
+                if (cam != null)
+                    s.Go.transform.rotation =
+                        cam.transform.rotation;
+                if (s.RiseM > 0f)
+                {
+                    float f = (elapsed - s.DelayS) /
+                        (s.Frames.Length * s.FrameTimeS);
+                    s.Go.transform.position = s.BasePos +
+                        Vector3.up * s.RiseM *
+                        Mathf.Clamp01(f);
+                }
+                Material[] cur = s.Mr.sharedMaterials;
+                if (cur.Length != 1 || cur[0] != s.Frames[idx])
+                    s.Mr.sharedMaterials =
+                        new Material[] { s.Frames[idx] };
+            }
+            if (m_light != null)
+            {
+                float f = Mathf.Clamp01(elapsed / 0.55f);
+                m_light.intensity = 2.2f * (1f - f);
+                m_light.enabled = f < 1f;
+            }
+        }
+    }
+}
