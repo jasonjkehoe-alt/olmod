@@ -327,6 +327,29 @@ namespace GameMod
                                 r.Gname + " death");
                         }
                     }
+                    // D3 death fireball visual/sound (Dec 20
+                    // 2026): every bound clutter generic dies
+                    // DF_FIREBALL in D3; stock carrier
+                    // particles alone were the placeholder.
+                    // Diameter from the prop's own bounds.
+                    float boomDia = 2.2f;
+                    Renderer[] rends = bound.Prop == null
+                        ? null
+                        : bound.Prop.gameObject
+                            .GetComponentsInChildren<Renderer>(
+                                true);
+                    if (rends != null && rends.Length > 0)
+                    {
+                        Bounds bb = rends[0].bounds;
+                        foreach (Renderer rend in rends)
+                            bb.Encapsulate(rend.bounds);
+                        float maxDim = Mathf.Max(bb.size.x,
+                            Mathf.Max(bb.size.y, bb.size.z));
+                        boomDia = Mathf.Clamp(maxDim * 2.2f,
+                            1.2f, 4.0f);
+                    }
+                    D3DeathExplosion.Spawn(center, boomDia,
+                        r.Gname);
                     if (r.ScriptWeaponRadiusM > 0f &&
                         (r.ScriptWeaponPlayerDamage > 0f ||
                          r.ScriptWeaponGenericDamage > 0f))

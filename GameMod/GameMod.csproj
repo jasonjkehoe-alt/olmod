@@ -190,7 +190,7 @@
     <Compile Include="PickupPopin.cs" />
     <Compile Include="SkyFarClip.cs" />
     <Compile Include="FireDamage.cs" />
-    <Compile Include="BarrelBlast.cs" />
+    <Compile Include="BarrelBlast.cs" /><Compile Include="D3DeathExplosion.cs" />
     <Compile Include="LiveLightProbe.cs" />
     <Compile Include="MaybeFireProbe.cs" />
     <Compile Include="MaybeFireFinalizer.cs" />
@@ -220,6 +220,7 @@
     <Compile Include="CampaignCarry.cs" />
     <Compile Include="PlayerWeapons.cs" />
     <Compile Include="PlayerSecondaries.cs" />
+    <Compile Include="D3Homing.cs" />
     <Compile Include="DoorBotSounds.cs" />
     <Compile Include="AfterburnerPickup.cs" />
     <Compile Include="ForcefieldGates.cs" />

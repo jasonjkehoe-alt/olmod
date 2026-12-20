@@ -381,6 +381,16 @@ namespace GameMod
             public float HomingTerminalSpeedMps;
             public float HomingStrength;
             public bool HomingSilent;
+            // Weapon-page physics (Dec 20 2026 homing):
+            // already in deployed sidecars, parser never
+            // read them. D3Homing derives turn rate /
+            // terminal speed from these.
+            public int PhysFlags;
+            public float PhysMass;
+            public float PhysDrag;
+            public float PhysFullThrust;
+            public float PhysRotdrag;
+            public float PhysFullRotthrust;
             public float DeformTimeS;
             public float DeformRange;
             // Visual recipe (planar ring diameter/alpha/color)
@@ -453,6 +463,21 @@ namespace GameMod
             public float HomingFovDot;
             public float HomingMaxDistM;
             public float HomingStrength;
+            public float HomingThrustTimeS;
+            // Weapon-page physics + page homing fields
+            // (Dec 20 2026 homing; already in deployed
+            // sidecars). Page fields let the consumer
+            // derive Mega homing (PF_HOMING set, homing
+            // block null in older sidecars) and reject
+            // Smart main-missile homing (PF_HOMING clear).
+            public int PhysFlags;
+            public float PhysMass;
+            public float PhysDrag;
+            public float PhysFullThrust;
+            public float PhysRotdrag;
+            public float PhysFullRotthrust;
+            public float PageHomingFov;
+            public float PageThrustTimeS;
             // Spawn/submunition block (null = none).
             public string SpawnName;
             public int SpawnCount;
@@ -460,6 +485,14 @@ namespace GameMod
             public float SpawnImpactGenericDamage;
             public float SpawnSpeedMps;
             public float SpawnLifeS;
+            public float SpawnHomingFov;
+            public int SpawnPhysFlags;
+            public float SpawnPhysMass;
+            public float SpawnPhysDrag;
+            public float SpawnPhysFullThrust;
+            public float SpawnPhysRotdrag;
+            public float SpawnPhysFullRotthrust;
+            public float SpawnThrustTimeS;
             // Burn block (Napalm Rocket; null = all zero).
             public float BurnSecondsPerHit;
             public float BurnCapS;
@@ -5022,6 +5055,12 @@ namespace GameMod
                         (float)(double)lightRgb[0],
                         (float)(double)lightRgb[1],
                         (float)(double)lightRgb[2]);
+                int physFlags;
+                float physMass, physDrag, physFullThrust,
+                    physRotdrag, physFullRotthrust;
+                ReadPhys(page, out physFlags, out physMass,
+                    out physDrag, out physFullThrust,
+                    out physRotdrag, out physFullRotthrust);
                 data.PlayerWeapons.Add(new PlayerWeaponRecord
                 {
                     Index = index,
@@ -5089,6 +5128,12 @@ namespace GameMod
                     HomingTerminalSpeedMps = homTerminal,
                     HomingStrength = homStrength,
                     HomingSilent = homingSilent,
+                    PhysFlags = physFlags,
+                    PhysMass = physMass,
+                    PhysDrag = physDrag,
+                    PhysFullThrust = physFullThrust,
+                    PhysRotdrag = physRotdrag,
+                    PhysFullRotthrust = physFullRotthrust,
                     DeformTimeS = deformTime,
                     DeformRange = deformRange,
                     VisualDiameterM = visualDiameter,
@@ -5104,6 +5149,40 @@ namespace GameMod
             return true;
         }
 
+
+        // Weapon-page physics fields (Dec 20 2026
+        // homing): additive, absent = zeros (older
+        // sidecar), never a refusal.
+        private static void ReadPhys(JObject page,
+            out int flags, out float mass, out float drag,
+            out float fullThrust, out float rotdrag,
+            out float fullRotthrust)
+        {
+            flags = 0;
+            mass = drag = fullThrust = rotdrag =
+                fullRotthrust = 0f;
+            if (page == null)
+                return;
+            int f;
+            if (GetInt(page, "phys_flags", out f))
+                flags = f;
+            float v;
+            if (GetNonNegativeFloat(page, "phys_mass",
+                    out v))
+                mass = v;
+            if (GetNonNegativeFloat(page, "phys_drag",
+                    out v))
+                drag = v;
+            if (GetNonNegativeFloat(page,
+                    "phys_full_thrust", out v))
+                fullThrust = v;
+            if (GetNonNegativeFloat(page, "phys_rotdrag",
+                    out v))
+                rotdrag = v;
+            if (GetNonNegativeFloat(page,
+                    "phys_full_rotthrust", out v))
+                fullRotthrust = v;
+        }
 
         // player_secondaries[] validation (Dec 16, 2026):
         // additive section; absent = empty (older sidecar,
@@ -5359,7 +5438,38 @@ namespace GameMod
                             outRec.HomingFovDot = fov;
                             outRec.HomingMaxDistM = dist;
                             outRec.HomingStrength = strength;
+                            float thrust;
+                            if (GetNonNegativeFloat(homing,
+                                    "thrust_time_s",
+                                    out thrust))
+                                outRec.HomingThrustTimeS =
+                                    thrust;
                         }
+                    }
+                    {
+                        int pf;
+                        float pm, pd, pft, prd, pfr;
+                        ReadPhys(page, out pf, out pm,
+                            out pd, out pft, out prd,
+                            out pfr);
+                        outRec.PhysFlags = pf;
+                        outRec.PhysMass = pm;
+                        outRec.PhysDrag = pd;
+                        outRec.PhysFullThrust = pft;
+                        outRec.PhysRotdrag = prd;
+                        outRec.PhysFullRotthrust = pfr;
+                        float pv;
+                        // homing_fov can be negative
+                        // (Smart homers -0.7071); read raw.
+                        JToken hf = page["homing_fov"];
+                        if (hf != null && (hf.Type ==
+                                JTokenType.Float ||
+                            hf.Type == JTokenType.Integer))
+                            outRec.PageHomingFov =
+                                (float)(double)hf;
+                        if (GetNonNegativeFloat(page,
+                                "thrust_time", out pv))
+                            outRec.PageThrustTimeS = pv;
                     }
                     JObject spawn = rec["spawn"] as JObject;
                     if (spawn != null)
@@ -5386,6 +5496,29 @@ namespace GameMod
                                 sig;
                             outRec.SpawnSpeedMps = ss;
                             outRec.SpawnLifeS = sl;
+                            JToken hf = spawn["homing_fov"];
+                            if (hf != null && (hf.Type ==
+                                    JTokenType.Float ||
+                                hf.Type ==
+                                    JTokenType.Integer))
+                                outRec.SpawnHomingFov =
+                                    (float)(double)hf;
+                            int pf;
+                            float pm, pd, pft, prd, pfr;
+                            ReadPhys(spawn, out pf, out pm,
+                                out pd, out pft, out prd,
+                                out pfr);
+                            outRec.SpawnPhysFlags = pf;
+                            outRec.SpawnPhysMass = pm;
+                            outRec.SpawnPhysDrag = pd;
+                            outRec.SpawnPhysFullThrust = pft;
+                            outRec.SpawnPhysRotdrag = prd;
+                            outRec.SpawnPhysFullRotthrust =
+                                pfr;
+                            float pv;
+                            if (GetNonNegativeFloat(spawn,
+                                    "thrust_time", out pv))
+                                outRec.SpawnThrustTimeS = pv;
                         }
                     }
                     JObject burn = rec["burn"] as JObject;
