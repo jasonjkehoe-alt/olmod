@@ -264,7 +264,7 @@ namespace GameMod {
             uConsole.RegisterCommand("d3gun", "Dev grant D3 player gun (index|name|all|quad) in a D3 sidecar level", PlayerWeapons.DevGrantCommand);
             uConsole.RegisterCommand("d3missile", "Dev grant D3 missile (index|name|all) in a D3 sidecar level", PlayerSecondaries.DevGrantCommand);
             uConsole.RegisterCommand("d3thief", "Dev thief status|steal|drop in a D3 sidecar level", ThiefSteal.DevCommand);
-            uConsole.RegisterCommand("d3hud", "D3 cockpit HUD on|off (default off, stock HUD stands)", D3Hud.DevCommand);
+            uConsole.RegisterCommand("d3hud", "D3 cockpit HUD on|off (default off; F3 toggles in D3 levels, stock HUD stands)", D3Hud.DevCommand);
         }
     }
 

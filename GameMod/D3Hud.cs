@@ -38,11 +38,18 @@ namespace GameMod
     // DEFAULT OFF (preserved, Jason Dec 16: flew the HUD,
     // did not like it, stock HUD default; Dec 20 go was to
     // rebuild the final state, not evidence to flip the
-    // default). Stock Overload HUD every launch; explicit
-    // uConsole "d3hud on" enables (animates to final state,
-    // F3 then toggles), "d3hud off" restores stock whole
-    // immediately. While disabled the gates call the stock
-    // originals and DrawPanels returns before any work.
+    // default). Stock Overload HUD every launch, no panels
+    // and no stock suppression until explicit opt-in:
+    // F3 in a bound D3 level enables + opens (Dec 20 fix:
+    // F3 alone was dead because the tick gated on enabled
+    // and the driver only spawned after "d3hud on"), F3
+    // again closes to stock, F3 reopens; uConsole
+    // "d3hud on" also enables, "d3hud off" restores stock
+    // whole immediately (F3 may re-enable after off).
+    // The driver spawns from DrawPanels in bound levels
+    // even while disabled so it can hear that first F3;
+    // while disabled/closed the gates call the stock
+    // originals and no panels draw.
     //
     // Only in bound D3 levels (D3Sidecar.Get() != null).
     // Fail-open: any exception disables the D3 HUD whole
@@ -122,6 +129,18 @@ namespace GameMod
         {
             return SuppressStock(enabled, bound, open, frame,
                 failed) && frame > 0.01f;
+        }
+
+        // F3 decision (Dec 20 fix, verifier-driven):
+        // 0 = nothing (failed, unbound/non-D3, HUD states
+        // not ok), 1 = enable + open from disabled,
+        // 2 = toggle open/closed while enabled.
+        internal static int F3Action(bool enabled, bool bound,
+            bool hudOk, bool failed)
+        {
+            if (failed || !bound || !hudOk)
+                return 0;
+            return enabled ? 2 : 1;
         }
 
         internal static float GaugeFraction(float value, float max)
@@ -286,8 +305,14 @@ namespace GameMod
 
         private static void TickInner()
         {
-            if (s_failed || !s_enabled)
+            if (s_failed)
                 return;
+            // NOTE: no !s_enabled early return (Dec 20 fix).
+            // The tick must hear F3 while disabled so F3 can
+            // enable + open; bound/HUD-state guards below
+            // keep non-D3 levels and menus untouched, and
+            // SuppressStock keeps stock whole while
+            // disabled/closed.
             if (!Bound())
             {
                 s_boundKey = null;
@@ -312,8 +337,23 @@ namespace GameMod
                 Debug.Log(kTag + " respawn QuickOpen final state");
             }
             s_wasDying = dying;
-            if (HudStatesOk() && Input.GetKeyDown(KeyCode.F3))
-                Toggle();
+            if (Input.GetKeyDown(KeyCode.F3))
+            {
+                int act = F3Action(s_enabled, true,
+                    HudStatesOk(), s_failed);
+                if (act == 1)
+                {
+                    s_enabled = true;
+                    Debug.Log(kTag + " F3 enable: D3 HUD " +
+                        "opted in from default-off, settling " +
+                        "to final state; F3 again closes to " +
+                        "stock HUD.");
+                    if (!s_open)
+                        Toggle();
+                }
+                else if (act == 2)
+                    Toggle();
+            }
             s_frame = FrameAdvance(s_frame, s_open,
                 Time.unscaledDeltaTime);
         }
@@ -341,8 +381,9 @@ namespace GameMod
             PlayCockpitSound();
         }
 
-        // Explicit opt-in only (default off preserved).
-        // uConsole "d3hud on|off"; no arg reports state.
+        // Explicit opt-in only (default off preserved):
+        // F3 in a bound D3 level, or uConsole
+        // "d3hud on|off"; no arg reports state.
         internal static void DevCommand()
         {
             try
@@ -358,7 +399,7 @@ namespace GameMod
                     if (!s_open)
                         Toggle();
                     Debug.Log(kTag + " d3hud on: final-state HUD " +
-                        "settling in; F3 toggles while enabled.");
+                        "settling in; F3 toggles open/closed.");
                 }
                 else if (string.Equals(arg, "off",
                         StringComparison.OrdinalIgnoreCase))
@@ -367,13 +408,14 @@ namespace GameMod
                     s_open = false;
                     s_frame = 0f;
                     Debug.Log(kTag + " d3hud off; stock HUD " +
-                        "stands.");
+                        "stands (F3 or d3hud on re-enables).");
                 }
                 else
                 {
                     Debug.Log(kTag + " d3hud enabled=" + s_enabled +
                         " open=" + s_open +
-                        " (default off; d3hud on|off)");
+                        " (default off; F3 in D3 level or " +
+                        "d3hud on|off)");
                 }
             }
             catch (Exception ex)
@@ -734,6 +776,12 @@ namespace GameMod
         {
             try
             {
+                // Spawn the F3 listener in bound D3 levels
+                // even while disabled (Dec 20 fix; cheap
+                // null check once spawned). Without this
+                // the first F3 could never be heard.
+                if (s_driver == null && !s_failed && Bound())
+                    EnsureDriver();
                 if (!s_enabled || s_failed || !HudStatesOk())
                     return;
                 if (!PanelsVisible(s_enabled, Bound(), s_open,
