@@ -108,12 +108,12 @@ def main():
     check("no level literals in coordinator",
           not re.search(r'd3_sp_level\d', rebind))
 
-    print("== bad controls: pre-fix HEAD leaks ==")
-    head_sidecar = git_show("HEAD:GameMod/D3Sidecar.cs")
+    print("== bad controls: pre-fix c2a6855 leaks ==")
+    head_sidecar = git_show("c2a6855:GameMod/D3Sidecar.cs")
     check("BAD pre-fix: no ForceRebind (refusal cached)",
           "ForceRebind" not in head_sidecar)
-    check("BAD pre-fix: no D3Rebind.cs in HEAD",
-          git_show("HEAD:GameMod/D3Rebind.cs") == "")
+    check("BAD pre-fix: no D3Rebind.cs in c2a6855",
+          git_show("c2a6855:GameMod/D3Rebind.cs") == "")
     globes = read(os.path.join(root, "GameMod",
                                "D3GlobePickups.cs"))
     check("one-shot consumer pattern exists (null=stock)",
