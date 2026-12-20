@@ -98,6 +98,14 @@ namespace GameMod
             if (!isSwitch || __instance.m_special_index == kMine31SpecialIndex
                 || __instance.m_special_index == CircularDoorPatch.kCircularDoorSpecialIndex)
                 return true;
+            // Dec 20 2026 universal destroyable death: never
+            // claim a stock-carrier D3 switch (guard below owns
+            // it, repeatable) or a BarrelBlast-bound SWITCH
+            // destroyable (guys, destroyable switches -- those
+            // must die with the D3 fireball, not press-latch).
+            if (D3SwitchCarrierGuard.IsGuarded(__instance)
+                || BarrelBlast.IsBound(__instance))
+                return true;
 
             int id = __instance.GetInstanceID();
             // Already activated: one-time switch, swallow further damage.
@@ -206,6 +214,198 @@ namespace GameMod
             // component is removed before the animation completes.
             if (!m_finished && m_moving != null)
                 m_moving.localPosition = m_target;
+        }
+    }
+
+    // D3 switch-carrier guard (Dec 20 2026, scripted-effects
+    // catalogue P0-1 switch scope): non-destroyable D3
+    // switches on the stock SWITCH_ONETIME carrier (94
+    // campaign-wide; L3 RadioToggle1-4, RadioDoorSwitch1/2,
+    // DataTransferSwitch) must NOT disappear when shot. D3
+    // truth: generic flags 1 (not destroyable), shooting
+    // fires EVT_COLLIDE + toggle anim + AmbSwitch sound and
+    // it can be shot again. Before this guard HatchHandlePress
+    // claimed every SWITCH destroyable: no "moving" child ->
+    // stock explode (button gone); with one -> one-shot latch.
+    //
+    // HOW: sidecar switches[] records with carrier "stock"
+    // and destroyable=false bind at StartLevel (after
+    // BarrelBlast, priority 813 < 814) to the nearest SWITCH
+    // Destroyable within 2 m that is not mine_31 (31),
+    // circular-door marker (33) or BarrelBlast-bound.
+    // ApplyDamage prefix on a bound switch: fire its
+    // triggered_on_death links (same ActivateScriptLink call
+    // ExplodeNow uses) EVERY hit -- repeatable, 0.25 s
+    // per-switch cooldown against pellet/link spam (named
+    // tuning) -- and swallow the damage. The switch never
+    // dies, never latches in our code; script-side gating
+    // (ScriptBase.did_activate) still applies where the
+    // converter wired one-shot scripts.
+    //
+    // EARMARKS (named, not silent): AmbSwitch31/11 clips are
+    // NOT in the poc bundle (string census Dec 20: 0 hits),
+    // so no switch click yet -- staging poc clips is the
+    // P0-2/P1-2 job. Toggle animation (aObjPlayAnim) is
+    // P1-1; stock carrier has no D3 model to animate.
+    // mine_31 twist / mine_32 press keep their latch
+    // behaviour untouched.
+    public static class D3SwitchCarrierGuard
+    {
+        private const string kTag = "[D3SwitchCarrier]";
+        private const float kMatchToleranceM = 2.0f;
+        private const float kRefireCooldownS = 0.25f;
+
+        private class Guarded
+        {
+            public D3Sidecar.SwitchRecord Record;
+            public float LastFiredAt = -10f;
+            public int FireCount;
+        }
+
+        private static readonly Dictionary<int, Guarded>
+            s_guarded = new Dictionary<int, Guarded>();
+
+        internal static bool IsGuarded(Destroyable d)
+        {
+            return d != null && s_guarded.ContainsKey(
+                d.GetInstanceID());
+        }
+
+        [HarmonyPatch(typeof(GameplayManager), "StartLevel")]
+        [HarmonyPriority(813)]
+        public static class StartLevelPatch
+        {
+            static void Postfix()
+            {
+                try { Bind(); }
+                catch (System.Exception ex)
+                {
+                    Debug.Log(kTag + " bind failed (fail open): "
+                        + ex.Message);
+                }
+            }
+        }
+
+        internal static void Bind()
+        {
+            s_guarded.Clear();
+            D3Sidecar.SidecarData data = D3Sidecar.Get();
+            if (data == null || data.Switches == null
+                || data.Switches.Count == 0)
+            {
+                Debug.Log(kTag + " no sidecar switches records"
+                    + " -- stock switches stay stock");
+                return;
+            }
+            var candidates = new List<D3Sidecar.SwitchRecord>();
+            foreach (var rec in data.Switches)
+            {
+                if (rec.Carrier == "stock" && !rec.Destroyable)
+                    candidates.Add(rec);
+            }
+            if (candidates.Count == 0)
+            {
+                Debug.Log(kTag + " no non-destroyable stock"
+                    + " switches in this level");
+                return;
+            }
+            var dests = new List<Destroyable>();
+            foreach (Destroyable d in
+                UnityEngine.Object.FindObjectsOfType<Destroyable>())
+            {
+                if (d != null
+                    && d.m_explode_type
+                        == Destroyable.ExplodeType.SWITCH
+                    && d.m_special_index != 31
+                    && d.m_special_index != 33
+                    && !BarrelBlast.IsBound(d))
+                    dests.Add(d);
+            }
+            var pairs = new List<KeyValuePair<float,
+                KeyValuePair<int, int>>>();
+            for (int i = 0; i < candidates.Count; i++)
+            {
+                for (int j = 0; j < dests.Count; j++)
+                {
+                    float dist = Vector3.Distance(
+                        candidates[i].Pos,
+                        dests[j].transform.position);
+                    if (dist <= kMatchToleranceM)
+                        pairs.Add(new KeyValuePair<float,
+                            KeyValuePair<int, int>>(dist,
+                            new KeyValuePair<int, int>(i, j)));
+                }
+            }
+            pairs.Sort((a, b) => a.Key.CompareTo(b.Key));
+            var usedRec = new HashSet<int>();
+            var usedDest = new HashSet<int>();
+            foreach (var pair in pairs)
+            {
+                int i = pair.Value.Key;
+                int j = pair.Value.Value;
+                if (usedRec.Contains(i) || usedDest.Contains(j))
+                    continue;
+                usedRec.Add(i);
+                usedDest.Add(j);
+                s_guarded[dests[j].GetInstanceID()] = new Guarded
+                {
+                    Record = candidates[i],
+                };
+            }
+            Debug.Log(kTag + " guarded " + s_guarded.Count
+                + " of " + candidates.Count
+                + " non-destroyable stock switch(es) "
+                + "(repeatable, never disappear; AmbSwitch "
+                + "clips not in poc -- earmark)");
+        }
+
+        [HarmonyPatch(typeof(Destroyable), "ApplyDamage")]
+        public static class ApplyDamagePatch
+        {
+            static bool Prefix(Destroyable __instance,
+                DamageInfo di)
+            {
+                try
+                {
+                    Guarded g;
+                    if (__instance == null
+                        || !s_guarded.TryGetValue(
+                            __instance.GetInstanceID(), out g))
+                        return true;
+                    if (Time.time - g.LastFiredAt
+                        < kRefireCooldownS)
+                        return false;
+                    g.LastFiredAt = Time.time;
+                    g.FireCount++;
+                    int linkCount = 0;
+                    List<ScriptBase> links =
+                        __instance.triggered_on_death;
+                    if (links != null)
+                    {
+                        linkCount = links.Count;
+                        foreach (ScriptBase item in links)
+                            item.SendMessage(
+                                "ActivateScriptLink", null,
+                                SendMessageOptions
+                                    .DontRequireReceiver);
+                    }
+                    Debug.Log(kTag + " switch '"
+                        + (g.Record.Name ?? g.Record.Gname)
+                        + "' (" + g.Record.Gname + ") hit #"
+                        + g.FireCount + " at "
+                        + __instance.transform.position
+                        + ": fired " + linkCount
+                        + " link(s), damage swallowed "
+                        + "(D3 flags 1, not destroyable)");
+                    return false;
+                }
+                catch (System.Exception ex)
+                {
+                    Debug.Log(kTag + " prefix failed "
+                        + "(fail open): " + ex.Message);
+                    return true;
+                }
+            }
         }
     }
 }

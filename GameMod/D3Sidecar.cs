@@ -898,9 +898,25 @@ namespace GameMod
         // RadiusM is impact_size x SCALE 0.20. Consumer
         // BarrelBlast.cs binds by MineIndex + nearest Pos and
         // requires a live Destroyable there.
+        // One KillObject death_types outcome (Dec 20 2026
+        // universal destroyable death): probability roll,
+        // delay range, DF_FIREBALL/DF_BREAKS_APART shockwave.
+        internal class DeathOutcomeRecord
+        {
+            public int Probability;
+            public float DelayMinS;
+            public float DelayMaxS;
+            public bool Shockwave;
+        }
+
         internal class BarrelBlastRecord
         {
             public string Gname;
+            // prop_clutter (mine bind) / reactorturret /
+            // switch_destroyable (nearest-Destroyable bind,
+            // MineIndex -1). Absent on pre-Dec-20 sidecars =
+            // prop_clutter.
+            public string Carrier;
             public string Model;
             public int MineIndex;
             public Vector3 Pos;
@@ -917,6 +933,24 @@ namespace GameMod
             public float ScriptWeaponImpactTimeS;
             public float ScriptWeaponPlayerDamage;
             public float ScriptWeaponGenericDamage;
+            // KillObject roll table; empty on older sidecars
+            // (legacy ShockwaveProbability/DelayMin/Max path).
+            public List<DeathOutcomeRecord> DeathOutcomes =
+                new List<DeathOutcomeRecord>();
+        }
+
+        // switches[] record (Dec 20 2026): taxonomy carrier +
+        // generic-page destroyable truth. Consumer:
+        // D3SwitchCarrierGuard (HatchHandlePress.cs) keeps
+        // non-destroyable stock-carrier switches alive and
+        // repeatable; destroyable ones die via BarrelBlast.
+        internal class SwitchRecord
+        {
+            public string Name;
+            public string Gname;
+            public string Carrier; // stock / mine_30/31/32...
+            public bool Destroyable;
+            public Vector3 Pos;
         }
 
         // scripted_lighting[] records (contract section 4, added
@@ -1468,6 +1502,8 @@ namespace GameMod
                 new List<GlassRecord>();
             public List<BarrelBlastRecord> BarrelBlasts =
                 new List<BarrelBlastRecord>();
+            public List<SwitchRecord> Switches =
+                new List<SwitchRecord>();
             // Breaking-glass sound (Dec 17 2026): table.gam
             // "BreakingGlass" page record, null on older sidecars
             // / levels with no glass. GlassGuard consumer.
@@ -3606,7 +3642,7 @@ namespace GameMod
                                     !GetPos(rec, out bpos) ||
                                     !GetInt(rec, "mine_index",
                                         out mineIndex) ||
-                                    mineIndex < 0 ||
+                                    mineIndex < -1 ||
                                     mineIndex > 200 ||
                                     !GetNonNegativeFloat(rec,
                                         "radius_m", out radiusM) ||
@@ -3638,6 +3674,9 @@ namespace GameMod
                                     new BarrelBlastRecord
                                 {
                                     Gname = GetString(rec, "gname"),
+                                    Carrier =
+                                        GetString(rec, "carrier")
+                                        ?? "prop_clutter",
                                     Model = GetString(rec, "model"),
                                     MineIndex = mineIndex,
                                     Pos = bpos,
@@ -3687,6 +3726,40 @@ namespace GameMod
                                     record.ScriptWeaponGenericDamage =
                                         swGeneric;
                                 }
+                                JArray outcomes =
+                                    rec["death_outcomes"] as JArray;
+                                if (outcomes != null)
+                                {
+                                    foreach (JToken tok in outcomes)
+                                    {
+                                        JObject oc = tok as JObject;
+                                        int oprob;
+                                        float olo, ohi;
+                                        bool oshock;
+                                        if (oc == null ||
+                                            !GetInt(oc, "probability",
+                                                out oprob) ||
+                                            oprob < 0 || oprob > 100 ||
+                                            !GetNonNegativeFloat(oc,
+                                                "delay_min_s",
+                                                out olo) ||
+                                            !GetNonNegativeFloat(oc,
+                                                "delay_max_s",
+                                                out ohi) ||
+                                            ohi > 30f ||
+                                            !GetBool(oc, "shockwave",
+                                                out oshock))
+                                            continue;
+                                        record.DeathOutcomes.Add(
+                                            new DeathOutcomeRecord
+                                        {
+                                            Probability = oprob,
+                                            DelayMinS = olo,
+                                            DelayMaxS = ohi,
+                                            Shockwave = oshock,
+                                        });
+                                    }
+                                }
                                 data.BarrelBlasts.Add(record);
                             }
                             if (skipped > 0)
@@ -3696,6 +3769,49 @@ namespace GameMod
                                     + data.BarrelBlasts.Count
                                     + " record(s) stand.");
                         }
+                    }
+                }
+
+                // switches[] validation (Dec 20 2026 universal
+                // destroyable death): additive, absent/older =
+                // empty list (guard off, stock behaviour).
+                // Malformed record skipped + logged only.
+                {
+                    JArray swArr = root["switches"] as JArray;
+                    if (swArr != null)
+                    {
+                        int swSkipped = 0;
+                        for (int i = 0; i < swArr.Count; i++)
+                        {
+                            JObject rec = swArr[i] as JObject;
+                            Vector3 spos;
+                            if (rec == null ||
+                                GetString(rec, "gname") == null ||
+                                !GetPos(rec, out spos))
+                            {
+                                swSkipped++;
+                                continue;
+                            }
+                            bool sdest;
+                            if (!GetBool(rec, "destroyable",
+                                    out sdest))
+                                sdest = false;
+                            data.Switches.Add(new SwitchRecord
+                            {
+                                Name = GetString(rec, "name"),
+                                Gname = GetString(rec, "gname"),
+                                Carrier =
+                                    GetString(rec, "carrier"),
+                                Destroyable = sdest,
+                                Pos = spos,
+                            });
+                        }
+                        if (swSkipped > 0)
+                            Log("[D3Sidecar] switches: skipped "
+                                + swSkipped
+                                + " malformed record(s); "
+                                + data.Switches.Count
+                                + " record(s) stand.");
                     }
                 }
 
