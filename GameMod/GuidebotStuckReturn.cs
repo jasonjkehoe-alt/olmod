@@ -70,6 +70,18 @@ namespace GameMod
         // counter can never climb past 51 while wedged; counting reset firings
         // is the equivalent of a ~3 s threshold on the raw counter.
         private const int kResetFiringsToTrigger = 3;
+        // Off-route overshoot grace (Dec 21, seg-1576 chain): a
+        // path re-create after drifting off-route resets the path
+        // index to ~0 (Dec 13: 154 -> 0 in terrain seg 1576).
+        // Counting stuck resets immediately teleports a bot that
+        // steering recovery has not yet had a chance to fly out.
+        // A pull-back larger than this many indices opens a grace
+        // window; recovery counting resumes after it, so a bot
+        // still wedged then teleports as before (delayed, not
+        // denied). Named tuning: 20 indices / 6 s.
+        private const int kPullbackIndices = 20;
+        private const float kPullbackGraceSeconds = 6.0f;
+        private static float s_pullbackGraceUntil = -1f;
         // LIMITLESS (Nov 19): there is deliberately no cap on recoveries or
         // teleports per goal. The 3-per-goal budget was removed because it bit
         // hardest in the worst stretches (the slot, the pipe and 42/807 are all
@@ -183,6 +195,18 @@ namespace GameMod
             // budget — see the trigger below.)
             if (idx != s_lastPathIndex)
             {
+                if (s_lastPathIndex - idx > kPullbackIndices)
+                {
+                    s_pullbackGraceUntil =
+                        (float)GameplayManager.m_game_time +
+                        kPullbackGraceSeconds;
+                    ResetFreeSpaceWindow();
+                    Debug.Log("[GuidebotStuckReturn] path index " +
+                        "pull-back " + s_lastPathIndex + " -> " + idx +
+                        " (off-route re-create); recovery grace " +
+                        kPullbackGraceSeconds + " s for steering " +
+                        "recovery before teleport backstop counts");
+                }
                 s_lastPathIndex = idx;
                 s_resetFirings = 0;
             }
@@ -203,7 +227,11 @@ namespace GameMod
             // below (return / teleport-forward, limitless, logged).
             bool freeSpaceStall = CheckFreeSpaceStall(__instance, gameTime);
 
-            if (s_resetFirings < kResetFiringsToTrigger && !freeSpaceStall)
+            bool inGrace = gameTime < s_pullbackGraceUntil;
+            if (inGrace)
+                s_resetFirings = 0;
+            if ((s_resetFirings < kResetFiringsToTrigger &&
+                 !freeSpaceStall) || inGrace)
                 return;
             s_resetFirings = 0;
 

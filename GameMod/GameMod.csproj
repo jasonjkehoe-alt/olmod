@@ -182,6 +182,7 @@
     <Compile Include="GuidebotSteering.cs" />
     <Compile Include="GuidebotBnodes.cs" />
     <Compile Include="GuidebotDebugBeams.cs" />
+    <Compile Include="GuideBotCommands.cs" />
     <Compile Include="SwitchRotateOnce.cs" />
     <Compile Include="HatchHandlePress.cs" />
     <Compile Include="CircularDoor.cs" />
