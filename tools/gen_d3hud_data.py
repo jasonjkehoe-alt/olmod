@@ -90,6 +90,23 @@ add_tex('hudenergy', 'art', 'hudenergy')
 add_tex('hudburn', 'art', 'hudburn')
 # Real D3 reticle art (Dec 20 final-state HUD): quadrant +
 # centre pieces, mirrored/composited at runtime.
+# Shield ring frames + key/pass inventory icons (Dec 20
+# evening): cockpit.cpp shieldring01-05 defaults; key
+# bitmaps are the real D3 key face art per identity.
+for i in range(5):
+    add_tex('shieldring%d' % i, 'art', 'ShieldRing0%d' % (i + 1))
+for name, stem in [('key_level0', 'level0key'),
+                   ('key_g1', 'keycardgreen'),
+                   ('key_r1', 'keycardred'),
+                   ('key_y1', 'keycardyellow'),
+                   ('key_x1', 'keycardbad'),
+                   ('key_bivouac', 'bivouacmain'),
+                   ('key_dam', 'damkeymain'),
+                   ('key_builders', 'builderskey'),
+                   ('key_collectors', 'collectorskey'),
+                   ('key_priests', 'priestskey'),
+                   ('key_bad', 'badkey')]:
+    add_tex(name, 'art', stem)
 add_tex('retquad', 'art', 'Ret_pr1b')
 add_tex('retcenter', 'art', 'ret_pr5b')
 

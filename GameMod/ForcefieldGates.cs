@@ -136,6 +136,35 @@ namespace GameMod
             return false;
         }
 
+        // Pass-gate census for one security code (Dec 20
+        // HUD key strip): how many pass gates accept this
+        // code and how many have already dropped. total=0
+        // when no gate accepts it (L1/L3 keys, X-1 old
+        // pass) -- the key then stays valid all level.
+        internal static void PassGateCounts(string code,
+            out int total, out int done)
+        {
+            total = 0;
+            done = 0;
+            if (string.IsNullOrEmpty(code))
+                return;
+            foreach (Gate gate in s_gates)
+            {
+                if (gate.Rec == null || gate.Rec.Kind != "pass" ||
+                    gate.Rec.PassOwners == null)
+                    continue;
+                foreach (string owner in gate.Rec.PassOwners)
+                {
+                    if (PassCode(owner) == code)
+                    {
+                        total++;
+                        if (gate.Done) done++;
+                        break;
+                    }
+                }
+            }
+        }
+
         internal static void StartLevel()
         {
             s_active = false;

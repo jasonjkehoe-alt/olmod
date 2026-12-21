@@ -32,6 +32,34 @@ namespace GameMod
     // art, Ret_pr1b/ret_pr5b reticle art. Gauge/reticle
     // textures are composited at runtime from that art so
     // shield/energy/afterburner fractions stay live.
+    //
+    // Dec 20 evening flight (Jason): HUD much better, but
+    // transparent areas read as opaque squares and the
+    // centre gauge must show energy/power properly; add a
+    // key/pass inventory strip on the right. Root cause of
+    // the squares, proven on the embedded bin: the
+    // monitorhousing + every prim/sec icon PNG is 100%
+    // opaque (housing corners/window (33,41,49), icons
+    // black) -- in D3 those bitmaps sit on 3D monitor
+    // meshes / black HUD quads, so the backdrop was never
+    // alpha. Fix: flood-key the backdrop out at load
+    // (border-connected only, largest component kept, so
+    // the housing window and dark weapon bodies survive).
+    // Gauge rebuilt to D3 truth (Descent3-src
+    // huddisplay.cpp + hud.inf/pyrocockpit.inf): BOTH side
+    // arcs are ENERGY (hudenergy, right mirrored, bottom
+    // fill, spent top at alpha/4), shield is the
+    // ShieldRing01-05 frame around the ship, burn is the
+    // hudburn top arc left-fill spent at alpha/4. The old
+    // composite made the right arc a tinted shield copy
+    // and resampled the arc art into a procedural disc.
+    // Key strip: level key set derived from sidecar
+    // pickups[role=security_key] (L1 Level0key, L2 G/R/Y/X
+    // passes, L3 Bivouackey, L4/L5 none), real D3 key
+    // bitmaps, grey before pickup, bright when held,
+    // grey+USED once every pass gate accepting it has
+    // dropped (no longer valid); set re-derives per level
+    // so a previous level's keys disappear.
     // Layout fractions match the offline render proof
     // (dec20-hud-render.png, D3 target vs ours, 16:9).
     //
@@ -152,6 +180,32 @@ namespace GameMod
             if (f < 0f) return 0f;
             if (f > 1f) return 1f;
             return f;
+        }
+
+        // D3 shield-ring frame (huddisplay.cpp
+        // RenderHUDShieldValue): img = ceil((1-sf-0.1)*5);
+        // img>=5 draws nothing (shield <=10%), img<0 clamps
+        // to frame 0 (full ring). Returns -1 = no ring.
+        internal static int ShieldRingFrame(float shieldFrac)
+        {
+            float sf = GaugeFraction(shieldFrac, 1f);
+            int img = (int)Math.Ceiling((1f - sf - 0.1f) * 5f);
+            if (img >= 5) return -1;
+            return img < 0 ? 0 : img;
+        }
+
+        // Key inventory state (pure, verifier-driven):
+        // 0 = not yet picked up (grey), 1 = held (bright),
+        // 2 = used / no longer valid (grey, every pass gate
+        // accepting it already dropped). A held key with
+        // no pass gates (L1/L3) stays held until level end.
+        internal static int KeyState(bool held, int gatesTotal,
+            int gatesDone)
+        {
+            if (!held) return 0;
+            if (gatesTotal > 0 && gatesDone >= gatesTotal)
+                return 2;
+            return 1;
         }
 
         // Settle easing: 0 = panels below screen, 1 = exact
@@ -487,6 +541,7 @@ namespace GameMod
                 int wavLen = r.ReadInt32();
                 s_wav = r.ReadBytes(wavLen);
             }
+            KeyOutBackgrounds();
             Debug.Log(kTag + " data loaded: " + s_textures.Count +
                 " textures, wav " + s_wav.Length + " B");
             return true;
@@ -526,8 +581,300 @@ namespace GameMod
             return px[y * w + x];
         }
 
+        // ---- backdrop keying (Dec 20 opaque-square fix) ----
+        // Flood from the border through backdrop pixels only,
+        // then keep the largest opaque component (drops
+        // backdrop shadow speckles). Mode 0 = housing
+        // backdrop colour (33,41,49) +-20/255 per channel;
+        // the enclosed window is the same colour but not
+        // border-connected, so it survives. Mode 1 = near-
+        // black icon/key backdrop (max channel <=24/255);
+        // dark weapon/key bodies are enclosed by glow/frame
+        // and survive. Pure on Color[] (verifier-driven);
+        // returns pixels keyed transparent.
+        internal static int FloodKeyBackdrop(Color[] px, int w,
+            int h, int mode)
+        {
+            if (px == null || w <= 0 || h <= 0 ||
+                px.Length < w * h)
+                return 0;
+            Func<Color, bool> isBackdrop = c =>
+            {
+                if (c.a <= 0.01f) return false;
+                if (mode == 0)
+                    return Math.Abs(c.r - 33f / 255f) <= 20f / 255f &&
+                        Math.Abs(c.g - 41f / 255f) <= 20f / 255f &&
+                        Math.Abs(c.b - 49f / 255f) <= 20f / 255f;
+                return Math.Max(c.r, Math.Max(c.g, c.b)) <=
+                    24f / 255f;
+            };
+            bool[] seen = new bool[w * h];
+            var queue = new Queue<int>();
+            Action<int, int> seed = (x, y) =>
+            {
+                int i = y * w + x;
+                if (!seen[i] && isBackdrop(px[i]))
+                {
+                    seen[i] = true;
+                    queue.Enqueue(i);
+                }
+            };
+            for (int x = 0; x < w; x++) { seed(x, 0); seed(x, h - 1); }
+            for (int y = 0; y < h; y++) { seed(0, y); seed(w - 1, y); }
+            int keyed = 0;
+            while (queue.Count > 0)
+            {
+                int i = queue.Dequeue();
+                px[i].a = 0f;
+                keyed++;
+                int x = i % w, y = i / w;
+                if (x + 1 < w) seed(x + 1, y);
+                if (x > 0) seed(x - 1, y);
+                if (y + 1 < h) seed(x, y + 1);
+                if (y > 0) seed(x, y - 1);
+            }
+            // Keep only the largest opaque component.
+            bool[] visited = new bool[w * h];
+            var best = new List<int>();
+            for (int start = 0; start < w * h; start++)
+            {
+                if (visited[start] || px[start].a <= 0.01f)
+                    continue;
+                var comp = new List<int>();
+                var q = new Queue<int>();
+                visited[start] = true;
+                q.Enqueue(start);
+                while (q.Count > 0)
+                {
+                    int i = q.Dequeue();
+                    comp.Add(i);
+                    int x = i % w, y = i / w;
+                    int[] nb = { x + 1 < w ? i + 1 : -1,
+                        x > 0 ? i - 1 : -1,
+                        y + 1 < h ? i + w : -1,
+                        y > 0 ? i - w : -1 };
+                    foreach (int j in nb)
+                    {
+                        if (j >= 0 && !visited[j] &&
+                            px[j].a > 0.01f)
+                        {
+                            visited[j] = true;
+                            q.Enqueue(j);
+                        }
+                    }
+                }
+                if (comp.Count > best.Count) best = comp;
+            }
+            if (best.Count > 0)
+            {
+                var keep = new HashSet<int>(best);
+                for (int i = 0; i < w * h; i++)
+                    if (px[i].a > 0.01f && !keep.Contains(i))
+                    {
+                        px[i].a = 0f;
+                        keyed++;
+                    }
+            }
+            return keyed;
+        }
+
+        private static void KeyOutBackgrounds()
+        {
+            try
+            {
+                foreach (var kv in s_textures)
+                {
+                    Texture2D tex = kv.Value;
+                    if (tex == null) continue;
+                    int mode;
+                    if (kv.Key == "monitorhousing") mode = 0;
+                    else if (kv.Key.StartsWith("prim") ||
+                             kv.Key.StartsWith("sec") ||
+                             kv.Key.StartsWith("key_")) mode = 1;
+                    else continue;
+                    // Level0key / icon plaques are full-bleed
+                    // card art, not a shape on black: keep.
+                    if (kv.Key == "key_level0" ||
+                        kv.Key == "key_builders" ||
+                        kv.Key == "key_collectors" ||
+                        kv.Key == "key_priests")
+                        continue;
+                    Color[] px = tex.GetPixels();
+                    int keyed = FloodKeyBackdrop(px, tex.width,
+                        tex.height, mode);
+                    if (keyed > 0)
+                    {
+                        tex.SetPixels(px);
+                        tex.Apply(false);
+                    }
+                    Debug.Log(kTag + " backdrop keyed " + kv.Key +
+                        ": " + keyed + "/" + px.Length +
+                        " px transparent");
+                }
+            }
+            catch (Exception ex)
+            {
+                // Fail soft: opaque art stands, HUD still draws.
+                Debug.Log(kTag + " backdrop keying failed " +
+                    "(opaque art stands): " + ex.Message);
+            }
+        }
+
+        // ---- key/pass inventory (right strip) ----
+        // D3 name -> embedded icon texture + short label.
+        // Icons are the real D3 key bitmaps (keycard*.ogf
+        // face art, bivouacmain.ogf, level0key.ogf PASSKEY
+        // card, damkeymain/builders/collectors/priests/
+        // badkey). Unmapped identities draw label-only
+        // (no procedural substitute) and log once.
+        private class KeyArt { public string Tex; public string Label; }
+        private static readonly Dictionary<string, KeyArt>
+            kKeyArt = new Dictionary<string, KeyArt>
+        {
+            { "Level0key", new KeyArt { Tex = "key_level0", Label = "PASSKEY" } },
+            { "G-1 Security Pass", new KeyArt { Tex = "key_g1", Label = "G-1" } },
+            { "Equipment Room Key", new KeyArt { Tex = "key_g1", Label = "G-1" } },
+            { "R-1 Security Pass", new KeyArt { Tex = "key_r1", Label = "R-1" } },
+            { "Y-1 Security Pass", new KeyArt { Tex = "key_y1", Label = "Y-1" } },
+            { "X-1 Security Pass", new KeyArt { Tex = "key_x1", Label = "X-1" } },
+            { "Bivouackey", new KeyArt { Tex = "key_bivouac", Label = "MAIN KEY" } },
+            { "Damkey", new KeyArt { Tex = "key_dam", Label = "DAM KEY" } },
+            { "Damkey-2", new KeyArt { Tex = "key_dam", Label = "DAM KEY" } },
+            { "Damkey-3", new KeyArt { Tex = "key_dam", Label = "DAM KEY" } },
+            { "Damkey-4", new KeyArt { Tex = "key_dam", Label = "DAM KEY" } },
+            { "Builders' Icon", new KeyArt { Tex = "key_builders", Label = "BUILDERS" } },
+            { "Collectors' Icon", new KeyArt { Tex = "key_collectors", Label = "COLLECTORS" } },
+            { "Priest's Icon", new KeyArt { Tex = "key_priests", Label = "PRIEST'S" } },
+            { "Lev1badkey", new KeyArt { Tex = "key_bad", Label = "BAD KEY" } },
+        };
+
+        internal class KeyEntry
+        {
+            public string Name;
+            public string Label;
+            public Texture2D Icon;
+            public int State; // KeyState: 0 grey, 1 held, 2 used
+        }
+
+        private static List<KeyEntry> s_keyEntries =
+            new List<KeyEntry>();
+        private static float s_keyScanAt = -10f;
+        private static string s_keyLevelKey;
+        private static readonly HashSet<string> s_keyWarned =
+            new HashSet<string>();
+
+        // Level key set + held state, refreshed at most
+        // twice a second. Held = placed security-key item
+        // absent from the world (the afterburner/quad/pass
+        // placed-vs-present rule; covers save/checkpoint
+        // after pickup and thief re-drop). Used = held and
+        // every ForcefieldGates pass gate accepting its
+        // code has dropped.
+        private static List<KeyEntry> RefreshKeys()
+        {
+            float now = Time.realtimeSinceStartup;
+            string levelKey = LevelKey();
+            if (now - s_keyScanAt < 0.5f &&
+                levelKey == s_keyLevelKey)
+                return s_keyEntries;
+            s_keyScanAt = now;
+            s_keyLevelKey = levelKey;
+            var entries = new List<KeyEntry>();
+            try
+            {
+                D3Sidecar.SidecarData data = D3Sidecar.Get();
+                if (data != null)
+                {
+                    var present = new List<Vector3>();
+                    foreach (Item item in UnityEngine.Object
+                                 .FindObjectsOfType<Item>())
+                    {
+                        if (item != null &&
+                            item.m_type == ItemType.KEY_SECURITY &&
+                            item.transform != null)
+                            present.Add(item.transform.position);
+                    }
+                    var seenNames = new HashSet<string>();
+                    foreach (var rec in data.Pickups)
+                    {
+                        if (rec.Role != "security_key" ||
+                            string.IsNullOrEmpty(rec.D3Name) ||
+                            !seenNames.Add(rec.D3Name))
+                            continue;
+                        bool isPresent = false;
+                        foreach (Vector3 pos in present)
+                            if (Vector3.Distance(pos, rec.Pos) <= 2f)
+                                isPresent = true;
+                        int gatesTotal, gatesDone;
+                        ForcefieldGates.PassGateCounts(
+                            ForcefieldGates.PassCode(rec.D3Name),
+                            out gatesTotal, out gatesDone);
+                        KeyArt art;
+                        Texture2D icon = null;
+                        string label = rec.D3Name.ToUpperInvariant();
+                        if (kKeyArt.TryGetValue(rec.D3Name, out art))
+                        {
+                            icon = Tex(art.Tex);
+                            label = art.Label;
+                        }
+                        if (icon == null &&
+                            s_keyWarned.Add(rec.D3Name))
+                            Debug.Log(kTag + " key icon missing " +
+                                "for '" + rec.D3Name +
+                                "' (label-only strip entry; " +
+                                "stage its real D3 bitmap)");
+                        entries.Add(new KeyEntry
+                        {
+                            Name = rec.D3Name,
+                            Label = label,
+                            Icon = icon,
+                            State = KeyState(!isPresent,
+                                gatesTotal, gatesDone),
+                        });
+                    }
+                    entries.Sort((a, b) =>
+                        string.Compare(a.Label, b.Label,
+                            StringComparison.Ordinal));
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " key refresh failed " +
+                    "(strip stands): " + ex.Message);
+                return s_keyEntries;
+            }
+            bool changed = entries.Count != s_keyEntries.Count;
+            if (!changed)
+                for (int i = 0; i < entries.Count; i++)
+                    if (entries[i].Name != s_keyEntries[i].Name ||
+                        entries[i].State != s_keyEntries[i].State)
+                        changed = true;
+            if (changed)
+            {
+                var parts = new List<string>();
+                foreach (KeyEntry e in entries)
+                    parts.Add(e.Label + "=" +
+                        (e.State == 1 ? "held" :
+                         e.State == 2 ? "used" : "not-yet"));
+                Debug.Log(kTag + " keys [" +
+                    string.Join(", ", parts.ToArray()) + "]");
+            }
+            s_keyEntries = entries;
+            return entries;
+        }
+
         // ---- gauge texture (real arcs + ship, live fractions) ----
 
+        // D3 gauge composite (huddisplay.cpp + hud.inf
+        // layout, 640x480 coords scaled to the canvas):
+        // energy arcs 64px at x265 / mirrored ending x381,
+        // y394; shield ring 80px at (283,377); ship 42px
+        // at (303,396); burn arc 64px at (290,365). Canvas
+        // span = energy arc to arc = 116 D3 px, centre
+        // x323 y417. Spent portions draw at alpha/4, D3
+        // exactly. No opaque disc: only a translucent well
+        // inside the shield ring so the ship stays readable;
+        // everything outside the art is transparent.
         private static Texture2D GaugeTexture(int shield,
             int energy, int burn)
         {
@@ -540,101 +887,119 @@ namespace GameMod
                 s_gaugeTex.wrapMode = TextureWrapMode.Clamp;
                 s_gaugeTex.filterMode = FilterMode.Bilinear;
             }
-            Color[] energyPx = Pixels("hudenergy");
-            Color[] burnPx = Pixels("hudburn");
-            Color[] shipPx = Pixels("hudship");
-            Texture2D eTex = Tex("hudenergy");
-            Texture2D bTex = Tex("hudburn");
-            Texture2D sTex = Tex("hudship");
             float sf = GaugeFraction(shield, 100f);
             float ef = GaugeFraction(energy, 100f);
             float bf = GaugeFraction(burn, 100f);
             Color[] px = new Color[S * S];
-            float c = S * 0.5f;
+            float u = S / 116f;          // D3 px -> canvas px
+            float cx = S * 0.5f, cy = S * 0.5f + 6f * u;
+            // Translucent well inside the shield ring only.
+            float wellR = 40f * u;
             for (int yb = 0; yb < S; yb++)
             {
-                int iy = S - 1 - yb;       // image row, top = 0
+                int iy = S - 1 - yb;
                 for (int x = 0; x < S; x++)
                 {
-                    float dx = x - c, dy = iy - c; // dy down +
-                    float r = Mathf.Sqrt(dx * dx + dy * dy);
-                    Color col = new Color(0, 0, 0, 0);
-                    if (r <= S * 0.49f)
-                    {
-                        col = new Color(0.09f, 0.10f, 0.13f, 1f);
-                        if (r > S * 0.29f)
-                        {
-                            bool top = dy < 0 &&
-                                Mathf.Abs(dx) < -dy * 0.85f;
-                            bool bottom = dy > 0 &&
-                                Mathf.Abs(dx) < dy * 0.62f;
-                            if (top)
-                            {
-                                if (Mathf.Abs(dx) <=
-                                    -dy * 0.85f * bf && bf > 0f)
-                                    col = Sample(burnPx,
-                                        bTex != null ? bTex.width : 0,
-                                        bTex != null ? bTex.height : 0,
-                                        x / (float)S,
-                                        iy / (S * 0.55f));
-                            }
-                            else if (!bottom && dx < 0)
-                            {
-                                if (iy >= S * (1f - ef) && ef > 0f)
-                                    col = Sample(energyPx,
-                                        eTex != null ? eTex.width : 0,
-                                        eTex != null ? eTex.height : 0,
-                                        x / (S * 1.5f), iy / (float)S);
-                            }
-                            else if (!bottom && dx >= 0)
-                            {
-                                if (iy >= S * (1f - sf) && sf > 0f)
-                                {
-                                    col = Sample(energyPx,
-                                        eTex != null ? eTex.width : 0,
-                                        eTex != null ? eTex.height : 0,
-                                        (S - x) / (S * 1.5f),
-                                        iy / (float)S);
-                                    col.r = Mathf.Min(1f, col.r * 1.08f);
-                                    col.g *= 0.92f;
-                                    col.b *= 0.45f;
-                                }
-                            }
-                            if (col.a < 0.05f)
-                                col = new Color(0.09f, 0.10f,
-                                    0.13f, 1f);
-                            else
-                                col.a = 1f;
-                        }
-                        else
-                        {
-                            col = new Color(0.23f, 0.24f, 0.31f, 1f);
-                            // green ship art, centre box
-                            float sw = S * 0.42f;
-                            float u = (x - (c - sw * 0.5f)) / sw;
-                            float v = (iy - (c - sw * 0.5f)) / sw;
-                            if (u >= 0f && u <= 1f &&
-                                v >= 0f && v <= 1f)
-                            {
-                                Color ship = Sample(shipPx,
-                                    sTex != null ? sTex.width : 0,
-                                    sTex != null ? sTex.height : 0,
-                                    u, v);
-                                if (ship.a > 0.05f)
-                                    col = Color.Lerp(col, ship,
-                                        ship.a);
-                            }
-                        }
-                        if (r > S * 0.475f ||
-                            (r > S * 0.285f && r < S * 0.30f))
-                            col = new Color(0.42f, 0.45f, 0.52f, 1f);
-                    }
-                    px[yb * S + x] = col;
+                    float dx = x - cx, dy = iy - cy;
+                    if (dx * dx + dy * dy <= wellR * wellR)
+                        px[yb * S + x] =
+                            new Color(0.07f, 0.08f, 0.11f, 0.67f);
                 }
             }
+            // Energy: both arcs, bottom fill, spent alpha/4.
+            BlitArc(px, S, "hudenergy", cx - 58f * u,
+                cy - 23f * u, 64f * u, false, ef, true);
+            BlitArc(px, S, "hudenergy", cx - 6f * u,
+                cy - 23f * u, 64f * u, true, ef, true);
+            // Burn: top arc, left fill, spent alpha/4.
+            BlitArc(px, S, "hudburn", cx - 33f * u,
+                cy - 52f * u, 64f * u, false, bf, false);
+            // Shield ring frame around the ship.
+            int frame = ShieldRingFrame(sf);
+            if (frame >= 0)
+                Blit(px, S, "shieldring" + frame, cx - 40f * u,
+                    cy - 40f * u, 80f * u, 80f * u, false, 1f);
+            // Ship centre.
+            Blit(px, S, "hudship", cx - 23f * u, cy - 23f * u,
+                46f * u, 46f * u, false, 1f);
             s_gaugeTex.SetPixels(px);
             s_gaugeTex.Apply(false);
             return s_gaugeTex;
+        }
+
+        // Blit one gauge arc with D3 spent/fill split:
+        // vertical=true fills from the bottom (energy),
+        // else from the left (burn). Spent alpha/4.
+        private static void BlitArc(Color[] px, int S, string name,
+            float x0, float y0, float size, bool mirror,
+            float frac, bool vertical)
+        {
+            Texture2D tex = Tex(name);
+            Color[] src = Pixels(name);
+            if (tex == null || src == null) return;
+            int n = Mathf.RoundToInt(size);
+            for (int iy = 0; iy < n; iy++)
+            {
+                for (int ix = 0; ix < n; ix++)
+                {
+                    float u = mirror ? 1f - ix / (float)n
+                                     : ix / (float)n;
+                    float v = iy / (float)n;
+                    Color c = Sample(src, tex.width, tex.height,
+                        u, v);
+                    if (c.a <= 0.01f) continue;
+                    bool filled = vertical
+                        ? v >= 1f - frac
+                        : u <= frac;
+                    // Mirror arc: fill split is on v too
+                    // (D3 mirrors the whole quad, split row
+                    // is the same), u only flips the art.
+                    if (!filled) c.a *= 0.25f;
+                    Blend(px, S, Mathf.RoundToInt(x0) + ix,
+                        Mathf.RoundToInt(y0) + iy, c);
+                }
+            }
+        }
+
+        private static void Blit(Color[] px, int S, string name,
+            float x0, float y0, float w, float h, bool mirror,
+            float alpha)
+        {
+            Texture2D tex = Tex(name);
+            Color[] src = Pixels(name);
+            if (tex == null || src == null) return;
+            int nw = Mathf.RoundToInt(w), nh = Mathf.RoundToInt(h);
+            for (int iy = 0; iy < nh; iy++)
+            {
+                for (int ix = 0; ix < nw; ix++)
+                {
+                    float u = mirror ? 1f - ix / (float)nw
+                                     : ix / (float)nw;
+                    Color c = Sample(src, tex.width, tex.height,
+                        u, iy / (float)nh);
+                    if (c.a <= 0.01f) continue;
+                    c.a *= alpha;
+                    Blend(px, S, Mathf.RoundToInt(x0) + ix,
+                        Mathf.RoundToInt(y0) + iy, c);
+                }
+            }
+        }
+
+        // Alpha-over into the gauge canvas. iy is image row
+        // (top = 0); canvas rows are bottom-up (GetPixels).
+        private static void Blend(Color[] px, int S, int x, int iy,
+            Color c)
+        {
+            if (x < 0 || x >= S || iy < 0 || iy >= S) return;
+            int i = (S - 1 - iy) * S + x;
+            Color dst = px[i];
+            float a = c.a + dst.a * (1f - c.a);
+            if (a <= 0.001f) { px[i] = new Color(0, 0, 0, 0); return; }
+            px[i] = new Color(
+                (c.r * c.a + dst.r * dst.a * (1f - c.a)) / a,
+                (c.g * c.a + dst.g * dst.a * (1f - c.a)) / a,
+                (c.b * c.a + dst.b * dst.a * (1f - c.a)) / a,
+                a);
         }
 
         // ---- reticle texture (real Ret_pr1b quadrants) ----
@@ -793,6 +1158,7 @@ namespace GameMod
             public int shield;
             public int energy;
             public int burn;
+            public List<KeyEntry> keys;
         }
 
         private static HudSnapshot s_snapshot;
@@ -882,7 +1248,9 @@ namespace GameMod
                     shield = shield,
                     energy = energy,
                     burn = burn,
+                    keys = RefreshKeys(),
                 };
+                LogValues(shield, energy, burn);
             }
             catch (Exception ex)
             {
@@ -891,6 +1259,19 @@ namespace GameMod
                 Debug.Log(kTag + " panel snapshot failed, stock " +
                     "HUD stands (fail open): " + ex);
             }
+        }
+
+        private static float s_valueLogAt = -10f;
+        private static void LogValues(int shield, int energy,
+            int burn)
+        {
+            float now = Time.realtimeSinceStartup;
+            if (now - s_valueLogAt < 5f) return;
+            s_valueLogAt = now;
+            Debug.Log(kTag + " values shield=" + shield +
+                " energy=" + energy + " burn=" + burn +
+                " ringFrame=" +
+                ShieldRingFrame(GaugeFraction(shield, 100f)));
         }
 
         private static void PanelArt(bool primary, Player player,
@@ -968,6 +1349,7 @@ namespace GameMod
                         0.5f * H - rd * 0.5f, rd, rd), s.reticle);
                     GUI.color = prev;
                 }
+                DrawKeyStrip(s, W, H);
             }
             catch (Exception ex)
             {
@@ -980,6 +1362,45 @@ namespace GameMod
             {
                 GUI.color = prev;
             }
+        }
+
+        // Right-side key/pass inventory: small real D3 key
+        // icons, grey before pickup, bright held, grey +
+        // USED when no longer valid. Fades with settle ease.
+        private static void DrawKeyStrip(HudSnapshot s, float W,
+            float H)
+        {
+            if (s.keys == null || s.keys.Count == 0) return;
+            float icon = 0.075f * H;
+            float x = W - icon - 0.018f * W;
+            float y = 0.16f * H;
+            float step = icon + 0.038f * H;
+            Color prev = GUI.color;
+            foreach (KeyEntry e in s.keys)
+            {
+                if (e.Icon != null)
+                {
+                    GUI.color = e.State == 1
+                        ? new Color(1f, 1f, 1f, s.ease)
+                        : e.State == 2
+                            ? new Color(0.55f, 0.55f, 0.55f,
+                                0.85f * s.ease)
+                            : new Color(0.42f, 0.42f, 0.42f,
+                                0.55f * s.ease);
+                    GUI.DrawTexture(new Rect(x, y, icon, icon),
+                        e.Icon);
+                }
+                s_panelStyle.normal.textColor = e.State == 1
+                    ? new Color(0.15f, 1f, 0.35f, s.ease)
+                    : new Color(0.65f, 0.65f, 0.65f,
+                        0.8f * s.ease);
+                string label = e.State == 2
+                    ? e.Label + " USED" : e.Label;
+                GUI.Label(new Rect(x - icon * 0.5f, y + icon,
+                    icon * 2f, 0.032f * H), label, s_panelStyle);
+                y += step;
+            }
+            GUI.color = prev;
         }
 
         private static void EnsureStyles(float H)

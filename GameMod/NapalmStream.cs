@@ -629,20 +629,62 @@ namespace GameMod
         // ---- storm rain (lightning-chain levels) ----
         // D3 weather.cpp DoRainEffect: windshield droplets
         // + distance rain lines (FADING_LINE, colour
-        // 200,200,255) + puddle drops, only outside.
-        // TSND bands prove L3 rain audio (rainhigh1/
-        // rainalow1); visual intensity from script is
-        // unrecovered -- named tuning. Gated by the
-        // sidecar lightning_chain record (outdoor storm
-        // levels), never a level literal. Outdoor test:
-        // raycast up 25 m, no hit = outside. Streaks are
-        // pooled line quads falling around the camera;
-        // droplets reuse the overlay path at low alpha.
+        // 200,200,255) + puddle drops, only when
+        // OBJECT_OUTSIDE(viewer) -- terrain cell or
+        // RF_EXTERNAL room. TSND bands prove L3 rain audio
+        // (rainhigh1/rainlow1); visual intensity from
+        // script is unrecovered -- named tuning. Gated by
+        // the sidecar lightning_chain record (outdoor storm
+        // levels), never a level literal, so L1 (no chain)
+        // is exempt by data.
+        //
+        // Dec 20 evening flight (Jason): rain looked good
+        // but sometimes indoors. Old gate was ONE raycast
+        // up 25 m from the camera: tall rooms, doorways and
+        // missing ceiling colliders read "outside", the
+        // +-18 m spawn box seeded streaks inside adjacent
+        // rooms, and 0.9 s streaks kept falling through
+        // roofs / after stepping indoors (D3 lines live
+        // 0.001 s, one frame). Fix, data-driven:
+        //  - player outdoor = RotatingLight.ClassifyOutdoor
+        //    (sidecar terrain_bounds + every containing
+        //    segment a terrain cube), the established
+        //    outdoor classification; any containing indoor
+        //    segment vetoes. High above terrain (no
+        //    containing segment) falls back to terrain
+        //    bounds + multi-ray sky-clear.
+        //  - stepping indoors kills every streak at once.
+        //  - each spawn point is vetoed inside an indoor
+        //    segment or under a roof, and its life is
+        //    capped at the first surface below so streaks
+        //    die on roofs/terrain instead of falling
+        //    through into rooms.
+        // Transitions log pos + reason for flight checks.
         private static bool s_rainEnabled;
         private static readonly List<Particle> s_rain =
             new List<Particle>();
         private static Material s_rainMat;
         private static bool s_rainLogged;
+        private static bool s_rainOutside;
+        private static float s_rainCheckAt = -10f;
+        private const int kRainLevelMask = (1 << 14) | (1 << 15);
+
+        // Pure spawn decision (verifier-driven).
+        internal static bool RainShouldSpawn(bool enabled,
+            bool outside)
+        {
+            return enabled && outside;
+        }
+
+        // Pure streak life cap: fall speed 22 m/s, die at
+        // the surface below; never longer than the old
+        // 0.9 s, never spawn with <0.05 s to live.
+        internal static float RainLifeCap(float distBelow)
+        {
+            float life = distBelow / 22f;
+            if (life > 0.9f) life = 0.9f;
+            return life;
+        }
 
         internal static void SetRainEnabled(bool on)
         {
@@ -655,8 +697,95 @@ namespace GameMod
                     s_rainLogged = true;
                     Debug.Log(kTag + " storm rain enabled " +
                         "(lightning-chain level, D3 " +
-                        "weather.cpp model)");
+                        "weather.cpp model, outdoor-gated)");
                 }
+            }
+            else
+            {
+                KillRain();
+                s_rainOutside = false;
+            }
+        }
+
+        private static void KillRain()
+        {
+            foreach (Particle p in s_rain)
+            {
+                if (!p.Active) continue;
+                p.Active = false;
+                if (p.Go != null) p.Go.SetActive(false);
+            }
+        }
+
+        // Outdoor truth for a position, with reason.
+        // Indoor-segment veto first, then terrain-cube
+        // classification, then bounds+sky fallback.
+        private static bool IsOutdoor(Vector3 pos,
+            out string reason)
+        {
+            reason = "indoor";
+            try
+            {
+                D3Sidecar.SidecarData data = D3Sidecar.Get();
+                if (data == null || data.TerrainBounds == null)
+                {
+                    reason = "no-terrain-bounds";
+                    return false;
+                }
+                Vector3[] sizes =
+                    RotatingLight.ContainingSegmentSizes(pos);
+                bool anyIndoor = false;
+                foreach (Vector3 size in sizes)
+                    if (!SkyLightGate.IsTerrainCubeSize(size))
+                        anyIndoor = true;
+                if (anyIndoor)
+                {
+                    reason = "indoor-segment";
+                    return false;
+                }
+                if (RotatingLight.ClassifyOutdoor(data, pos,
+                        sizes))
+                {
+                    reason = "terrain-cube";
+                    return true;
+                }
+                if (!data.IsInsideTerrainBounds(pos))
+                {
+                    reason = "outside-terrain-bounds";
+                    return false;
+                }
+                if (sizes.Length > 0)
+                {
+                    reason = "terrain-bounds-only";
+                    return false;
+                }
+                // Above the terrain cubes: sky must be clear
+                // over the player and a 6 m cross, 60 m up,
+                // level geometry only.
+                Vector3[] probes =
+                {
+                    pos, pos + new Vector3(6f, 0f, 0f),
+                    pos + new Vector3(-6f, 0f, 0f),
+                    pos + new Vector3(0f, 0f, 6f),
+                    pos + new Vector3(0f, 0f, -6f),
+                };
+                foreach (Vector3 probe in probes)
+                {
+                    if (Physics.Raycast(probe, Vector3.up, 60f,
+                            kRainLevelMask,
+                            QueryTriggerInteraction.Ignore))
+                    {
+                        reason = "roof-ray";
+                        return false;
+                    }
+                }
+                reason = "sky-clear";
+                return true;
+            }
+            catch (Exception ex)
+            {
+                reason = "probe-failed:" + ex.Message;
+                return false;
             }
         }
 
@@ -666,10 +795,23 @@ namespace GameMod
             Camera cam = Camera.main;
             if (cam == null) return;
             Vector3 cp = cam.transform.position;
-            bool outside = !Physics.Raycast(cp,
-                Vector3.up, 25f);
+            float now = Time.time;
+            if (now - s_rainCheckAt >= 0.2f)
+            {
+                s_rainCheckAt = now;
+                string reason;
+                bool outside = IsOutdoor(cp, out reason);
+                if (outside != s_rainOutside)
+                {
+                    s_rainOutside = outside;
+                    Debug.Log(kTag + " rain " +
+                        (outside ? "OUTDOORS" : "INDOORS") +
+                        " (" + reason + ") at " + cp);
+                    if (!outside) KillRain();
+                }
+            }
             float dt = Time.deltaTime;
-            if (outside)
+            if (RainShouldSpawn(s_rainEnabled, s_rainOutside))
             {
                 // ~20-35 lines/frame in D3 at full
                 // intensity; pool-capped equivalent.
@@ -678,12 +820,12 @@ namespace GameMod
                     Vector3 p = cp +
                         cam.transform.right *
                             UnityEngine.Random.Range(
-                                -18f, 18f) +
+                                -12f, 12f) +
                         Vector3.up * UnityEngine.Random
-                            .Range(4f, 14f) +
+                            .Range(3f, 10f) +
                         cam.transform.forward *
                             UnityEngine.Random.Range(
-                                -6f, 22f);
+                                -4f, 16f);
                     SpawnRain(p);
                 }
             }
@@ -703,6 +845,21 @@ namespace GameMod
 
         private static void SpawnRain(Vector3 pos)
         {
+            // Per-streak vetoes (Dec 20 indoor rain): never
+            // seed inside an indoor segment or under a
+            // roof; cap life at the surface below.
+            string reason;
+            if (!IsOutdoor(pos, out reason))
+                return;
+            RaycastHit hit;
+            float life = 0.9f;
+            if (Physics.Raycast(pos, Vector3.down, out hit,
+                    25f, kRainLevelMask,
+                    QueryTriggerInteraction.Ignore))
+            {
+                life = RainLifeCap(hit.distance);
+                if (life < 0.05f) return;
+            }
             if (s_rainMat == null)
             {
                 Shader sh = Shader.Find(
@@ -738,7 +895,7 @@ namespace GameMod
             p.Active = true;
             p.Vel = new Vector3(0f, -22f, 0f);
             p.BornAt = Time.time;
-            p.LifeS = 0.9f;
+            p.LifeS = life;
             p.DiameterM = 0.03f;
             p.Go.transform.position = pos;
             // Thin vertical streak.
