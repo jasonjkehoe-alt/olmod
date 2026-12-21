@@ -41,6 +41,7 @@ namespace GameMod
     // selection by number key). Fail-open: any exception logs
     // once and disables the menu, stock guidebot untouched.
     [HarmonyPatch(typeof(Robot), "DoModeGuidebot")]
+    [HarmonyPriority(500)]
     public class Robot_DoModeGuidebot_GuideBotCommandsSpawn
     {
         static void Prefix(Robot __instance)
@@ -124,6 +125,11 @@ namespace GameMod
             switch (n)
             {
                 case 1:
+                    if (GuidebotGoalRouter.ShouldHandleFindObjective())
+                    {
+                        GuidebotGoalRouter.ActivateCurrentGoal(Robot.m_guidebot);
+                        break;
+                    }
                     int next = Robot.FindNextGuidebotObjective(
                         force_find: true);
                     if (next == -1)
@@ -138,6 +144,7 @@ namespace GameMod
                         " -> " + (AIGuidebotSubmodeType)next);
                     break;
                 case 2:
+                    GuidebotGoalRouter.Deactivate("F4 return to ship");
                     Robot.m_guidebot_goal =
                         AIGuidebotSubmodeType.GO_TO_PLAYER;
                     Debug.Log("[GuideBotCommands] return to ship" +
@@ -145,6 +152,7 @@ namespace GameMod
                         "unproven earmark)");
                     break;
                 case 3:
+                    GuidebotGoalRouter.Deactivate("F4 escort/wait");
                     Robot.m_guidebot_goal =
                         AIGuidebotSubmodeType.WANDER_NEAR_PLAYER;
                     Debug.Log("[GuideBotCommands] escort/wait " +

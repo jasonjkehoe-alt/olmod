@@ -74,6 +74,26 @@ namespace GameMod
         private static D3Sidecar.SidecarData s_data;
         private static MethodInfo s_updateSegments;
         private static bool s_updateSegmentsSearched;
+        internal static int StateRevision;
+
+        // True when an active kind=="pass" forcefield near pos accepts a
+        // security pass the player ALREADY holds (so Pass 1 BFS lets
+        // GuideBot lead the player through to open it).
+        internal static bool IsPassOwnedForcefieldAt(Vector3 pos, float radius = 3.5f)
+        {
+            if (!s_active || s_gates.Count == 0 || s_ownedPasses.Count == 0)
+                return false;
+            foreach (Gate gate in s_gates)
+            {
+                if (gate.Rec == null || gate.Rec.Kind != "pass" ||
+                    gate.Rec.PassOwners == null)
+                    continue;
+                if (Vector3.Distance(gate.Rec.Pos, pos) <= radius &&
+                    PassGateShouldDrop(gate.Rec.PassOwners, s_ownedPasses, 0f, 1f))
+                    return true;
+            }
+            return false;
+        }
 
         // Pass identity is the leading security code
         // (Dec 15 2026, L2 flight-2 defect 10 -- PROVEN root
@@ -167,6 +187,7 @@ namespace GameMod
 
         internal static void StartLevel()
         {
+            StateRevision++;
             s_active = false;
             s_data = null;
             s_gates.Clear();
@@ -273,8 +294,11 @@ namespace GameMod
                 if (Vector3.Distance(pos, rec.Pos) <= 2.0f)
                 {
                     if (s_ownedPasses.Add(rec.D3Name))
+                    {
+                        StateRevision++;
                         Debug.Log(kTag + " pass collected: " +
                             rec.D3Name);
+                    }
                     return rec.D3Name;
                 }
             }
@@ -520,6 +544,7 @@ namespace GameMod
             if (gate.Go.activeSelf != up)
             {
                 gate.Go.SetActive(up);
+                StateRevision++;
                 RefreshSegments();
                 Debug.Log(kTag + " field " +
                     (gate.Rec.Room ?? "?") + " " +
@@ -676,6 +701,7 @@ namespace GameMod
             if (best.gameObject.activeSelf)
             {
                 best.gameObject.SetActive(false);
+                StateRevision++;
                 RefreshSegments();
             }
             Debug.Log(kTag + " field " + (roomName ?? "?") +

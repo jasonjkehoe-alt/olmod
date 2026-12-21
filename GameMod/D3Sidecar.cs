@@ -1128,6 +1128,8 @@ namespace GameMod
             public Vector3 Centre;
             public Vector3 Extents;
             public bool HasBounds; // room items: AABB centre/extents
+            public bool Outdoor;
+            public int Segnum = -1;
         }
 
         internal class GoalEventRecord
@@ -1215,6 +1217,7 @@ namespace GameMod
         {
             public int Index;
             public string Title;
+            public List<string> Aliases = new List<string>();
             public string ItemName; // may be null
             public string Description; // may be null
             public string CompletionMessage; // may be null
@@ -1516,6 +1519,151 @@ namespace GameMod
             public int AnimMovingSm = -1;
         }
 
+        // Universal GuideBot legs, crossings & nav records (Dec 21 2026).
+        // Per-record FAIL-OPEN: one malformed record logs and skips that
+        // record alone; never refuses the whole sidecar. Bounds mirror
+        // converters/d3_guidebot_crossings.py and tools/sidecar_bounds.py.
+        private const float kGbCoordAbsMax = 10000f;
+        private const float kGbDoorwayPushMin = 0.5f;
+        private const float kGbDoorwayPushMax = 64f;
+        private const float kGbReachMinM = 0.25f;
+        private const float kGbReachMaxM = 12f;
+        private const int kGbMaxApproachWps = 16;
+        private const int kGbMaxLegPairs = 64;
+        private const int kGbMaxWaypoints = 64;
+        private const int kGbMaxDetourSegs = 256;
+
+        internal class GuidebotLegRecord
+        {
+            public string Name;
+            public string Mode = "monotonic"; // monotonic|non_monotonic|ordered
+            public float ReachM = 2.0f;
+            public bool Reassert;
+            public string Reason;
+            public List<int[]> Legs = new List<int[]>();
+            public List<int> OrderedSegments = new List<int>();
+            public List<Vector3> Waypoints = new List<Vector3>();
+            public Dictionary<int, int> StartIndexByToSeg =
+                new Dictionary<int, int>();
+        }
+
+        internal class GuidebotDoorwayRecord
+        {
+            public int FromSeg;
+            public int ToSeg;
+            public Vector3 Crossing;
+            public float Near = 8f;
+            public float Far = 16f;
+            public List<Vector3> Approach = new List<Vector3>();
+            public string Reason;
+        }
+
+        internal class GuidebotRidgeRecord
+        {
+            public float ZMin;
+            public float ZMax;
+            public float ClimbY;
+            public List<int[]> Legs = new List<int[]>();
+            public List<Vector3> Waypoints = new List<Vector3>();
+            public string Reason;
+        }
+
+        internal class GuidebotBlockedLegRecord
+        {
+            public int SegA;
+            public int SegB;
+            public List<int> Detour = new List<int>();
+            public string Reason;
+        }
+
+        internal class GuidebotDirectedBlockRecord
+        {
+            public int FromSeg;
+            public int ToSeg;
+            public List<int> Detour = new List<int>();
+            public string Reason;
+        }
+
+        internal class GuidebotCrossingsRecord
+        {
+            public int Version = 1;
+            public string Source;
+            public List<GuidebotDoorwayRecord> Doorways =
+                new List<GuidebotDoorwayRecord>();
+            public List<GuidebotRidgeRecord> Ridges =
+                new List<GuidebotRidgeRecord>();
+            public List<GuidebotBlockedLegRecord> BlockedLegs =
+                new List<GuidebotBlockedLegRecord>();
+            public List<GuidebotDirectedBlockRecord> DirectedBlocks =
+                new List<GuidebotDirectedBlockRecord>();
+            public int RejectedCount;
+        }
+
+        internal class NavEdgeRecord
+        {
+            public int ToRoom;
+            public int ToIndex;
+            public int Flags;
+            public int Cost;
+            public float MaxRad;
+        }
+
+        internal class NavNodeRecord
+        {
+            public Vector3 Pos;
+            public List<NavEdgeRecord> Edges = new List<NavEdgeRecord>();
+        }
+
+        internal class NavBlockerRefRecord
+        {
+            public string Kind;
+            public int Index;
+            public Vector3 Pos;
+            public float DistM;
+        }
+
+        internal class NavHandoffRecord
+        {
+            public int TerrainSlot;
+            public int OutdoorNode;
+            public int IndoorRoom;
+            public int IndoorNode;
+            public int CostOutToIn;
+            public int CostInToOut;
+            public Vector3 OutdoorPos;
+            public Vector3 IndoorPos;
+            public int CommitNode = -1;
+            public int CommitSeg = -1;
+            public Vector3 CommitPos;
+            public bool HasCommitPos;
+            public NavBlockerRefRecord BlockerRef;
+            public bool DynamicGating;
+        }
+
+        internal class NavChainRecord
+        {
+            public int FromHandoff;
+            public int ToHandoff;
+            public int Cost;
+            public int Hops;
+            public List<int> TerrainSlots = new List<int>();
+            public List<int[]> Nodes = new List<int[]>();
+        }
+
+        internal class NavGraphRecord
+        {
+            public int TotalNodes;
+            public int TotalEdges;
+            public List<int> TerrainSlots = new List<int>();
+            public Dictionary<int, List<NavNodeRecord>> Slots =
+                new Dictionary<int, List<NavNodeRecord>>();
+            public List<NavHandoffRecord> Handoffs =
+                new List<NavHandoffRecord>();
+            public List<NavChainRecord> Chains =
+                new List<NavChainRecord>();
+            public int RejectedCount;
+        }
+
         internal class SidecarData
         {
             public string LevelTag;
@@ -1585,6 +1733,11 @@ namespace GameMod
             public AlarmRecord Alarm; // null = level has no alarm
             public TerrainBoundsRecord TerrainBounds; // null = no terrain
             public CageRecord Cage; // null = no cage / older sidecar
+            public List<GuidebotLegRecord> GuidebotLegs =
+                new List<GuidebotLegRecord>();
+            public int GuidebotLegsRejected;
+            public GuidebotCrossingsRecord GuidebotCrossings;
+            public NavGraphRecord Nav;
 
             // Inclusive containment in terrain_bounds; false when
             // the level carries no terrain_bounds at all.
@@ -2122,6 +2275,19 @@ namespace GameMod
                     ? "none"
                     : data.TerrainBounds.TerrainCubeCount + " cubes") +
                 ", alarm " + (data.Alarm != null ? "yes" : "no") +
+                ", guidebot_legs " + data.GuidebotLegs.Count +
+                (data.GuidebotLegsRejected > 0
+                    ? " (" + data.GuidebotLegsRejected + " rejected)" : "") +
+                ", crossings " + (data.GuidebotCrossings != null
+                    ? (data.GuidebotCrossings.Doorways.Count + "dw/" +
+                       data.GuidebotCrossings.Ridges.Count + "rg/" +
+                       data.GuidebotCrossings.BlockedLegs.Count + "bl/" +
+                       data.GuidebotCrossings.DirectedBlocks.Count + "db")
+                    : "none") +
+                ", nav " + (data.Nav != null
+                    ? (data.Nav.Handoffs.Count + "h/" +
+                       data.Nav.Chains.Count + "c")
+                    : "none") +
                 ", sp_sha256 " + (data.SpHashVerified
                     ? "verified against " + spHashSource
                     : "NOT verified (hash gap, see warning)"));
@@ -5046,6 +5212,13 @@ namespace GameMod
                     refusalReason = wave2aRefusal;
                     return null;
                 }
+                // Universal GuideBot sections (Dec 21 2026): strictly
+                // per-record FAIL-OPEN so one malformed leg/crossing/nav
+                // record logs and degrades only that record, never the
+                // whole sidecar.
+                ParseGuidebotLegs(root, data);
+                ParseGuidebotCrossings(root, data);
+                ParseNav(root, data);
                 return data;
             }
             catch (Exception ex)
@@ -6944,6 +7117,20 @@ namespace GameMod
                     CompMode = compMode,
                     ConsumerActive = active,
                 };
+                JArray aliasArr = rec["aliases"] as JArray;
+                if (aliasArr != null)
+                {
+                    for (int ai = 0; ai < aliasArr.Count; ai++)
+                    {
+                        if (aliasArr[ai] != null &&
+                            aliasArr[ai].Type == JTokenType.String)
+                        {
+                            string al = (string)aliasArr[ai];
+                            if (!string.IsNullOrEmpty(al))
+                                goal.Aliases.Add(al);
+                        }
+                    }
+                }
                 JArray items = rec["items"] as JArray;
                 if (items == null)
                 {
@@ -6984,6 +7171,16 @@ namespace GameMod
                         itemRec.Extents = extents;
                         itemRec.HasBounds = true;
                     }
+                    bool itemOutdoor;
+                    if (item["outdoor"] != null &&
+                        GetBool(item, "outdoor", out itemOutdoor))
+                        itemRec.Outdoor = itemOutdoor;
+                    int itemSeg;
+                    if (item["segnum"] != null &&
+                        item["segnum"].Type != JTokenType.Null &&
+                        GetInt(item, "segnum", out itemSeg) &&
+                        itemSeg >= 0 && itemSeg < data.SegmentCount)
+                        itemRec.Segnum = itemSeg;
                     goal.Items.Add(itemRec);
                 }
                 string eventRefusal;
@@ -8422,6 +8619,722 @@ namespace GameMod
                     return null;
             }
             return bounds;
+        }
+
+        private static bool IsValidGbLegMode(string mode)
+        {
+            return mode == "monotonic" || mode == "non_monotonic" ||
+                mode == "ordered";
+        }
+
+        private static bool GetBoundedVec3(JToken tok, out Vector3 v)
+        {
+            v = Vector3.zero;
+            if (!GetPosArray(tok, out v))
+                return false;
+            return Math.Abs(v.x) <= kGbCoordAbsMax &&
+                   Math.Abs(v.y) <= kGbCoordAbsMax &&
+                   Math.Abs(v.z) <= kGbCoordAbsMax;
+        }
+
+        private static bool IsSegInRange(int seg, int segCount)
+        {
+            return seg >= 0 && seg < segCount;
+        }
+
+        private static void ParseGuidebotLegs(JObject root, SidecarData data)
+        {
+            JToken tok = root["guidebot_legs"];
+            if (tok == null || tok.Type == JTokenType.Null)
+                return;
+            JArray arr = tok as JArray;
+            if (arr == null)
+            {
+                data.GuidebotLegsRejected++;
+                Log("[D3Sidecar] FAIL-OPEN guidebot_legs is not an array; " +
+                    "section skipped, rest of sidecar loads");
+                return;
+            }
+            for (int i = 0; i < arr.Count; i++)
+            {
+                try
+                {
+                    JObject rec = arr[i] as JObject;
+                    if (rec == null)
+                    {
+                        data.GuidebotLegsRejected++;
+                        Log("[D3Sidecar] FAIL-OPEN guidebot_legs[" + i +
+                            "] not an object; record skipped");
+                        continue;
+                    }
+                    string name = GetString(rec, "name");
+                    if (string.IsNullOrEmpty(name))
+                    {
+                        data.GuidebotLegsRejected++;
+                        Log("[D3Sidecar] FAIL-OPEN guidebot_legs[" + i +
+                            "] missing name; record skipped");
+                        continue;
+                    }
+                    string mode = GetString(rec, "mode");
+                    if (rec["mode"] != null && rec["mode"].Type != JTokenType.Null)
+                    {
+                        if (!IsValidGbLegMode(mode))
+                        {
+                            data.GuidebotLegsRejected++;
+                            Log("[D3Sidecar] FAIL-OPEN guidebot_legs[" + i +
+                                "] (" + name + ") invalid mode " +
+                                (mode ?? "<null>") + "; record skipped");
+                            continue;
+                        }
+                    }
+                    else
+                    {
+                        mode = "monotonic";
+                    }
+                    float reachM = 2.0f;
+                    if (rec["reach_m"] != null &&
+                        rec["reach_m"].Type != JTokenType.Null)
+                    {
+                        if (!GetFloat(rec, "reach_m", out reachM) ||
+                            reachM < kGbReachMinM || reachM > kGbReachMaxM)
+                        {
+                            data.GuidebotLegsRejected++;
+                            Log("[D3Sidecar] FAIL-OPEN guidebot_legs[" + i +
+                                "] (" + name + ") reach_m out of bounds; " +
+                                "record skipped");
+                            continue;
+                        }
+                    }
+                    bool reassert = (mode == "non_monotonic");
+                    if (rec["reassert"] != null &&
+                        rec["reassert"].Type != JTokenType.Null)
+                    {
+                        if (!GetBool(rec, "reassert", out reassert))
+                        {
+                            data.GuidebotLegsRejected++;
+                            Log("[D3Sidecar] FAIL-OPEN guidebot_legs[" + i +
+                                "] (" + name + ") reassert not bool; " +
+                                "record skipped");
+                            continue;
+                        }
+                    }
+                    JArray legsArr = rec["legs"] as JArray;
+                    JArray ordArr = rec["ordered_segments"] as JArray;
+                    JArray wpArr = rec["waypoints"] as JArray;
+                    if (legsArr == null || wpArr == null ||
+                        wpArr.Count == 0 || wpArr.Count > kGbMaxWaypoints ||
+                        legsArr.Count > kGbMaxLegPairs ||
+                        (ordArr != null && ordArr.Count > kGbMaxLegPairs) ||
+                        (legsArr.Count == 0 && (ordArr == null || ordArr.Count < 2)))
+                    {
+                        data.GuidebotLegsRejected++;
+                        Log("[D3Sidecar] FAIL-OPEN guidebot_legs[" + i +
+                            "] (" + name + ") legs/waypoints count out of bounds; " +
+                            "record skipped");
+                        continue;
+                    }
+                    var legRec = new GuidebotLegRecord
+                    {
+                        Name = name,
+                        Mode = mode,
+                        ReachM = reachM,
+                        Reassert = reassert,
+                        Reason = GetString(rec, "reason"),
+                    };
+                    bool ok = true;
+                    for (int p = 0; p < legsArr.Count; p++)
+                    {
+                        JArray pair = legsArr[p] as JArray;
+                        if (pair == null || pair.Count != 2 ||
+                            pair[0].Type != JTokenType.Integer ||
+                            pair[1].Type != JTokenType.Integer)
+                        {
+                            ok = false; break;
+                        }
+                        int a = (int)pair[0];
+                        int b = (int)pair[1];
+                        if (!IsSegInRange(a, data.SegmentCount) ||
+                            !IsSegInRange(b, data.SegmentCount))
+                        {
+                            ok = false; break;
+                        }
+                        legRec.Legs.Add(new int[] { a, b });
+                    }
+                    if (ok && ordArr != null)
+                    {
+                        for (int s = 0; s < ordArr.Count; s++)
+                        {
+                            if (ordArr[s].Type != JTokenType.Integer)
+                            {
+                                ok = false; break;
+                            }
+                            int seg = (int)ordArr[s];
+                            if (!IsSegInRange(seg, data.SegmentCount))
+                            {
+                                ok = false; break;
+                            }
+                            legRec.OrderedSegments.Add(seg);
+                        }
+                        if (ok && mode == "monotonic" &&
+                            legRec.OrderedSegments.Count >= 2 &&
+                            rec["mode"] == null)
+                            legRec.Mode = "ordered";
+                    }
+                    if (ok)
+                    {
+                        for (int w = 0; w < wpArr.Count; w++)
+                        {
+                            Vector3 wp;
+                            if (!GetBoundedVec3(wpArr[w], out wp))
+                            {
+                                ok = false; break;
+                            }
+                            legRec.Waypoints.Add(wp);
+                        }
+                    }
+                    if (ok && rec["start_index_by_to_seg"] is JObject)
+                    {
+                        JObject smap = (JObject)rec["start_index_by_to_seg"];
+                        foreach (JProperty kv in smap.Properties())
+                        {
+                            int kSeg;
+                            if (int.TryParse(kv.Name, out kSeg) &&
+                                kv.Value != null &&
+                                kv.Value.Type == JTokenType.Integer)
+                            {
+                                int idxVal = (int)kv.Value;
+                                if (idxVal >= 0 && idxVal < legRec.Waypoints.Count)
+                                    legRec.StartIndexByToSeg[kSeg] = idxVal;
+                            }
+                        }
+                    }
+                    if (!ok)
+                    {
+                        data.GuidebotLegsRejected++;
+                        Log("[D3Sidecar] FAIL-OPEN guidebot_legs[" + i +
+                            "] (" + name + ") segment or waypoint out of bounds; " +
+                            "record skipped");
+                        continue;
+                    }
+                    data.GuidebotLegs.Add(legRec);
+                }
+                catch (Exception ex)
+                {
+                    data.GuidebotLegsRejected++;
+                    Log("[D3Sidecar] FAIL-OPEN guidebot_legs[" + i +
+                        "] exception: " + ex.Message + "; record skipped");
+                }
+            }
+        }
+
+        private static void ParseGuidebotCrossings(JObject root, SidecarData data)
+        {
+            JToken tok = root["guidebot_crossings"];
+            if (tok == null || tok.Type == JTokenType.Null)
+                return;
+            JObject obj = tok as JObject;
+            if (obj == null)
+            {
+                Log("[D3Sidecar] FAIL-OPEN guidebot_crossings not an object; " +
+                    "section skipped, rest of sidecar loads");
+                return;
+            }
+            var gc = new GuidebotCrossingsRecord
+            {
+                Source = GetString(obj, "source") ?? "unknown",
+            };
+            int ver;
+            if (GetInt(obj, "version", out ver) && ver > 0)
+                gc.Version = ver;
+
+            JArray dws = obj["doorways"] as JArray;
+            if (dws != null)
+            {
+                for (int i = 0; i < dws.Count; i++)
+                {
+                    try
+                    {
+                        JObject r = dws[i] as JObject;
+                        int fs, ts;
+                        float near, far;
+                        Vector3 cross;
+                        if (r == null || !GetInt(r, "from_seg", out fs) ||
+                            !GetInt(r, "to_seg", out ts) ||
+                            !IsSegInRange(fs, data.SegmentCount) ||
+                            !IsSegInRange(ts, data.SegmentCount) ||
+                            !GetBoundedVec3(r["crossing"], out cross) ||
+                            !GetFloat(r, "near", out near) ||
+                            !GetFloat(r, "far", out far) ||
+                            near < kGbDoorwayPushMin || near > kGbDoorwayPushMax ||
+                            far < kGbDoorwayPushMin || far > kGbDoorwayPushMax)
+                        {
+                            gc.RejectedCount++;
+                            Log("[D3Sidecar] FAIL-OPEN guidebot_crossings.doorways[" +
+                                i + "] malformed or out of bounds; record skipped");
+                            continue;
+                        }
+                        var dwRec = new GuidebotDoorwayRecord
+                        {
+                            FromSeg = fs, ToSeg = ts, Crossing = cross,
+                            Near = near, Far = far, Reason = GetString(r, "reason"),
+                        };
+                        bool appOk = true;
+                        JArray appr = r["approach"] as JArray;
+                        if (appr != null)
+                        {
+                            if (appr.Count > kGbMaxApproachWps)
+                            {
+                                appOk = false;
+                            }
+                            else
+                            {
+                                for (int k = 0; k < appr.Count; k++)
+                                {
+                                    Vector3 ap;
+                                    if (!GetBoundedVec3(appr[k], out ap))
+                                    {
+                                        appOk = false; break;
+                                    }
+                                    dwRec.Approach.Add(ap);
+                                }
+                            }
+                        }
+                        if (!appOk)
+                        {
+                            gc.RejectedCount++;
+                            Log("[D3Sidecar] FAIL-OPEN guidebot_crossings.doorways[" +
+                                i + "] approach out of bounds; record skipped");
+                            continue;
+                        }
+                        gc.Doorways.Add(dwRec);
+                    }
+                    catch (Exception ex)
+                    {
+                        gc.RejectedCount++;
+                        Log("[D3Sidecar] FAIL-OPEN guidebot_crossings.doorways[" +
+                            i + "] exception: " + ex.Message + "; record skipped");
+                    }
+                }
+            }
+
+            JArray rgs = obj["ridges"] as JArray;
+            if (rgs != null)
+            {
+                for (int i = 0; i < rgs.Count; i++)
+                {
+                    try
+                    {
+                        JObject r = rgs[i] as JObject;
+                        float zMin, zMax, climbY;
+                        JArray lArr = r == null ? null : r["legs"] as JArray;
+                        JArray wArr = r == null ? null : r["waypoints"] as JArray;
+                        if (r == null || !GetFloat(r, "z_min", out zMin) ||
+                            !GetFloat(r, "z_max", out zMax) ||
+                            !GetFloat(r, "climb_y", out climbY) ||
+                            Math.Abs(zMin) > kGbCoordAbsMax ||
+                            Math.Abs(zMax) > kGbCoordAbsMax ||
+                            Math.Abs(climbY) > kGbCoordAbsMax ||
+                            zMin > zMax || lArr == null || wArr == null ||
+                            lArr.Count == 0 || lArr.Count > kGbMaxLegPairs ||
+                            wArr.Count == 0 || wArr.Count > kGbMaxWaypoints)
+                        {
+                            gc.RejectedCount++;
+                            Log("[D3Sidecar] FAIL-OPEN guidebot_crossings.ridges[" +
+                                i + "] malformed or out of bounds; record skipped");
+                            continue;
+                        }
+                        var rgRec = new GuidebotRidgeRecord
+                        {
+                            ZMin = zMin, ZMax = zMax, ClimbY = climbY,
+                            Reason = GetString(r, "reason"),
+                        };
+                        bool ok = true;
+                        for (int k = 0; k < lArr.Count; k++)
+                        {
+                            JArray pair = lArr[k] as JArray;
+                            if (pair == null || pair.Count != 2 ||
+                                pair[0].Type != JTokenType.Integer ||
+                                pair[1].Type != JTokenType.Integer)
+                            { ok = false; break; }
+                            int a = (int)pair[0], b = (int)pair[1];
+                            if (!IsSegInRange(a, data.SegmentCount) ||
+                                !IsSegInRange(b, data.SegmentCount))
+                            { ok = false; break; }
+                            rgRec.Legs.Add(new int[] { a, b });
+                        }
+                        if (ok)
+                        {
+                            for (int k = 0; k < wArr.Count; k++)
+                            {
+                                Vector3 wp;
+                                if (!GetBoundedVec3(wArr[k], out wp))
+                                { ok = false; break; }
+                                rgRec.Waypoints.Add(wp);
+                            }
+                        }
+                        if (!ok)
+                        {
+                            gc.RejectedCount++;
+                            Log("[D3Sidecar] FAIL-OPEN guidebot_crossings.ridges[" +
+                                i + "] legs/waypoints out of bounds; record skipped");
+                            continue;
+                        }
+                        gc.Ridges.Add(rgRec);
+                    }
+                    catch (Exception ex)
+                    {
+                        gc.RejectedCount++;
+                        Log("[D3Sidecar] FAIL-OPEN guidebot_crossings.ridges[" +
+                            i + "] exception: " + ex.Message + "; record skipped");
+                    }
+                }
+            }
+
+            JArray bls = obj["blocked_legs"] as JArray;
+            if (bls != null)
+            {
+                for (int i = 0; i < bls.Count; i++)
+                {
+                    try
+                    {
+                        JObject r = bls[i] as JObject;
+                        int a, b;
+                        JArray det = r == null ? null : r["detour"] as JArray;
+                        if (r == null || !GetInt(r, "seg_a", out a) ||
+                            !GetInt(r, "seg_b", out b) ||
+                            !IsSegInRange(a, data.SegmentCount) ||
+                            !IsSegInRange(b, data.SegmentCount) ||
+                            det == null || det.Count > kGbMaxDetourSegs)
+                        {
+                            gc.RejectedCount++;
+                            Log("[D3Sidecar] FAIL-OPEN guidebot_crossings.blocked_legs[" +
+                                i + "] malformed or out of bounds; record skipped");
+                            continue;
+                        }
+                        var blRec = new GuidebotBlockedLegRecord
+                        {
+                            SegA = a, SegB = b, Reason = GetString(r, "reason"),
+                        };
+                        bool ok = true;
+                        for (int k = 0; k < det.Count; k++)
+                        {
+                            if (det[k].Type != JTokenType.Integer)
+                            { ok = false; break; }
+                            int s = (int)det[k];
+                            if (!IsSegInRange(s, data.SegmentCount))
+                            { ok = false; break; }
+                            blRec.Detour.Add(s);
+                        }
+                        if (!ok)
+                        {
+                            gc.RejectedCount++;
+                            Log("[D3Sidecar] FAIL-OPEN guidebot_crossings.blocked_legs[" +
+                                i + "] detour seg out of bounds; record skipped");
+                            continue;
+                        }
+                        gc.BlockedLegs.Add(blRec);
+                    }
+                    catch (Exception ex)
+                    {
+                        gc.RejectedCount++;
+                        Log("[D3Sidecar] FAIL-OPEN guidebot_crossings.blocked_legs[" +
+                            i + "] exception: " + ex.Message + "; record skipped");
+                    }
+                }
+            }
+
+            JArray dbs = obj["directed_blocks"] as JArray;
+            if (dbs != null)
+            {
+                for (int i = 0; i < dbs.Count; i++)
+                {
+                    try
+                    {
+                        JObject r = dbs[i] as JObject;
+                        int a, b;
+                        JArray det = r == null ? null : r["detour"] as JArray;
+                        if (r == null || !GetInt(r, "from_seg", out a) ||
+                            !GetInt(r, "to_seg", out b) ||
+                            !IsSegInRange(a, data.SegmentCount) ||
+                            !IsSegInRange(b, data.SegmentCount) ||
+                            det == null || det.Count > kGbMaxDetourSegs)
+                        {
+                            gc.RejectedCount++;
+                            Log("[D3Sidecar] FAIL-OPEN guidebot_crossings.directed_blocks[" +
+                                i + "] malformed or out of bounds; record skipped");
+                            continue;
+                        }
+                        var dbRec = new GuidebotDirectedBlockRecord
+                        {
+                            FromSeg = a, ToSeg = b, Reason = GetString(r, "reason"),
+                        };
+                        bool ok = true;
+                        for (int k = 0; k < det.Count; k++)
+                        {
+                            if (det[k].Type != JTokenType.Integer)
+                            { ok = false; break; }
+                            int s = (int)det[k];
+                            if (!IsSegInRange(s, data.SegmentCount))
+                            { ok = false; break; }
+                            dbRec.Detour.Add(s);
+                        }
+                        if (!ok)
+                        {
+                            gc.RejectedCount++;
+                            Log("[D3Sidecar] FAIL-OPEN guidebot_crossings.directed_blocks[" +
+                                i + "] detour seg out of bounds; record skipped");
+                            continue;
+                        }
+                        gc.DirectedBlocks.Add(dbRec);
+                    }
+                    catch (Exception ex)
+                    {
+                        gc.RejectedCount++;
+                        Log("[D3Sidecar] FAIL-OPEN guidebot_crossings.directed_blocks[" +
+                            i + "] exception: " + ex.Message + "; record skipped");
+                    }
+                }
+            }
+
+            data.GuidebotCrossings = gc;
+        }
+
+        private static void ParseNav(JObject root, SidecarData data)
+        {
+            JObject navObj = root["nav"] as JObject;
+            if (navObj == null)
+                return;
+            var nav = new NavGraphRecord();
+            JArray tslots = navObj["terrain_slots"] as JArray;
+            if (tslots != null)
+            {
+                for (int i = 0; i < tslots.Count; i++)
+                {
+                    if (tslots[i] != null && tslots[i].Type == JTokenType.Integer)
+                        nav.TerrainSlots.Add((int)tslots[i]);
+                }
+            }
+            JObject slotsObj = navObj["slots"] as JObject;
+            if (slotsObj != null)
+            {
+                foreach (JProperty kv in slotsObj.Properties())
+                {
+                    int roomNum;
+                    JArray nodesArr = kv.Value as JArray;
+                    if (!int.TryParse(kv.Name, out roomNum) || nodesArr == null)
+                    {
+                        nav.RejectedCount++;
+                        Log("[D3Sidecar] FAIL-OPEN nav.slots[" + kv.Name +
+                            "] malformed; slot skipped");
+                        continue;
+                    }
+                    var nodeList = new List<NavNodeRecord>(nodesArr.Count);
+                    for (int ni = 0; ni < nodesArr.Count; ni++)
+                    {
+                        JObject ndObj = nodesArr[ni] as JObject;
+                        Vector3 pos;
+                        if (ndObj == null || !GetBoundedVec3(ndObj["pos"], out pos))
+                        {
+                            nav.RejectedCount++;
+                            Log("[D3Sidecar] FAIL-OPEN nav.slots[" + roomNum +
+                                "][" + ni + "] bad pos; placeholder inserted");
+                            nodeList.Add(null);
+                            continue;
+                        }
+                        var ndRec = new NavNodeRecord { Pos = pos };
+                        JArray eArr = ndObj["edges"] as JArray;
+                        if (eArr != null)
+                        {
+                            for (int ei = 0; ei < eArr.Count; ei++)
+                            {
+                                JObject eObj = eArr[ei] as JObject;
+                                int tr, ti, cost;
+                                if (eObj == null ||
+                                    !GetInt(eObj, "to_room", out tr) ||
+                                    !GetInt(eObj, "to_index", out ti) || ti < 0 ||
+                                    !GetInt(eObj, "cost", out cost) || cost <= 0)
+                                {
+                                    nav.RejectedCount++;
+                                    Log("[D3Sidecar] FAIL-OPEN nav.slots[" + roomNum +
+                                        "][" + ni + "].edges[" + ei +
+                                        "] malformed; edge skipped");
+                                    continue;
+                                }
+                                int fl = 0;
+                                GetInt(eObj, "flags", out fl);
+                                float mr = 0f;
+                                GetFloat(eObj, "max_rad", out mr);
+                                ndRec.Edges.Add(new NavEdgeRecord
+                                {
+                                    ToRoom = tr, ToIndex = ti,
+                                    Flags = fl, Cost = cost, MaxRad = mr,
+                                });
+                                nav.TotalEdges++;
+                            }
+                        }
+                        nodeList.Add(ndRec);
+                        nav.TotalNodes++;
+                    }
+                    nav.Slots[roomNum] = nodeList;
+                }
+            }
+            JArray hArr = navObj["handoffs"] as JArray;
+            if (hArr != null)
+            {
+                for (int i = 0; i < hArr.Count; i++)
+                {
+                    try
+                    {
+                        JObject ho = hArr[i] as JObject;
+                        int ts, on, ir, inNode;
+                        Vector3 oPos, iPos;
+                        if (ho == null ||
+                            !GetInt(ho, "terrain_slot", out ts) ||
+                            !GetInt(ho, "outdoor_node", out on) || on < 0 ||
+                            !GetInt(ho, "indoor_room", out ir) ||
+                            !GetInt(ho, "indoor_node", out inNode) || inNode < 0 ||
+                            !GetBoundedVec3(ho["outdoor_pos"], out oPos) ||
+                            !GetBoundedVec3(ho["indoor_pos"], out iPos))
+                        {
+                            nav.RejectedCount++;
+                            Log("[D3Sidecar] FAIL-OPEN nav.handoffs[" + i +
+                                "] malformed; handoff skipped");
+                            continue;
+                        }
+                        int cOutIn = 1, cInOut = 1;
+                        GetInt(ho, "cost_out_to_in", out cOutIn);
+                        GetInt(ho, "cost_in_to_out", out cInOut);
+                        int commitNode = -1, commitSeg = -1;
+                        if (ho["commit_node"] != null &&
+                            ho["commit_node"].Type == JTokenType.Integer)
+                            commitNode = (int)ho["commit_node"];
+                        if (ho["commit_seg"] != null &&
+                            ho["commit_seg"].Type == JTokenType.Integer)
+                        {
+                            int cs = (int)ho["commit_seg"];
+                            if (IsSegInRange(cs, data.SegmentCount))
+                                commitSeg = cs;
+                            else
+                            {
+                                nav.RejectedCount++;
+                                Log("[D3Sidecar] FAIL-OPEN nav.handoffs[" + i +
+                                    "] commit_seg " + cs + " out of range; handoff skipped");
+                                continue;
+                            }
+                        }
+                        Vector3 cPos;
+                        bool hasCPos = GetBoundedVec3(ho["commit_pos"], out cPos);
+                        bool dynGate = false;
+                        if (ho["dynamic_gating"] != null &&
+                            ho["dynamic_gating"].Type == JTokenType.Boolean)
+                            dynGate = (bool)ho["dynamic_gating"];
+                        NavBlockerRefRecord bref = null;
+                        JObject bo = ho["blocker_ref"] as JObject;
+                        if (bo != null)
+                        {
+                            Vector3 bp;
+                            int bIdx = -1;
+                            float bDist = 0f;
+                            if (GetBoundedVec3(bo["pos"], out bp))
+                            {
+                                GetInt(bo, "index", out bIdx);
+                                GetFloat(bo, "dist_m", out bDist);
+                                bref = new NavBlockerRefRecord
+                                {
+                                    Kind = GetString(bo, "kind"),
+                                    Index = bIdx,
+                                    Pos = bp,
+                                    DistM = bDist,
+                                };
+                            }
+                        }
+                        nav.Handoffs.Add(new NavHandoffRecord
+                        {
+                            TerrainSlot = ts, OutdoorNode = on,
+                            IndoorRoom = ir, IndoorNode = inNode,
+                            CostOutToIn = cOutIn, CostInToOut = cInOut,
+                            OutdoorPos = oPos, IndoorPos = iPos,
+                            CommitNode = commitNode, CommitSeg = commitSeg,
+                            CommitPos = cPos, HasCommitPos = hasCPos,
+                            BlockerRef = bref, DynamicGating = dynGate,
+                        });
+                    }
+                    catch (Exception ex)
+                    {
+                        nav.RejectedCount++;
+                        Log("[D3Sidecar] FAIL-OPEN nav.handoffs[" + i +
+                            "] exception: " + ex.Message + "; handoff skipped");
+                    }
+                }
+            }
+            JArray cArr = navObj["chains"] as JArray;
+            if (cArr != null)
+            {
+                for (int i = 0; i < cArr.Count; i++)
+                {
+                    try
+                    {
+                        JObject co = cArr[i] as JObject;
+                        int fh, th, cost, hops;
+                        JArray nds = co == null ? null : co["nodes"] as JArray;
+                        if (co == null ||
+                            !GetInt(co, "from_handoff", out fh) ||
+                            !GetInt(co, "to_handoff", out th) ||
+                            fh < 0 || fh >= nav.Handoffs.Count ||
+                            th < 0 || th >= nav.Handoffs.Count ||
+                            !GetInt(co, "cost", out cost) || cost <= 0 ||
+                            !GetInt(co, "hops", out hops) || hops < 1 ||
+                            nds == null || nds.Count < 2)
+                        {
+                            nav.RejectedCount++;
+                            Log("[D3Sidecar] FAIL-OPEN nav.chains[" + i +
+                                "] malformed or dangling handoff ref; chain skipped");
+                            continue;
+                        }
+                        var cRec = new NavChainRecord
+                        {
+                            FromHandoff = fh, ToHandoff = th,
+                            Cost = cost, Hops = hops,
+                        };
+                        JArray cts = co["terrain_slots"] as JArray;
+                        if (cts != null)
+                            for (int k = 0; k < cts.Count; k++)
+                                if (cts[k].Type == JTokenType.Integer)
+                                    cRec.TerrainSlots.Add((int)cts[k]);
+                        bool ok = true;
+                        for (int k = 0; k < nds.Count; k++)
+                        {
+                            JArray pair = nds[k] as JArray;
+                            if (pair == null || pair.Count != 2 ||
+                                pair[0].Type != JTokenType.Integer ||
+                                pair[1].Type != JTokenType.Integer)
+                            { ok = false; break; }
+                            int r = (int)pair[0], ni = (int)pair[1];
+                            List<NavNodeRecord> slotList;
+                            if (!nav.Slots.TryGetValue(r, out slotList) ||
+                                slotList == null || ni < 0 || ni >= slotList.Count ||
+                                slotList[ni] == null)
+                            { ok = false; break; }
+                            cRec.Nodes.Add(new int[] { r, ni });
+                        }
+                        if (!ok)
+                        {
+                            nav.RejectedCount++;
+                            Log("[D3Sidecar] FAIL-OPEN nav.chains[" + i +
+                                "] dangling node ref; chain skipped");
+                            continue;
+                        }
+                        nav.Chains.Add(cRec);
+                    }
+                    catch (Exception ex)
+                    {
+                        nav.RejectedCount++;
+                        Log("[D3Sidecar] FAIL-OPEN nav.chains[" + i +
+                            "] exception: " + ex.Message + "; chain skipped");
+                    }
+                }
+            }
+            data.Nav = nav;
         }
 
         private static string GetString(JObject obj, string field)

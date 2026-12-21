@@ -238,9 +238,99 @@ namespace GameMod
             new List<D3Sidecar.GoalRecord>();
         private static GameObject s_driver;
         private static int s_announcedIndex = -2;
+        internal static int StateRevision;
+
+        internal static bool HasGoals()
+        {
+            return s_tracker != null && s_goals != null && s_goals.Count > 0;
+        }
+
+        internal static GoalTracker.GoalState GetGoalState(int index)
+        {
+            return s_tracker == null ? null : s_tracker.ByIndex(index);
+        }
+
+        internal static D3Sidecar.GoalRecord GetRecordByIndex(int index)
+        {
+            return RecordOf(index);
+        }
+
+        // Ordered active (enabled + incomplete) goals for GuideBot routing:
+        // D3 authentic priority order (levelgoal.cpp:1070: lower priority
+        // number = higher priority, 0 highest -> 1 -> 2 -> ...), primaries
+        // before secondaries, breaking ties by goal index.
+        internal static List<D3Sidecar.GoalRecord> ActiveGoalRecords()
+        {
+            var result = new List<D3Sidecar.GoalRecord>();
+            if (s_tracker == null || s_goals == null)
+                return result;
+            var primaries = new List<D3Sidecar.GoalRecord>();
+            var secondaries = new List<D3Sidecar.GoalRecord>();
+            foreach (D3Sidecar.GoalRecord rec in s_goals)
+            {
+                GoalTracker.GoalState st = s_tracker.ByIndex(rec.Index);
+                if (st == null || !st.Enabled || st.Completed)
+                    continue;
+                if (rec.Secondary)
+                    secondaries.Add(rec);
+                else
+                    primaries.Add(rec);
+            }
+            Comparison<D3Sidecar.GoalRecord> byPrio = delegate (D3Sidecar.GoalRecord a, D3Sidecar.GoalRecord b)
+            {
+                int cmp = a.Priority.CompareTo(b.Priority);
+                return cmp != 0 ? cmp : a.Index.CompareTo(b.Index);
+            };
+            primaries.Sort(byPrio);
+            secondaries.Sort(byPrio);
+            result.AddRange(primaries);
+            result.AddRange(secondaries);
+            return result;
+        }
+
+        internal static string NormalizeGoalKey(string s)
+        {
+            if (string.IsNullOrEmpty(s))
+                return "";
+            var sb = new System.Text.StringBuilder(s.Length);
+            for (int i = 0; i < s.Length; i++)
+            {
+                char c = s[i];
+                if (char.IsLetterOrDigit(c))
+                    sb.Append(char.ToLowerInvariant(c));
+            }
+            return sb.ToString();
+        }
+
+        internal static bool MatchesTitleOrAlias(D3Sidecar.GoalRecord goal, string query)
+        {
+            if (goal == null || string.IsNullOrEmpty(query))
+                return false;
+            if (string.Equals(goal.Title, query, StringComparison.OrdinalIgnoreCase))
+                return true;
+            if (goal.Aliases != null)
+            {
+                foreach (string al in goal.Aliases)
+                    if (string.Equals(al, query, StringComparison.OrdinalIgnoreCase))
+                        return true;
+            }
+            string qn = NormalizeGoalKey(query);
+            if (qn.Length == 0)
+                return false;
+            if (NormalizeGoalKey(goal.Title) == qn)
+                return true;
+            if (goal.Aliases != null)
+            {
+                foreach (string al in goal.Aliases)
+                    if (NormalizeGoalKey(al) == qn)
+                        return true;
+            }
+            return false;
+        }
 
         internal static void StartLevel()
         {
+            StateRevision++;
             s_tracker = null;
             s_goals = new List<D3Sidecar.GoalRecord>();
             s_announcedIndex = -2;
@@ -347,6 +437,7 @@ namespace GameMod
         private static void OnGoalCompleted(
             D3Sidecar.GoalRecord goal)
         {
+            StateRevision++;
             string message = goal.CompletionMessage ?? goal.Title;
             Debug.Log("[LevelGoals] goal " + goal.Index +
                 " COMPLETED: " + goal.Title);
@@ -399,6 +490,7 @@ namespace GameMod
             if (s_tracker != null &&
                 s_tracker.SetEnabled(goal.Index, ev.Enable))
             {
+                StateRevision++;
                 Debug.Log("[LevelGoals] goal " + goal.Index +
                     (ev.Enable ? " ENABLED: " : " DISABLED: ") +
                     goal.Title);
@@ -469,7 +561,7 @@ namespace GameMod
             if (s_tracker == null || title == null)
                 return false;
             foreach (D3Sidecar.GoalRecord goal in s_goals)
-                if (goal.Title == title)
+                if (MatchesTitleOrAlias(goal, title))
                 {
                     if (s_tracker.FireEvent(goal.Index,
                             "external"))
@@ -489,10 +581,11 @@ namespace GameMod
             if (s_tracker == null || title == null)
                 return false;
             foreach (D3Sidecar.GoalRecord goal in s_goals)
-                if (goal.Title == title)
+                if (MatchesTitleOrAlias(goal, title))
                 {
                     if (s_tracker.SetEnabled(goal.Index, true))
                     {
+                        StateRevision++;
                         Debug.Log("[LevelGoals] goal " +
                             goal.Index + " ENABLED (external): " +
                             goal.Title);
@@ -508,9 +601,12 @@ namespace GameMod
         {
             if (s_tracker == null || title == null)
                 return false;
-            foreach (GoalTracker.GoalState g in s_tracker.Goals)
-                if (g.Title == title)
-                    return g.Completed;
+            foreach (D3Sidecar.GoalRecord goal in s_goals)
+                if (MatchesTitleOrAlias(goal, title))
+                {
+                    GoalTracker.GoalState st = s_tracker.ByIndex(goal.Index);
+                    return st != null && st.Completed;
+                }
             return false;
         }
 

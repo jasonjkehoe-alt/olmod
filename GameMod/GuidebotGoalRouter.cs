@@ -1,0 +1,1009 @@
+using HarmonyLib;
+using Overload;
+using System;
+using System.Collections.Generic;
+using System.Reflection;
+using UnityEngine;
+
+namespace GameMod
+{
+    // Universal D3 GuideBot Objective Router & D3 Wait/Return/Arrive
+    // State Machine (Dec 21 2026, L2-L15 universal; preserves L1
+    // canonical spawn->key path identically with zero level-filename
+    // gating).
+    //
+    // Rides LevelGoals (sidecar goals[]) directly -- never a parallel
+    // goal guess. Resolves the highest-priority enabled, incomplete
+    // D3 goal, handles LGF_NOT_LOC_BASED (0x40) and
+    // LGF_GB_DOESNT_KNOW_LOC (0x20), filters multi-item targets to
+    // the nearest live/incomplete item, tracks moving targets, routes
+    // indoor & outdoor topologies (staging at the nearest open handoff
+    // mouth when crossing indoor<->outdoor), re-resolves automatically
+    // on dynamic state revisions (goals, forcefields, circular doors,
+    // scripted doors) and level load / save-load, and drives D3-style
+    // wait -> chirp -> double-back -> resume -> arrive behaviour.
+    //
+    // Execution order in one GuideBot tick:
+    //   1. DoModeGuidebot Prefix prio 500: GuideBotCommands (F4 UI)
+    //   2. DoModeGuidebot Prefix prio 450: GuidebotAutoExit (L1 key advance)
+    //   3. DoModeGuidebot Prefix prio 400: GuidebotGoalRouter (this file)
+    //   4. DoModeGuidebot body -> GuideBotLeadPlayer -> CreatePathToSegment
+    //      -> DoPathfindMovement (GuidebotSteering Prefix)
+    //      -> DoPathFollow (GuidebotStuckReturn Prefix, GuidebotSteering Postfix)
+    internal static class GuidebotGoalRouter
+    {
+        private const string kTag = "[GuidebotGoalRouter]";
+        internal const int kFlagGbDoesntKnowLoc = 0x0020;
+        internal const int kFlagNotLocBased = 0x0040;
+
+        // D3 Wait / Chirp / Double-Back / Arrive tuning (mirrors
+        // D3 scripts/AIGame.cpp:6498-6971).
+        internal const float kWaitPlayerDistM = 30.0f;
+        internal const float kWaitLosSeconds = 2.5f;
+        internal const float kWaitHoldBeforeReturnSeconds = 3.0f;
+        internal const float kReturnTriggerDistM = 25.0f;
+        internal const float kReturnResumeDistM = 14.0f;
+        internal const float kWaitResumeDistM = 22.0f;
+        internal const float kArriveDistM = 4.5f;
+        internal const float kArriveFetchDistM = 20.0f;
+        private const float kMovingTargetRefreshSeconds = 0.75f;
+        private const float kDynamicTargetMatchRadiusM = 6.0f;
+
+        internal enum FollowPhase
+        {
+            Idle = 0,
+            Leading = 1,
+            Waiting = 2,
+            Returning = 3,
+            Arrived = 4,
+        }
+
+        internal enum TargetResolveStatus
+        {
+            None = 0,
+            Found = 1,
+            NotLocationBased = 2,
+            NoNavData = 3,
+        }
+
+        internal class GoalTargetResolution
+        {
+            public TargetResolveStatus Status;
+            public int GoalIndex = -1;
+            public string Title;
+            public Vector3 TargetPos;
+            public int TargetSeg = -1;
+            public bool IsOutdoor;
+            public int ItemIndex = -1;
+            public string HudMessage;
+        }
+
+        // Pure target-resolution core (reflection-driven by offline
+        // verifier without Unity scene objects).
+        internal static GoalTargetResolution ResolveGoalTargetCore(
+            List<D3Sidecar.GoalRecord> activeGoals,
+            Func<int, GoalTracker.GoalState> getState,
+            Vector3 referencePos,
+            Func<Vector3, bool> isPositionDoneOrDead)
+        {
+            var res = new GoalTargetResolution
+            {
+                Status = TargetResolveStatus.None,
+            };
+            if (activeGoals == null || activeGoals.Count == 0)
+                return res;
+
+            bool sawNotLoc = false;
+            bool sawNoNav = false;
+            int topPriority = activeGoals[0].Priority;
+            bool topSecondary = activeGoals[0].Secondary;
+
+            foreach (D3Sidecar.GoalRecord goal in activeGoals)
+            {
+                if ((goal.Flags & kFlagNotLocBased) != 0)
+                {
+                    sawNotLoc = true;
+                    // If this is the sole top-priority primary, keep scanning
+                    // for any sibling/sub-goal before concluding not-loc-based.
+                    continue;
+                }
+                if ((goal.Flags & kFlagGbDoesntKnowLoc) != 0)
+                {
+                    sawNoNav = true;
+                    continue;
+                }
+                GoalTracker.GoalState st = getState != null ? getState(goal.Index) : null;
+                bool foundCandidate = false;
+                Vector3 bestPos = Vector3.zero;
+                int bestSeg = -1;
+                bool bestOutdoor = false;
+                int bestItemIdx = -1;
+                float bestDist = float.MaxValue;
+
+                // 1. Live incomplete goal items first.
+                if (goal.Items != null)
+                {
+                    for (int i = 0; i < goal.Items.Count; i++)
+                    {
+                        if (st != null && st.ItemsDone.Contains(i))
+                            continue;
+                        D3Sidecar.GoalItemRecord item = goal.Items[i];
+                        if (!item.HasPos)
+                            continue;
+                        if (isPositionDoneOrDead != null &&
+                            goal.Items.Count > 1 &&
+                            isPositionDoneOrDead(item.Pos))
+                            continue;
+                        float d = Vector3.Distance(referencePos, item.Pos);
+                        if (d < bestDist)
+                        {
+                            bestDist = d;
+                            bestPos = item.Pos;
+                            bestSeg = item.Segnum;
+                            bestOutdoor = item.Outdoor;
+                            bestItemIdx = i;
+                            foundCandidate = true;
+                        }
+                    }
+                    // If multi-item dead-filter filtered everything, fall back
+                    // to the nearest incomplete item with a position.
+                    if (!foundCandidate)
+                    {
+                        for (int i = 0; i < goal.Items.Count; i++)
+                        {
+                            if (st != null && st.ItemsDone.Contains(i))
+                                continue;
+                            D3Sidecar.GoalItemRecord item = goal.Items[i];
+                            if (!item.HasPos)
+                                continue;
+                            float d = Vector3.Distance(referencePos, item.Pos);
+                            if (d < bestDist)
+                            {
+                                bestDist = d;
+                                bestPos = item.Pos;
+                                bestSeg = item.Segnum;
+                                bestOutdoor = item.Outdoor;
+                                bestItemIdx = i;
+                                foundCandidate = true;
+                            }
+                        }
+                    }
+                }
+
+                // 2. Fallback to positioned Dallas completion events.
+                if (!foundCandidate && goal.CompletionEvents != null)
+                {
+                    foreach (D3Sidecar.GoalEventRecord ev in goal.CompletionEvents)
+                    {
+                        if (!ev.HasPos)
+                            continue;
+                        float d = Vector3.Distance(referencePos, ev.Pos);
+                        if (d < bestDist)
+                        {
+                            bestDist = d;
+                            bestPos = ev.Pos;
+                            bestSeg = -1;
+                            bestOutdoor = false;
+                            bestItemIdx = -1;
+                            foundCandidate = true;
+                        }
+                    }
+                }
+
+                if (foundCandidate)
+                {
+                    res.Status = TargetResolveStatus.Found;
+                    res.GoalIndex = goal.Index;
+                    res.Title = goal.Title;
+                    res.TargetPos = bestPos;
+                    res.TargetSeg = bestSeg;
+                    res.IsOutdoor = bestOutdoor;
+                    res.ItemIndex = bestItemIdx;
+                    return res;
+                }
+
+                // Only treat missing pos on a top-priority goal as NoNav if
+                // nothing else at any priority resolves.
+                if (goal.Priority == topPriority && goal.Secondary == topSecondary)
+                    sawNoNav = true;
+            }
+
+            if (sawNotLoc && !sawNoNav)
+            {
+                res.Status = TargetResolveStatus.NotLocationBased;
+                res.HudMessage = "This goal is not location based.";
+                return res;
+            }
+            if (sawNoNav || sawNotLoc)
+            {
+                res.Status = sawNoNav
+                    ? TargetResolveStatus.NoNavData
+                    : TargetResolveStatus.NotLocationBased;
+                res.HudMessage = sawNoNav
+                    ? "I do not have nav. data on this goal."
+                    : "This goal is not location based.";
+            }
+            return res;
+        }
+
+        // Pure D3 Wait / Chirp / Double-Back / Arrive state machine
+        // (reflection-tested by offline verifier).
+        internal static FollowPhase StepFollowStateCore(
+            FollowPhase current,
+            float distToTarget,
+            float distToPlayer,
+            bool playerVisible,
+            float timeSincePlayerSeen,
+            float timeInPhase,
+            ref bool fetchedAfterArrive,
+            out string transitionEvent)
+        {
+            transitionEvent = null;
+            switch (current)
+            {
+                case FollowPhase.Leading:
+                    if (distToTarget <= kArriveDistM)
+                    {
+                        transitionEvent = "arrived";
+                        return FollowPhase.Arrived;
+                    }
+                    if (distToPlayer > kWaitPlayerDistM ||
+                        (!playerVisible && timeSincePlayerSeen >= kWaitLosSeconds))
+                    {
+                        transitionEvent = "wait_for_player";
+                        return FollowPhase.Waiting;
+                    }
+                    return FollowPhase.Leading;
+
+                case FollowPhase.Waiting:
+                    if (distToTarget <= kArriveDistM)
+                    {
+                        transitionEvent = "arrived";
+                        return FollowPhase.Arrived;
+                    }
+                    if (distToPlayer <= kWaitResumeDistM && playerVisible)
+                    {
+                        transitionEvent = "resume_leading";
+                        return FollowPhase.Leading;
+                    }
+                    if (timeInPhase >= kWaitHoldBeforeReturnSeconds &&
+                        (distToPlayer > kReturnTriggerDistM || !playerVisible))
+                    {
+                        transitionEvent = "returning_to_player";
+                        return FollowPhase.Returning;
+                    }
+                    return FollowPhase.Waiting;
+
+                case FollowPhase.Returning:
+                    if (distToPlayer <= kReturnResumeDistM && playerVisible)
+                    {
+                        transitionEvent = "player_rejoined";
+                        return FollowPhase.Leading;
+                    }
+                    return FollowPhase.Returning;
+
+                case FollowPhase.Arrived:
+                    if (!fetchedAfterArrive && distToPlayer > kArriveFetchDistM)
+                    {
+                        fetchedAfterArrive = true;
+                        transitionEvent = "arrived_fetch_player";
+                        return FollowPhase.Returning;
+                    }
+                    return FollowPhase.Arrived;
+
+                default:
+                    return current;
+            }
+        }
+
+        // ---- Live runtime state ----
+        private static bool s_active;
+        private static FollowPhase s_phase = FollowPhase.Idle;
+        private static float s_phaseEnteredTime;
+        private static float s_lastPlayerVisibleTime;
+        private static bool s_fetchedAfterArrive;
+        private static int s_activeGoalIndex = -1;
+        private static string s_activeGoalTitle;
+        private static Vector3 s_activeTargetPos;
+        private static int s_activeTargetSeg = -1;
+        private static bool s_activeTargetOutdoor;
+        private static int s_activeItemIndex = -1;
+        private static int s_appliedRouteSeg = -1;
+        private static bool s_forceReplan;
+        private static Vector3 s_holdAimTarget;
+        private static int s_lastGoalRev = -1;
+        private static int s_lastFfRev = -1;
+        private static int s_lastCircRev = -1;
+        private static int s_lastDoorRev = -1;
+        private static float s_nextTargetRefreshTime;
+        private static FieldInfo s_deactivateTimerField;
+        private static bool s_deactivateTimerLookedUp;
+        internal static int AppliedRouteCount;
+
+        internal static bool IsActive { get { return s_active; } }
+        internal static FollowPhase Phase { get { return s_phase; } }
+        internal static bool IsHoldingForPlayer
+        {
+            get { return s_active && s_phase == FollowPhase.Waiting; }
+        }
+        internal static bool IsArrived
+        {
+            get { return s_active && s_phase == FollowPhase.Arrived; }
+        }
+        internal static bool IsReturningToPlayer
+        {
+            get { return s_active && s_phase == FollowPhase.Returning; }
+        }
+        internal static Vector3 HoldAimTarget { get { return s_holdAimTarget; } }
+        internal static Vector3 ActiveTargetPos { get { return s_activeTargetPos; } }
+        internal static int ActiveTargetSeg { get { return s_activeTargetSeg; } }
+        internal static bool ActiveTargetIsOutdoor { get { return s_activeTargetOutdoor; } }
+        internal static int ActiveGoalIndex { get { return s_activeGoalIndex; } }
+
+        internal static bool ConsumeForceReplan()
+        {
+            if (!s_forceReplan)
+                return false;
+            s_forceReplan = false;
+            return true;
+        }
+
+        internal static void ResetForLevel()
+        {
+            s_active = false;
+            s_phase = FollowPhase.Idle;
+            s_phaseEnteredTime = 0f;
+            s_lastPlayerVisibleTime = 0f;
+            s_fetchedAfterArrive = false;
+            s_activeGoalIndex = -1;
+            s_activeGoalTitle = null;
+            s_activeTargetPos = Vector3.zero;
+            s_activeTargetSeg = -1;
+            s_activeTargetOutdoor = false;
+            s_activeItemIndex = -1;
+            s_appliedRouteSeg = -1;
+            s_forceReplan = false;
+            s_holdAimTarget = Vector3.zero;
+            s_lastGoalRev = LevelGoals.StateRevision;
+            s_lastFfRev = ForcefieldGates.StateRevision;
+            s_lastCircRev = CircularDoorPatch.StateRevision;
+            s_lastDoorRev = ScriptState.DoorRevision;
+            s_nextTargetRefreshTime = 0f;
+            AppliedRouteCount = 0;
+            GuidebotBnodes.ClearCache();
+        }
+
+        internal static void Deactivate(string reason)
+        {
+            if (!s_active)
+                return;
+            Debug.Log(kTag + " deactivated (" + (reason ?? "unspecified") +
+                ", was goal " + s_activeGoalIndex + " " +
+                (s_activeGoalTitle ?? "?") + ")");
+            s_active = false;
+            s_phase = FollowPhase.Idle;
+            s_activeGoalIndex = -1;
+            s_activeTargetSeg = -1;
+            s_appliedRouteSeg = -1;
+            s_forceReplan = false;
+        }
+
+        // True when GuidebotGoalRouter owns Find Objective on this level.
+        // Preserves L1's canonical spawn->key flight path identically
+        // without level-filename gating: a level carrying canonical_txt
+        // crossings keeps stock GO_TO_KEY while an uncollected
+        // ItemType.KEY_SECURITY item remains in the world. Once collected
+        // (or on any derived L2-L15 sidecar with LevelGoals), the universal
+        // D3 goal router takes ownership.
+        internal static bool ShouldHandleFindObjective()
+        {
+            try
+            {
+                if (GameplayManager.IsMultiplayer)
+                    return false;
+                D3Sidecar.SidecarData sc = D3Sidecar.Get();
+                if (sc == null || !LevelGoals.HasGoals())
+                    return false;
+                bool isCanonicalCrossings =
+                    sc.GuidebotCrossings != null &&
+                    sc.GuidebotCrossings.Source == "canonical_txt";
+                if (isCanonicalCrossings && HasLiveSecurityKeyItem())
+                    return false;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " ShouldHandleFindObjective failed: " + ex.Message);
+                return false;
+            }
+        }
+
+        private static bool HasLiveSecurityKeyItem()
+        {
+            if (RobotManager.m_master_item_list == null)
+                return false;
+            for (int i = 0; i < RobotManager.m_master_item_list.Count; i++)
+            {
+                Item it = RobotManager.m_master_item_list[i];
+                if (it != null && it.gameObject != null &&
+                    it.gameObject.activeInHierarchy &&
+                    it.m_type == ItemType.KEY_SECURITY)
+                    return true;
+            }
+            return false;
+        }
+
+        private static bool IsLiveTargetDeadAt(Vector3 pos)
+        {
+            // For multi-item destroy goals (e.g. L2's 5 Perimeter Turrets),
+            // check whether any active enemy or destroyable still exists
+            // near pos. Fail-open (return false) if scene lists are absent.
+            try
+            {
+                if (RobotManager.m_master_robot_list != null)
+                {
+                    for (int i = 0; i < RobotManager.m_master_robot_list.Count; i++)
+                    {
+                        Robot r = RobotManager.m_master_robot_list[i];
+                        if (r != null && !r.m_is_guide_bot &&
+                            r.c_go != null && r.c_go.activeInHierarchy &&
+                            r.m_hp > 0f &&
+                            Vector3.Distance(r.transform.position, pos) <= kDynamicTargetMatchRadiusM)
+                            return false;
+                    }
+                }
+                Destroyable[] dests = UnityEngine.Object.FindObjectsOfType<Destroyable>();
+                if (dests != null)
+                {
+                    foreach (Destroyable d in dests)
+                    {
+                        if (d != null && d.gameObject != null &&
+                            d.gameObject.activeInHierarchy && d.m_alive &&
+                            Vector3.Distance(d.transform.position, pos) <= kDynamicTargetMatchRadiusM)
+                            return false;
+                    }
+                }
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " IsLiveTargetDeadAt failed (fail-open): " + ex.Message);
+                return false;
+            }
+        }
+
+        private static Vector3 ResolveLiveTargetPos(Vector3 staticPos, string goalCompMode)
+        {
+            if (goalCompMode != "destroy" && goalCompMode != "player_weapon")
+                return staticPos;
+            try
+            {
+                if (RobotManager.m_master_robot_list != null)
+                {
+                    Robot best = null;
+                    float bestD = kDynamicTargetMatchRadiusM;
+                    for (int i = 0; i < RobotManager.m_master_robot_list.Count; i++)
+                    {
+                        Robot r = RobotManager.m_master_robot_list[i];
+                        if (r == null || r.m_is_guide_bot || r.c_go == null ||
+                            !r.c_go.activeInHierarchy || r.m_hp <= 0f)
+                            continue;
+                        float d = Vector3.Distance(r.transform.position, staticPos);
+                        if (d < bestD)
+                        {
+                            bestD = d;
+                            best = r;
+                        }
+                    }
+                    if (best != null)
+                        return best.transform.position;
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " ResolveLiveTargetPos failed: " + ex.Message);
+            }
+            return staticPos;
+        }
+
+        private static int ResolveSegmentForWorldPos(Vector3 pos, int hintSeg, bool outdoor)
+        {
+            LevelData ld = GameManager.m_level_data;
+            if (ld == null || ld.Segments == null || ld.Segments.Length == 0)
+                return hintSeg;
+            if (hintSeg >= 0 && hintSeg < ld.Segments.Length)
+            {
+                int foundHint = ld.FindSegmentContainingWorldPosition(pos, hintSeg);
+                if (foundHint >= 0)
+                    return foundHint;
+            }
+            int found = ld.FindSegmentContainingWorldPosition(pos);
+            if (found >= 0)
+                return found;
+            // Nearest segment centre fallback (for outdoor objects slightly above terrain cubes)
+            int best = -1;
+            float bestD2 = float.MaxValue;
+            for (int i = 0; i < ld.Segments.Length; i++)
+            {
+                if (ld.Segments[i].Pathfinding == PathfindingType.NONE)
+                    continue;
+                float d2 = (ld.Segments[i].Center - pos).sqrMagnitude;
+                if (d2 < bestD2)
+                {
+                    bestD2 = d2;
+                    best = i;
+                }
+            }
+            return best;
+        }
+
+        // When the GuideBot is indoors and the target is outdoors, pick the
+        // nearest reachable handoff mouth's CommitSeg so indoor BFS flies the
+        // bot out to the terrain, where Outdoor Autopilot takes over seamlessly.
+        private static int SelectStagingSegmentForRoute(Robot bot, int botSeg,
+            Vector3 targetPos, int targetSeg, bool targetIsOutdoor)
+        {
+            if (!targetIsOutdoor)
+                return targetSeg;
+            bool botOutdoor = botSeg >= 0 &&
+                Robot_DoPathfindMovement_GuidebotSteering.IsOutdoorTerrainCube(botSeg);
+            if (botOutdoor)
+                return targetSeg;
+
+            D3Sidecar.SidecarData sc = D3Sidecar.Get();
+            if (sc == null || sc.Nav == null || sc.Nav.Handoffs.Count == 0)
+                return targetSeg;
+
+            int bestCommit = -1;
+            float bestScore = float.MaxValue;
+            foreach (D3Sidecar.NavHandoffRecord h in sc.Nav.Handoffs)
+            {
+                if (h.CommitSeg < 0)
+                    continue;
+                if (h.DynamicGating && h.BlockerRef != null &&
+                    IsBlockerCurrentlyClosed(h.BlockerRef))
+                    continue;
+                float outDist = Vector3.Distance(h.OutdoorPos, targetPos);
+                if (outDist < bestScore)
+                {
+                    bestScore = outDist;
+                    bestCommit = h.CommitSeg;
+                }
+            }
+            return bestCommit >= 0 ? bestCommit : targetSeg;
+        }
+
+        internal static bool IsBlockerCurrentlyClosed(D3Sidecar.NavBlockerRefRecord bref)
+        {
+            if (bref == null)
+                return false;
+            try
+            {
+                if (bref.Kind == "forcefield" || bref.Kind == "forcefield_marker")
+                {
+                    if (ForcefieldGates.IsPassOwnedForcefieldAt(bref.Pos, 4.0f))
+                        return false;
+                    Forcefield[] ffs = UnityEngine.Object.FindObjectsOfType<Forcefield>();
+                    if (ffs != null)
+                    {
+                        foreach (Forcefield ff in ffs)
+                            if (ff != null && ff.gameObject != null &&
+                                ff.gameObject.activeSelf &&
+                                Vector3.Distance(ff.transform.position, bref.Pos) <= 4.0f)
+                                return true;
+                    }
+                    return false;
+                }
+                if (bref.Kind == "circular_door")
+                    return CircularDoorPatch.IsLockedForGuidebotNear(bref.Pos, 4.0f);
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " IsBlockerCurrentlyClosed failed: " + ex.Message);
+            }
+            return false;
+        }
+
+        private static void Hud(string msg)
+        {
+            try
+            {
+                GameplayManager.AddHUDMessage(msg, -1, true);
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " HUD message failed: " + ex.Message);
+            }
+        }
+
+        private static void PlayCue(SFXCue cue)
+        {
+            try { SFXCueManager.PlayCue2D(cue); }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " SFX cue failed: " + ex.Message);
+            }
+        }
+
+        private static void RefreshDeactivateTimer()
+        {
+            try
+            {
+                if (!s_deactivateTimerLookedUp)
+                {
+                    s_deactivateTimerLookedUp = true;
+                    s_deactivateTimerField = AccessTools.Field(
+                        typeof(Robot), "m_guidebot_deactivate_timer");
+                }
+                if (s_deactivateTimerField != null)
+                    s_deactivateTimerField.SetValue(null,
+                        (float)GameplayManager.m_game_time + 30f);
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " RefreshDeactivateTimer failed: " + ex.Message);
+            }
+        }
+
+        internal static bool ActivateCurrentGoal(Robot bot)
+        {
+            try
+            {
+                if (bot == null)
+                    bot = Robot.m_guidebot;
+                if (bot == null)
+                {
+                    Debug.Log(kTag + " ActivateCurrentGoal: no active GuideBot instance");
+                    return false;
+                }
+                List<D3Sidecar.GoalRecord> activeGoals = LevelGoals.ActiveGoalRecords();
+                Vector3 refPos = bot.transform != null ? bot.transform.position : Vector3.zero;
+                GoalTargetResolution res = ResolveGoalTargetCore(
+                    activeGoals, LevelGoals.GetGoalState, refPos, IsLiveTargetDeadAt);
+
+                s_lastGoalRev = LevelGoals.StateRevision;
+                s_lastFfRev = ForcefieldGates.StateRevision;
+                s_lastCircRev = CircularDoorPatch.StateRevision;
+                s_lastDoorRev = ScriptState.DoorRevision;
+
+                if (res.Status == TargetResolveStatus.NotLocationBased ||
+                    res.Status == TargetResolveStatus.NoNavData)
+                {
+                    Deactivate(res.Status.ToString());
+                    Hud(res.HudMessage);
+                    PlayCue(SFXCue.guidebot_response_negative);
+                    Robot.GuidebotStatusString = res.HudMessage.ToUpperInvariant();
+                    Robot.AI_guidebot_submode = AIGuidebotSubmodeType.WANDER_NEAR_PLAYER;
+                    Robot.m_guidebot_goal = AIGuidebotSubmodeType.NONE;
+                    Debug.Log(kTag + " non-navigable objective (" + res.Status +
+                        "): " + res.HudMessage + " -> fallback WANDER_NEAR_PLAYER");
+                    return false;
+                }
+                if (res.Status != TargetResolveStatus.Found)
+                {
+                    Deactivate("no active goals");
+                    Hud("No active objectives remaining.");
+                    PlayCue(SFXCue.guidebot_response_negative);
+                    Robot.AI_guidebot_submode = AIGuidebotSubmodeType.WANDER_NEAR_PLAYER;
+                    Robot.m_guidebot_goal = AIGuidebotSubmodeType.NONE;
+                    Debug.Log(kTag + " NO_ACTIVE_GOALS -> fallback WANDER_NEAR_PLAYER");
+                    return false;
+                }
+
+                D3Sidecar.GoalRecord goalRec = LevelGoals.GetRecordByIndex(res.GoalIndex);
+                Vector3 livePos = ResolveLiveTargetPos(
+                    res.TargetPos, goalRec != null ? goalRec.CompMode : null);
+                int targetSeg = ResolveSegmentForWorldPos(livePos, res.TargetSeg, res.IsOutdoor);
+                int botSeg = bot.SegmentIndex;
+                int routeSeg = SelectStagingSegmentForRoute(
+                    bot, botSeg, livePos, targetSeg, res.IsOutdoor);
+
+                // Validate route unless we are heading to an outdoor target while
+                // already outdoors (Outdoor Autopilot handles outdoor->outdoor directly).
+                bool botOutdoor = botSeg >= 0 &&
+                    Robot_DoPathfindMovement_GuidebotSteering.IsOutdoorTerrainCube(botSeg);
+                bool routeOk = (res.IsOutdoor && botOutdoor);
+                if (!routeOk && routeSeg >= 0)
+                {
+                    s_forceReplan = true;
+                    float distOut;
+                    routeOk = bot.CreatePathToSegment(routeSeg, 9999f, out distOut);
+                    s_forceReplan = false;
+                }
+
+                if (!routeOk)
+                {
+                    Deactivate("NO_ROUTE");
+                    Hud("The goal isn't currently reachable.");
+                    PlayCue(SFXCue.guidebot_response_negative);
+                    Robot.GuidebotStatusString = "GOAL UNREACHABLE";
+                    Robot.AI_guidebot_submode = AIGuidebotSubmodeType.WANDER_NEAR_PLAYER;
+                    Robot.m_guidebot_goal = AIGuidebotSubmodeType.NONE;
+                    Debug.Log(kTag + " NO_ROUTE to goal " + res.GoalIndex +
+                        " (" + res.Title + ") targetSeg=" + targetSeg +
+                        " routeSeg=" + routeSeg + " outdoor=" + res.IsOutdoor +
+                        " -> fallback WANDER_NEAR_PLAYER");
+                    return false;
+                }
+
+                float now = (float)GameplayManager.m_game_time;
+                bool goalChanged = (s_activeGoalIndex != res.GoalIndex);
+                s_active = true;
+                s_activeGoalIndex = res.GoalIndex;
+                s_activeGoalTitle = res.Title;
+                s_activeTargetPos = livePos;
+                s_activeTargetSeg = targetSeg;
+                s_activeTargetOutdoor = res.IsOutdoor;
+                s_activeItemIndex = res.ItemIndex;
+                s_appliedRouteSeg = routeSeg;
+                s_phase = FollowPhase.Leading;
+                s_phaseEnteredTime = now;
+                s_lastPlayerVisibleTime = now;
+                s_fetchedAfterArrive = false;
+                AppliedRouteCount++;
+
+                Robot.AI_guidebot_submode = AIGuidebotSubmodeType.GO_TO_EXIT;
+                Robot.m_guidebot_goal = AIGuidebotSubmodeType.NONE;
+                Robot.m_guidebot_special_goal_segment = routeSeg;
+                Robot.m_guidebot_goal_segment = routeSeg;
+                Robot.m_guidebot_lead_mode = Robot.GuidebotLeadModes.TO_GOAL;
+                Robot.GuidebotStatusString = "OBJECTIVE: " + res.Title.ToUpperInvariant();
+                bot.sub_move_timer = 3f;
+                RefreshDeactivateTimer();
+
+                if (goalChanged)
+                {
+                    PlayCue(SFXCue.guidebot_command_follow);
+                    Hud("FOLLOW ME: " + res.Title.ToUpperInvariant());
+                }
+                Debug.Log(kTag + " ACTIVE goal " + res.GoalIndex + " (" + res.Title +
+                    ") item=" + res.ItemIndex + " pos=" + livePos +
+                    " targetSeg=" + targetSeg + " routeSeg=" + routeSeg +
+                    " outdoor=" + res.IsOutdoor + " appliedCount=" + AppliedRouteCount);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " ActivateCurrentGoal failed: " + ex.ToString());
+                return false;
+            }
+        }
+
+        internal static void Tick(Robot bot)
+        {
+            if (bot == null || !bot.m_is_guide_bot || !s_active)
+                return;
+            try
+            {
+                // Yield immediately if player dismissed or manually redirected bot.
+                if (Robot.AI_guidebot_submode == AIGuidebotSubmodeType.GO_AWAY ||
+                    Robot.AI_guidebot_submode == AIGuidebotSubmodeType.GO_TO_PLAYER ||
+                    Robot.AI_guidebot_submode == AIGuidebotSubmodeType.WANDER_NEAR_PLAYER ||
+                    Robot.AI_guidebot_submode == AIGuidebotSubmodeType.NAPPING)
+                {
+                    Deactivate("submode changed to " + Robot.AI_guidebot_submode);
+                    return;
+                }
+
+                float now = (float)GameplayManager.m_game_time;
+                RefreshDeactivateTimer();
+
+                // 1. Dynamic state-revision replanning (goal completed/enabled,
+                //    forcefield dropped/pass picked up, iris/door unlocked).
+                bool revChanged =
+                    s_lastGoalRev != LevelGoals.StateRevision ||
+                    s_lastFfRev != ForcefieldGates.StateRevision ||
+                    s_lastCircRev != CircularDoorPatch.StateRevision ||
+                    s_lastDoorRev != ScriptState.DoorRevision;
+                if (revChanged)
+                {
+                    int prevGoal = s_activeGoalIndex;
+                    Debug.Log(kTag + " state revision changed (goal=" +
+                        LevelGoals.StateRevision + " ff=" + ForcefieldGates.StateRevision +
+                        " circ=" + CircularDoorPatch.StateRevision + " door=" +
+                        ScriptState.DoorRevision + ") -- re-resolving objective");
+                    bool ok = ActivateCurrentGoal(bot);
+                    if (ok && prevGoal != s_activeGoalIndex)
+                        PlayCue(SFXCue.guidebot_objective_found);
+                    return;
+                }
+
+                // 2. Periodic multi-item / moving-target refresh (e.g. L2 turrets).
+                if (now >= s_nextTargetRefreshTime)
+                {
+                    s_nextTargetRefreshTime = now + kMovingTargetRefreshSeconds;
+                    D3Sidecar.GoalRecord rec = LevelGoals.GetRecordByIndex(s_activeGoalIndex);
+                    if (rec != null && rec.Items != null && rec.Items.Count > 1 &&
+                        IsLiveTargetDeadAt(s_activeTargetPos))
+                    {
+                        Debug.Log(kTag + " current target item destroyed; switching to next live item");
+                        ActivateCurrentGoal(bot);
+                        return;
+                    }
+                    if (rec != null && s_activeItemIndex >= 0 &&
+                        s_activeItemIndex < rec.Items.Count)
+                    {
+                        Vector3 updated = ResolveLiveTargetPos(
+                            rec.Items[s_activeItemIndex].Pos, rec.CompMode);
+                        if (Vector3.Distance(updated, s_activeTargetPos) > 1.5f)
+                        {
+                            s_activeTargetPos = updated;
+                            int ns = ResolveSegmentForWorldPos(updated, s_activeTargetSeg,
+                                s_activeTargetOutdoor);
+                            if (ns >= 0 && ns != s_activeTargetSeg)
+                            {
+                                s_activeTargetSeg = ns;
+                                int rs = SelectStagingSegmentForRoute(
+                                    bot, bot.SegmentIndex, updated, ns, s_activeTargetOutdoor);
+                                if (rs >= 0 && rs != s_appliedRouteSeg)
+                                {
+                                    s_appliedRouteSeg = rs;
+                                    Robot.m_guidebot_special_goal_segment = rs;
+                                    Robot.m_guidebot_goal_segment = rs;
+                                    s_forceReplan = true;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 3. D3 Wait / Chirp / Double-Back / Arrive state machine.
+                PlayerShip ship = GameManager.m_player_ship;
+                if (ship == null)
+                    return;
+                Vector3 botPos = bot.transform.position;
+                Vector3 playerPos = ship.transform.position;
+                float distToTarget = Vector3.Distance(botPos, s_activeTargetPos);
+                float distToPlayer = Vector3.Distance(botPos, playerPos);
+                bool playerVisible = bot.target_visible > 0;
+                if (playerVisible)
+                    s_lastPlayerVisibleTime = now;
+                float timeSinceSeen = Mathf.Max(0f, now - s_lastPlayerVisibleTime);
+                float timeInPhase = Mathf.Max(0f, now - s_phaseEnteredTime);
+
+                string evt;
+                FollowPhase nextPhase = StepFollowStateCore(
+                    s_phase, distToTarget, distToPlayer, playerVisible,
+                    timeSinceSeen, timeInPhase, ref s_fetchedAfterArrive, out evt);
+
+                if (nextPhase != s_phase)
+                {
+                    s_phase = nextPhase;
+                    s_phaseEnteredTime = now;
+                    ApplyPhaseTransition(bot, botPos, playerPos, nextPhase, evt);
+                }
+
+                // Maintain hover aim for Waiting / Arrived phases.
+                if (s_phase == FollowPhase.Waiting)
+                {
+                    Vector3 toPlayer = playerPos - botPos;
+                    Vector3 dir = toPlayer.sqrMagnitude > 0.01f
+                        ? toPlayer.normalized : bot.transform.forward;
+                    s_holdAimTarget = botPos + dir * 0.25f;
+                }
+                else if (s_phase == FollowPhase.Arrived)
+                {
+                    s_holdAimTarget = s_activeTargetPos;
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " Tick failed: " + ex.Message);
+            }
+        }
+
+        private static void ApplyPhaseTransition(Robot bot, Vector3 botPos,
+            Vector3 playerPos, FollowPhase phase, string evt)
+        {
+            Debug.Log(kTag + " phase -> " + phase + " (" + (evt ?? "?") +
+                ") goal=" + s_activeGoalIndex + " distTarget=" +
+                Vector3.Distance(botPos, s_activeTargetPos).ToString("F1") +
+                " distPlayer=" + Vector3.Distance(botPos, playerPos).ToString("F1"));
+            switch (phase)
+            {
+                case FollowPhase.Waiting:
+                    PlayCue(SFXCue.guidebot_response_appear);
+                    Robot.GuidebotStatusString = "WAITING FOR YOU";
+                    break;
+                case FollowPhase.Returning:
+                    Robot.m_guidebot_lead_mode = Robot.GuidebotLeadModes.TO_PLAYER;
+                    Robot.GuidebotStatusString = "COMING BACK TO YOU";
+                    Hud("I AM COMING BACK TO GET YOU.");
+                    float retDist;
+                    try { bot.CreatePathToPlayer(9999f, out retDist, true); }
+                    catch (Exception ex)
+                    {
+                        Debug.Log(kTag + " CreatePathToPlayer failed: " + ex.Message);
+                    }
+                    break;
+                case FollowPhase.Leading:
+                    Robot.m_guidebot_lead_mode = Robot.GuidebotLeadModes.TO_GOAL;
+                    Robot.GuidebotStatusString = "OBJECTIVE: " +
+                        (s_activeGoalTitle ?? "").ToUpperInvariant();
+                    if (evt == "player_rejoined")
+                    {
+                        PlayCue(SFXCue.guidebot_command_follow);
+                        Hud("COME ON!");
+                    }
+                    int rs = SelectStagingSegmentForRoute(
+                        bot, bot.SegmentIndex, s_activeTargetPos,
+                        s_activeTargetSeg, s_activeTargetOutdoor);
+                    if (rs >= 0)
+                    {
+                        s_appliedRouteSeg = rs;
+                        Robot.m_guidebot_special_goal_segment = rs;
+                        Robot.m_guidebot_goal_segment = rs;
+                        s_forceReplan = true;
+                        float dOut;
+                        try { bot.CreatePathToSegment(rs, 9999f, out dOut); }
+                        catch (Exception ex)
+                        {
+                            Debug.Log(kTag + " resume CreatePathToSegment failed: " + ex.Message);
+                        }
+                    }
+                    break;
+                case FollowPhase.Arrived:
+                    PlayCue(SFXCue.guidebot_objective_found);
+                    Robot.GuidebotStatusString = "AT OBJECTIVE: " +
+                        (s_activeGoalTitle ?? "").ToUpperInvariant();
+                    Hud("AT OBJECTIVE: " + (s_activeGoalTitle ?? "").ToUpperInvariant());
+                    break;
+            }
+        }
+    }
+
+    [HarmonyPatch(typeof(GameplayManager), "StartLevel")]
+    [HarmonyPriority(LevelLifecycle.PrioStartLevelGuidebotGoalRouter)]
+    public class GameplayManager_StartLevel_GuidebotGoalRouter
+    {
+        static void Postfix()
+        {
+            try { GuidebotGoalRouter.ResetForLevel(); }
+            catch (Exception ex)
+            {
+                Debug.Log("[GuidebotGoalRouter] StartLevel reset failed: " + ex.Message);
+            }
+        }
+    }
+
+    [HarmonyPatch(typeof(Robot), "DoModeGuidebot")]
+    [HarmonyPriority(400)]
+    public class Robot_DoModeGuidebot_GuidebotGoalRouter
+    {
+        static void Prefix(Robot __instance)
+        {
+            try { GuidebotGoalRouter.Tick(__instance); }
+            catch (Exception ex)
+            {
+                Debug.Log("[GuidebotGoalRouter] DoModeGuidebot prefix failed: " + ex.Message);
+            }
+        }
+    }
+
+    [HarmonyPatch(typeof(Robot), "FindNextGuidebotObjective")]
+    public class Robot_FindNextGuidebotObjective_GuidebotGoalRouter
+    {
+        static bool Prefix(bool force_find, ref int __result)
+        {
+            if (!force_find)
+                return true;
+            try
+            {
+                if (!GuidebotGoalRouter.ShouldHandleFindObjective())
+                    return true;
+                GuidebotGoalRouter.ActivateCurrentGoal(Robot.m_guidebot);
+                // Return NONE (0) so stock callers (SpawnGuideBot / wheel)
+                // do not invoke GuidebotSetGoal() and stomp the goal router's
+                // already-configured segment and submode.
+                __result = (int)AIGuidebotSubmodeType.NONE;
+                return false;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[GuidebotGoalRouter] FindNextGuidebotObjective prefix failed (fail-open): " +
+                    ex.Message);
+                return true;
+            }
+        }
+    }
+}

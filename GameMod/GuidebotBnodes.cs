@@ -93,6 +93,13 @@ namespace GameMod
             public string Name;
             public string IndoorKey;
             public string OutdoorKey;
+            public int TerrainSlot = -1;
+            public int CommitSeg = -1;
+            public Vector3 CommitPos;
+            public bool HasCommitPos;
+            public string BlockerKind;
+            public Vector3 BlockerPos;
+            public bool DynamicGating;
         }
 
         // One directed B-node graph edge: target node key
@@ -126,6 +133,34 @@ namespace GameMod
             s_graph = null;
             s_graphFailed = false;
             s_graphLevel = level;
+
+            // Universal D3 sidecar nav first (Dec 21 2026): every
+            // converted D3 level carries sidecar.nav (nodes, edges,
+            // terrain_slots, handoffs with precomputed commit_seg +
+            // blocker_ref, and cross-slot chains). Legacy <level>-bnodes.json
+            // remains as fallback only when sidecar.nav is absent.
+            try
+            {
+                D3Sidecar.SidecarData sc = D3Sidecar.Get();
+                if (sc != null && sc.Nav != null && sc.Nav.TotalNodes > 0)
+                {
+                    BNodeGraph scGraph = BuildFromSidecarNav(sc.Nav, level);
+                    if (scGraph != null)
+                    {
+                        s_graph = scGraph;
+                        Debug.Log("[GuidebotBnodes] loaded from sidecar.nav for level " + level +
+                            " (" + scGraph.TotalNodes + " nodes, " + scGraph.TotalEdges +
+                            " edges, " + scGraph.Handoffs.Count + " handoffs, " +
+                            scGraph.Chains.Count + " chains)");
+                        return s_graph;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[GuidebotBnodes] sidecar.nav build failed (falling back to legacy bnodes.json): " + ex.Message);
+            }
+
             string text = null;
             try { text = LoadBnodesData(); }
             catch (Exception ex)
@@ -155,6 +190,108 @@ namespace GameMod
                 " (" + graph.TotalNodes + " nodes, " + graph.TotalEdges +
                 " edges, " + graph.Chains.Count + " chains)");
             return s_graph;
+        }
+
+        // Build a BNodeGraph directly from D3Sidecar.NavGraphRecord
+        // (universal L1-L15 path, Dec 21 2026). Also callable directly
+        // by offline verification harnesses without Unity scene state.
+        internal static BNodeGraph BuildFromSidecarNav(
+            D3Sidecar.NavGraphRecord nav, string level)
+        {
+            if (nav == null || nav.Slots == null || nav.Slots.Count == 0)
+                return null;
+            var graph = new BNodeGraph();
+            graph.Level = level ?? "";
+            graph.TotalNodes = nav.TotalNodes;
+            graph.TotalEdges = nav.TotalEdges;
+            foreach (KeyValuePair<int, List<D3Sidecar.NavNodeRecord>> kv in nav.Slots)
+            {
+                int roomNum = kv.Key;
+                List<D3Sidecar.NavNodeRecord> nodes = kv.Value;
+                if (nodes == null)
+                    continue;
+                for (int i = 0; i < nodes.Count; i++)
+                {
+                    D3Sidecar.NavNodeRecord nd = nodes[i];
+                    if (nd == null)
+                        continue;
+                    string key = roomNum.ToString() + ":" + i.ToString();
+                    graph.Nodes[key] = nd.Pos;
+                    graph.NodeRooms[key] = roomNum;
+                    var edgeList = new List<BNodeEdge>(nd.Edges.Count);
+                    for (int e = 0; e < nd.Edges.Count; e++)
+                    {
+                        D3Sidecar.NavEdgeRecord er = nd.Edges[e];
+                        edgeList.Add(new BNodeEdge
+                        {
+                            To = er.ToRoom.ToString() + ":" + er.ToIndex.ToString(),
+                            Cost = er.Cost,
+                        });
+                    }
+                    graph.Edges[key] = edgeList;
+                }
+            }
+            var outdoorRooms = new HashSet<int>();
+            foreach (int ts in nav.TerrainSlots)
+                outdoorRooms.Add(ts);
+            for (int hi = 0; hi < nav.Handoffs.Count; hi++)
+            {
+                D3Sidecar.NavHandoffRecord h = nav.Handoffs[hi];
+                string inKey = h.IndoorRoom.ToString() + ":" + h.IndoorNode.ToString();
+                string outKey = h.TerrainSlot.ToString() + ":" + h.OutdoorNode.ToString();
+                if (!graph.Nodes.ContainsKey(inKey) || !graph.Nodes.ContainsKey(outKey))
+                    continue;
+                outdoorRooms.Add(h.TerrainSlot);
+                graph.Handoffs.Add(new BNodeHandoff
+                {
+                    Name = "h" + hi + "_r" + h.IndoorRoom,
+                    IndoorKey = inKey,
+                    OutdoorKey = outKey,
+                    TerrainSlot = h.TerrainSlot,
+                    CommitSeg = h.CommitSeg,
+                    CommitPos = h.CommitPos,
+                    HasCommitPos = h.HasCommitPos,
+                    BlockerKind = h.BlockerRef != null ? h.BlockerRef.Kind : null,
+                    BlockerPos = h.BlockerRef != null ? h.BlockerRef.Pos : Vector3.zero,
+                    DynamicGating = h.DynamicGating,
+                });
+            }
+            graph.OutdoorRooms = outdoorRooms;
+            for (int ci = 0; ci < nav.Chains.Count; ci++)
+            {
+                D3Sidecar.NavChainRecord ch = nav.Chains[ci];
+                if (ch.Nodes == null || ch.Nodes.Count < 2)
+                    continue;
+                string cName = "h" + ch.FromHandoff + "_to_h" + ch.ToHandoff;
+                var pts = new Vector3[ch.Nodes.Count];
+                var keys = new string[ch.Nodes.Count];
+                bool ok = true;
+                for (int k = 0; k < ch.Nodes.Count; k++)
+                {
+                    string nk = ch.Nodes[k][0].ToString() + ":" + ch.Nodes[k][1].ToString();
+                    Vector3 p;
+                    if (!graph.Nodes.TryGetValue(nk, out p))
+                    {
+                        ok = false;
+                        break;
+                    }
+                    keys[k] = nk;
+                    pts[k] = p;
+                }
+                if (!ok)
+                    continue;
+                graph.Chains[cName] = pts;
+                graph.ChainNodeKeys[cName] = keys;
+                graph.ChainCosts[cName] = ch.Cost;
+            }
+            return graph;
+        }
+
+        internal static void ClearCache()
+        {
+            s_graph = null;
+            s_graphLevel = null;
+            s_graphFailed = false;
         }
 
         // Raw sidecar text, following the DataReader sidecar pattern

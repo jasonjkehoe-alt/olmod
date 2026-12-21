@@ -168,6 +168,15 @@ namespace GameMod
             // never get the return behaviour.
             if (!__instance.m_is_guide_bot)
                 return;
+            // Suppress wall/free-space stall triggers while deliberately
+            // hovering for the player or holding at an arrived objective
+            // (Dec 21 2026 universal GuideBot wait/return/arrive).
+            if (GuidebotGoalRouter.IsHoldingForPlayer ||
+                GuidebotGoalRouter.IsArrived)
+            {
+                ResetFreeSpaceWindow();
+                return;
+            }
             if (s_collidedStayCountField == null || s_previousSubmodeField == null ||
                 s_deactivateTimerField == null || s_guidebotGoToPlayerMethod == null)
             {

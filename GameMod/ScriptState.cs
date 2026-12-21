@@ -685,6 +685,7 @@ namespace GameMod
             public float Deadline;
         }
         private static List<Retry> s_retries = new List<Retry>();
+        internal static int DoorRevision;
 
         private static float Now()
         {
@@ -728,6 +729,7 @@ namespace GameMod
 
         internal static void StartLevel()
         {
+            DoorRevision++;
             s_store = null;
             s_actions =
                 new List<D3Sidecar.ScriptStateActionRecord>();
@@ -1201,6 +1203,7 @@ namespace GameMod
                             prop.SetValue(door, value, null);
                         else
                             field.SetValue(door, value);
+                        DoorRevision++;
                         return true;
                     }
                     case "door_activate":
@@ -1217,6 +1220,7 @@ namespace GameMod
                         if (circAct != null)
                         {
                             circAct.Activate();
+                            DoorRevision++;
                             return true;
                         }
                         DoorBase door = Nearest<DoorBase>(

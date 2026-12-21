@@ -437,11 +437,20 @@ namespace GameMod
             public List<RidgeLeg> Legs = new List<RidgeLeg>();
         }
 
+        private class DirectedBlock
+        {
+            public int From;
+            public int To;
+            public List<int> Via = new List<int>();
+        }
+
         private class CrossingsTable
         {
             public List<DoorwayEntry> Doorways = new List<DoorwayEntry>();
             public List<RidgeEntry> Ridges = new List<RidgeEntry>();
             public List<BlockedLeg> BlockedLegs = new List<BlockedLeg>();
+            public List<DirectedBlock> DirectedBlocks = new List<DirectedBlock>();
+            public string Source = "empty";
         }
 
         // Cached table (per level). A failed load is remembered so the
@@ -641,7 +650,6 @@ namespace GameMod
 
         // P0 (Nov 29, seg-87 job): throttle frame for the seg-87 Case B
         // gate log in HoldPortalLine (once per 50 frames, ~1 s).
-        private static int s_lastSeg87CaseBLogFrame = -1000000;
 
         // Stuck recovery (Dec 2, overnight job): state for
         // TryStuckRecoveryDestination. The recovery owns the
@@ -865,6 +873,10 @@ namespace GameMod
             public Vector3 MouthPos;
             public Vector3 CommitPos;
             public int CommitSeg = -1;
+            public int TerrainSlot = -1;
+            public bool DynamicGating;
+            public string BlockerKind;
+            public Vector3 BlockerPos;
         }
 
         private class AutopilotEdge
@@ -874,6 +886,9 @@ namespace GameMod
         }
 
         private static bool s_apEngaged;
+        private static bool s_apOutdoorTargetActive;
+        private static Vector3 s_apOutdoorTargetPos;
+        private static bool s_apReturningToPlayer;
         private static string s_apLevel;
         private static List<AutopilotFunnel> s_apFunnels;
         private static Dictionary<string, List<AutopilotEdge>> s_apClearAdj;
@@ -1056,44 +1071,57 @@ namespace GameMod
                     if (!graph.Nodes.TryGetValue(h.OutdoorKey, out mouthPos) ||
                         !graph.Nodes.TryGetValue(h.IndoorKey, out indoorPos))
                         continue;
-                    // P_commit: the indoor neighbour of the indoor
-                    // node, excluding the outdoor mouth.
-                    string commitKey = null;
-                    List<GuidebotBnodes.BNodeEdge> inEdges;
-                    if (graph.Edges.TryGetValue(h.IndoorKey, out inEdges) && inEdges != null)
+                    // P_commit: prefer precomputed sidecar nav commit_seg/commit_pos
+                    // when available (universal L1-L15 sidecar.nav); fall back
+                    // to indoor neighbour search for legacy bnodes.json.
+                    string commitKey = h.IndoorKey;
+                    Vector3 commitPos = indoorPos;
+                    int commitSeg = h.CommitSeg;
+                    if (h.HasCommitPos && commitSeg >= 0 && !IsTerrainCube(commitSeg))
                     {
-                        foreach (GuidebotBnodes.BNodeEdge e in inEdges)
+                        commitPos = h.CommitPos;
+                    }
+                    else
+                    {
+                        commitKey = null;
+                        List<GuidebotBnodes.BNodeEdge> inEdges;
+                        if (graph.Edges.TryGetValue(h.IndoorKey, out inEdges) && inEdges != null)
                         {
-                            if (e.To == h.OutdoorKey)
-                                continue;
-                            int room;
-                            if (graph.NodeRooms.TryGetValue(e.To, out room) &&
-                                graph.OutdoorRooms != null && graph.OutdoorRooms.Contains(room))
-                                continue;
-                            commitKey = e.To;
-                            break;
+                            foreach (GuidebotBnodes.BNodeEdge e in inEdges)
+                            {
+                                if (e.To == h.OutdoorKey)
+                                    continue;
+                                int room;
+                                if (graph.NodeRooms.TryGetValue(e.To, out room) &&
+                                    graph.OutdoorRooms != null && graph.OutdoorRooms.Contains(room))
+                                    continue;
+                                commitKey = e.To;
+                                break;
+                            }
                         }
-                    }
-                    if (commitKey == null)
-                    {
-                        Debug.Log("[GuidebotAutopilot] handoff " + h.Name +
-                            ": no indoor commit neighbour for " + h.IndoorKey + " -- dropped");
-                        continue;
-                    }
-                    Vector3 commitPos;
-                    if (!graph.Nodes.TryGetValue(commitKey, out commitPos))
-                        continue;
-                    int commitSeg = -1;
-                    try { commitSeg = ld.FindSegmentContainingWorldPosition(commitPos); } catch (Exception) { }
-                    if (commitSeg < 0 || IsTerrainCube(commitSeg))
-                    {
-                        Debug.Log("[GuidebotAutopilot] handoff " + h.Name +
-                            ": commit " + commitKey + " is not in an indoor segment -- dropped");
-                        continue;
+                        if (commitKey == null)
+                        {
+                            Debug.Log("[GuidebotAutopilot] handoff " + h.Name +
+                                ": no indoor commit neighbour for " + h.IndoorKey + " -- dropped");
+                            continue;
+                        }
+                        if (!graph.Nodes.TryGetValue(commitKey, out commitPos))
+                            continue;
+                        commitSeg = -1;
+                        try { commitSeg = ld.FindSegmentContainingWorldPosition(commitPos); }
+                        catch (Exception ex) { Debug.Log("[GuidebotAutopilot] commitSeg lookup failed: " + ex.Message); }
+                        if (commitSeg < 0 || IsTerrainCube(commitSeg))
+                        {
+                            Debug.Log("[GuidebotAutopilot] handoff " + h.Name +
+                                ": commit " + commitKey + " is not in an indoor segment -- dropped");
+                            continue;
+                        }
                     }
                     // P_approach: the outdoor neighbour of the mouth
                     // with the smallest D3 edge cost whose leg to the
-                    // mouth is SphereCast-clear.
+                    // mouth is SphereCast-clear (fall back to lowest-cost
+                    // outdoor neighbour on dynamically gated mouths so
+                    // temporary barriers never permanently prune a doorway).
                     string approachKey = null;
                     Vector3 approachPos = Vector3.zero;
                     int bestCost = int.MaxValue;
@@ -1123,6 +1151,23 @@ namespace GameMod
                             bestCost = e.Cost;
                             break;
                         }
+                        if (approachKey == null && h.DynamicGating)
+                        {
+                            foreach (GuidebotBnodes.BNodeEdge e in sorted)
+                            {
+                                int room;
+                                if (!graph.NodeRooms.TryGetValue(e.To, out room) ||
+                                    graph.OutdoorRooms == null || !graph.OutdoorRooms.Contains(room))
+                                    continue;
+                                Vector3 cand;
+                                if (!graph.Nodes.TryGetValue(e.To, out cand))
+                                    continue;
+                                approachKey = e.To;
+                                approachPos = cand;
+                                bestCost = e.Cost;
+                                break;
+                            }
+                        }
                     }
                     if (approachKey == null)
                     {
@@ -1138,14 +1183,18 @@ namespace GameMod
                         MouthPos = mouthPos,
                         CommitPos = commitPos,
                         CommitSeg = commitSeg,
+                        TerrainSlot = h.TerrainSlot,
+                        DynamicGating = h.DynamicGating,
+                        BlockerKind = h.BlockerKind,
+                        BlockerPos = h.BlockerPos,
                     });
                     Debug.Log("[GuidebotAutopilot] funnel " + h.Name + ": approach " + approachKey +
                         " (cost " + bestCost + ") mouth " + h.OutdoorKey + " commit " + commitKey +
-                        " seg " + commitSeg);
+                        " seg " + commitSeg + (h.DynamicGating ? " [dynamic:" + (h.BlockerKind ?? "?") + "]" : ""));
                 }
                 Debug.Log("[GuidebotAutopilot] level " + level + ": outdoor edges kept " + kept +
                     " pruned " + pruned + ", funnels " + s_apFunnels.Count);
-                return s_apFunnels.Count > 0;
+                return s_apFunnels.Count > 0 || (graph.OutsideNodes != null && graph.OutsideNodes.Count > 0);
             }
             catch (Exception ex)
             {
@@ -1380,29 +1429,118 @@ namespace GameMod
             }
         }
 
+        static bool IsFunnelBlockerClosed(AutopilotFunnel f)
+        {
+            if (f == null || !f.DynamicGating || string.IsNullOrEmpty(f.BlockerKind))
+                return false;
+            var bref = new D3Sidecar.NavBlockerRefRecord
+            {
+                Kind = f.BlockerKind,
+                Pos = f.BlockerPos,
+            };
+            return GuidebotGoalRouter.IsBlockerCurrentlyClosed(bref);
+        }
+
+        // Outdoor->Outdoor / Outdoor->Player route planner (Dec 21 2026):
+        // routes from botPos over the clearance-validated outdoor BNodeGraph
+        // to the outdoor node nearest targetPos, then finishes directly at
+        // targetPos (enables L2 Perimeter Turrets, L2 Rescue Shuttle, L3 LT,
+        // L9 Covert, L13 Aft Matcen, and outdoor player double-back).
+        static bool PlanAutopilotOutdoorPointRoute(Vector3 botPos, Vector3 targetPos,
+            GuidebotBnodes.BNodeGraph graph, string label)
+        {
+            try
+            {
+                if (graph == null)
+                    return false;
+                if (IsSphereCastClear(botPos, targetPos, kApDirectRadius))
+                {
+                    s_apRoute = new Vector3[] { targetPos };
+                    s_apFunnelIndex = 0;
+                    s_apCommitSeg = -1;
+                    s_apFunnelName = label;
+                    s_apOutdoorTargetActive = true;
+                    s_apOutdoorTargetPos = targetPos;
+                    return true;
+                }
+                if (graph.OutsideNodes == null || graph.OutsideNodes.Count == 0)
+                    return false;
+                string bestGoalKey = null;
+                float bestGoalD = float.MaxValue;
+                foreach (string k in graph.OutsideNodes)
+                {
+                    Vector3 p;
+                    if (!graph.Nodes.TryGetValue(k, out p))
+                        continue;
+                    float d = Vector3.Distance(p, targetPos);
+                    if (d < bestGoalD)
+                    {
+                        bestGoalD = d;
+                        bestGoalKey = k;
+                    }
+                }
+                if (bestGoalKey == null)
+                    return false;
+                List<string> chain = PickJoinChain(botPos, bestGoalKey, kApJoinRadius, graph);
+                if (chain == null)
+                    chain = PickJoinChain(botPos, bestGoalKey, kApTightRadius, graph);
+                var wps = new List<Vector3>();
+                if (chain != null)
+                {
+                    foreach (string k in chain)
+                    {
+                        Vector3 p;
+                        if (graph.Nodes.TryGetValue(k, out p))
+                            wps.Add(p);
+                    }
+                }
+                wps.Add(targetPos);
+                s_apRoute = wps.ToArray();
+                s_apFunnelIndex = s_apRoute.Length - 1;
+                s_apCommitSeg = -1;
+                s_apFunnelName = label;
+                s_apOutdoorTargetActive = true;
+                s_apOutdoorTargetPos = targetPos;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[GuidebotAutopilot] PlanAutopilotOutdoorPointRoute failed: " + ex.Message);
+                return false;
+            }
+        }
+
         // Door selection: the funnel whose commit segment has the
-        // shortest OPEN forcefield-aware indoor BFS path to the goal.
-        // A funnel no route can reach indoors is never selected.
+        // shortest OPEN forcefield-aware indoor BFS path to the goal,
+        // skipping dynamically blocked handoffs (closed forcefield / locked
+        // iris) unless no open funnel exists.
         static AutopilotFunnel SelectAutopilotFunnel(int goalSeg)
         {
             try
             {
                 if (s_apFunnels == null || goalSeg < 0)
                     return null;
-                AutopilotFunnel best = null;
-                float bestDist = float.MaxValue;
+                AutopilotFunnel bestOpen = null;
+                float bestOpenDist = float.MaxValue;
+                AutopilotFunnel bestAny = null;
+                float bestAnyDist = float.MaxValue;
                 foreach (AutopilotFunnel f in s_apFunnels)
                 {
                     float d = IndoorBfsDistance(f.CommitSeg, goalSeg);
                     if (d < 0f)
                         continue;
-                    if (d < bestDist)
+                    if (d < bestAnyDist)
                     {
-                        bestDist = d;
-                        best = f;
+                        bestAnyDist = d;
+                        bestAny = f;
+                    }
+                    if (!IsFunnelBlockerClosed(f) && d < bestOpenDist)
+                    {
+                        bestOpenDist = d;
+                        bestOpen = f;
                     }
                 }
-                return best;
+                return bestOpen ?? bestAny;
             }
             catch (Exception ex)
             {
@@ -1411,11 +1549,9 @@ namespace GameMod
             }
         }
 
-        // Engage the Autopilot: the bot is outdoors and the goal is
-        // reachable indoors from some funnel's commit segment.
-        // Saves the bot's objective (submode / goal / special goal)
-        // for the release handoff. Returns false to fall back to
-        // stock steering.
+        // Engage the Autopilot: supports (a) Outdoor -> Player double-back,
+        // (b) Outdoor -> Outdoor D3 objectives (L2 turrets/shuttle, L3 LT,
+        // L9 ship, L13 aft matcen), and (c) Outdoor -> Indoor funnel entry.
         static bool TryEngageAutopilot(Robot bot, int botSeg, Vector3 botPos)
         {
             try
@@ -1428,6 +1564,63 @@ namespace GameMod
                     return false;
                 if (!EnsureAutopilotData(graph, ld))
                     return false;
+
+                s_apOutdoorTargetActive = false;
+                s_apReturningToPlayer = false;
+
+                // Mode 1: Outdoor -> Player double-back
+                if (GuidebotGoalRouter.IsReturningToPlayer && GameManager.m_player_ship != null)
+                {
+                    Vector3 pPos = GameManager.m_player_ship.transform.position;
+                    int pSeg = GameManager.m_player_ship.SegmentIndex;
+                    if (pSeg < 0 || IsOutdoorTerrainCube(pSeg))
+                    {
+                        if (PlanAutopilotOutdoorPointRoute(botPos, pPos, graph, "outdoor_to_player"))
+                        {
+                            s_apReturningToPlayer = true;
+                            s_apSavedSubmode = Robot.AI_guidebot_submode;
+                            s_apSavedGoalSeg = Robot.m_guidebot_goal_segment;
+                            s_apSavedSpecialGoalSeg = Robot.m_guidebot_special_goal_segment;
+                            s_apSavedValid = true;
+                            s_apRouteIndex = 0;
+                            s_apReplanCount = 0;
+                            s_apLastProgressPos = botPos;
+                            s_apLastProgressTime = (float)GameplayManager.m_game_time;
+                            s_apEngaged = true;
+                            RefreshDeactivateTimer();
+                            Debug.Log("[GuidebotAutopilot] ENGAGED outdoor_to_player route " +
+                                s_apRoute.Length + " wps from botSeg " + botSeg);
+                            return true;
+                        }
+                    }
+                }
+
+                // Mode 2: Outdoor -> Outdoor D3 objective
+                if (GuidebotGoalRouter.IsActive &&
+                    GuidebotGoalRouter.ActiveTargetIsOutdoor &&
+                    !GuidebotGoalRouter.IsReturningToPlayer)
+                {
+                    Vector3 tPos = GuidebotGoalRouter.ActiveTargetPos;
+                    if (PlanAutopilotOutdoorPointRoute(botPos, tPos, graph, "outdoor_goal_" + GuidebotGoalRouter.ActiveGoalIndex))
+                    {
+                        s_apSavedSubmode = Robot.AI_guidebot_submode;
+                        s_apSavedGoalSeg = Robot.m_guidebot_goal_segment;
+                        s_apSavedSpecialGoalSeg = Robot.m_guidebot_special_goal_segment;
+                        s_apSavedValid = true;
+                        s_apRouteIndex = 0;
+                        s_apReplanCount = 0;
+                        s_apLastProgressPos = botPos;
+                        s_apLastProgressTime = (float)GameplayManager.m_game_time;
+                        s_apEngaged = true;
+                        RefreshDeactivateTimer();
+                        Debug.Log("[GuidebotAutopilot] ENGAGED outdoor_goal_" +
+                            GuidebotGoalRouter.ActiveGoalIndex + " target " + tPos +
+                            " route " + s_apRoute.Length + " wps from botSeg " + botSeg);
+                        return true;
+                    }
+                }
+
+                // Mode 3: Outdoor -> Indoor funnel entry (L1 + L2-L15)
                 int goalSeg = Robot.m_guidebot_goal_segment;
                 if (goalSeg < 0)
                     goalSeg = Robot.m_guidebot_special_goal_segment;
@@ -1470,6 +1663,8 @@ namespace GameMod
                 string name = s_apFunnelName;
                 int commitSeg = s_apCommitSeg;
                 s_apEngaged = false;
+                s_apOutdoorTargetActive = false;
+                s_apReturningToPlayer = false;
                 s_apRoute = null;
                 s_apHaveLastDest = false;
                 if (s_apSavedValid)
@@ -1563,11 +1758,45 @@ namespace GameMod
                 Vector3 vel = GetBotVelocity(bot);
                 LevelData ld = GameManager.m_level_data;
                 int botSeg = bot.m_current_segment;
-                // Release: deep inside the commit segment.
-                if (ld != null)
+                // Release check for Outdoor->Outdoor / Outdoor->Player modes.
+                if (s_apOutdoorTargetActive)
+                {
+                    if (s_apReturningToPlayer)
+                    {
+                        if (!GuidebotGoalRouter.IsReturningToPlayer ||
+                            GameManager.m_player_ship == null ||
+                            Vector3.Distance(botPos, GameManager.m_player_ship.transform.position) <=
+                                GuidebotGoalRouter.kReturnResumeDistM)
+                        {
+                            ReleaseAutopilot(bot);
+                            return false;
+                        }
+                    }
+                    else
+                    {
+                        if (!GuidebotGoalRouter.IsActive ||
+                            !GuidebotGoalRouter.ActiveTargetIsOutdoor ||
+                            GuidebotGoalRouter.IsReturningToPlayer ||
+                            Vector3.Distance(botPos, s_apOutdoorTargetPos) <= GuidebotGoalRouter.kArriveDistM)
+                        {
+                            ReleaseAutopilot(bot);
+                            return false;
+                        }
+                        if (Vector3.Distance(s_apOutdoorTargetPos, GuidebotGoalRouter.ActiveTargetPos) > 4.0f)
+                        {
+                            GuidebotBnodes.BNodeGraph g2 = GuidebotBnodes.GetGraph();
+                            if (g2 != null && PlanAutopilotOutdoorPointRoute(botPos,
+                                GuidebotGoalRouter.ActiveTargetPos, g2, s_apFunnelName))
+                                s_apRouteIndex = 0;
+                        }
+                    }
+                }
+                // Release: deep inside the commit segment (indoor funnel mode).
+                if (!s_apOutdoorTargetActive && ld != null)
                 {
                     int posSeg = -1;
-                    try { posSeg = ld.FindSegmentContainingWorldPosition(botPos, botSeg); } catch (Exception) { }
+                    try { posSeg = ld.FindSegmentContainingWorldPosition(botPos, botSeg); }
+                    catch (Exception ex) { Debug.Log("[GuidebotAutopilot] posSeg lookup failed: " + ex.Message); }
                     if ((posSeg == s_apCommitSeg || botSeg == s_apCommitSeg) &&
                         posSeg >= 0 && !IsTerrainCube(posSeg))
                     {
@@ -1586,7 +1815,22 @@ namespace GameMod
                 {
                     s_apReplanCount++;
                     GuidebotBnodes.BNodeGraph graph = GuidebotBnodes.GetGraph();
-                    if (graph != null && PlanAutopilotRoute(botPos, s_apFunnelName, graph))
+                    bool replanned = false;
+                    if (graph != null)
+                    {
+                        if (s_apOutdoorTargetActive)
+                        {
+                            Vector3 t = s_apReturningToPlayer && GameManager.m_player_ship != null
+                                ? GameManager.m_player_ship.transform.position
+                                : GuidebotGoalRouter.ActiveTargetPos;
+                            replanned = PlanAutopilotOutdoorPointRoute(botPos, t, graph, s_apFunnelName);
+                        }
+                        else
+                        {
+                            replanned = PlanAutopilotRoute(botPos, s_apFunnelName, graph);
+                        }
+                    }
+                    if (replanned)
                     {
                         s_apRouteIndex = 0;
                         Debug.Log("[GuidebotAutopilot] replan #" + s_apReplanCount +
@@ -1693,6 +1937,8 @@ namespace GameMod
         internal static void ClearAutopilot()
         {
             s_apEngaged = false;
+            s_apOutdoorTargetActive = false;
+            s_apReturningToPlayer = false;
             s_apRoute = null;
             s_apHaveLastDest = false;
             s_apSavedValid = false;
@@ -1760,13 +2006,15 @@ namespace GameMod
             s_wedgeGiveUpLegTo = -1;
             s_wedgeGiveUpUntil = 0f;
             s_bnodeChainStallRequest = false;
-            // Tower-maze chute (Dec 11): the waypoint index and the
-            // re-assert destination are run state too -- a level
-            // restart must not resume mid-thread.
-            s_towerNextIndex = -1;
-            s_towerLegFrom = -1;
-            s_towerLegTo = -1;
-            s_towerLastDestValid = false;
+            // Sidecar leg runner state (universal L1-L15, Dec 21 2026):
+            // reset waypoint index and re-assert aim on level change.
+            s_activeLegName = null;
+            s_activeLegNextIndex = -1;
+            s_sidecarLegLastDestValid = false;
+            s_sidecarLegLastName = null;
+            s_table = null;
+            s_tableLevel = null;
+            s_tableFailed = false;
             // Override arbitration latch is run state too.
             s_exitAlignLatchValid = false;
             s_exitAlignLatchFrom = -1;
@@ -1959,6 +2207,23 @@ namespace GameMod
                     // recovery / wedge / no-progress statics.
                     ClearBNodeChain();
                     ClearRunState();
+                    // Eagerly bind crossings table & log emitted/accepted/applied
+                    // summary for universal GuideBot telemetry (Dec 21 2026).
+                    CrossingsTable tbl = GetTable();
+                    D3Sidecar.SidecarData sc = D3Sidecar.Get();
+                    int legCount = sc != null ? sc.GuidebotLegs.Count : 0;
+                    int legRej = sc != null ? sc.GuidebotLegsRejected : 0;
+                    int dwCount = tbl != null ? tbl.Doorways.Count : 0;
+                    int rgCount = tbl != null ? tbl.Ridges.Count : 0;
+                    int blCount = tbl != null ? tbl.BlockedLegs.Count : 0;
+                    int dbCount = tbl != null ? tbl.DirectedBlocks.Count : 0;
+                    int navH = (sc != null && sc.Nav != null) ? sc.Nav.Handoffs.Count : 0;
+                    int navC = (sc != null && sc.Nav != null) ? sc.Nav.Chains.Count : 0;
+                    Debug.Log("[GuidebotSteering] StartLevel ready: crossings(" +
+                        (tbl != null ? tbl.Source : "none") + ")=" + dwCount + "dw/" +
+                        rgCount + "rg/" + blCount + "bl/" + dbCount + "db, " +
+                        "guidebot_legs=" + legCount + " (rejected=" + legRej + "), " +
+                        "nav=" + navH + "h/" + navC + "c");
                 }
                 catch (Exception ex)
                 {
@@ -1974,6 +2239,19 @@ namespace GameMod
             if (!__instance.m_is_guide_bot)
                 return;
 
+            // D3 Wait / Arrive hold (Dec 21 2026): when GuidebotGoalRouter is
+            // deliberately hovering for the player or holding at an arrived
+            // objective, own the destination cleanly so steering/autopilot
+            // does not drag the bot away.
+            if (GuidebotGoalRouter.IsHoldingForPlayer || GuidebotGoalRouter.IsArrived)
+            {
+                s_ridgeLastDestValid = false;
+                s_sidecarLegLastDestValid = false;
+                SetDestination(__instance, GuidebotGoalRouter.HoldAimTarget,
+                    GuidebotGoalRouter.IsArrived ? "goal-arrived-hold" : "wait-for-player-hold");
+                return;
+            }
+
             // Ridge ownership (Dec 13): the frame-final ridge
             // re-assert is valid only when THIS prefix staged a
             // ridge aim. Clear it before any early return
@@ -1982,14 +2260,9 @@ namespace GameMod
             s_ridgeLastDestValid = false;
 
             // Release check (must run even indoors): if the Autopilot is
-            // engaged and the bot is now in the commit segment, release.
-            // This cannot live inside TryAutopilotDestination -- that is
-            // only called while the bot is in a terrain cube, and the
-            // release fires exactly when the bot goes indoors, which is
-            // when that gate closes. (Flight 18: the bot reached seg 263
-            // but the check never ran, so s_apEngaged stayed true and
-            // the postfix overwrote the destination 3,939 times.)
-            if (s_apEngaged)
+            // engaged in indoor-funnel mode and the bot is now in the commit
+            // segment, release.
+            if (s_apEngaged && !s_apOutdoorTargetActive)
             {
                 LevelData ld = GameManager.m_level_data;
                 int botSeg = __instance.m_current_segment;
@@ -2105,8 +2378,6 @@ namespace GameMod
             ResyncPathIndex(__instance);
 
             CrossingsTable table = GetTable();
-            if (table == null)
-                return; // fail-open: no table -> stock destination
 
             Vector3 botPos = __instance.transform.position;
 
@@ -2246,88 +2517,34 @@ namespace GameMod
                 }
             }
 
-            // ---- seg-8 chute (Nov 28): route the bot down the tube's
-            // diagonal chute and back up the north side, under the
-            // sagging ceiling blade. See TryChuteDestination. ----
-            Vector3 chuteDest;
-            if (TryChuteDestination(fromSeg, toSeg, botPos, out chuteDest))
+            // ---- Universal sidecar guidebot_legs[] runner (Dec 21 2026):
+            // replaces the 4 hardcoded L1 chute arrays/methods with one
+            // general consumer reading D3Sidecar.Get().GuidebotLegs (L1's
+            // 4 flight-proven chutes + L2-L15's derived NODE-guided legs).
+            // Zero per-level segment IDs or coordinates live in C#. ----
+            Vector3 sidecarLegDest;
+            string sidecarLegName;
+            bool sidecarLegReassert;
+            if (TrySidecarLegDestination(fromSeg, toSeg, botPos,
+                out sidecarLegDest, out sidecarLegName, out sidecarLegReassert))
             {
-                SetDestination(__instance, chuteDest, "seg8-chute " + fromSeg + "->" + toSeg);
+                SetDestination(__instance, sidecarLegDest,
+                    "sidecar-leg " + sidecarLegName + " " + fromSeg + "->" + toSeg);
+                if (sidecarLegReassert)
+                {
+                    s_sidecarLegLastDest = sidecarLegDest;
+                    s_sidecarLegLastName = sidecarLegName;
+                    s_sidecarLegLastDestValid = true;
+                }
+                else
+                {
+                    s_sidecarLegLastDestValid = false;
+                }
                 return;
             }
-            // ---- seg-87 chute (Nov 29): route the bot east around the
-            // protruding west-wall rib face in room 26, then north
-            // through the 87->88 portal's east side into seg 89. See
-            // TrySeg87ChuteDestination. ----
-            Vector3 seg87Dest;
-            if (TrySeg87ChuteDestination(fromSeg, toSeg, botPos, out seg87Dest))
-            {
-                SetDestination(__instance, seg87Dest, "seg87-chute " + fromSeg + "->" + toSeg);
-                return;
-            }
-            // ---- descent chute (Nov 29, seg-1389 job): route the bot
-            // down the buried descent 1355->1354->1353->1352->1414->1711.
-            // Cells 1353 (y[32,40]) and 1352 (y[24,32]) sit under the
-            // terrain at (568,456) (live .sp terrain y=40.08, above the
-            // cell top), so the stock route descends into solid ground
-            // and the bot deadlocks at (568,42.58,456) (the lift raises
-            // the buried dest to terrain+2.5, which is in the WRONG
-            // segment, so the index can never advance). The chute flies
-            // a diagonal descent from 1355 straight to 1711's centre,
-            // clearing the live terrain by 3.8 m or more throughout
-            // (verified against the live .sp's terrain chunks 33/34).
-            // Forward legs only; the return leg keeps stock behaviour
-            // (unproven -- separate job if it stalls). See
-            // TryDescentDestination. ----
-            Vector3 descentDest;
-            if (TryDescentDestination(fromSeg, toSeg, botPos, out descentDest))
-            {
-                SetDestination(__instance, descentDest, "descent-chute " + fromSeg + "->" + toSeg);
-                return;
-            }
-            // ---- tower-maze chute (Dec 2, overnight job): route the
-            // bot through segs 268/269 along the south lane, inside
-            // the rooms. The stock chord (894 centre -> 269 centre)
-            // cuts diagonally across the maze: the bot enters 268 at
-            // x~572.5 straight into the northwest sloped surface
-            // (stall (572.21, 34.5, 393.55), normal (-0.81,-0.15,
-            // -0.57)) and the 268->269 doorway face centre is blocked
-            // by a diagonal fin at z~390. The south lane (z 394.5-
-            // 395.0, y 34.5-35.5) is open the whole way: the bot is
-            // steered east in 894 BEFORE it crosses the 894->268
-            // portal (crossing at x~572.5 has clearance 0.172 -- the
-            // entry squeeze -- while x~577 has clearance 2.59), then
-            // east along the lane to the 269->270 portal and into
-            // 270's centre. Waypoints verified against the LIVE .sp
-            // collision mesh (04d7de88, 83,373 tris): clearances
-            // 1.15/2.59/1.95/1.70, leg sweep minimums 1.15/1.17/1.70
-            // (all > 0.60 m radius). The southern bypass A* found
-            // (z~396.5, through the BSP void south of the rooms) was
-            // REJECTED: this thread stays inside the routed segments
-            // the whole way. Forward legs only; the return leg keeps
-            // stock behaviour (unproven -- separate job if it stalls).
-            // See TryTowerMazeDestination. ----
-            Vector3 towerDest;
-            if (TryTowerMazeDestination(fromSeg, toSeg, botPos, out towerDest))
-            {
-                SetDestination(__instance, towerDest, "tower-maze-chute " + fromSeg + "->" + toSeg);
-                // Dec 11 corkscrew fix: remember the chute aim so the
-                // DoPathFollow postfix can re-assert it as the
-                // frame-final destination (ReassertTowerMazeDestination).
-                // Without this the stock follower overwrites the aim
-                // with the 269->270 portal centre (585.8, 35.6, 395.1)
-                // every other tick -- the Dec 11 flight's dest
-                // flip-flop (index 1/portal=False vs index 2/True,
-                // stale-portal-flag cleared ~170x per attempt) -- and
-                // the alternating destination resets the no-progress
-                // recovery anchor every tick, so recovery never fires.
-                s_towerLastDest = towerDest;
-                s_towerLastDestValid = true;
-                return;
-            }
-            // Chute handed back (waypoints exhausted or off-leg):
+            // Sidecar leg handed back (waypoints exhausted or off-leg):
             // the postfix must not re-assert a stale aim.
-            s_towerLastDestValid = false;
+            s_sidecarLegLastDestValid = false;
             // ---- stuck recovery (Dec 2, overnight job): when the bot
             // has made no progress for 3 s at < 0.5 m/s with a
             // destination > 1 m away, try ALTERNATIVE aims instead of
@@ -3403,12 +3620,7 @@ namespace GameMod
             {
                 int fromSeg = bot.Global_path[pos];
                 int toSeg = bot.Global_path[pos + 1];
-                Vector3 chuteIgnored;
-                bool chuteActive =
-                    TryChuteDestination(fromSeg, toSeg, botPos, out chuteIgnored) ||
-                    TrySeg87ChuteDestination(fromSeg, toSeg, botPos, out chuteIgnored) ||
-                    TryDescentDestination(fromSeg, toSeg, botPos, out chuteIgnored) ||
-                    TryTowerMazeDestination(fromSeg, toSeg, botPos, out chuteIgnored);
+                bool chuteActive = IsSidecarLegActive(fromSeg, toSeg, botPos);
                 if (chuteActive)
                 {
                     ReleaseBeelineLatch("chute owns the leg");
@@ -3803,12 +4015,7 @@ namespace GameMod
                     }
                     if (smallGrid)
                     {
-                        Vector3 chuteIgnoredF;
-                        bool chuteActiveF =
-                            TryChuteDestination(fromSeg, toSeg, botPos, out chuteIgnoredF) ||
-                            TrySeg87ChuteDestination(fromSeg, toSeg, botPos, out chuteIgnoredF) ||
-                            TryDescentDestination(fromSeg, toSeg, botPos, out chuteIgnoredF) ||
-                            TryTowerMazeDestination(fromSeg, toSeg, botPos, out chuteIgnoredF);
+                        bool chuteActiveF = IsSidecarLegActive(fromSeg, toSeg, botPos);
                         if (!chuteActiveF)
                         {
                             float destDist = Vector3.Distance(botPos, dest);
@@ -3877,31 +4084,6 @@ namespace GameMod
                 else
                 {
                     // Case B -- cycle-break (non-doorway legs only).
-                    // P0 (Nov 29, seg-87 job): instrument the Case B
-                    // gate on the 87->88 leg -- log GetPortalCentre's
-                    // result (pc; reaching here proves it returned
-                    // true), the four gate inputs, and the verdict,
-                    // throttled to once per 50 frames (~1 s) so a
-                    // stall does not spam the log. Disk finding it
-                    // must confirm in flight: MaybeAdvanceSegment has
-                    // already moved the dest to seg 89's centre
-                    // (444.4, 54.9, 505.8) by the time this runs, so
-                    // the dest~toCentre gate fails (4.34 m) and Case
-                    // C fires instead -- Case B never fires, and the
-                    // flip is portal-centre <-> Case C clamp point
-                    // (440.1, 54.9, 505.6), not portal-centre <->
-                    // seg-88-centre as the pin-down claimed.
-                    if (fromSeg == 87 && toSeg == 88 &&
-                        Time.frameCount - s_lastSeg87CaseBLogFrame >= 50)
-                    {
-                        s_lastSeg87CaseBLogFrame = Time.frameCount;
-                        Debug.Log("[GuidebotSteering] seg87 Case B gate: dest " + dest.ToString() +
-                            " toCentre " + (haveToCentre ? toCentre.ToString() : "n/a") +
-                            " d(dest,toCentre)=" + (haveToCentre ? Vector3.Distance(dest, toCentre).ToString("F2", CultureInfo.InvariantCulture) : "n/a") +
-                            " portal=" + GetTargetIsPortal(bot) +
-                            " d(bot,pc)=" + Vector3.Distance(botPos, pc).ToString("F2", CultureInfo.InvariantCulture) +
-                            " pc=" + pc.ToString());
-                    }
                     if (haveToCentre &&
                         Vector3.Distance(dest, toCentre) < 0.5f &&
                         !GetTargetIsPortal(bot) &&
@@ -4054,12 +4236,7 @@ namespace GameMod
                     Vector3 exitCentre;
                     if (GetPortalCentre(bot, toSeg, nextSeg, out exitCentre))
                     {
-                        Vector3 chuteIgnored;
-                        bool chuteActive =
-                            TryChuteDestination(fromSeg, toSeg, botPos, out chuteIgnored) ||
-                            TrySeg87ChuteDestination(fromSeg, toSeg, botPos, out chuteIgnored) ||
-                            TryDescentDestination(fromSeg, toSeg, botPos, out chuteIgnored) ||
-                            TryTowerMazeDestination(fromSeg, toSeg, botPos, out chuteIgnored);
+                        bool chuteActive = IsSidecarLegActive(fromSeg, toSeg, botPos);
                         // Ridge ownership (Dec 13): a table ridge
                         // leg's climb sequence owns the crossing;
                         // the exit-aligned aim points low across
@@ -5348,319 +5525,219 @@ namespace GameMod
         // crossings table is baked by the converter, which this job
         // must not touch); a future converter job may move these
         // into the table like the ridge waypoints.
-        private static readonly Vector3[] kChuteWaypoints = new Vector3[]
+        // ===== Universal Sidecar guidebot_legs[] Runner (Dec 21 2026) =====
+        // Replaces all 4 hardcoded L1 chute arrays/methods with one general
+        // data-driven runner consuming D3Sidecar.Get().GuidebotLegs.
+        // Supports monotonic (horizontal chord + forward guard), ordered
+        // (monotonic over any ordered_segments pair fromIdx < toIdx), and
+        // non_monotonic (sticky 3D distance index + optional frame-final
+        // re-assert). Zero per-level segment IDs or coordinates live here.
+        private static string s_activeLegName;
+        private static int s_activeLegNextIndex = -1;
+        private static Vector3 s_sidecarLegLastDest = Vector3.zero;
+        private static string s_sidecarLegLastName;
+        private static bool s_sidecarLegLastDestValid;
+
+        private static bool LegMatchesSegments(D3Sidecar.GuidebotLegRecord leg,
+            int fromSeg, int toSeg)
         {
-            new Vector3(458.0f, 52.0f, 540.0f),
-            new Vector3(466.0f, 50.5f, 543.5f),
-            new Vector3(474.0f, 47.5f, 547.0f),
-            new Vector3(482.0f, 45.0f, 551.0f),
-            new Vector3(490.0f, 45.0f, 554.5f),
-            new Vector3(498.0f, 46.5f, 558.5f),
-            new Vector3(506.0f, 49.5f, 562.5f),
-            new Vector3(514.0f, 52.0f, 566.5f),
-        };
-
-        static bool TryChuteDestination(int fromSeg, int toSeg,
-            Vector3 botPos, out Vector3 dest)
-        {
-            dest = Vector3.zero;
-            // Forward legs only: staging 790->789, entry 789->8,
-            // traverse 8->791. Any other leg (including the return
-            // 791->8 / 8->789) falls through to stock.
-            bool fwdLeg = (fromSeg == 790 && toSeg == 789) ||
-                (fromSeg == 789 && toSeg == 8) ||
-                (fromSeg == 8 && toSeg == 791);
-            if (!fwdLeg)
+            if (leg == null)
                 return false;
-
-            // Route direction (horizontal) from first to last waypoint.
-            Vector3 first = kChuteWaypoints[0];
-            Vector3 last = kChuteWaypoints[kChuteWaypoints.Length - 1];
-            Vector3 dir = new Vector3(last.x - first.x, 0f, last.z - first.z);
-            if (dir.sqrMagnitude < 1e-6f)
-                return false;
-            dir.Normalize();
-
-            // Next unpassed waypoint in travel order. A waypoint is
-            // passed when the bot is within reach of it or beyond it
-            // along the route direction (same IsPassed as the ridge).
-            for (int i = 0; i < kChuteWaypoints.Length; i++)
+            if (leg.Mode == "ordered" || leg.OrderedSegments.Count >= 2)
             {
-                Vector3 wp = kChuteWaypoints[i];
-                if (IsPassed(wp, botPos, dir, true, kWaypointReach))
-                    continue;
-                dest = wp;
-                // Forward guard: never aim behind the bot along the
-                // route direction (prevents turning back / hovering).
-                // The waypoint carries its own height (like the
-                // doorway guard), so the guard keeps the bot's
-                // current height and pushes 8 m ahead along the
-                // chute direction instead of back toward the blade.
-                float ahead = Vector3.Dot(dest - botPos, dir);
-                if (ahead <= 0f)
-                {
-                    dest = botPos + dir * 8f;
-                }
-                return true;
+                int fromIdx = leg.OrderedSegments.IndexOf(fromSeg);
+                int toIdx = leg.OrderedSegments.IndexOf(toSeg);
+                if (fromIdx >= 0 && toIdx > fromIdx)
+                    return true;
             }
-            // Past all waypoints: resume stock pathing.
+            for (int i = 0; i < leg.Legs.Count; i++)
+            {
+                int[] pair = leg.Legs[i];
+                if (pair != null && pair.Length == 2 &&
+                    pair[0] == fromSeg && pair[1] == toSeg)
+                    return true;
+            }
             return false;
         }
 
-        // Seg-87 chute waypoints (Nov 29, seg-87 job): stage east
-        // first (the bot's entry direction), then north through
-        // the 87->88 portal's east side into seg 89, around the
-        // protruding west-wall rib face. The stock destination
-        // flips portal-centre <-> Case C clamp point (pc + 1.5 m)
-        // 50/50 every frame while the bot is pinned against the
-        // chunk-129 rib face (min_tri_dist 0.563 m < 0.60 m
-        // radius) -- and neither pole is reachable: the direct
-        // stall->88-centre sweep is BLOCKED at 0.019 m, and Case B
-        // never fires because MaybeAdvanceSegment has already moved
-        // the dest to seg 89's centre by the time HoldPortalLine
-        // runs. A single held destination cannot work here: every
-        // held point north of the stall (portal centre, seg 88
-        // centre, portal+3 m north, seg 89 centre) is sweep-
-        // BLOCKED from seg 87. Waypoints verified against the LIVE
-        // .sp collision mesh (05ea2bd8, 83,373 tris): entry
-        // (438.6,55.0,502.0) -> W1 0.736 m, W1->W2 0.708 m,
-        // W2->W3 0.916 m (all > 0.60 m radius). W3 is seg 89's
-        // centre, the descent chute's precedent (ends at 1711's
-        // centre). Forward leg 87->88 only; the return leg keeps
-        // stock behaviour. Reuses the seg-8 TryChuteDestination /
-        // IsPassed / forward-guard pattern. Hard-coded here
-        // (DLL-only job -- the crossings table is baked by the
-        // converter, which this job must not touch).
-        private static readonly Vector3[] kSeg87ChuteWaypoints = new Vector3[]
-        {
-            new Vector3(441.2f, 54.9f, 503.75f),
-            new Vector3(442.45f, 54.9f, 505.0f),
-            new Vector3(444.43f, 54.9f, 505.84f),
-        };
-
-        static bool TrySeg87ChuteDestination(int fromSeg, int toSeg,
-            Vector3 botPos, out Vector3 dest)
+        // Pure evaluation of one sidecar leg record (also driven directly
+        // by offline verification harness without Unity scene state).
+        internal static bool EvalSidecarLegPure(D3Sidecar.GuidebotLegRecord leg,
+            int fromSeg, int toSeg, Vector3 botPos, ref int nextIndex,
+            out Vector3 dest)
         {
             dest = Vector3.zero;
-            // Forward leg only: 87->88. Any other leg (including
-            // the return 88->87) falls through to stock.
-            if (fromSeg != 87 || toSeg != 88)
+            if (leg == null || leg.Waypoints == null || leg.Waypoints.Count == 0)
+                return false;
+            if (!LegMatchesSegments(leg, fromSeg, toSeg))
                 return false;
 
-            // Route direction (horizontal) from first to last waypoint.
-            Vector3 first = kSeg87ChuteWaypoints[0];
-            Vector3 last = kSeg87ChuteWaypoints[kSeg87ChuteWaypoints.Length - 1];
-            Vector3 dir = new Vector3(last.x - first.x, 0f, last.z - first.z);
-            if (dir.sqrMagnitude < 1e-6f)
-                return false;
-            dir.Normalize();
+            float reach = (leg.ReachM > 0f) ? leg.ReachM : kWaypointReach;
+            int n = leg.Waypoints.Count;
 
-            // Next unpassed waypoint in travel order. The waypoints
-            // are 1.77 m and 2.15 m apart -- closer than the
-            // standard kWaypointReach (2.0 m), which would skip W2
-            // outright -- so the reach here is kCrossingReach
-            // (0.75 m): a waypoint is passed when the bot is
-            // within 0.75 m of it or beyond it along the route
-            // direction (same IsPassed as the seg-8 chute).
-            for (int i = 0; i < kSeg87ChuteWaypoints.Length; i++)
+            if (leg.Mode == "non_monotonic")
             {
-                Vector3 wp = kSeg87ChuteWaypoints[i];
-                if (IsPassed(wp, botPos, dir, true, kCrossingReach))
-                    continue;
-                dest = wp;
-                // Forward guard: never aim behind the bot along the
-                // route direction (prevents turning back / hovering).
-                float ahead = Vector3.Dot(dest - botPos, dir);
-                if (ahead <= 0f)
+                if (nextIndex < 0)
                 {
-                    dest = botPos + dir * 8f;
+                    int startIdx;
+                    if (leg.StartIndexByToSeg != null &&
+                        leg.StartIndexByToSeg.TryGetValue(toSeg, out startIdx))
+                    {
+                        nextIndex = startIdx;
+                    }
+                    else
+                    {
+                        // Universal initializer: if horizontal span >= 1.5 m and
+                        // entry is monotonic, advance past already-passed wps;
+                        // else snap to nearest waypoint (never dragging bot back
+                        // to wp[0] if it entered mid-leg or inside a vertical shaft).
+                        Vector3 first = leg.Waypoints[0];
+                        Vector3 last = leg.Waypoints[n - 1];
+                        Vector3 hdir = new Vector3(last.x - first.x, 0f, last.z - first.z);
+                        if (hdir.sqrMagnitude >= 2.25f && leg.StartIndexByToSeg != null &&
+                            leg.StartIndexByToSeg.Count > 0)
+                        {
+                            hdir.Normalize();
+                            int idx = 0;
+                            while (idx < n && IsPassed(leg.Waypoints[idx], botPos, hdir, true, reach))
+                                idx++;
+                            nextIndex = idx;
+                        }
+                        else
+                        {
+                            int nearestIdx = 0;
+                            float nearestD = float.MaxValue;
+                            for (int i = 0; i < n; i++)
+                            {
+                                float d = Vector3.Distance(botPos, leg.Waypoints[i]);
+                                if (d < nearestD)
+                                {
+                                    nearestD = d;
+                                    nearestIdx = i;
+                                }
+                            }
+                            nextIndex = nearestIdx;
+                        }
+                    }
                 }
+                while (nextIndex < n &&
+                    Vector3.Distance(botPos, leg.Waypoints[nextIndex]) < reach)
+                    nextIndex++;
+                if (nextIndex >= n)
+                    return false;
+                dest = leg.Waypoints[nextIndex];
                 return true;
             }
-            // Past all waypoints: resume stock pathing.
+
+            // Monotonic / Ordered mode (exact L1 seg8_chute / seg87_chute /
+            // descent semantics: horizontal chord from first to last,
+            // IsPassed + 8 m forward guard).
+            Vector3 pFirst = leg.Waypoints[0];
+            Vector3 pLast = leg.Waypoints[n - 1];
+            Vector3 dir = new Vector3(pLast.x - pFirst.x, 0f, pLast.z - pFirst.z);
+            if (dir.sqrMagnitude < 1e-6f)
+            {
+                // Degenerate horizontal span (pure vertical): use 3D distance
+                for (int i = 0; i < n; i++)
+                {
+                    if (Vector3.Distance(botPos, leg.Waypoints[i]) >= reach)
+                    {
+                        dest = leg.Waypoints[i];
+                        return true;
+                    }
+                }
+                return false;
+            }
+            dir.Normalize();
+            for (int i = 0; i < n; i++)
+            {
+                Vector3 wp = leg.Waypoints[i];
+                if (IsPassed(wp, botPos, dir, true, reach))
+                    continue;
+                dest = wp;
+                float ahead = Vector3.Dot(dest - botPos, dir);
+                if (ahead <= 0f)
+                    dest = botPos + dir * 8f;
+                return true;
+            }
             return false;
         }
 
-        // Tower-maze thread (Dec 2, overnight job, north-interior
-        // route -- sim-proven): the south lane (577,34.5,394.5) is
-        // real but UNREACHABLE from the 894 entry -- the diagonal
-        // fin (x 571-573, z 393-398) deflects every eastward push
-        // north into the pinch (clearance 0.01-0.19 at x 573-574,
-        // z 392.5-393.5), and the ceiling (y ~36.5) blocks the
-        // over-the-top climb. The thread instead goes NORTH into
-        // 268's interior (z ~390), EAST along the north edge to
-        // the 268->269 doorway (open at z <= 388.5), then WEST
-        // inside 269 (x ~584) before turning SOUTH to 270 -- the
-        // direct southward move at x 586-587 is blocked by a
-        // structure at (587,393). FINE A* (0.25 m, clearance
-        // >= 0.60) from the entry portal to the south lane: NO PATH
-        // -- the south lane is not the entry; the north interior
-        // is. Live-route sim: this set passes 268 AND 269
-        // (see docs/reports/guidebot-steering-2026-12-02.md).
-        // DISTANCE-ONLY passed check (no forward guard): the 269
-        // detour goes WEST, against the route direction, so the
-        // forward guard would skip the west-side waypoints. The
-        // leg gate (fwdLeg) is what prevents backtracking.
-        // East thread (Dec 11, corkscrew flight): the Dec 2 set
-        // aimed W2 (583, 35.5, 392) -> W3 (583, 35.5, 395) down the
-        // south lane, but that lane is SEALED from the north at the
-        // bot's 0.60 m radius -- fine A* no-path (Dec 2 report) and
-        // the Dec 11 flight wedged at (584.0, 35.6, 390.2) against
-        // the north wall (z~390.2), exactly the Dec 2 sim stall
-        // (583.9, 35.8, 390.26). The W1->W2 chord itself penetrates
-        // the fin (live-.sp sweep clearance -0.53 at
-        // (581.7, 35.1, 390.4)). The opening that exists is EAST:
-        // along the north edge to x~588-590, south past the
-        // structure at (587, 393), then into seg 271's centre --
-        // skipping 270's centre, which is sealed from the north.
-        // A* (0.5 m, clearance >= 0) W1 -> 271 centre exists
-        // (min clearance +0.01); every waypoint below has positive
-        // live-.sp clearance (0.06..1.62) and the sliding-sphere
-        // sim on the live collision mesh passes from the logged
-        // entry state, from the chute start, and from the wedge
-        // point itself, where the Dec 2 set fails at the flight
-        // wedge. The thread exits through legs 269->270 AND
-        // 270->271 (the bot crosses the z=395.07 plane in the east
-        // strip, then x=590.53 into 271). NOTE: the sidecar's
-        // guidebot_legs tower_maze waypoints still carry the Dec 2
-        // set -- the DLL does not read them for this chute; the
-        // pending GuidebotSteering migration must sync them.
-        private static readonly Vector3[] kTowerMazeWaypoints = new Vector3[]
-        {
-            new Vector3(574.0f, 34.5f, 390.0f),
-            new Vector3(580.0f, 34.5f, 388.5f),
-            new Vector3(583.5f, 34.5f, 389.5f),
-            new Vector3(585.0f, 35.0f, 390.0f),
-            new Vector3(586.5f, 36.5f, 391.5f),
-            new Vector3(588.0f, 36.5f, 392.0f),
-            new Vector3(589.5f, 36.5f, 394.0f),
-            new Vector3(590.5f, 36.5f, 395.5f),
-            new Vector3(591.5f, 37.0f, 396.5f),
-            new Vector3(593.11f, 35.57f, 397.5f),
-        };
-
-        // Tower-maze waypoint index (Dec 2): the thread is
-        // NON-MONOTONIC (the 269 detour goes west, against the
-        // route direction), so a stateless IsPassed / forward-guard
-        // cannot express it -- a waypoint the bot has passed would
-        // be re-served and the bot would oscillate (sim-proven:
-        // distance-only re-served W1 and the bot ping-ponged at
-        // (575.9,389.5)). The index advances (never retreats) when
-        // the bot reaches the current waypoint; it is initialised
-        // leg-aware when the leg changes: entry legs use the
-        // forward guard (the entry is monotonic), the (269,270)
-        // leg starts at the 269 group (index 2) and skips only
-        // waypoints already within reach (the forward guard would
-        // skip the west detour). The leg gate still owns
-        // backtracking: a return leg resets the index.
-        static int s_towerNextIndex = -1;
-        static int s_towerLegFrom = -1;
-        static int s_towerLegTo = -1;
-        // Last tower-chute aim set by the movement prefix, re-asserted
-        // by the DoPathFollow postfix (Dec 11; see the call site).
-        static Vector3 s_towerLastDest = Vector3.zero;
-        static bool s_towerLastDestValid = false;
-
-        static bool TryTowerMazeDestination(int fromSeg, int toSeg,
-            Vector3 botPos, out Vector3 dest)
+        static bool TrySidecarLegDestination(int fromSeg, int toSeg,
+            Vector3 botPos, out Vector3 dest, out string legName, out bool wantReassert)
         {
             dest = Vector3.zero;
-            // Forward legs only: staging 893->894, entry 894->268,
-            // traverse 268->269, exit 269->270. Any other leg
-            // (including the return 270->269 / 269->268) falls
-            // through to stock.
-            bool fwdLeg = (fromSeg == 893 && toSeg == 894) ||
-                (fromSeg == 894 && toSeg == 268) ||
-                (fromSeg == 268 && toSeg == 269) ||
-                (fromSeg == 269 && toSeg == 270) ||
-                (fromSeg == 270 && toSeg == 271);
-            if (!fwdLeg)
+            legName = null;
+            wantReassert = false;
+            D3Sidecar.SidecarData sc = D3Sidecar.Get();
+            if (sc == null || sc.GuidebotLegs == null || sc.GuidebotLegs.Count == 0)
             {
-                s_towerNextIndex = -1;
-                s_towerLegFrom = -1;
-                s_towerLegTo = -1;
-                s_towerLastDestValid = false;
+                s_activeLegName = null;
+                s_activeLegNextIndex = -1;
                 return false;
             }
-
-            // Dec 11: a forward leg CHANGE (269->270 becoming
-            // 270->271 as the bot crosses into the east strip)
-            // preserves the waypoint index -- re-initialising here
-            // would re-serve waypoints metres behind the bot (the
-            // reach-skip below only skips waypoints within
-            // kWaypointReach). Only a fresh engagement (index -1,
-            // after a return leg or a level load) initialises.
-            if (s_towerNextIndex < 0)
+            D3Sidecar.GuidebotLegRecord matched = null;
+            for (int i = 0; i < sc.GuidebotLegs.Count; i++)
             {
-                s_towerLegFrom = fromSeg;
-                s_towerLegTo = toSeg;
-                int idx;
-                if (toSeg == 270 || toSeg == 271)
+                if (LegMatchesSegments(sc.GuidebotLegs[i], fromSeg, toSeg))
                 {
-                    // 269 group: start at index 2, skip only
-                    // waypoints already within reach.
-                    idx = 2;
+                    matched = sc.GuidebotLegs[i];
+                    break;
                 }
-                else
-                {
-                    // Entry: first waypoint not passed along the
-                    // route direction (the entry is monotonic).
-                    Vector3 first = kTowerMazeWaypoints[0];
-                    Vector3 last =
-                        kTowerMazeWaypoints[kTowerMazeWaypoints.Length - 1];
-                    Vector3 dir = new Vector3(
-                        last.x - first.x, 0f, last.z - first.z);
-                    dir.Normalize();
-                    idx = 0;
-                    while (idx < kTowerMazeWaypoints.Length &&
-                        IsPassed(kTowerMazeWaypoints[idx], botPos,
-                            dir, true, kWaypointReach))
-                        idx++;
-                }
-                s_towerNextIndex = idx;
             }
-
-            // Advance past waypoints already within reach (sticky:
-            // the index never retreats, so no oscillation).
-            while (s_towerNextIndex < kTowerMazeWaypoints.Length &&
-                Vector3.Distance(botPos,
-                    kTowerMazeWaypoints[s_towerNextIndex]) < kWaypointReach)
-                s_towerNextIndex++;
-            if (s_towerNextIndex >= kTowerMazeWaypoints.Length)
+            if (matched == null)
+            {
+                s_activeLegName = null;
+                s_activeLegNextIndex = -1;
                 return false;
-            dest = kTowerMazeWaypoints[s_towerNextIndex];
+            }
+            if (s_activeLegName != matched.Name)
+            {
+                s_activeLegName = matched.Name;
+                s_activeLegNextIndex = -1;
+            }
+            if (!EvalSidecarLegPure(matched, fromSeg, toSeg, botPos,
+                ref s_activeLegNextIndex, out dest))
+                return false;
+            legName = matched.Name;
+            wantReassert = matched.Reassert;
             return true;
         }
 
-        // Tower-chute re-assert (Dec 11 corkscrew fix): while the
-        // chute owns the leg, the frame-final destination is the
-        // chute waypoint -- the stock follower's portal-centre
-        // re-aim must not survive the frame. Same last-writer
-        // pattern as ReassertAutopilotDestination. Clearing
-        // m_target_is_portal is load-bearing: the waypoint is not a
-        // portal point, and leaving the flag true makes
-        // ClearStalePortalFlag fire (and the resync pin flip
-        // pos/pos+1) every other tick -- the Dec 11 flip-flop.
-        // With the flag false the pin holds at pos, the logged
-        // destination is stable, and the no-progress recovery
-        // anchor stops resetting. Movement thrust is unchanged
-        // (the prefix already set this aim before DoPathfindMovement
-        // read it); this fixes the frame-final state the stock
-        // follower, the resync, and recovery read. Internal: the
-        // DoPathFollow postfix calls it. Fail-open.
-        internal static bool ReassertTowerMazeDestination(Robot bot)
+        // Read-only probe for HoldPortalLine Case E / Case F (does not mutate
+        // sticky non-monotonic index).
+        static bool IsSidecarLegActive(int fromSeg, int toSeg, Vector3 botPos)
+        {
+            D3Sidecar.SidecarData sc = D3Sidecar.Get();
+            if (sc == null || sc.GuidebotLegs == null || sc.GuidebotLegs.Count == 0)
+                return false;
+            for (int i = 0; i < sc.GuidebotLegs.Count; i++)
+            {
+                D3Sidecar.GuidebotLegRecord leg = sc.GuidebotLegs[i];
+                if (!LegMatchesSegments(leg, fromSeg, toSeg))
+                    continue;
+                int probeIdx = (s_activeLegName == leg.Name) ? s_activeLegNextIndex : -1;
+                Vector3 ignored;
+                if (EvalSidecarLegPure(leg, fromSeg, toSeg, botPos, ref probeIdx, out ignored))
+                    return true;
+            }
+            return false;
+        }
+
+        internal static bool ReassertSidecarLegDestination(Robot bot)
         {
             try
             {
-                if (!s_towerLastDestValid || bot == null)
+                if (!s_sidecarLegLastDestValid || bot == null)
                     return false;
-                SetDestination(bot, s_towerLastDest, "tower-maze-chute");
+                SetDestination(bot, s_sidecarLegLastDest,
+                    "sidecar-leg " + (s_sidecarLegLastName ?? "?"));
                 SetTargetIsPortal(bot, false);
                 return true;
             }
             catch (Exception ex)
             {
-                Debug.Log("[GuidebotSteering] ReassertTowerMazeDestination failed: " + ex.ToString());
+                Debug.Log("[GuidebotSteering] ReassertSidecarLegDestination failed: " + ex.ToString());
                 return false;
             }
         }
@@ -5820,87 +5897,7 @@ namespace GameMod
         }
 
 
-        // Descent waypoints (Nov 29, seg-1389 job): diagonal descent
-        // from 1355 (568,52,456) to 1711's centre (582.3,29.2,446),
-        // bypassing the buried cells 1353/1352/1414. Heights are from
-        // the LIVE .sp's terrain (chunks 33/34, with hole-cuts): the
-        // diagonal clears the live terrain by 3.8 m or more at every
-        // point (bot radius 0.60), and stays far below the chunk-11
-        // slab underside (67.5). The Nov 19 dmesh terrain is STALE
-        // here (phantom spikes at y~51 near (582,446) that the live
-        // .sp removed) -- do not re-derive these heights from it.
-        private static readonly Vector3[] kDescentWaypoints = new Vector3[]
-        {
-            new Vector3(568.0f, 52.0f, 456.0f),
-            new Vector3(576.0f, 44.0f, 452.0f),
-            new Vector3(582.0f, 36.0f, 449.0f),
-            new Vector3(582.3f, 29.2f, 446.0f),
-        };
-
-        // Descent order: 1355 -> 1354 -> 1353 -> 1352 -> 1414 -> 1711.
-        // Returns the position in that order, or -1 when the segment
-        // is not a descent segment.
-        static int DescentOrderIndex(int seg)
-        {
-            switch (seg)
-            {
-                case 1355: return 0;
-                case 1354: return 1;
-                case 1353: return 2;
-                case 1352: return 3;
-                case 1414: return 4;
-                case 1711: return 5;
-                default: return -1;
-            }
-        }
-
-        static bool TryDescentDestination(int fromSeg, int toSeg,
-            Vector3 botPos, out Vector3 dest)
-        {
-            dest = Vector3.zero;
-            // Forward through the descent only: both ends of the leg
-            // must be descent segments, in descent order (1355 ->
-            // 1354 -> 1353 -> 1352 -> 1414 -> 1711). Order-based, not
-            // adjacent-leg-only: the stock lookahead can skip a
-            // segment (1354->1352 when 1353's centre is ray-visible),
-            // and the leg must still fire. The return leg runs the
-            // order backwards (1711->1414->1352...), so it falls
-            // through to stock.
-            int fromIdx = DescentOrderIndex(fromSeg);
-            int toIdx = DescentOrderIndex(toSeg);
-            if (fromIdx < 0 || toIdx < 0 || fromIdx >= toIdx)
-                return false;
-
-            // Route direction (horizontal) from first to last waypoint.
-            // The descent is a monotonic diagonal, so the seg-8
-            // chute's IsPassed / forward-guard pattern applies as-is.
-            Vector3 first = kDescentWaypoints[0];
-            Vector3 last = kDescentWaypoints[kDescentWaypoints.Length - 1];
-            Vector3 dir = new Vector3(last.x - first.x, 0f, last.z - first.z);
-            if (dir.sqrMagnitude < 1e-6f)
-                return false;
-            dir.Normalize();
-
-            // Next unpassed waypoint in travel order.
-            for (int i = 0; i < kDescentWaypoints.Length; i++)
-            {
-                Vector3 wp = kDescentWaypoints[i];
-                if (IsPassed(wp, botPos, dir, true, kWaypointReach))
-                    continue;
-                dest = wp;
-                // Forward guard: never aim behind the bot along the
-                // route direction (prevents turning back / hovering).
-                float ahead = Vector3.Dot(dest - botPos, dir);
-                if (ahead <= 0f)
-                {
-                    dest = botPos + dir * 8f;
-                }
-                return true;
-            }
-            // Past all waypoints: resume stock pathing (the bot is in
-            // 1711, on the route, and the indoor stock route takes over).
-            return false;
-        }
+        // (Descent chute migrated to sidecar guidebot_legs[] mode="ordered", Dec 21 2026.)
 
         // Doorway waypoint sequence (spawn-exit fix, Nov 22): the same
         // pattern as TryRidgeDestination, over the doorway's waypoint
@@ -5977,7 +5974,7 @@ namespace GameMod
             return forward ? (along > 0f) : (along < 0f);
         }
 
-        static void SetDestination(Robot bot, Vector3 dest, string what)
+        internal static void SetDestination(Robot bot, Vector3 dest, string what)
         {
             bot.m_next_destination_position = dest;
             // Log only when the destination changes (one line per leg /
@@ -6786,7 +6783,7 @@ namespace GameMod
                 if (bot == null || bot.Global_path == null || bot.Global_path_length <= 0)
                     return;
                 CrossingsTable table = GetTable();
-                if (table == null || table.BlockedLegs.Count == 0)
+                if (table == null || (table.BlockedLegs.Count == 0 && table.DirectedBlocks.Count == 0))
                     return;
                 int len = bot.Global_path_length;
                 var path = new List<int>(len);
@@ -6817,19 +6814,34 @@ namespace GameMod
             return null;
         }
 
+        static DirectedBlock FindDirectedBlock(CrossingsTable table, int fromSeg, int toSeg)
+        {
+            foreach (DirectedBlock db in table.DirectedBlocks)
+            {
+                if (db.From == fromSeg && db.To == toSeg)
+                    return db;
+            }
+            return null;
+        }
+
         // Pure path rebuild (no Robot access, so it is unit-testable):
         // returns a NEW list when at least one leg was spliced, the
         // INPUT list (same reference) when nothing changed or when a
         // fail-open bail left the stock path untouched. maxLen is the
         // Global_path array capacity (1000): a splice that would
         // overflow it returns the input unchanged.
-        // (CS0051: it takes the private CrossingsTable, so it must be
-        // private too -- an internal method may not expose a private
-        // type. The harness extracts it verbatim and calls it from
-        // inside its own wrapper class, so private is no obstacle.)
+        static void LogSteer(string msg)
+        {
+            if (D3Sidecar.LogSink != null)
+                D3Sidecar.LogSink(msg);
+            else
+                Debug.Log(msg);
+        }
+
         static List<int> SpliceBlockedLegsIntoPath(List<int> path, CrossingsTable table, int maxLen)
         {
-            if (path == null || path.Count < 2 || table == null || table.BlockedLegs.Count == 0)
+            if (path == null || path.Count < 2 || table == null ||
+                (table.BlockedLegs.Count == 0 && table.DirectedBlocks.Count == 0))
                 return path;
             var outPath = new List<int>(path.Count);
             outPath.Add(path[0]);
@@ -6838,47 +6850,107 @@ namespace GameMod
             {
                 int a = path[i], b = path[i + 1];
                 BlockedLeg leg = FindBlockedLeg(table, a, b);
-                if (leg == null)
+                if (leg != null)
                 {
-                    outPath.Add(b);
+                    if (leg.Via.Count == 0)
+                    {
+                        LogSteer("[GuidebotSteering] BLOCKED leg " + leg.A + "<->" + leg.B +
+                            " has no detour -- leaving stock path");
+                        outPath.Add(b);
+                        continue;
+                    }
+                    changed = true;
+                    if (a == leg.A && b == leg.B)
+                    {
+                        foreach (int v in leg.Via)
+                            outPath.Add(v);
+                        outPath.Add(b);
+                    }
+                    else
+                    {
+                        for (int k = leg.Via.Count - 1; k >= 0; k--)
+                            outPath.Add(leg.Via[k]);
+                        outPath.Add(b);
+                    }
+                    if (outPath.Count > maxLen)
+                    {
+                        LogSteer("[GuidebotSteering] BLOCKED splice would exceed path capacity (" +
+                            outPath.Count + " > " + maxLen + ") -- leaving stock path");
+                        return path;
+                    }
+                    LogSteer("[GuidebotSteering] spliced BLOCKED leg " + leg.A + "<->" + leg.B +
+                        ": inserted " + leg.Via.Count + " detour segments");
                     continue;
                 }
-                if (leg.Via.Count == 0)
+                DirectedBlock db = FindDirectedBlock(table, a, b);
+                if (db != null)
                 {
-                    Debug.Log("[GuidebotSteering] BLOCKED leg " + leg.A + "<->" + leg.B +
-                        " has no detour -- leaving stock path");
-                    outPath.Add(b);
-                    continue;
-                }
-                changed = true;
-                if (a == leg.A && b == leg.B)
-                {
-                    // Forward: [a, v1..vn, b]; a already appended.
-                    foreach (int v in leg.Via)
+                    if (db.Via.Count == 0)
+                    {
+                        outPath.Add(b);
+                        continue;
+                    }
+                    changed = true;
+                    foreach (int v in db.Via)
                         outPath.Add(v);
                     outPath.Add(b);
+                    if (outPath.Count > maxLen)
+                    {
+                        LogSteer("[GuidebotSteering] DIRECTED_BLOCK splice would exceed path capacity (" +
+                            outPath.Count + " > " + maxLen + ") -- leaving stock path");
+                        return path;
+                    }
+                    LogSteer("[GuidebotSteering] spliced DIRECTED_BLOCK " + db.From + "->" + db.To +
+                        ": inserted " + db.Via.Count + " detour segments");
+                    continue;
                 }
-                else
-                {
-                    // Reversed: [b, vn..v1, a]; b (== path[i+1]) is the
-                    // leg's A end, appended last; path[i] (leg.B)
-                    // already appended.
-                    for (int k = leg.Via.Count - 1; k >= 0; k--)
-                        outPath.Add(leg.Via[k]);
-                    outPath.Add(b);
-                }
-                if (outPath.Count > maxLen)
-                {
-                    Debug.Log("[GuidebotSteering] BLOCKED splice would exceed path capacity (" +
-                        outPath.Count + " > " + maxLen + ") -- leaving stock path");
-                    return path;
-                }
-                Debug.Log("[GuidebotSteering] spliced BLOCKED leg " + leg.A + "<->" + leg.B +
-                    ": inserted " + leg.Via.Count + " detour segments");
+                outPath.Add(b);
             }
             if (!changed)
                 return path;
             return outPath;
+        }
+
+        internal static List<int> SpliceSidecarCrossingsForTest(List<int> path,
+            D3Sidecar.GuidebotCrossingsRecord gc, int maxLen)
+        {
+            CrossingsTable t = BuildTableFromSidecar(gc);
+            return SpliceBlockedLegsIntoPath(path, t, maxLen);
+        }
+
+        static CrossingsTable BuildTableFromSidecar(D3Sidecar.GuidebotCrossingsRecord gc)
+        {
+            var table = new CrossingsTable { Source = "sidecar:" + (gc != null ? (gc.Source ?? "unknown") : "none") };
+            if (gc == null)
+                return table;
+            foreach (D3Sidecar.GuidebotDoorwayRecord d in gc.Doorways)
+            {
+                var dw = new DoorwayEntry { From = d.FromSeg, To = d.ToSeg, Crossing = d.Crossing };
+                if (d.Approach != null)
+                    dw.Approach.AddRange(d.Approach);
+                table.Doorways.Add(dw);
+            }
+            foreach (D3Sidecar.GuidebotRidgeRecord r in gc.Ridges)
+            {
+                var rg = new RidgeEntry { ZMin = r.ZMin, ZMax = r.ZMax, ClimbY = r.ClimbY };
+                foreach (int[] p in r.Legs)
+                    rg.Legs.Add(new RidgeLeg { From = p[0], To = p[1] });
+                rg.Waypoints.AddRange(r.Waypoints);
+                table.Ridges.Add(rg);
+            }
+            foreach (D3Sidecar.GuidebotBlockedLegRecord b in gc.BlockedLegs)
+            {
+                var bl = new BlockedLeg { A = b.SegA, B = b.SegB };
+                bl.Via.AddRange(b.Detour);
+                table.BlockedLegs.Add(bl);
+            }
+            foreach (D3Sidecar.GuidebotDirectedBlockRecord db in gc.DirectedBlocks)
+            {
+                var dbe = new DirectedBlock { From = db.FromSeg, To = db.ToSeg };
+                dbe.Via.AddRange(db.Detour);
+                table.DirectedBlocks.Add(dbe);
+            }
+            return table;
         }
 
         static CrossingsTable GetTable()
@@ -6889,38 +6961,65 @@ namespace GameMod
                 if (GameplayManager.Level != null)
                     level = GameplayManager.Level.FileName;
             }
-            catch (Exception) { }
+            catch (Exception ex)
+            {
+                Debug.Log("[GuidebotSteering] level name read failed: " + ex.Message);
+            }
             if (s_table != null && s_tableLevel == level)
                 return s_table;
             if (s_tableFailed && s_tableLevel == level)
-                return null;
+                return new CrossingsTable { Source = "empty" };
 
             // (Re)load for this level.
             s_table = null;
             s_tableFailed = false;
             s_tableLevel = level;
             s_lastDest = null;
+
+            // 1. Legacy canonical crossings .txt first (L1 verbatim).
             string text = null;
             try { text = DataReader.GetGuidebotCrossingsData(); }
             catch (Exception ex)
             {
-                Debug.Log("[GuidebotSteering] loader failed: " + ex.ToString());
+                Debug.Log("[GuidebotSteering] crossings txt loader failed: " + ex.ToString());
             }
-            if (string.IsNullOrEmpty(text))
+            if (!string.IsNullOrEmpty(text))
             {
-                s_tableFailed = true;
-                return null;
+                s_table = Parse(text);
+                if (s_table != null)
+                {
+                    s_table.Source = "legacy_txt";
+                    Debug.Log("[GuidebotSteering] loaded crossings table (txt) for level " + level +
+                        " (" + s_table.Doorways.Count + " doorway, " +
+                        s_table.Ridges.Count + " ridge, " +
+                        s_table.BlockedLegs.Count + " blocked)");
+                    return s_table;
+                }
             }
-            s_table = Parse(text);
-            if (s_table == null)
+
+            // 2. Universal sidecar.guidebot_crossings (L2-L15, Dec 21 2026).
+            try
             {
-                s_tableFailed = true;
-                Debug.Log("[GuidebotSteering] could not parse crossings table for level " + level);
-                return null;
+                D3Sidecar.SidecarData sc = D3Sidecar.Get();
+                if (sc != null && sc.GuidebotCrossings != null)
+                {
+                    s_table = BuildTableFromSidecar(sc.GuidebotCrossings);
+                    Debug.Log("[GuidebotSteering] loaded crossings table (sidecar) for level " + level +
+                        " (" + s_table.Doorways.Count + " doorway, " +
+                        s_table.Ridges.Count + " ridge, " +
+                        s_table.BlockedLegs.Count + " blocked, " +
+                        s_table.DirectedBlocks.Count + " directed)");
+                    return s_table;
+                }
             }
-            Debug.Log("[GuidebotSteering] loaded crossings table for level " + level +
-                " (" + s_table.Doorways.Count + " doorway, " +
-                s_table.Ridges.Count + " ridge)");
+            catch (Exception ex)
+            {
+                Debug.Log("[GuidebotSteering] sidecar crossings build failed: " + ex.Message);
+            }
+
+            // 3. Always return an empty table instead of null so sidecar
+            //    guidebot_legs[] and stuck-recovery still run on every level.
+            s_table = new CrossingsTable { Source = "empty" };
             return s_table;
         }
 
@@ -7163,6 +7262,8 @@ namespace GameMod
         {
             if (__instance == null || !__instance.m_is_guide_bot)
                 return true;
+            if (GuidebotGoalRouter.ConsumeForceReplan())
+                return true; // Dynamic state or objective changed: force fresh BFS.
             if (__instance.Global_path == null || __instance.Global_path_length <= 0)
                 return true; // No path yet: build it.
             int len = __instance.Global_path_length;
@@ -7349,13 +7450,29 @@ namespace GameMod
                     {
                         if (ff.gameObject == null || !ff.gameObject.activeSelf)
                             continue;
+                        // Pass-owned forcefields (Dec 21 2026): if player already
+                        // holds the pass that opens this checkpoint, leave it open
+                        // in Pass 1 so the GuideBot leads the player through it.
+                        if (ForcefieldGates.IsPassOwnedForcefieldAt(ff.transform.position))
+                            continue;
                         int seg = ff.SegmentIndex;
                         if (seg < 0 || seg >= ld.Segments.Length)
                             continue;
                         if (!segs.Contains(seg))
                             segs.Add(seg);
                     }
-                    catch (Exception) { }
+                    catch (Exception ex)
+                    {
+                        Debug.Log("[GuidebotSteering] ActiveForcefieldSegments item failed: " + ex.Message);
+                    }
+                }
+                // Locked circular doors without DF_GB_IGNORE_LOCKED (Dec 21 2026):
+                // block in Pass 1 (same 2-pass semantics as forcefields).
+                List<int> lockedIrises = CircularDoorPatch.ActiveLockedGuidebotSegments();
+                for (int i = 0; i < lockedIrises.Count; i++)
+                {
+                    if (!segs.Contains(lockedIrises[i]))
+                        segs.Add(lockedIrises[i]);
                 }
             }
             catch (Exception ex)
@@ -7579,6 +7696,14 @@ namespace GameMod
             {
                 if (__instance == null || !__instance.m_is_guide_bot)
                     return;
+                // D3 Wait / Arrive hold (Dec 21 2026): keep hover aim frame-final.
+                if (GuidebotGoalRouter.IsHoldingForPlayer || GuidebotGoalRouter.IsArrived)
+                {
+                    Robot_DoPathfindMovement_GuidebotSteering.SetDestination(__instance,
+                        GuidebotGoalRouter.HoldAimTarget,
+                        GuidebotGoalRouter.IsArrived ? "goal-arrived-hold" : "wait-for-player-hold");
+                    return;
+                }
                 Robot_DoPathfindMovement_GuidebotSteering.ResyncPathIndex(__instance);
                 // Outdoor Autopilot (Dec 9): while the Autopilot is
                 // active, the frame-final destination is its aim --
@@ -7612,14 +7737,9 @@ namespace GameMod
                     Robot_DoPathfindMovement_GuidebotSteering.LogDestination(__instance);
                     return;
                 }
-                // Tower-maze chute (Dec 11): re-assert the chute aim
-                // as the frame-final destination and skip the stock
-                // portal-line / terrain-lift rewrites on chute
-                // frames (HoldPortalLine Case E already defers to
-                // the chute; the lift must not move a baked indoor
-                // waypoint). No-progress recovery still runs -- with
-                // a stable destination its anchor can finally arm.
-                if (Robot_DoPathfindMovement_GuidebotSteering.ReassertTowerMazeDestination(__instance))
+                // Sidecar leg re-assert (universal L1 tower_maze + L2-L15
+                // non-monotonic legs): re-assert the leg aim frame-final.
+                if (Robot_DoPathfindMovement_GuidebotSteering.ReassertSidecarLegDestination(__instance))
                 {
                     Robot_DoPathfindMovement_GuidebotSteering.NoProgressRecovery(__instance);
                     Robot_DoPathfindMovement_GuidebotSteering.LogDestination(__instance);
@@ -7746,7 +7866,17 @@ namespace GameMod
                 s_savedDestination = __instance.m_next_destination_position;
                 s_savedDestValid = true;
                 Robot_CreatePathToSegment_GuidebotSteering.s_createPathSkipped = false;
-                if (!kHoldGuidebotToGoal_TestFlight)
+                // Scope TO_GOAL hold cleanly (Dec 21 2026):
+                //  - L1 canonical stock GO_TO_KEY preserves kHoldGuidebotToGoal_TestFlight
+                //    identically when GuidebotGoalRouter is not active.
+                //  - When GuidebotGoalRouter is active, hold TO_GOAL while Leading
+                //    (GuidebotGoalRouter drives its own D3 wait/return state machine)
+                //    and release hold when GuidebotGoalRouter enters Returning!
+                bool shouldHold = GuidebotGoalRouter.IsActive
+                    ? !GuidebotGoalRouter.IsReturningToPlayer
+                    : (kHoldGuidebotToGoal_TestFlight &&
+                       Robot.AI_guidebot_submode == AIGuidebotSubmodeType.GO_TO_KEY);
+                if (!shouldHold)
                     return true;
                 s_savedTargetDist = __instance.m_target_dist;
                 s_savedTargetVisible = __instance.target_visible;

@@ -151,6 +151,7 @@ namespace GameMod
         internal const int PrioStartLevelRoom79 = 760;
         internal const int PrioStartLevelNavEdgeArrow = 750;
         internal const int PrioStartLevelGuidebotBeams = 740;
+        internal const int PrioStartLevelGuidebotGoalRouter = 735;
         // GuidebotSteering.StartLevelPatch: default 400, untouched.
         internal const int PrioStartLevelMpAutomap = 390;
         internal const int PrioStartLevelMpTweaks = 380;

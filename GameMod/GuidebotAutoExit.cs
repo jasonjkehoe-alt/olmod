@@ -64,6 +64,7 @@ namespace GameMod
     //   flag set: Item.OnTriggerEnter, KEY_SECURITY case
     //     (`c_player.AddKey(); Robot.m_player_picked_up_security_key = true;`)
     [HarmonyPatch(typeof(Robot), "DoModeGuidebot")]
+    [HarmonyPriority(450)]
     public class Robot_DoModeGuidebot_GuidebotAutoExit
     {
         static void Prefix(Robot __instance)

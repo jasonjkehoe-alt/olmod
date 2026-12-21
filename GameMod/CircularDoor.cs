@@ -102,12 +102,67 @@ namespace GameMod
         private const float kMaxDiameter = 20.0f;
         internal const float kOpenClearance = 0.2f;   // disc bottom edge clears the opening top by this much (m)
 
+        // Dynamic GuideBot pathfinding state (Dec 21 2026): bumped on
+        // level load and any circular-door lock/unlock/activate change.
+        internal static int StateRevision;
+
+        internal static System.Collections.Generic.List<int> ActiveLockedGuidebotSegments()
+        {
+            var segs = new System.Collections.Generic.List<int>();
+            try
+            {
+                LevelData ld = GameManager.m_level_data;
+                if (ld == null || ld.Segments == null)
+                    return segs;
+                CircularDoorController[] all =
+                    UnityEngine.Object.FindObjectsOfType<CircularDoorController>();
+                if (all == null)
+                    return segs;
+                foreach (CircularDoorController ctl in all)
+                {
+                    if (ctl == null || !ctl.BlocksGuidebot)
+                        continue;
+                    int seg = ld.FindSegmentContainingWorldPosition(ctl.ClosedPosition);
+                    if (seg >= 0 && seg < ld.Segments.Length && !segs.Contains(seg))
+                        segs.Add(seg);
+                }
+            }
+            catch (System.Exception ex)
+            {
+                Debug.Log("[CircularDoor] ActiveLockedGuidebotSegments failed: " + ex.Message);
+            }
+            return segs;
+        }
+
+        internal static bool IsLockedForGuidebotNear(Vector3 pos, float radius)
+        {
+            try
+            {
+                CircularDoorController[] all =
+                    UnityEngine.Object.FindObjectsOfType<CircularDoorController>();
+                if (all == null)
+                    return false;
+                foreach (CircularDoorController ctl in all)
+                {
+                    if (ctl != null && ctl.BlocksGuidebot &&
+                        Vector3.Distance(ctl.ClosedPosition, pos) <= radius)
+                        return true;
+                }
+            }
+            catch (System.Exception ex)
+            {
+                Debug.Log("[CircularDoor] IsLockedForGuidebotNear failed: " + ex.Message);
+            }
+            return false;
+        }
+
         [HarmonyPatch(typeof(GameplayManager), "StartLevel")]
         [HarmonyPriority(LevelLifecycle.PrioStartLevelCircularDoor)]
         public static class StartLevelPatch
         {
             static void Postfix()
             {
+                StateRevision++;
                 try
                 {
                     Destroyable[] all = UnityEngine.Object.FindObjectsOfType<Destroyable>();
@@ -561,6 +616,7 @@ namespace GameMod
 
         // D3 DF_LOCKED equivalent. Set only via SetLocked (script bridge).
         public bool Locked { get; private set; }
+        public bool BlocksGuidebot { get { return Locked && !m_gbIgnore && m_f < 0.9f; } }
 
         // Wave 2B door-page open/close sounds (sidecar
         // circular_doors[] record matched at build); null =
@@ -703,6 +759,7 @@ namespace GameMod
             if (m_parts == null || m_state == 1 || m_state == 2)
                 return;
             m_state = 1;
+            CircularDoorPatch.StateRevision++;
             DoorBotSounds.PlayDoorRecordSound(Sounds, true,
                 m_closedPos);
             Debug.Log("[CircularDoor] Activate (script) iris/slab at "
@@ -717,6 +774,7 @@ namespace GameMod
         {
             if (Locked == locked) return;
             Locked = locked;
+            CircularDoorPatch.StateRevision++;
             Debug.Log("[CircularDoor] " + (locked ? "Locked" : "Unlocked")
                 + " slab at " + m_closedPos + ".");
         }
