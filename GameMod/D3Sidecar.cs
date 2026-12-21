@@ -2905,6 +2905,18 @@ namespace GameMod
                         Portal = portal,
                         Lock = lockName,
                     };
+                    // Dec 21 doors burn-down: malformed kinematics
+                    // degrades THIS door alone (stock motion, no
+                    // mirroring, initial_locked still read when
+                    // present) with a loud FAIL-OPEN log -- never
+                    // refuses the whole sidecar. The L6 Nomad 2
+                    // records (kinematics with doorway state but
+                    // no motion_kind, pre-row) refused every
+                    // system in the level; one door record must
+                    // not do that (bot_weapons precedent).
+                    string kinRefusal = null;
+                    do
+                    {
                     JToken kinToken = rec["kinematics"];
                     if (kinToken != null &&
                         kinToken.Type != JTokenType.Null)
@@ -2912,21 +2924,21 @@ namespace GameMod
                         JObject kin = kinToken as JObject;
                         if (kin == null)
                         {
-                            refusalReason = "doors[" + i +
+                            kinRefusal = "doors[" + i +
                                 "] kinematics is not an object or null";
-                            return null;
+                            break;
                         }
                         string kind = GetString(kin, "motion_kind");
                         if (kind != "slide" && kind != "split" &&
                             kind != "iris" && kind != "swing" &&
                             kind != "static" && kind != "circular")
                         {
-                            refusalReason = "doors[" + i +
+                            kinRefusal = "doors[" + i +
                                 "] kinematics.motion_kind is " +
                                 (kind ?? "<missing>") +
                                 ", expected slide|split|iris|swing|" +
                                 "static|circular";
-                            return null;
+                            break;
                         }
                         door.HasKinematics = true;
                         door.MotionKind = kind;
@@ -2947,10 +2959,10 @@ namespace GameMod
                             !GetNullableString(kin, "latch_name",
                                 out latchName))
                         {
-                            refusalReason = "doors[" + i +
+                            kinRefusal = "doors[" + i +
                                 "] kinematics motion_axis/d3_model/" +
                                 "route/latch_name is not typed-or-null";
-                            return null;
+                            break;
                         }
                         door.MotionAxis = axis;
                         door.D3Model = model;
@@ -2970,10 +2982,10 @@ namespace GameMod
                                 !GetNonNegativeFloat(travelObj, "right",
                                     out right))
                             {
-                                refusalReason = "doors[" + i +
+                                kinRefusal = "doors[" + i +
                                     "] kinematics.travel_m split values " +
                                     "are not non-negative numbers";
-                                return null;
+                                break;
                             }
                             door.TravelIsSplit = true;
                             door.TravelUp = up;
@@ -2987,10 +2999,10 @@ namespace GameMod
                             if (!GetNonNegativeFloat(kin, "travel_m",
                                     out travelM))
                             {
-                                refusalReason = "doors[" + i +
+                                kinRefusal = "doors[" + i +
                                     "] kinematics.travel_m is not a " +
                                     "non-negative number or split object";
-                                return null;
+                                break;
                             }
                             door.TravelM = travelM;
                         }
@@ -3002,10 +3014,10 @@ namespace GameMod
                             !GetNonNegativeFloat(kin, "stay_s",
                                 out stayS))
                         {
-                            refusalReason = "doors[" + i +
+                            kinRefusal = "doors[" + i +
                                 "] kinematics open_s/close_s/stay_s " +
                                 "are not non-negative numbers";
-                            return null;
+                            break;
                         }
                         door.OpenS = openS;
                         door.CloseS = closeS;
@@ -3018,10 +3030,10 @@ namespace GameMod
                             if (!GetNonNegativeFloat(kin,
                                     "latch_travel_m", out latchTravel))
                             {
-                                refusalReason = "doors[" + i +
+                                kinRefusal = "doors[" + i +
                                     "] kinematics.latch_travel_m is " +
                                     "not a non-negative number";
-                                return null;
+                                break;
                             }
                             door.LatchTravelM = latchTravel;
                         }
@@ -3032,10 +3044,10 @@ namespace GameMod
                             JObject leafNames = leafToken as JObject;
                             if (leafNames == null)
                             {
-                                refusalReason = "doors[" + i +
+                                kinRefusal = "doors[" + i +
                                     "] kinematics.leaf_names is not " +
                                     "an object or null";
-                                return null;
+                                break;
                             }
                             string leaf, top, left, right, bottom,
                                 center;
@@ -3052,10 +3064,10 @@ namespace GameMod
                                 !GetNullableString(leafNames, "center",
                                     out center))
                             {
-                                refusalReason = "doors[" + i +
+                                kinRefusal = "doors[" + i +
                                     "] kinematics.leaf_names values " +
                                     "are not typed-or-null";
-                                return null;
+                                break;
                             }
                             door.LeafName = leaf;
                             door.TopLeafName = top;
@@ -3064,6 +3076,25 @@ namespace GameMod
                             door.BottomLeafName = bottom;
                             door.CenterLeafName = center;
                         }
+                    }
+                    } while (false);
+                    if (kinRefusal != null)
+                    {
+                        // Keep doorway initial_locked even when
+                        // the motion data is unusable.
+                        JObject kinObj =
+                            rec["kinematics"] as JObject;
+                        if (kinObj != null &&
+                            kinObj["initial_locked"] != null &&
+                            kinObj["initial_locked"].Type ==
+                                JTokenType.Boolean)
+                            door.InitialLocked =
+                                (bool)kinObj["initial_locked"];
+                        door.HasKinematics = false;
+                        door.MotionKind = null;
+                        Log("[D3Sidecar] FAIL-OPEN " + kinRefusal +
+                            "; door kinematics skipped, rest of " +
+                            "sidecar loads");
                     }
                     DoorSoundsRecord doorSounds;
                     if (!TryParseDoorSounds(rec["sounds"], role,
