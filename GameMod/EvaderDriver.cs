@@ -515,6 +515,12 @@ namespace GameMod
 
         private void FixedUpdateInner()
         {
+            // Dec 21: NaN-quarantined bot: guard owns it
+            // till bounded recovery (ItemNanGuard).
+            if (m_robot != null &&
+                ItemNanGuard.IsQuarantined(
+                    m_robot.GetInstanceID()))
+                return;
             if (!Awake_())
                 return;
             Rigidbody rb = m_robot.c_rigidbody;
