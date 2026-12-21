@@ -628,6 +628,7 @@ namespace GameMod
                 // particles alone were the placeholder.
                 // Diameter from the prop's own bounds.
                 float boomDia = 2.2f;
+                Vector3 boomCenter = center;
                 Renderer[] rends = renderSource != null
                     ? renderSource
                         .GetComponentsInChildren<Renderer>(
@@ -640,10 +641,23 @@ namespace GameMod
                         bb.Encapsulate(rend.bounds);
                     float maxDim = Mathf.Max(bb.size.x,
                         Mathf.Max(bb.size.y, bb.size.z));
-                    boomDia = Mathf.Clamp(maxDim * 2.2f,
-                        1.2f, 4.0f);
+                    // Fireball covers the dying object
+                    // (Dec 20 2026 room-164 datasphere:
+                    // 12x14x15 m model died behind a 4.0 m
+                    // puff -- old Clamp(maxDim*2.2,1.2,4.0)
+                    // cap). Centre is the bounds centre,
+                    // not the transform origin.
+                    boomDia = Mathf.Clamp(maxDim * 1.2f,
+                        1.2f, 18f);
+                    boomCenter = bb.center;
+                    Debug.Log(kTag + " death fireball " +
+                        r.Gname + " maxDim=" +
+                        maxDim.ToString("F2") +
+                        " diameter=" +
+                        boomDia.ToString("F2") +
+                        " centre=" + boomCenter + ".");
                 }
-                D3DeathExplosion.Spawn(center, boomDia,
+                D3DeathExplosion.Spawn(boomCenter, boomDia,
                     r.Gname);
                 if (r.ScriptWeaponRadiusM > 0f &&
                     (r.ScriptWeaponPlayerDamage > 0f ||

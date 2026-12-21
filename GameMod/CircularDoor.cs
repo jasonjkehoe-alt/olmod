@@ -244,6 +244,7 @@ namespace GameMod
             // Cylinder primitive: height 2 along local Y, radius 0.5.
             GameObject slab = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
             slab.name = "CircularDoorSlab";
+            slab.layer = 17; // stock Door layer
             slab.transform.position = marker.transform.position;
             // Disc axis (cylinder Y) along the PORTAL NORMAL from
             // the sidecar. Legacy fallback (no normal): carrier Z
@@ -334,7 +335,54 @@ namespace GameMod
             }
             float thick = rec.ThicknessM > 0f
                 ? rec.ThicknessM : kThickness;
+            // Shell visibility (Dec 20 2026 flight: iris
+            // invisible from above): shell top faces wind
+            // down, material Cull Back, near-black texture.
+            // Universal circular-door rule: clone part
+            // materials and set Cull Off so housing renders
+            // from both sides (poc shell winding fix is the
+            // named follow-up; runtime clone touches no
+            // shared material). Renderer bounds expanded
+            // to the opening so frustum culling never drops
+            // leaves mid-travel.
+            int cullOff = 0;
+            foreach (MeshRenderer mr in
+                     marker.GetComponentsInChildren<
+                         MeshRenderer>(true))
+            {
+                if (mr == null) continue;
+                Material[] mats = mr.sharedMaterials;
+                Material[] clones = new Material[mats.Length];
+                for (int mi = 0; mi < mats.Length; mi++)
+                {
+                    clones[mi] = mats[mi] == null ? null
+                        : new Material(mats[mi]);
+                    if (clones[mi] != null &&
+                        clones[mi].HasProperty("_Cull"))
+                    {
+                        clones[mi].SetFloat("_Cull", 0f);
+                        cullOff++;
+                    }
+                }
+                mr.sharedMaterials = clones;
+                // Renderer.bounds is read-only in Unity
+                // 2017; expand a cloned mesh's bounds
+                // (shared poc mesh untouched).
+                MeshFilter mf = mr.GetComponent<MeshFilter>();
+                if (mf != null && mf.sharedMesh != null)
+                {
+                    Mesh clone = UnityEngine.Object.Instantiate(
+                        mf.sharedMesh);
+                    clone.bounds = new Bounds(Vector3.zero,
+                        Vector3.one * opening * 1.5f);
+                    mf.sharedMesh = clone;
+                }
+            }
             GameObject fill = new GameObject("CircularDoorFill");
+            // Stock Door layer 17 (was default 0: bot LOS /
+            // projectile / ship collision matrices against
+            // layer 0 unverified; match stock doors).
+            fill.layer = 17;
             fill.transform.position = marker.transform.position;
             fill.transform.rotation = Quaternion.LookRotation(
                 rec.Up.normalized, rec.Normal.normalized);
@@ -354,7 +402,9 @@ namespace GameMod
                 + " frames " + rec.AnimFrames
                 + " locked " + rec.InitialLocked
                 + " open/close/stay " + rec.OpenS + "/"
-                + rec.CloseS + "/" + rec.StayS + "s.");
+                + rec.CloseS + "/" + rec.StayS + "s"
+                + " fillLayer=17 fillSize=" + bc.size
+                + " cullOffMats=" + cullOff + ".");
             return true;
         }
 
@@ -384,6 +434,7 @@ namespace GameMod
             {
                 GameObject part = new GameObject(
                     "CircularDoorIris" + q);
+                part.layer = 17; // stock Door layer
                 part.transform.position = centre;
                 part.transform.rotation = rot;
                 MeshFilter mf = part.AddComponent<MeshFilter>();
@@ -719,6 +770,11 @@ namespace GameMod
         void Update()
         {
             if (m_parts == null) return;
+            // Animation sync (Dec 20 2026: intermittent
+            // iris animation): leaves+fill always match
+            // state, even after chunk/relevance toggles or
+            // save/load rebind interrupted a transition.
+            ApplyF();
             PlayerShip ship = GameManager.m_player_ship;
             if (ship == null) return;
             Vector3 pos = ship.transform.position;
@@ -731,7 +787,7 @@ namespace GameMod
                     DoorBotSounds.PlayDoorRecordSound(Sounds,
                         true, m_closedPos);
                     Debug.Log("[CircularDoor] Opening slab at "
-                        + m_closedPos + ".");
+                        + m_closedPos + " f=" + m_f + ".");
                 }
             }
             else if (m_state == 1) // opening
@@ -739,7 +795,12 @@ namespace GameMod
                 m_f = Mathf.Clamp01(m_f +
                     Time.deltaTime / m_openS);
                 ApplyF();
-                if (m_f >= 1f) { m_state = 2; m_farTimer = 0f; }
+                if (m_f >= 1f)
+                {
+                    m_state = 2; m_farTimer = 0f;
+                    Debug.Log("[CircularDoor] Open slab at "
+                        + m_closedPos + " f=" + m_f + ".");
+                }
             }
             else if (m_state == 2) // open
             {
@@ -755,7 +816,7 @@ namespace GameMod
                         DoorBotSounds.PlayDoorRecordSound(
                             Sounds, false, m_closedPos);
                         Debug.Log("[CircularDoor] Closing slab at "
-                            + m_closedPos + ".");
+                            + m_closedPos + " f=" + m_f + ".");
                     }
                 }
                 else m_farTimer = 0f;
@@ -772,7 +833,12 @@ namespace GameMod
                 m_f = Mathf.Clamp01(m_f -
                     Time.deltaTime / m_closeS);
                 ApplyF();
-                if (m_f <= 0f) m_state = 0;
+                if (m_f <= 0f)
+                {
+                    m_state = 0;
+                    Debug.Log("[CircularDoor] Closed slab at "
+                        + m_closedPos + " f=" + m_f + ".");
+                }
             }
         }
 

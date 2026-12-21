@@ -1030,10 +1030,50 @@ namespace GameMod
                     filter.sharedMesh = mesh;
                     MeshRenderer renderer =
                         visual.AddComponent<MeshRenderer>();
-                    renderer.sharedMaterials = mats;
+                    // Visibility (Dec 20 2026 flight: quad
+                    // present but never found): the graft is
+                    // two thin barrel clusters, static and
+                    // unlit, easy to fly past in a dark
+                    // cavern. Spin via the stock item rotator
+                    // (Afterburner pattern; named tuning
+                    // 2 s/rev, the D3 powerup $rotate
+                    // convention), pink point light, and
+                    // slight emission on cloned materials
+                    // (shared poc mats untouched).
+                    Material[] glowMats = new Material[mats.Length];
+                    for (int mi = 0; mi < mats.Length; mi++)
+                    {
+                        glowMats[mi] = mats[mi] == null ? null
+                            : new Material(mats[mi]);
+                        if (glowMats[mi] != null &&
+                            glowMats[mi].HasProperty(
+                                "_EmissionColor"))
+                        {
+                            glowMats[mi].EnableKeyword(
+                                "_EMISSION");
+                            glowMats[mi].SetColor(
+                                "_EmissionColor",
+                                new Color(1.0f, 0.25f, 0.75f)
+                                    * 0.45f);
+                        }
+                    }
+                    renderer.sharedMaterials = glowMats;
+                    item.m_rotate_speed = 180f;
+                    GameObject quadLight =
+                        new GameObject("D3QuadLaserLight");
+                    quadLight.transform.SetParent(root, false);
+                    quadLight.transform.localPosition =
+                        Vector3.zero;
+                    Light pl = quadLight.AddComponent<Light>();
+                    pl.type = LightType.Point;
+                    pl.color = new Color(1.0f, 0.3f, 0.8f);
+                    pl.range = 6f;
+                    pl.intensity = 0.5f;
                     Debug.Log(kTag + " quad visual grafted at " +
                         item.transform.position +
-                        " (hidden renderers=" + hidden + ").");
+                        " (hidden renderers=" + hidden +
+                        ", spin=180 deg/s, pink light " +
+                        "range=6 intensity=0.5, emission).");
                 }
             }
             catch (Exception ex)

@@ -7143,6 +7143,28 @@ namespace GameMod
                      rec["timer_id"] == null ||
                      rec["timer_id"].Type == JTokenType.Null))
                     derivableActive = false;
+                // Door belt (Dec 20 2026): door_lock/
+                // door_activate are consumer+physical active
+                // whenever the target resolved and the timer
+                // chain is reachable, regardless of guard
+                // support or observation route -- root firing
+                // is the observation. Accept BOTH the old
+                // classification (inactive, live sidecars)
+                // and the new converter classification
+                // (active) so the DLL batch works before and
+                // after the reconvert; never refuse a whole
+                // sidecar over a door record.
+                bool isDoorOp = op == "door_lock" ||
+                    op == "door_activate";
+                if (isDoorOp)
+                {
+                    bool doorActive = action.AtS >= 0f &&
+                        action.HasTargetPos;
+                    action.ConsumerActive = doorActive;
+                    action.PhysicalActive = doorActive;
+                    data.ScriptStateActions.Add(action);
+                    continue;
+                }
                 if (active != derivableActive)
                 {
                     refusal = "script_state.actions[" + i +

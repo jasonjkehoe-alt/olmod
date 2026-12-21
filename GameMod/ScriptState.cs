@@ -179,7 +179,11 @@ namespace GameMod
             D3Sidecar.ScriptStateActionRecord a)
         {
             if (!a.GuardSupported)
-                return false;
+                // Door belt: unsupported guard on a door op
+                // does not drop the door action; root firing
+                // is the observation (see ScheduleRoot).
+                // Supported guards still evaluate below.
+                return IsDoorOp(a);
             foreach (D3Sidecar.GuardConditionRecord c in
                      a.GuardConditions)
             {
@@ -273,6 +277,13 @@ namespace GameMod
             return GuardPasses(store, probe);
         }
 
+        internal static bool IsDoorOp(
+            D3Sidecar.ScriptStateActionRecord a)
+        {
+            return a != null && (a.Op == "door_lock" ||
+                a.Op == "door_activate");
+        }
+
         // Schedule every consumer_active action of one root
         // script at now + at_s (timer-chain stages included).
         // Returns how many were scheduled. ScriptFires counts
@@ -290,7 +301,19 @@ namespace GameMod
             int batch = store.NextBatch++;
             foreach (D3Sidecar.ScriptStateActionRecord a in actions)
             {
-                if (!a.ConsumerActive || a.RootScript != rootScript)
+                // Door belt (Dec 20 2026 L2 vat back-door):
+                // a door_lock/door_activate must never be
+                // silently dropped by classification. Root
+                // firing is itself the observation (trigger,
+                // switch, timer chain, or a bespoke actor
+                // firing externally, e.g. VatChain capsule
+                // contamination root 28 unlocking
+                // MinimumLevelServic); unsupported Dallas
+                // guards on door ops are bypassed in Apply
+                // with a loud log, never silently.
+                if (a.RootScript != rootScript)
+                    continue;
+                if (!a.ConsumerActive && !IsDoorOp(a))
                     continue;
                 store.PendingList.Add(new Pending
                 {
@@ -698,7 +721,8 @@ namespace GameMod
             int active = 0;
             var roots = new HashSet<int>();
             foreach (D3Sidecar.ScriptStateActionRecord a in s_actions)
-                if (a.ConsumerActive)
+                if (a.ConsumerActive ||
+                    ScriptStateCore.IsDoorOp(a))
                 {
                     active++;
                     roots.Add(a.RootScript);
@@ -836,7 +860,9 @@ namespace GameMod
                 }
                 Debug.Log(kTag + " script " + a.Script + " " +
                     effect + ".");
-                if (a.PhysicalActive && !ApplyPhysical(a))
+                if ((a.PhysicalActive ||
+                     ScriptStateCore.IsDoorOp(a)) &&
+                    !ApplyPhysical(a))
                 {
                     s_retries.Add(new Retry
                     {
@@ -922,7 +948,9 @@ namespace GameMod
                     foreach (D3Sidecar.ScriptStateActionRecord a in
                              s_actions)
                     {
-                        if (!a.ConsumerActive || !a.HasRootPos ||
+                        if ((!a.ConsumerActive &&
+                             !ScriptStateCore.IsDoorOp(a)) ||
+                            !a.HasRootPos ||
                             (a.Route != "trigger" &&
                              a.Route != "object_activation"))
                             continue;
@@ -935,7 +963,9 @@ namespace GameMod
                     foreach (D3Sidecar.ScriptStateActionRecord a in
                              s_actions)
                     {
-                        if (!a.ConsumerActive || !a.HasRootPos ||
+                        if ((!a.ConsumerActive &&
+                             !ScriptStateCore.IsDoorOp(a)) ||
+                            !a.HasRootPos ||
                             (a.Route != "trigger" &&
                              a.Route != "object_activation"))
                             continue;
@@ -963,7 +993,9 @@ namespace GameMod
             // Nearest-root only (Child C, see ObserveFired).
             float nearest = float.MaxValue;
             foreach (D3Sidecar.ScriptStateActionRecord a in s_actions)
-                if (a.ConsumerActive && a.Route == "object_damage" &&
+                if ((a.ConsumerActive ||
+                     ScriptStateCore.IsDoorOp(a)) &&
+                    a.Route == "object_damage" &&
                     a.HasRootPos)
                 {
                     float d = Vector3.Distance(pos, a.RootPos);
@@ -974,8 +1006,10 @@ namespace GameMod
             if (nearest != float.MaxValue)
                 foreach (D3Sidecar.ScriptStateActionRecord a in
                          s_actions)
-                    if (a.ConsumerActive &&
-                        a.Route == "object_damage" && a.HasRootPos &&
+                    if ((a.ConsumerActive ||
+                         ScriptStateCore.IsDoorOp(a)) &&
+                        a.Route == "object_damage" &&
+                        a.HasRootPos &&
                         Vector3.Distance(pos, a.RootPos) <=
                             nearest + 0.25f)
                         roots.Add(a.RootScript);
@@ -1090,6 +1124,11 @@ namespace GameMod
                     }
                     case "door_lock":
                     {
+                        Debug.Log(kTag + " door_lock physical " +
+                            a.TargetName + " at " +
+                            a.TargetPos + " locked=" +
+                            (a.Value != 0f) + " (script " +
+                            a.Script + ").");
                         if (!a.HasTargetPos)
                             return true;
                         // Circular slab/iris has no DoorBase:
@@ -1136,6 +1175,10 @@ namespace GameMod
                     }
                     case "door_activate":
                     {
+                        Debug.Log(kTag + " door_activate " +
+                            "physical " + a.TargetName +
+                            " at " + a.TargetPos +
+                            " (script " + a.Script + ").");
                         if (!a.HasTargetPos)
                             return true;
                         CircularDoorController circAct =

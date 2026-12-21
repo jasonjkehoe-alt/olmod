@@ -113,6 +113,11 @@ namespace GameMod
             public string MsgFoundMax, MsgFoundMin;
             public string MsgLoading, MsgLoaded, MsgEscort;
             public float CinematicDelayS, LoadingS, LoadedS;
+            // Ship/actor animation (Dec 20 2026 ramp):
+            // Dallas aObjPlayAnim ranges + OOF layout/tracks
+            // from rescue_chain ship_anim/actor_anim; absent
+            // = static actors as before (fail open).
+            public JObject ShipAnim, ActorAnim;
             public float EscortIntervalS, FoundRangeM;
             public float ExitSpeed;
         }
@@ -135,6 +140,8 @@ namespace GameMod
         private static bool s_wrongMaxHint, s_wrongMinHint;
         private static float s_searchHintTimer;
         private static float s_timer, s_escortTimer;
+        private static AnimRig s_shipRig, s_actorRig;
+        private static float s_phaseElapsed;
         private static int s_node;
         private static readonly Dictionary<string, List<Mesh>>
             s_meshes = new Dictionary<string, List<Mesh>>();
@@ -204,6 +211,8 @@ namespace GameMod
             s_searchHintTimer = 0f;
             s_shuttle = s_sweitzerMax = null;
             s_sweitzerMin = s_actor = null;
+            s_shipRig = s_actorRig = null;
+            s_phaseElapsed = 0f;
             if (s_driver != null)
             {
                 UnityEngine.Object.Destroy(s_driver);
@@ -272,6 +281,8 @@ namespace GameMod
                     FoundRangeM = Flt(rec, "found_range_m",
                         16f),
                     ExitSpeed = Flt(speeds, "exit_shot", 8.8f),
+                    ShipAnim = rec["ship_anim"] as JObject,
+                    ActorAnim = rec["actor_anim"] as JObject,
                 };
                 if (spec.EnterPath.Count < 2 ||
                     spec.StartPath.Count < 2 ||
@@ -294,14 +305,16 @@ namespace GameMod
             if (s_meshes.Count < kKeys.Length)
                 LoadPocAssets();
             s_shuttle = BuildActor("rescueship",
-                "RescueShuttleActor", s_spec.ShuttlePos);
+                "RescueShuttleActor", s_spec.ShuttlePos,
+                s_spec.ShipAnim, out s_shipRig);
             s_sweitzerMax = BuildActor("drsweitzer",
                 "SweitzerMAXActor", s_spec.SweitzerMaxPos);
             s_sweitzerMin = BuildActor("drsweitzer",
                 "SweitzerMINActor", s_spec.SweitzerMinPos);
             s_sweitzerMin.SetActive(false);
             s_actor = BuildActor("drsweitzer",
-                "SweitzerWalkActor", s_spec.ActorPos);
+                "SweitzerWalkActor", s_spec.ActorPos,
+                s_spec.ActorAnim, out s_actorRig);
             s_actor.SetActive(false);
             if (s_spec.PlatformPos != Vector3.zero)
                 BuildActor("rescueshuttlefloorbox",
@@ -376,6 +389,189 @@ namespace GameMod
                     Debug.Log(kTag + " poc asset " + key +
                         " NOT in any loaded bundle (fail " +
                         "open; actor invisible, chain runs).");
+        }
+
+
+        // OOF submodel pivot rig (Dec 20 2026 ship ramp):
+        // poc meshes are flattened world verts (chain offset
+        // baked), so each submodel gets a pivot node at its
+        // chain-offset pivot_m nested by OOF parent, mesh
+        // child at -pivot_m; PANI adds to pivot local pos,
+        // RANI cum_quat is pivot local rotation, sampled
+        // with KeyframePlayer.SampleTrack bracket lerp.
+        // $glow subs (texnum -1 point sprites in D3) are
+        // billboarded to the camera each Tick instead of
+        // standing as fixed single-sided triangles.
+        private class AnimRig
+        {
+            public Transform[] Pivots;
+            public Vector3[] PivotM;
+            public int[] Parent;
+            public bool[] Glow;
+            public Dictionary<int,
+                D3Sidecar.KeyframeTrackRecord> Tracks =
+                new Dictionary<int,
+                    D3Sidecar.KeyframeTrackRecord>();
+
+            public void Pose(float frame)
+            {
+                for (int i = 0; i < Pivots.Length; i++)
+                {
+                    if (Pivots[i] == null) continue;
+                    Quaternion rot = Quaternion.identity;
+                    Vector3 pani = Vector3.zero;
+                    D3Sidecar.KeyframeTrackRecord track;
+                    if (Tracks.TryGetValue(i, out track))
+                        KeyframePlayer.SampleTrack(track,
+                            frame, out rot, out pani);
+                    Vector3 parentPivot = Parent[i] >= 0 &&
+                        Parent[i] < PivotM.Length
+                        ? PivotM[Parent[i]] : Vector3.zero;
+                    Pivots[i].localPosition =
+                        (PivotM[i] - parentPivot) + pani;
+                    Pivots[i].localRotation = rot;
+                }
+            }
+
+            public void BillboardGlow()
+            {
+                Camera cam = Camera.main;
+                if (cam == null) return;
+                for (int i = 0; i < Pivots.Length; i++)
+                    if (Glow[i] && Pivots[i] != null)
+                        Pivots[i].rotation =
+                            cam.transform.rotation;
+            }
+        }
+
+        private static bool AnimRange(JObject anim,
+            string key, out float from, out float to,
+            out float cycleS)
+        {
+            from = to = cycleS = 0f;
+            JObject r = anim == null ? null
+                : anim[key] as JObject;
+            if (r == null) return false;
+            from = Flt(r, "from", 0f);
+            to = Flt(r, "to", 0f);
+            cycleS = Flt(r, "cycle_s", 0f);
+            return cycleS > 0f;
+        }
+
+        private static GameObject BuildActor(string key,
+            string name, Vector3 pos, JObject anim,
+            out AnimRig rig)
+        {
+            rig = null;
+            JArray layout = anim == null ? null
+                : anim["layout"] as JArray;
+            if (layout == null || layout.Count == 0)
+                return BuildActor(key, name, pos);
+            List<Mesh> meshes;
+            List<Material[]> mats;
+            if (!s_meshes.TryGetValue(key, out meshes) ||
+                !s_mats.TryGetValue(key, out mats))
+                return BuildActor(key, name, pos);
+            var go = new GameObject(name);
+            go.transform.position = pos;
+            int n = Math.Min(layout.Count, meshes.Count);
+            rig = new AnimRig
+            {
+                Pivots = new Transform[n],
+                PivotM = new Vector3[n],
+                Parent = new int[n],
+                Glow = new bool[n],
+            };
+            for (int i = 0; i < n; i++)
+            {
+                JObject e = layout[i] as JObject;
+                rig.Parent[i] = Int(e, "parent", -1);
+                rig.PivotM[i] = Pos(e == null ? null
+                    : e["pivot_m"]);
+                JToken g = e == null ? null : e["glow"];
+                rig.Glow[i] = g != null &&
+                    g.Type == JTokenType.Boolean && (bool)g;
+                var pivot = new GameObject(
+                    key + "_pivot" + i);
+                rig.Pivots[i] = pivot.transform;
+            }
+            for (int i = 0; i < n; i++)
+            {
+                Transform parent = rig.Parent[i] >= 0 &&
+                    rig.Parent[i] < n && rig.Parent[i] != i
+                    ? rig.Pivots[rig.Parent[i]]
+                    : go.transform;
+                rig.Pivots[i].SetParent(parent, false);
+                if (meshes[i] == null) continue;
+                var child = new GameObject(key + "_sub" + i);
+                child.transform.SetParent(rig.Pivots[i],
+                    false);
+                child.transform.localPosition = -rig.PivotM[i];
+                MeshFilter mf =
+                    child.AddComponent<MeshFilter>();
+                mf.sharedMesh = meshes[i];
+                MeshRenderer mr =
+                    child.AddComponent<MeshRenderer>();
+                mr.sharedMaterials = mats[i];
+                mr.shadowCastingMode =
+                    UnityEngine.Rendering.ShadowCastingMode.Off;
+                mr.receiveShadows = false;
+            }
+            JArray tracks = anim["tracks"] as JArray;
+            if (tracks != null)
+                foreach (JToken tt in tracks)
+                {
+                    JObject t = tt as JObject;
+                    if (t == null) continue;
+                    var rec =
+                        new D3Sidecar.KeyframeTrackRecord
+                        { Sm = Int(t, "sm", -1) };
+                    JArray rani = t["rani"] as JArray;
+                    if (rani != null)
+                        foreach (JToken kk in rani)
+                        {
+                            JObject k = kk as JObject;
+                            JArray q = k == null ? null
+                                : k["cum_quat"] as JArray;
+                            if (q == null || q.Count != 4)
+                                continue;
+                            rec.Rani.Add(
+                                new D3Sidecar.KeyframeRaniKey
+                                {
+                                    Frame = Int(k, "frame", 0),
+                                    CumQuat = new Quaternion(
+                                        (float)(double)q[0],
+                                        (float)(double)q[1],
+                                        (float)(double)q[2],
+                                        (float)(double)q[3]),
+                                });
+                        }
+                    JArray pani = t["pani"] as JArray;
+                    if (pani != null)
+                        foreach (JToken kk in pani)
+                        {
+                            JObject k = kk as JObject;
+                            if (k == null) continue;
+                            rec.Pani.Add(
+                                new D3Sidecar.KeyframePaniKey
+                                {
+                                    Frame = Int(k, "frame", 0),
+                                    PosM = Pos(k["pos_m"]),
+                                });
+                        }
+                    if (rec.Sm >= 0)
+                        rig.Tracks[rec.Sm] = rec;
+                }
+            float f0, t0, c0;
+            string rangeKey = anim["open"] != null
+                ? "open" : "walk";
+            if (AnimRange(anim, rangeKey, out f0, out t0,
+                    out c0))
+                rig.Pose(f0);
+            Debug.Log(kTag + " actor " + name + " anim rig: "
+                + n + " pivot(s), " + rig.Tracks.Count
+                + " track(s), glow subs billboarded.");
+            return go;
         }
 
         private static GameObject BuildActor(string key,
@@ -494,11 +690,40 @@ namespace GameMod
             return "the Minimum Security cell level";
         }
 
+        private static void TickAnim(float dt)
+        {
+            s_phaseElapsed += dt;
+            float from, to, cycle;
+            if (s_shipRig != null && s_spec != null)
+            {
+                if (s_phase == Phase.Loading &&
+                    AnimRange(s_spec.ShipAnim, "open",
+                        out from, out to, out cycle))
+                    s_shipRig.Pose(KeyframePlayer.FrameAt(
+                        from, to, cycle, s_phaseElapsed,
+                        false));
+                else if (s_phase == Phase.LoadedWait &&
+                    AnimRange(s_spec.ShipAnim, "close",
+                        out from, out to, out cycle))
+                    s_shipRig.Pose(KeyframePlayer.FrameAt(
+                        from, to, cycle, s_phaseElapsed,
+                        false));
+                s_shipRig.BillboardGlow();
+            }
+            if (s_actorRig != null && s_spec != null &&
+                s_phase == Phase.Loading &&
+                AnimRange(s_spec.ActorAnim, "walk",
+                    out from, out to, out cycle))
+                s_actorRig.Pose(KeyframePlayer.FrameAt(
+                    from, to, cycle, s_phaseElapsed, true));
+        }
+
         internal static void Tick(float dt)
         {
             if (s_spec == null || s_phase == Phase.Idle ||
                 s_phase == Phase.Ending)
                 return;
+            TickAnim(dt);
             Vector3 player = PlayerPos();
 
             // Evacuation ghost swap for Sweitzer himself
@@ -754,7 +979,22 @@ namespace GameMod
                     {
                         s_phase = Phase.Loading;
                         s_timer = s_spec.LoadingS;
+                        s_phaseElapsed = 0f;
                         Hud(s_spec.MsgLoading);
+                        float af, at, ac;
+                        if (AnimRange(s_spec.ShipAnim, "open",
+                                out af, out at, out ac))
+                            Debug.Log(kTag + " ship anim open "
+                                + af + "->" + at + " " + ac
+                                + "s (ramp down); sound "
+                                + Str(s_spec.ShipAnim, "sound")
+                                + " clip earmark if absent "
+                                + "from poc.");
+                        if (AnimRange(s_spec.ActorAnim, "walk",
+                                out af, out at, out ac))
+                            Debug.Log(kTag + " actor walk "
+                                + af + "->" + at + " " + ac
+                                + "s loop.");
                         if (s_actor != null)
                         {
                             s_actor.SetActive(true);
@@ -783,6 +1023,13 @@ namespace GameMod
                             s_spec.GoalExit);
                         s_phase = Phase.LoadedWait;
                         s_timer = s_spec.LoadedS;
+                        s_phaseElapsed = 0f;
+                        float cf, ct, cc;
+                        if (AnimRange(s_spec.ShipAnim, "close",
+                                out cf, out ct, out cc))
+                            Debug.Log(kTag + " ship anim close "
+                                + cf + "->" + ct + " " + cc
+                                + "s (ramp up).");
                         Debug.Log(kTag + " Sweitzer loaded; " +
                             "rescue goal complete.");
                     }
