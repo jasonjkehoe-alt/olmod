@@ -435,6 +435,12 @@ namespace GameMod
             public float SpeedMps;
             public float LifeS;
             public float ExplodeSizeM;
+            // Weapon-page explode art (Dec 21 2026):
+            // already in deployed sidecars, parser now
+            // reads them for D3WeaponExplosion.  Null/0
+            // on older sidecars = stock carrier visual.
+            public string ExplodeImage;
+            public float ExplodeTimeS;
             public float ImpactSizeM;
             public float PageAlpha = 1f;
             public Color LightColor = Color.white;
@@ -5547,6 +5553,11 @@ namespace GameMod
                             throw new Exception("[" + i +
                                 "] wait " + k + " not positive");
                     }
+                    float explodeTime = 0f;
+                    float explodeTimeVal;
+                    if (GetNonNegativeFloat(page,
+                            "explode_time", out explodeTimeVal))
+                        explodeTime = explodeTimeVal;
                     float pageAlpha = 1f;
                     float alphaVal;
                     if (GetNonNegativeFloat(page, "alpha",
@@ -5652,6 +5663,9 @@ namespace GameMod
                         LightColor = lightColor,
                         LightRangeM = lightRangeM,
                         Smoke = GetString(page, "smoke"),
+                        ExplodeImage = GetString(page,
+                            "explode_image"),
+                        ExplodeTimeS = explodeTime,
                         FireSoundName = fireSound,
                         FireSoundFile = fireSoundFile,
                         FireSoundVolume = fireSoundVol,

@@ -37,9 +37,10 @@ namespace GameMod
     // Named approximations (earmarks, flight-tunable):
     // blast radius is the carrier's (no radius field on
     // Projectile; D3 explode_size_m rides the sidecar for
-    // the record), explosion/trail/smoke art is the
-    // carrier's (D3 explode_image/smoke named in sidecar,
-    // not staged in poc), Smart/Cyclone/Mega/Impact spawn
+    // the record), explosion art is the D3 explode_image
+    // set staged in poc (Dec 21 2026 D3WeaponExplosion;
+    // trail/smoke art staged, consumer earmarked),
+    // Smart/Cyclone/Mega/Impact spawn
     // is the carrier's hard-coded pattern (Explode() spawns
     // by prefab type only; m_spawn_proj_* is never read),
     // homing strength is the primaries named tuning, mines
@@ -114,6 +115,21 @@ namespace GameMod
         }
         private static readonly Dictionary<int, SpawnState>
             s_spawnTracked = new Dictionary<int, SpawnState>();
+        // Weapon explosion art (Dec 21 2026): every D3
+        // secondary shot tracked by instance id so the
+        // Explode postfix can spawn its explode_image
+        // set at the burst point.  Removed on Explode;
+        // pooled reuse overwrites at ApplyShot.
+        private class ExplodeState
+        {
+            public string Name;
+            public string Image;
+            public float SizeM;
+            public float TimeS;
+        }
+        private static readonly Dictionary<int, ExplodeState>
+            s_explodeTracked =
+                new Dictionary<int, ExplodeState>();
         private static SpawnState s_pendingSpawn;
         private static bool s_spawnLogged;
 
@@ -1336,6 +1352,15 @@ namespace GameMod
                 Record(s_data, s_pendingIdentity);
             if (rec == null)
                 return;
+            if (!string.IsNullOrEmpty(rec.ExplodeImage))
+                s_explodeTracked[proj.GetInstanceID()] =
+                    new ExplodeState
+                    {
+                        Name = rec.Name,
+                        Image = rec.ExplodeImage,
+                        SizeM = rec.ExplodeSizeM,
+                        TimeS = rec.ExplodeTimeS,
+                    };
             float factor = rec.DamageFactor;
             SetPrivateFloat(proj, "m_damage",
                 rec.GenericDamage * factor);
@@ -1488,6 +1513,19 @@ namespace GameMod
         {
             if (proj == null)
                 return;
+            // D3 explode_image visual (Dec 21 2026) for
+            // every tracked secondary, spawn-kind or not.
+            ExplodeState ex;
+            if (s_explodeTracked.TryGetValue(
+                    proj.GetInstanceID(), out ex))
+            {
+                s_explodeTracked.Remove(proj.GetInstanceID());
+                Vector3 epos = proj.c_transform != null
+                    ? proj.c_transform.position
+                    : proj.transform.position;
+                D3WeaponExplosion.Spawn(epos, ex.Image,
+                    ex.SizeM, ex.TimeS, ex.Name);
+            }
             SpawnState sp;
             if (!s_spawnTracked.TryGetValue(
                     proj.GetInstanceID(), out sp))
