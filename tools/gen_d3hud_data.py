@@ -109,6 +109,22 @@ for name, stem in [('key_level0', 'level0key'),
     add_tex(name, 'art', stem)
 add_tex('retquad', 'art', 'Ret_pr1b')
 add_tex('retcenter', 'art', 'ret_pr5b')
+# D3 reticle element set (Dec 21 2026, hud.cpp
+# Reticle_image_names): per-gunpoint off/on elements +
+# gunsights. ret_pr0a/b absent in shipped hogs (D3 draws
+# nothing at centre primary except Mass Driver pr5).
+for _name, _stem in [
+        ('ret_pr13a', 'ret_pr13a'), ('ret_pr1b', 'Ret_pr1b'),
+        ('ret_pr24a', 'ret_pr24a'), ('ret_pr2b', 'Ret_pr2b'),
+        ('ret_pr3b', 'Ret_pr3b'), ('ret_pr4b', 'Ret_pr4b'),
+        ('ret_pr5a', 'ret_pr5a'), ('ret_pr5b', 'ret_pr5b'),
+        ('ret_se0a', 'Ret_se0a'), ('ret_se0b', 'Ret_se0b'),
+        ('ret_se1a', 'Ret_se1a'), ('ret_se1b', 'Ret_se1b'),
+        ('ret_se2a', 'Ret_se2a'), ('ret_se2b', 'Ret_se2b'),
+        ('ret_se3a', 'Ret_se3a'), ('ret_se3b', 'Ret_se3b'),
+        ('ret_se4a', 'Ret_se4a'), ('ret_se4b', 'Ret_se4b'),
+        ('ret_lguna', 'Ret_lguna'), ('ret_rguna', 'ret_rguna')]:
+    add_tex(_name, 'art', _stem)
 
 # Monitor submodels wear live weapon/gauge art at runtime; seed them
 # with representative real art so first frame is never black.

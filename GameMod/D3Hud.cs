@@ -553,7 +553,7 @@ namespace GameMod
             return new string(r.ReadChars(len));
         }
 
-        private static Texture2D Tex(string name)
+        internal static Texture2D Tex(string name)
         {
             Texture2D tex;
             if (s_textures != null &&
@@ -562,7 +562,7 @@ namespace GameMod
             return null;
         }
 
-        private static Color[] Pixels(string name)
+        internal static Color[] Pixels(string name)
         {
             Texture2D tex = Tex(name);
             if (tex == null) return null;
@@ -1242,7 +1242,7 @@ namespace GameMod
                     primIcon = primIcon,
                     secIcon = secIcon,
                     gauge = s_gaugeTex,
-                    reticle = ReticleTexture(),
+                    reticle = D3Reticle.Texture(),
                     primLabel = primLabel,
                     secLabel = secLabel,
                     shield = shield,
@@ -1341,12 +1341,19 @@ namespace GameMod
                     kNumBurnY + dy, W, H,
                     new Color(1f, 0.25f, 0.2f, 1f));
 
-                float rd = 0.155f * H;
+                // D3 reticle geometry (hud.cpp:1868): 64x32
+                // elements in 640x480 HUD space, centre
+                // +6px down. Dec 21 2026 element reticle
+                // replaces the Dec 20 static approximation.
                 if (s.reticle != null)
                 {
+                    float rw = 0.10f * W;
+                    float rh = 32f / 480f * H;
                     GUI.color = new Color(1f, 1f, 1f, s.ease);
-                    GUI.DrawTexture(new Rect(0.5f * W - rd * 0.5f,
-                        0.5f * H - rd * 0.5f, rd, rd), s.reticle);
+                    GUI.DrawTexture(new Rect(
+                        0.5f * W - rw * 0.5f,
+                        0.5f * H + 6f / 480f * H - rh * 0.5f,
+                        rw, rh), s.reticle);
                     GUI.color = prev;
                 }
                 DrawKeyStrip(s, W, H);
