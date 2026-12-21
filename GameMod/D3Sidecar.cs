@@ -1467,6 +1467,25 @@ namespace GameMod
             public int AnyGroup;
             public Vector3 Pos;
             public bool HasPos;
+            // Dec 21 2026 slice 2: DNF term (0 = plain conjunct
+            // or any_group form; >0 = guard passes when every
+            // cond of one term passes), second index (var_var),
+            // object name (object_exists / object_shields).
+            public int DnfTerm;
+            public int Index2 = -1;
+            public string Name;
+        }
+
+        // Timer delay expression tree (Dec 21 2026 slice 2):
+        // const|random|var|add|sub|mul, evaluated by
+        // ScriptStateCore at arm time.
+        internal class DelayExprRecord
+        {
+            public string Kind;
+            public float Value;
+            public int Index = -1;
+            public DelayExprRecord A;
+            public DelayExprRecord B;
         }
 
         internal class ScriptStateActionRecord
@@ -1487,7 +1506,8 @@ namespace GameMod
             public int TargetSlot;
             public int Script;
             public int RootScript;
-            public string Route; // level_start|trigger|object_activation|object_damage|none
+            public string Route; // level_start|trigger|object_activation|object_damage|timer|matcen_create|none
+            public string RootName;
             public Vector3 RootPos;
             public bool HasRootPos;
             public float AtS; // timer-chain delay, -1 unreachable
@@ -1514,6 +1534,15 @@ namespace GameMod
             public float AnimFlags;
             public string AnimCarrier;
             public int AnimMovingSm = -1;
+            // Slice 2 routes: timer handler identity (route
+            // "timer", AtS -1, fires when an arming call
+            // applies), delay expression on arming actions,
+            // matcen identity (route "matcen_create").
+            public int HandlerTimerId = -1;
+            public string HandlerKind; // level|object
+            public DelayExprRecord DelayExpr;
+            public int MatcenIndex = -1;
+            public string MatcenName;
         }
 
         internal class SidecarData
@@ -7121,6 +7150,26 @@ namespace GameMod
                 "portal_break_glass", "portal_render_set",
             };
 
+
+        private static DelayExprRecord ParseDelayExpr(JObject obj)
+        {
+            if (obj == null)
+                return null;
+            string kind = GetString(obj, "kind");
+            if (kind == null)
+                return null;
+            var rec = new DelayExprRecord { Kind = kind };
+            float v;
+            if (GetFloat(obj, "value", out v))
+                rec.Value = v;
+            int idx;
+            if (GetNullableInt(obj, "index", out idx))
+                rec.Index = idx;
+            rec.A = ParseDelayExpr(obj["a"] as JObject);
+            rec.B = ParseDelayExpr(obj["b"] as JObject);
+            return rec;
+        }
+
         private static bool ParseScriptState(JObject root,
             SidecarData data, out string refusal)
         {
@@ -7137,6 +7186,7 @@ namespace GameMod
                     "actions array";
                 return false;
             }
+            int skipped = 0;
             for (int i = 0; i < actions.Count; i++)
             {
                 JObject rec = actions[i] as JObject;
@@ -7162,9 +7212,9 @@ namespace GameMod
                     !GetBool(rec, "consumer_active", out active) ||
                     !GetBool(rec, "physical_active", out physical))
                 {
-                    refusal = "script_state.actions[" + i +
-                        "] malformed record";
-                    return false;
+                    Debug.Log("[D3Sidecar] script_state record " + i + " skipped (fail-open, rest of sidecar loads): " + ("script_state.actions[" + i +
+                        "] malformed record"));
+                    skipped++; continue;
                 }
                 var action = new ScriptStateActionRecord
                 {
@@ -7195,6 +7245,10 @@ namespace GameMod
                 float atS;
                 if (GetFloat(rec, "at_s", out atS))
                     action.AtS = atS;
+                string rootName;
+                if (GetNullableString(rec, "root_name",
+                        out rootName))
+                    action.RootName = rootName;
                 Vector3 rootPos;
                 if (GetPosArray(rec["root_pos"], out rootPos))
                 {
@@ -7204,9 +7258,9 @@ namespace GameMod
                 JObject target = rec["target"] as JObject;
                 if (target == null)
                 {
-                    refusal = "script_state.actions[" + i +
-                        "] target missing";
-                    return false;
+                    Debug.Log("[D3Sidecar] script_state record " + i + " skipped (fail-open, rest of sidecar loads): " + ("script_state.actions[" + i +
+                        "] target missing"));
+                    skipped++; continue;
                 }
                 action.TargetKind = GetString(target, "kind") ??
                     "none";
@@ -7216,9 +7270,9 @@ namespace GameMod
                     !GetNullableString(target, "type",
                         out targetType))
                 {
-                    refusal = "script_state.actions[" + i +
-                        "] target malformed";
-                    return false;
+                    Debug.Log("[D3Sidecar] script_state record " + i + " skipped (fail-open, rest of sidecar loads): " + ("script_state.actions[" + i +
+                        "] target malformed"));
+                    skipped++; continue;
                 }
                 action.TargetName = targetName;
                 action.TargetType = targetType;
@@ -7268,6 +7322,22 @@ namespace GameMod
                     if (GetNullableInt(extra, "anim_moving_sm",
                             out animMovingSm))
                         action.AnimMovingSm = animMovingSm;
+                    int handlerTimerId, matcenIndex;
+                    if (GetNullableInt(extra, "handler_timer_id",
+                            out handlerTimerId))
+                        action.HandlerTimerId = handlerTimerId;
+                    string handlerKind, matcenName;
+                    if (GetNullableString(extra, "handler_kind",
+                            out handlerKind))
+                        action.HandlerKind = handlerKind;
+                    if (GetNullableInt(extra, "matcen_index",
+                            out matcenIndex))
+                        action.MatcenIndex = matcenIndex;
+                    if (GetNullableString(extra, "matcen_name",
+                            out matcenName))
+                        action.MatcenName = matcenName;
+                    action.DelayExpr = ParseDelayExpr(
+                        extra["delay_expr"] as JObject);
                 }
                 string guardGroup;
                 if (GetNullableString(rec, "guard_group",
@@ -7276,9 +7346,9 @@ namespace GameMod
                 JArray conds = rec["guard_conditions"] as JArray;
                 if (conds == null)
                 {
-                    refusal = "script_state.actions[" + i +
-                        "] guard_conditions not an array";
-                    return false;
+                    Debug.Log("[D3Sidecar] script_state record " + i + " skipped (fail-open, rest of sidecar loads): " + ("script_state.actions[" + i +
+                        "] guard_conditions not an array"));
+                    skipped++; continue;
                 }
                 for (int j = 0; j < conds.Count; j++)
                 {
@@ -7294,10 +7364,10 @@ namespace GameMod
                         !GetInt(cond, "index", out condIndex) ||
                         !GetFloat(cond, "value", out condValue))
                     {
-                        refusal = "script_state.actions[" + i +
+                        Debug.Log("[D3Sidecar] script_state record " + i + " skipped (fail-open, rest of sidecar loads): " + ("script_state.actions[" + i +
                             "] guard_conditions[" + j +
-                            "] malformed";
-                        return false;
+                            "] malformed"));
+                    skipped++; continue;
                     }
                     var guardCond = new GuardConditionRecord
                     {
@@ -7311,6 +7381,17 @@ namespace GameMod
                     if (GetNullableInt(cond, "any_group",
                             out anyGroup) && anyGroup > 0)
                         guardCond.AnyGroup = anyGroup;
+                    int dnfTerm, condIndex2;
+                    if (GetNullableInt(cond, "dnf_term",
+                            out dnfTerm) && dnfTerm > 0)
+                        guardCond.DnfTerm = dnfTerm;
+                    if (GetNullableInt(cond, "index2",
+                            out condIndex2))
+                        guardCond.Index2 = condIndex2;
+                    string condName;
+                    if (GetNullableString(cond, "name",
+                            out condName))
+                        guardCond.Name = condName;
                     Vector3 condPos;
                     if (GetPosArray(cond["pos"], out condPos))
                     {
@@ -7322,7 +7403,10 @@ namespace GameMod
                 // Re-derive consumer_active / physical_active
                 // exactly as the converter did.
                 bool derivableActive = guardSupported &&
-                    route != "none" && action.AtS >= 0f;
+                    route != "none" &&
+                    (action.AtS >= 0f ||
+                     (route == "timer" &&
+                      action.HandlerKind != null));
                 if (!kTargetlessOps.Contains(op))
                 {
                     if (action.TargetKind == "object" &&
@@ -7345,8 +7429,9 @@ namespace GameMod
                 // re-arm); only a null timer_id is unparsed.
                 if ((op == "level_timer" ||
                      op == "object_timer") &&
-                    (rec["delay_s"] == null ||
-                     rec["delay_s"].Type == JTokenType.Null ||
+                    ((rec["delay_s"] == null ||
+                      rec["delay_s"].Type == JTokenType.Null) &&
+                     action.DelayExpr == null ||
                      rec["timer_id"] == null ||
                      rec["timer_id"].Type == JTokenType.Null))
                     derivableActive = false;
@@ -7365,20 +7450,21 @@ namespace GameMod
                     op == "door_activate";
                 if (isDoorOp)
                 {
-                    bool doorActive = action.AtS >= 0f &&
+                    bool doorActive = (action.AtS >= 0f ||
+                        route == "timer") &&
                         action.HasTargetPos;
                     action.ConsumerActive = doorActive;
                     action.PhysicalActive = doorActive;
                     data.ScriptStateActions.Add(action);
-                    continue;
+                    skipped++; continue;
                 }
                 if (active != derivableActive)
                 {
-                    refusal = "script_state.actions[" + i +
+                    Debug.Log("[D3Sidecar] script_state record " + i + " skipped (fail-open, rest of sidecar loads): " + ("script_state.actions[" + i +
                         "] consumer_active " + active +
                         " disagrees with its fields (" +
-                        derivableActive + ")";
-                    return false;
+                        derivableActive + ")"));
+                    skipped++; continue;
                 }
                 bool derivablePhysical = active &&
                     kPhysicalOps.Contains(op);
@@ -7401,14 +7487,17 @@ namespace GameMod
                     derivablePhysical = false;
                 if (physical != derivablePhysical)
                 {
-                    refusal = "script_state.actions[" + i +
+                    Debug.Log("[D3Sidecar] script_state record " + i + " skipped (fail-open, rest of sidecar loads): " + ("script_state.actions[" + i +
                         "] physical_active " + physical +
                         " disagrees with its fields (" +
-                        derivablePhysical + ")";
-                    return false;
+                        derivablePhysical + ")"));
+                    skipped++; continue;
                 }
                 data.ScriptStateActions.Add(action);
             }
+            if (skipped > 0)
+                Debug.Log("[D3Sidecar] script_state: " + skipped +
+                    " record(s) skipped fail-open.");
             return true;
         }
 
