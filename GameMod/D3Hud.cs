@@ -63,6 +63,25 @@ namespace GameMod
     // Layout fractions match the offline render proof
     // (dec20-hud-render.png, D3 target vs ours, 16:9).
     //
+    // Dec 21 flight (Jason): HUD/transparency great, left
+    // panel says LASERS, right CONCUSSN, but no weapon
+    // image either side. Root cause proven offline on the
+    // embedded bin (keyed counts match the flight log
+    // exactly, prim0 2977/4096, sec0 2700/4096): the icons
+    // keyed fine, but DrawPanelGui drew the whole square
+    // icon texture into a 0.42-aspect strip centred at
+    // 84% of panel height. The weapon art occupies only
+    // the lower-middle band of its square (prim0 opaque
+    // rows 31..52 of 64), so the gun/missile landed as a
+    // ~30 px squashed sliver on the housing bottom sill,
+    // below the window -- reads as no image. Fix, general
+    // for all 10+10 icons: crop each keyed prim/sec icon
+    // to its opaque bounding box at load (keyed
+    // transparency preserved, no art change), then fit it
+    // aspect-preserved inside the housing window below
+    // the label lines (WeaponIconRect). Selection changes
+    // log icon name + cropped size once.
+    //
     // DEFAULT OFF (preserved, Jason Dec 16: flew the HUD,
     // did not like it, stock HUD default; Dec 20 go was to
     // rebuild the final state, not evidence to flip the
@@ -678,10 +697,72 @@ namespace GameMod
             return keyed;
         }
 
+        // Opaque bounding box of an alpha plane (row 0 =
+        // bottom, GetPixels order). Returns
+        // {minX, minY, maxX, maxY} inclusive, or null when
+        // nothing is opaque. Pure (verifier-driven).
+        internal static int[] OpaqueBBox(float[] alpha, int w,
+            int h)
+        {
+            if (alpha == null || w <= 0 || h <= 0 ||
+                alpha.Length < w * h)
+                return null;
+            int minX = w, minY = h, maxX = -1, maxY = -1;
+            for (int y = 0; y < h; y++)
+                for (int x = 0; x < w; x++)
+                    if (alpha[y * w + x] > 0.01f)
+                    {
+                        if (x < minX) minX = x;
+                        if (x > maxX) maxX = x;
+                        if (y < minY) minY = y;
+                        if (y > maxY) maxY = y;
+                    }
+            if (maxX < 0)
+                return null;
+            return new int[] { minX, minY, maxX, maxY };
+        }
+
+        // Crop a keyed weapon icon to its opaque box (+1 px
+        // pad) so the panel fit measures the weapon, not
+        // the transparent square around it. Returns the
+        // original texture when there is nothing to crop.
+        private static Texture2D CropToOpaque(Texture2D tex,
+            Color[] px)
+        {
+            int w = tex.width, h = tex.height;
+            float[] alpha = new float[w * h];
+            for (int i = 0; i < w * h; i++)
+                alpha[i] = px[i].a;
+            int[] bb = OpaqueBBox(alpha, w, h);
+            if (bb == null)
+                return tex;
+            int x0 = Math.Max(0, bb[0] - 1);
+            int y0 = Math.Max(0, bb[1] - 1);
+            int x1 = Math.Min(w - 1, bb[2] + 1);
+            int y1 = Math.Min(h - 1, bb[3] + 1);
+            int cw = x1 - x0 + 1, ch = y1 - y0 + 1;
+            if (cw >= w && ch >= h)
+                return tex;
+            Color[] crop = new Color[cw * ch];
+            for (int y = 0; y < ch; y++)
+                for (int x = 0; x < cw; x++)
+                    crop[y * cw + x] = px[(y0 + y) * w + x0 + x];
+            Texture2D cropped = new Texture2D(cw, ch,
+                TextureFormat.ARGB32, false);
+            cropped.name = tex.name;
+            cropped.wrapMode = TextureWrapMode.Clamp;
+            cropped.filterMode = FilterMode.Bilinear;
+            cropped.SetPixels(crop);
+            cropped.Apply(false);
+            return cropped;
+        }
+
         private static void KeyOutBackgrounds()
         {
             try
             {
+                var croppedIcons =
+                    new Dictionary<string, Texture2D>();
                 foreach (var kv in s_textures)
                 {
                     Texture2D tex = kv.Value;
@@ -710,7 +791,26 @@ namespace GameMod
                     Debug.Log(kTag + " backdrop keyed " + kv.Key +
                         ": " + keyed + "/" + px.Length +
                         " px transparent");
+                    // Weapon icons: crop the transparent
+                    // square away (Dec 21 no-image fix).
+                    // Housing/key art keep their full frame.
+                    if (kv.Key.StartsWith("prim") ||
+                        kv.Key.StartsWith("sec"))
+                    {
+                        Texture2D cropped = CropToOpaque(tex, px);
+                        if (cropped != tex)
+                        {
+                            croppedIcons[kv.Key] = cropped;
+                            Debug.Log(kTag + " weapon icon " +
+                                kv.Key + " cropped " + tex.width +
+                                "x" + tex.height + " -> " +
+                                cropped.width + "x" +
+                                cropped.height);
+                        }
+                    }
                 }
+                foreach (var kv in croppedIcons)
+                    s_textures[kv.Key] = kv.Value;
             }
             catch (Exception ex)
             {
@@ -1274,6 +1374,29 @@ namespace GameMod
                 ShieldRingFrame(GaugeFraction(shield, 100f)));
         }
 
+        private static string s_lastPrimIconLog;
+        private static string s_lastSecIconLog;
+
+        private static void LogIconChoice(bool primary,
+            Texture2D icon, string label)
+        {
+            string msg = (icon != null
+                ? icon.name + " " + icon.width + "x" + icon.height
+                : "none") + " label=" + (label ?? "");
+            if (primary)
+            {
+                if (msg == s_lastPrimIconLog) return;
+                s_lastPrimIconLog = msg;
+            }
+            else
+            {
+                if (msg == s_lastSecIconLog) return;
+                s_lastSecIconLog = msg;
+            }
+            Debug.Log(kTag + " weapon icon " +
+                (primary ? "primary " : "secondary ") + msg);
+        }
+
         private static void PanelArt(bool primary, Player player,
             out Texture2D icon, out string label)
         {
@@ -1289,6 +1412,7 @@ namespace GameMod
                     label.StartsWith("SUPER LASER"))
                     sel = 5;
                 icon = Tex("prim" + sel);
+                LogIconChoice(true, icon, label);
             }
             else
             {
@@ -1300,6 +1424,7 @@ namespace GameMod
                 label = PlayerSecondaries.HudName();
                 if (label == null && player != null)
                     label = player.CurrentMissileName;
+                LogIconChoice(false, icon, label);
             }
         }
 
@@ -1435,6 +1560,40 @@ namespace GameMod
                 fy * H - h * 0.5f, w, h), text, s_numberStyle);
         }
 
+        // Weapon icon fit inside the housing window, below
+        // the label lines, aspect preserved, centred in
+        // the remaining window box. Pure layout
+        // (verifier-driven); returns {x, y, w, h} px.
+        // Window: centre 0.565 of panel width (measured
+        // from the flipped housing art), box width 0.49 of
+        // panel width, top below the label block (first
+        // line centred at 0.20 of panel height, each extra
+        // line 0.11 lower), bottom at 0.84 of panel height
+        // (above the bottom sill the old strip sat on).
+        internal static float[] WeaponIconRect(float px,
+            float py, float pw, float ph, float aspect,
+            int labelLines)
+        {
+            if (aspect <= 0f)
+                aspect = 1f;
+            int extra = Math.Max(0, labelLines - 1);
+            float boxW = pw * 0.49f;
+            float top = py + ph * (0.30f + 0.11f * extra);
+            float bottom = py + ph * 0.84f;
+            float boxH = Math.Max(1f, bottom - top);
+            float w = boxW;
+            float h = w / aspect;
+            if (h > boxH)
+            {
+                h = boxH;
+                w = h * aspect;
+            }
+            float cx = px + pw * 0.565f;
+            float cy = (top + bottom) * 0.5f;
+            return new float[] { cx - w * 0.5f, cy - h * 0.5f,
+                w, h };
+        }
+
         private static void DrawPanelGui(HudSnapshot s,
             bool primary, float W, float H)
         {
@@ -1471,13 +1630,18 @@ namespace GameMod
                     topY + i * lh - lh * 0.5f, sw, lh),
                     lines[i], s_panelStyle);
             }
-            if (icon != null)
+            if (icon != null && icon.width > 0 &&
+                icon.height > 0)
             {
-                float iw = sw * 0.96f;
-                float ih = iw * 0.42f;
-                float icy = py + ph - ph * 0.16f;
-                GUI.DrawTexture(new Rect(screenCx - iw * 0.5f,
-                    icy - ih * 0.5f, iw, ih), icon);
+                // Cropped weapon art, aspect-preserved in
+                // the window below the label (Dec 21 fix;
+                // the old 0.42-aspect strip at 84% panel
+                // height squashed the gun onto the sill).
+                float[] r = WeaponIconRect(px, py, pw, ph,
+                    (float)icon.width / icon.height,
+                    lines.Count);
+                GUI.DrawTexture(new Rect(r[0], r[1], r[2],
+                    r[3]), icon);
             }
         }
     }
