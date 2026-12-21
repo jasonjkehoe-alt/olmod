@@ -461,6 +461,13 @@ namespace GameMod
             if (m_robot == null || m_robot.m_dying ||
                 m_robot.m_hp <= 0f)
                 return;
+            // Dec 21: NaN-quarantined walker must not crawl
+            // while the guard holds it (visible statue /
+            // re-NaN source). Guard owns position till
+            // recovery.
+            if (ItemNanGuard.IsQuarantined(
+                    m_robot.GetInstanceID()))
+                return;
             Enforce();
             float dt = Time.deltaTime;
             if (dt <= 0f || dt > 0.25f)

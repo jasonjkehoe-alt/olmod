@@ -61,6 +61,27 @@ namespace GameMod
     // position instead of neutralized -- the neutralize
     // verdict deactivated the L2 afterburner + a quad
     // carrier for a whole level.
+    //
+    // Dec 21 2026 L2 flight (Jason: bots stuck to wall
+    // doing nothing, cavern / medium prison / long tower,
+    // periodically around): the Dec 18 latch-once park
+    // left 13 visible statues in one flight (6 Scrubber
+    // RECOILA + 7 Tubbs BLADESA, probe unhittableVisible
+    // 0 -> 3 -> 13, colliders 0/2, vel 0, at D3
+    // placements). Park-forever traded the crash for
+    // stuck bots. Robots now get bounded recovery:
+    // quarantine at last-good (AI/physics/colliders off,
+    // movement drivers gated), retry after a backoff
+    // (2/4/8 s) only on 30 consecutive finite scans, max
+    // 3 strikes; a 4th strike (or NaN at spawn with no
+    // last-good) neutralizes hidden + inactive like an
+    // item -- never a visible statue, never the Dec 18
+    // restore-every-frame loop (recovery is rate-limited
+    // and strike-capped). Root NaN source still unproven
+    // (batches hit distant Scrubber/Tubbs + items in one
+    // frame; RobotDamage push firewall already stands)
+    // -- named open, recovery is containment, not a
+    // claim the NaN is gone.
     internal static class ItemNanGuard
     {
         private const string kTag = "[D3ItemNanGuard]";
@@ -73,6 +94,63 @@ namespace GameMod
         // restored, never re-logged this level.
         private static readonly HashSet<int> s_parked =
             new HashSet<int>();
+        // Dec 21 bounded robot recovery state.
+        internal const int kMaxStrikes = 3;
+        internal const int kFiniteStreakNeeded = 30;
+        private sealed class Recovery
+        {
+            public int Strikes;
+            public bool Quarantined;
+            public float RetryAt;
+            public int FiniteStreak;
+            public bool WasKinematic;
+            public bool WasDetect;
+            public Vector3 QuarantinePos;
+        }
+        private static readonly Dictionary<int, Recovery>
+            s_recovery = new Dictionary<int, Recovery>();
+        private static readonly HashSet<int> s_dead =
+            new HashSet<int>();
+
+        internal static bool IsQuarantined(int robotId)
+        {
+            Recovery r;
+            return s_dead.Contains(robotId) ||
+                (s_recovery.TryGetValue(robotId, out r) &&
+                 r.Quarantined);
+        }
+
+        // Pure decision (offline-verifier driven).
+        // action: 0 none, 1 quarantine, 2 recover,
+        // 3 neutralize (hide), 4 failed-retry strike.
+        internal static int DecideRecovery(bool finite,
+            bool hasLastGood, bool quarantined, int strikes,
+            float now, float retryAt, int finiteStreak)
+        {
+            if (!finite)
+            {
+                if (!hasLastGood)
+                    return 3;
+                if (!quarantined)
+                    return strikes + 1 > kMaxStrikes
+                        ? 3 : 1;
+                if (now > retryAt + 5f && finiteStreak == 0)
+                    return strikes + 1 > kMaxStrikes
+                        ? 3 : 4;
+                return 0;
+            }
+            if (quarantined && now >= retryAt &&
+                finiteStreak + 1 >= kFiniteStreakNeeded)
+                return 2;
+            return 0;
+        }
+
+        internal static float RetryDelayS(int strikes)
+        {
+            int shift = strikes < 1 ? 1
+                : (strikes > 3 ? 3 : strikes);
+            return (float)(1 << shift); // 2, 4, 8 s
+        }
         private static readonly Dictionary<int, Vector3>
             s_lastGood = new Dictionary<int, Vector3>();
         private static readonly Dictionary<int, Vector3>
@@ -272,6 +350,35 @@ namespace GameMod
                     : "none") + ", velocity zeroed");
         }
 
+        private static void NeutralizeRobot(Robot robot,
+            int id, string why)
+        {
+            s_dead.Add(id);
+            Recovery rec;
+            if (s_recovery.TryGetValue(id, out rec))
+                rec.Quarantined = false;
+            GameObject go = robot.gameObject;
+            foreach (Renderer r in
+                     go.GetComponentsInChildren<Renderer>(true))
+                if (r != null)
+                    r.enabled = false;
+            DisableColliders(go);
+            robot.enabled = false;
+            Rigidbody rb = robot.c_rigidbody;
+            if (rb != null)
+            {
+                rb.velocity = Vector3.zero;
+                rb.angularVelocity = Vector3.zero;
+                rb.isKinematic = true;
+                rb.detectCollisions = false;
+            }
+            go.SetActive(false);
+            s_neutralized++;
+            Debug.Log(kTag + " NEUTRALIZED robot type=" +
+                robot.robot_type + " (" + why +
+                "; hidden + inactive, no visible statue)");
+        }
+
         private static void ScanRobots()
         {
             if (Time.time >= s_nextRobotRefresh)
@@ -294,59 +401,126 @@ namespace GameMod
                     (!Finite(rb.velocity) ||
                      !Finite(rb.angularVelocity));
                 int id = robot.GetInstanceID();
-                if (Finite(pos) && !badVel)
+                if (s_dead.Contains(id))
+                    continue;
+                Recovery rec;
+                bool hasRec = s_recovery.TryGetValue(
+                    id, out rec);
+                bool quarantined = hasRec && rec.Quarantined;
+                Vector3 good;
+                bool hasGood = s_lastGood.TryGetValue(
+                    id, out good);
+                bool finite = Finite(pos) && !badVel;
+                int action = DecideRecovery(finite, hasGood,
+                    quarantined,
+                    hasRec ? rec.Strikes : 0,
+                    Time.time,
+                    hasRec ? rec.RetryAt : 0f,
+                    hasRec ? rec.FiniteStreak : 0);
+                if (finite)
                 {
-                    if (!s_parked.Contains(id))
+                    if (!quarantined)
                     {
                         s_lastGood[id] = pos;
                         RestoreColliders(id,
                             "robot type=" + robot.robot_type);
+                        continue;
                     }
-                    continue;
-                }
-                if (s_parked.Contains(id))
-                {
-                    // Silent re-park, no restore/log loop.
-                    Vector3 pg;
-                    t.position = s_lastGood.TryGetValue(
-                        id, out pg) ? pg
-                        : new Vector3(0f, -10000f, 0f);
+                    // Quarantined but finite: hold position,
+                    // count the streak, recover when due.
+                    t.position = rec.QuarantinePos;
                     if (rb != null)
                     {
                         rb.velocity = Vector3.zero;
                         rb.angularVelocity = Vector3.zero;
                     }
+                    if (Time.time >= rec.RetryAt)
+                        rec.FiniteStreak++;
+                    if (action == 2)
+                    {
+                        rec.Quarantined = false;
+                        rec.FiniteStreak = 0;
+                        s_lastGood[id] = rec.QuarantinePos;
+                        robot.enabled = true;
+                        if (rb != null)
+                        {
+                            rb.isKinematic = rec.WasKinematic;
+                            rb.detectCollisions = rec.WasDetect;
+                            rb.velocity = Vector3.zero;
+                            rb.angularVelocity = Vector3.zero;
+                        }
+                        RestoreColliders(id,
+                            "robot type=" + robot.robot_type);
+                        Debug.Log(kTag + " RECOVERED robot" +
+                            " type=" + robot.robot_type +
+                            " at " + rec.QuarantinePos +
+                            " after strike " + rec.Strikes +
+                            "/" + kMaxStrikes +
+                            " (AI/physics/colliders on)");
+                    }
                     continue;
                 }
-                Vector3 good;
-                if (s_lastGood.TryGetValue(id, out good))
+                // Non-finite.
+                if (action == 3)
+                {
+                    NeutralizeRobot(robot, id,
+                        hasGood
+                            ? "strike " +
+                              ((hasRec ? rec.Strikes : 0) + 1) +
+                              " exceeds max " + kMaxStrikes
+                            : "NaN at spawn, no last-good");
+                    continue;
+                }
+                if (action == 1 || action == 4)
+                {
+                    if (!hasRec)
+                    {
+                        rec = new Recovery();
+                        s_recovery[id] = rec;
+                    }
+                    if (!rec.Quarantined && rb != null)
+                    {
+                        rec.WasKinematic = rb.isKinematic;
+                        rec.WasDetect = rb.detectCollisions;
+                    }
+                    rec.Strikes++;
+                    rec.Quarantined = true;
+                    rec.FiniteStreak = 0;
+                    rec.RetryAt = Time.time +
+                        RetryDelayS(rec.Strikes);
+                    rec.QuarantinePos = good;
                     t.position = good;
-                else
-                    t.position =
-                        new Vector3(0f, -10000f, 0f);
-                if (rb != null)
-                {
-                    rb.velocity = Vector3.zero;
-                    rb.angularVelocity = Vector3.zero;
-                }
-                DisableCollidersTracked(id,
-                    robot.gameObject);
-                // Park permanently: AI off, physics off.
-                s_parked.Add(id);
-                robot.enabled = false;
-                if (rb != null)
-                {
-                    rb.isKinematic = true;
-                    rb.detectCollisions = false;
-                }
-                if (s_seen.Add(id))
-                {
+                    if (rb != null)
+                    {
+                        rb.velocity = Vector3.zero;
+                        rb.angularVelocity = Vector3.zero;
+                        rb.isKinematic = true;
+                        rb.detectCollisions = false;
+                    }
+                    DisableCollidersTracked(id,
+                        robot.gameObject);
+                    robot.enabled = false;
                     s_neutralized++;
-                    Debug.Log(kTag + " bad robot type=" +
-                        robot.robot_type + " pos=" + pos +
-                        " badVel=" + badVel +
-                        "; PARKED latch-once (AI/physics/" +
-                        "colliders off, never restored)");
+                    Debug.Log(kTag + " QUARANTINED robot" +
+                        " type=" + robot.robot_type +
+                        " pos=" + pos + " badVel=" + badVel +
+                        " strike " + rec.Strikes + "/" +
+                        kMaxStrikes + " at last-good " +
+                        good + ", retry in " +
+                        RetryDelayS(rec.Strikes) + "s");
+                    continue;
+                }
+                // Quarantined, still bad, retry not due:
+                // silent pin, no log/restore loop.
+                if (quarantined)
+                {
+                    rec.FiniteStreak = 0;
+                    t.position = rec.QuarantinePos;
+                    if (rb != null)
+                    {
+                        rb.velocity = Vector3.zero;
+                        rb.angularVelocity = Vector3.zero;
+                    }
                 }
             }
         }
@@ -508,6 +682,8 @@ namespace GameMod
             {
                 s_seen.Clear();
                 s_parked.Clear();
+                s_recovery.Clear();
+                s_dead.Clear();
                 s_disabled.Clear();
                 s_lastGood.Clear();
                 s_lastGoodLocal.Clear();

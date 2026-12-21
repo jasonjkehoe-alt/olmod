@@ -137,6 +137,18 @@ namespace GameMod
             return baseline * scale;
         }
 
+        // Dec 21 2026 L2 flight: 3 of 16 Tubbs latched
+        // awaken=0 from stock .sp entity data (peers 63,
+        // most bots 60) -- a bot that can never wake is a
+        // stuck bot. Universal floor at the stock default
+        // awaken distance; never lowers a real value.
+        internal const float kAwakenFloorM = 60f;
+        internal static float AwakenFloor(float current)
+        {
+            return current > 0.01f ? current
+                : kAwakenFloorM;
+        }
+
         private static D3Sidecar.RobotRecord RecordForGname(
             D3Sidecar.SidecarData data, string gname)
         {
@@ -226,6 +238,8 @@ namespace GameMod
                 !SurfaceWalker.IsSurfaceBound(ai.MovementType))
                 robot.AI_awaken_dist = ScaledDist(baseline[0],
                                                   ai.AwakenScale.Value);
+            robot.AI_awaken_dist =
+                AwakenFloor(robot.AI_awaken_dist);
             if (ai.PathfindScale.HasValue)
                 robot.AI_pathfind_to_approach_dist =
                     ScaledDist(baseline[1],
