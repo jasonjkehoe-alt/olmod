@@ -63,7 +63,10 @@ for _ in range(count):
     tex[name] = Image.open(
         io.BytesIO(data[pos:pos + plen])).convert('RGBA')
     pos += plen
-check('bin: 57 textures', count == 57, str(count))
+# Dec 21 merge: missile-full-reticle appended 20 reticle
+# element textures (57 -> 77, existing byte-identical,
+# proven by verify_missile_full_reticle). Exact count:
+check('bin: 77 textures (57 + reticle tail)', count == 77, str(count))
 
 def flood_key(im):
     im = im.copy(); w, h = im.size; px = im.load()

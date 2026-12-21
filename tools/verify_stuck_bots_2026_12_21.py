@@ -157,12 +157,13 @@ def main():
           awaken(0) == floor and awaken(60) == 60 and
           awaken(63) == 63, floor)
 
-    # Bad control: pre-fix HEAD must fail predicates.
+    # Bad control: pre-fix base c710e17 must fail predicates
+# (HEAD is the fix once merged; Dec 21 merge adaptation).
     old = subprocess.run(
-        ["git", "show", "HEAD:GameMod/ItemNanGuard.cs"],
+        ["git", "show", "c710e17:GameMod/ItemNanGuard.cs"],
         cwd=str(WT), capture_output=True, text=True).stdout
     old_ai = subprocess.run(
-        ["git", "show", "HEAD:GameMod/RobotAi.cs"],
+        ["git", "show", "c710e17:GameMod/RobotAi.cs"],
         cwd=str(WT), capture_output=True, text=True).stdout
     check("bad control old guard parks forever",
           "PARKED latch-once" in old and
