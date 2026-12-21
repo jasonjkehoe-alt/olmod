@@ -1438,6 +1438,14 @@ namespace GameMod
             // event_in_room only: Dallas room AABB in Overload
             // coords [minx,miny,minz,maxx,maxy,maxz], null else.
             public float[] Bounds;
+            // Dec 21 2026 burn-down slice 1: DNF-lite any_group
+            // (0 = plain conjunct; >0 = disjunction group, passes
+            // when ANY member passes) and object_anim_frame
+            // target position (Object_handles[N] resolved by the
+            // converter; absent = root object).
+            public int AnyGroup;
+            public Vector3 Pos;
+            public bool HasPos;
         }
 
         internal class ScriptStateActionRecord
@@ -1474,6 +1482,17 @@ namespace GameMod
             // index + resolved D3 room num, -1 when absent.
             public int Portal = -1;
             public int RoomNum = -1;
+            // play_anim extra (Dec 21 2026): Dallas
+            // aObjPlayAnim(obj,start,end,time,flags) + carrier
+            // census. AnimCarrier null = pre-Dec21 sidecar
+            // (old physical derivation stands).
+            public string TargetGname;
+            public float AnimStart;
+            public float AnimEnd;
+            public float AnimTimeS;
+            public float AnimFlags;
+            public string AnimCarrier;
+            public int AnimMovingSm = -1;
         }
 
         internal class SidecarData
@@ -7071,6 +7090,26 @@ namespace GameMod
                     if (GetNullableInt(extra, "room_num",
                             out extraRoomNum))
                         action.RoomNum = extraRoomNum;
+                    string targetGname, animCarrier;
+                    if (GetNullableString(extra, "target_gname",
+                            out targetGname))
+                        action.TargetGname = targetGname;
+                    if (GetNullableString(extra, "anim_carrier",
+                            out animCarrier))
+                        action.AnimCarrier = animCarrier;
+                    float animStart, animEnd, animTime, animFlags;
+                    if (GetFloat(extra, "anim_start", out animStart))
+                        action.AnimStart = animStart;
+                    if (GetFloat(extra, "anim_end", out animEnd))
+                        action.AnimEnd = animEnd;
+                    if (GetFloat(extra, "anim_time_s", out animTime))
+                        action.AnimTimeS = animTime;
+                    if (GetFloat(extra, "anim_flags", out animFlags))
+                        action.AnimFlags = animFlags;
+                    int animMovingSm;
+                    if (GetNullableInt(extra, "anim_moving_sm",
+                            out animMovingSm))
+                        action.AnimMovingSm = animMovingSm;
                 }
                 string guardGroup;
                 if (GetNullableString(rec, "guard_group",
@@ -7102,15 +7141,25 @@ namespace GameMod
                             "] malformed";
                         return false;
                     }
-                    action.GuardConditions.Add(
-                        new GuardConditionRecord
-                        {
-                            Kind = kind,
-                            Index = condIndex,
-                            Op = condOp,
-                            Value = condValue,
-                            Bounds = GetGuardBounds(cond),
-                        });
+                    var guardCond = new GuardConditionRecord
+                    {
+                        Kind = kind,
+                        Index = condIndex,
+                        Op = condOp,
+                        Value = condValue,
+                        Bounds = GetGuardBounds(cond),
+                    };
+                    int anyGroup;
+                    if (GetNullableInt(cond, "any_group",
+                            out anyGroup) && anyGroup > 0)
+                        guardCond.AnyGroup = anyGroup;
+                    Vector3 condPos;
+                    if (GetPosArray(cond["pos"], out condPos))
+                    {
+                        guardCond.Pos = condPos;
+                        guardCond.HasPos = true;
+                    }
+                    action.GuardConditions.Add(guardCond);
                 }
                 // Re-derive consumer_active / physical_active
                 // exactly as the converter did.
@@ -7175,6 +7224,16 @@ namespace GameMod
                 }
                 bool derivablePhysical = active &&
                     kPhysicalOps.Contains(op);
+                if (op == "play_anim" &&
+                    action.AnimCarrier != null)
+                    // Dec 21 2026: physical only on a bindable
+                    // carrier; no_carrier/hand_existing execute
+                    // in the store with the gap named converter-
+                    // side. Pre-Dec21 sidecars carry no
+                    // anim_carrier and keep the old derivation.
+                    derivablePhysical = active &&
+                        (action.AnimCarrier == "general" ||
+                         action.AnimCarrier == "moving_child");
                 if ((op == "ghost" || op == "hide" ||
                      op == "cloak" || op == "uncloak" ||
                      op == "set_shields" ||

@@ -184,8 +184,36 @@ namespace GameMod
                 // is the observation (see ScheduleRoot).
                 // Supported guards still evaluate below.
                 return IsDoorOp(a);
+            // DNF-lite any_group (Dec 21 2026): members of a
+            // group pass collectively when ANY member passes;
+            // plain conjuncts must each pass.
+            var anyGroups = new Dictionary<int, bool>();
             foreach (D3Sidecar.GuardConditionRecord c in
                      a.GuardConditions)
+            {
+                bool condPass = ConditionPasses(store, a, c);
+                if (c.AnyGroup > 0)
+                {
+                    bool prev;
+                    anyGroups[c.AnyGroup] =
+                        (anyGroups.TryGetValue(c.AnyGroup,
+                             out prev) && prev) || condPass;
+                }
+                else if (!condPass)
+                {
+                    return false;
+                }
+            }
+            foreach (KeyValuePair<int, bool> kv in anyGroups)
+                if (!kv.Value)
+                    return false;
+            return true;
+        }
+
+        private static bool ConditionPasses(Store store,
+            D3Sidecar.ScriptStateActionRecord a,
+            D3Sidecar.GuardConditionRecord c)
+        {
             {
                 float lhs;
                 if (c.Kind == "flag")
@@ -219,9 +247,13 @@ namespace GameMod
                     // by root position (the switch the script
                     // is attached to). Unset = frame 0.
                     float v;
-                    lhs = a.HasRootPos &&
+                    // Object_handles[N] guards carry the named
+                    // object's position (Dec 21 2026); me_handle
+                    // guards fall back to the root position.
+                    lhs = (c.HasPos || a.HasRootPos) &&
                         store.AnimFrames.TryGetValue(
-                            PosKey(a.RootPos), out v) ? v : 0f;
+                            PosKey(c.HasPos ? c.Pos : a.RootPos),
+                            out v) ? v : 0f;
                 }
                 else if (c.Kind == "event_is_player")
                 {
@@ -253,10 +285,8 @@ namespace GameMod
                 {
                     return false;
                 }
-                if (!Compare(lhs, c.Op, c.Value))
-                    return false;
+                return Compare(lhs, c.Op, c.Value);
             }
-            return true;
         }
 
         // Guard conditions alone (Dec 15 2026 universal
@@ -1281,6 +1311,47 @@ namespace GameMod
                             if (item != null)
                                 SetVisible(item.gameObject, false);
                         }
+                        return true;
+                    }
+                    case "play_anim":
+                    {
+                        // aObjPlayAnim physical consumer (Dec 21
+                        // 2026 burn-down slice 1): was store-only
+                        // (frame state for guards, lever never
+                        // moved). general = moving_sm hierarchy
+                        // via KeyframePlayer.PlayAt; moving_child
+                        // = switch prefab single "moving" lever
+                        // driven by the model's D3 track,
+                        // superseding the press/twist approximation
+                        // animators on that carrier. No carrier
+                        // claimed in the sidecar = never reaches
+                        // here (physical_active false, gap named).
+                        if (!a.HasTargetPos ||
+                            a.TargetGname == null)
+                            return true;
+                        D3Sidecar.SidecarData data =
+                            D3Sidecar.Get();
+                        bool loop = ((int)a.AnimFlags & 1) != 0;
+                        bool played;
+                        if (a.AnimCarrier == "moving_child")
+                            played = KeyframePlayer
+                                .PlayMovingChild(data,
+                                    a.TargetGname, a.TargetPos,
+                                    a.AnimMovingSm, a.AnimStart,
+                                    a.AnimEnd, a.AnimTimeS, loop);
+                        else
+                            played = KeyframePlayer.PlayAt(data,
+                                a.TargetGname, a.TargetPos,
+                                a.AnimStart, a.AnimEnd,
+                                a.AnimTimeS, loop);
+                        Debug.Log(kTag + " play_anim physical " +
+                            a.TargetName + " (" + a.TargetGname +
+                            ") frames " + a.AnimStart + "->" +
+                            a.AnimEnd + " over " + a.AnimTimeS +
+                            "s carrier " + a.AnimCarrier +
+                            (played ? " PLAYING"
+                                    : " NO CARRIER BOUND (stock " +
+                                      "stands, frame state kept)"));
                         return true;
                     }
                     default:

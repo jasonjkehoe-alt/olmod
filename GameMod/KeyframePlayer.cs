@@ -290,6 +290,90 @@ namespace GameMod
             return false;
         }
 
+        // Switch-lever carrier (Dec 21 2026): poc switch
+        // prefabs (mine_31 newswitch, mine_32 handleswitchsean)
+        // carry ONE "moving" child, not a moving_smN hierarchy.
+        // Drive it with the model's single D3 track (sm from the
+        // converter census) and supersede the press/twist
+        // approximation animators on that carrier -- Dallas
+        // aObjPlayAnim is the truth they approximated. The
+        // ON_DESTROY links those patches fired already fired at
+        // damage time; destroying the animator only ends the
+        // pose fight.
+        internal static bool PlayMovingChild(
+            D3Sidecar.SidecarData data, string gname, Vector3 pos,
+            int sm, float from, float to, float cycleS, bool loop)
+        {
+            D3Sidecar.KeyframeRecord rec =
+                RecordForGname(data, gname);
+            if (rec == null || rec.Tracks.Count == 0)
+            {
+                LogOnce("movingchild:" + gname,
+                    "PlayMovingChild " + gname +
+                    " no keyframes record/tracks; stock stands");
+                return false;
+            }
+            int trackIndex = -1;
+            for (int i = 0; i < rec.Tracks.Count; i++)
+                if (rec.Tracks[i].Sm == sm)
+                    trackIndex = i;
+            if (trackIndex < 0)
+            {
+                LogOnce("movingchild-sm:" + gname,
+                    "PlayMovingChild " + gname + " no track sm" +
+                    sm + "; stock stands");
+                return false;
+            }
+            Transform best = null;
+            float bestDist = 3f;
+            foreach (Transform t in
+                     UnityEngine.Object.FindObjectsOfType<Transform>())
+            {
+                if (t == null || t.name != "moving" ||
+                    t.parent == null)
+                    continue;
+                float d = Vector3.Distance(t.parent.position, pos);
+                if (d <= bestDist)
+                {
+                    bestDist = d;
+                    best = t.parent;
+                }
+            }
+            if (best == null)
+            {
+                LogOnce("movingchild-carrier:" + gname,
+                    "PlayMovingChild " + gname +
+                    " no 'moving' carrier near " + pos +
+                    "; stock stands");
+                return false;
+            }
+            foreach (MonoBehaviour approx in
+                     best.gameObject.GetComponents<MonoBehaviour>())
+            {
+                if (approx is SwitchTwistAnimator ||
+                    approx is HatchPressAnimator)
+                {
+                    Debug.Log(kTag + " play_anim supersedes " +
+                        approx.GetType().Name + " on carrier at " +
+                        best.position);
+                    UnityEngine.Object.Destroy(approx);
+                }
+            }
+            KeyframeMotion motion =
+                best.gameObject.GetComponent<KeyframeMotion>();
+            if (motion == null)
+                motion = best.gameObject.AddComponent<KeyframeMotion>();
+            if (!motion.BindTrack(rec, trackIndex,
+                    best.Find("moving")))
+                return false;
+            motion.Play(from, to, cycleS, loop);
+            Debug.Log(kTag + " playing " + gname + " moving-child" +
+                " sm" + sm + " frames " + from + "->" + to +
+                " over " + cycleS + "s on carrier at " +
+                best.position);
+            return true;
+        }
+
         internal static bool PlayOn(D3Sidecar.KeyframeRecord rec,
             Transform carrier, float from, float to, float cycleS,
             bool loop)
@@ -403,8 +487,33 @@ namespace GameMod
             m_rec = rec;
             m_children = children;
             m_basePos = bases;
+            m_trackOnly = -1;
             return true;
         }
+
+        // Single-track bind to an explicit child (switch
+        // "moving" lever, Dec 21 2026). Rotation-only when the
+        // track has no PANI, so a RANI-only lever never fights
+        // a press translation on localPosition.
+        internal bool BindTrack(D3Sidecar.KeyframeRecord rec,
+            int trackIndex, Transform child)
+        {
+            if (rec == null || child == null ||
+                trackIndex < 0 || trackIndex >= rec.Tracks.Count)
+                return false;
+            m_rec = rec;
+            m_children = new Transform[rec.Tracks.Count];
+            m_basePos = new Vector3[rec.Tracks.Count];
+            for (int i = 0; i < rec.Tracks.Count; i++)
+            {
+                m_children[i] = i == trackIndex ? child : null;
+                m_basePos[i] = child.localPosition;
+            }
+            m_trackOnly = trackIndex;
+            return true;
+        }
+
+        private int m_trackOnly = -1;
 
         internal void Play(float from, float to, float cycleS,
             bool loop)
@@ -432,12 +541,16 @@ namespace GameMod
                 return;
             for (int i = 0; i < m_rec.Tracks.Count; i++)
             {
+                if (m_children[i] == null)
+                    continue;
                 Quaternion rot;
                 Vector3 pos;
                 KeyframePlayer.SampleTrack(m_rec.Tracks[i], frame,
                                            out rot, out pos);
                 m_children[i].localRotation = rot;
-                m_children[i].localPosition = m_basePos[i] + pos;
+                if (m_rec.Tracks[i].Pani.Count > 0)
+                    m_children[i].localPosition =
+                        m_basePos[i] + pos;
             }
         }
 
