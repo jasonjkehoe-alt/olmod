@@ -204,6 +204,18 @@ namespace GameMod
                 return true;
             }
 
+            // Dallas aGoalCompleted force (Dec 21 2026):
+            // script-state guard already decided.
+            public bool ForceComplete(int index)
+            {
+                GoalState g = ByIndex(index);
+                if (g == null || g.Completed)
+                    return false;
+                g.Completed = true;
+                g.Enabled = true;
+                return true;
+            }
+
             public bool SetEnabled(int index, bool enabled)
             {
                 GoalState g = ByIndex(index);
@@ -481,6 +493,50 @@ namespace GameMod
                 }
             Debug.Log("[LevelGoals] external complete: no " +
                 "goal titled " + title);
+            return false;
+        }
+
+        // Dallas aGoalCompleted / aGoalEnableDisable via
+        // script-state (Dec 21 2026 L3 completion).
+        internal static bool CompleteScriptState(string title)
+        {
+            if (s_tracker == null || title == null)
+                return false;
+            foreach (D3Sidecar.GoalRecord goal in s_goals)
+                if (goal.Title == title)
+                {
+                    if (s_tracker.ForceComplete(goal.Index))
+                    {
+                        OnGoalCompleted(goal);
+                        return true;
+                    }
+                    return false;
+                }
+            Debug.Log("[LevelGoals] script-state complete: " +
+                "no goal titled " + title);
+            return false;
+        }
+
+        internal static bool SetEnabledExternal(string title,
+            bool enabled)
+        {
+            if (s_tracker == null || title == null)
+                return false;
+            foreach (D3Sidecar.GoalRecord goal in s_goals)
+                if (goal.Title == title)
+                {
+                    if (s_tracker.SetEnabled(goal.Index,
+                            enabled))
+                    {
+                        Debug.Log("[LevelGoals] goal " +
+                            goal.Index + (enabled
+                                ? " ENABLED" : " DISABLED") +
+                            " (script-state): " + goal.Title);
+                        AnnounceCurrent(false);
+                        return true;
+                    }
+                    return false;
+                }
             return false;
         }
 

@@ -249,6 +249,37 @@ namespace GameMod
             return best;
         }
 
+        // Shared outside test (Dec 21 2026 L3 completion):
+        // D3 qObjOnTerrain is ROOMNUM_OUTSIDE membership;
+        // the Overload approximation is inside the D3
+        // terrain bounds and not inside an indoor reverb
+        // room AABB (outdoor-preset rooms count as outside).
+        internal static bool IsOutside(Vector3 pos)
+        {
+            D3Sidecar.SidecarData data = D3Sidecar.Get();
+            if (data == null || !data.IsInsideTerrainBounds(pos))
+                return false;
+            D3Sidecar.RoomReverbRecord best = null;
+            float bestVolume = float.MaxValue;
+            foreach (D3Sidecar.RoomReverbRecord rec in
+                     data.RoomReverb)
+            {
+                Vector3 d = pos - rec.Centre;
+                if (Math.Abs(d.x) > rec.Extents.x ||
+                    Math.Abs(d.y) > rec.Extents.y ||
+                    Math.Abs(d.z) > rec.Extents.z)
+                    continue;
+                float volume = rec.Extents.x * rec.Extents.y *
+                    rec.Extents.z;
+                if (volume < bestVolume)
+                {
+                    bestVolume = volume;
+                    best = rec;
+                }
+            }
+            return best == null || IsOutdoorPreset(best.Preset);
+        }
+
         internal static void Tick(float dt)
         {
             try

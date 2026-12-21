@@ -1583,6 +1583,15 @@ namespace GameMod
             public bool SoundLoop;
             public float SoundMinDistM;
             public float SoundMaxDistM;
+            // L3 completion class (Dec 21 2026): root event /
+            // owner type / trigger radius for proximity,
+            // interval, use and robot-death observation;
+            // goal title + end-level message for goal/end ops.
+            public string RootEvent;
+            public string RootType;
+            public float RootRadius;
+            public string GoalName;
+            public string MessageName;
         }
 
         internal class SidecarData
@@ -6979,6 +6988,30 @@ namespace GameMod
                    : null);
             if (!string.IsNullOrEmpty(lightningGoal))
                 lightningTitles.Add(lightningGoal);
+            // Script-state goal route (Dec 21 2026 L3
+            // completion): counts only when an active Dallas
+            // aGoalCompleted op names the goal title.
+            var scriptStateTitles = new HashSet<string>();
+            JObject ssSection = root["script_state"] as JObject;
+            JArray ssActions = ssSection == null ? null
+                : ssSection["actions"] as JArray;
+            if (ssActions != null)
+                foreach (JToken tok in ssActions)
+                {
+                    JObject act = tok as JObject;
+                    if (act == null ||
+                        GetString(act, "op") != "goal_complete")
+                        continue;
+                    bool actActive;
+                    if (!GetBool(act, "consumer_active",
+                            out actActive) || !actActive)
+                        continue;
+                    JObject actExtra = act["extra"] as JObject;
+                    string gname = actExtra == null ? null
+                        : GetString(actExtra, "goal_name");
+                    if (!string.IsNullOrEmpty(gname))
+                        scriptStateTitles.Add(gname);
+                }
             var seen = new HashSet<int>();
             for (int i = 0; i < goals.Count; i++)
             {
@@ -7108,6 +7141,23 @@ namespace GameMod
                     return false;
                 }
                 goal.LightningChainRoute = lightningRoute;
+                bool scriptStateRoute = false;
+                if (rec["script_state_route"] != null &&
+                    !GetBool(rec, "script_state_route",
+                        out scriptStateRoute))
+                {
+                    refusal = "goals[" + i +
+                        "] script_state_route is not a bool";
+                    return false;
+                }
+                if (scriptStateRoute &&
+                    !scriptStateTitles.Contains(goal.Title))
+                {
+                    refusal = "goals[" + i +
+                        "] script_state_route without an " +
+                        "active goal_complete op naming the goal";
+                    return false;
+                }
                 if (active)
                 {
                     bool dallasRoute = false;
@@ -7127,7 +7177,8 @@ namespace GameMod
                             if (!item.HasPos)
                                 itemRoute = false;
                     if (!dallasRoute && !itemRoute &&
-                        !rescueRoute && !lightningRoute)
+                        !rescueRoute && !lightningRoute &&
+                        !scriptStateRoute)
                     {
                         refusal = "goals[" + i +
                             "] consumer_active without a completion " +
@@ -7176,6 +7227,7 @@ namespace GameMod
                 "play_streaming_obj_sound", "stop_object_sound",
                 "volume_object_sound",
                 "music_region", "music_region_all",
+                "goal_complete", "goal_enable", "end_level",
             };
         private static readonly HashSet<string> kPhysicalOps =
             new HashSet<string>
@@ -7196,6 +7248,7 @@ namespace GameMod
                 "play_2d_obj_sound", "play_streaming_sound",
                 "play_streaming_obj_sound", "stop_object_sound",
                 "volume_object_sound",
+                "goal_complete", "goal_enable", "end_level",
             };
         private static readonly HashSet<string> kTargetlessOps =
             new HashSet<string>
@@ -7207,6 +7260,7 @@ namespace GameMod
                 "portal_break_glass", "portal_render_set",
                 "play_2d_sound", "play_streaming_sound",
                 "music_region", "music_region_all",
+                "goal_complete", "goal_enable", "end_level",
             };
 
 
@@ -7314,6 +7368,16 @@ namespace GameMod
                     action.RootPos = rootPos;
                     action.HasRootPos = true;
                 }
+                string rootEvent, rootType;
+                if (GetNullableString(rec, "root_event",
+                        out rootEvent))
+                    action.RootEvent = rootEvent;
+                if (GetNullableString(rec, "root_type",
+                        out rootType))
+                    action.RootType = rootType;
+                float rootRadius;
+                if (GetFloat(rec, "root_radius", out rootRadius))
+                    action.RootRadius = rootRadius;
                 JObject target = rec["target"] as JObject;
                 if (target == null)
                 {
@@ -7411,6 +7475,13 @@ namespace GameMod
                     if (GetBool(extra, "sound_loop",
                             out soundLoop))
                         action.SoundLoop = soundLoop;
+                    string goalName, messageName;
+                    if (GetNullableString(extra, "goal_name",
+                            out goalName))
+                        action.GoalName = goalName;
+                    if (GetNullableString(extra, "message_name",
+                            out messageName))
+                        action.MessageName = messageName;
                     float soundMin, soundMax;
                     if (GetFloat(extra, "sound_min_dist_m",
                             out soundMin))
@@ -7513,6 +7584,10 @@ namespace GameMod
                     derivableActive = false;
                 if ((op == "music_region" ||
                      op == "music_region_all") && index < 0)
+                    derivableActive = false;
+                if ((op == "goal_complete" ||
+                     op == "goal_enable") &&
+                    string.IsNullOrEmpty(action.GoalName))
                     derivableActive = false;
                 // timer_id -1 is a real D3 object timer (the
                 // object's own EVT_TIMER, e.g. Octa switch
