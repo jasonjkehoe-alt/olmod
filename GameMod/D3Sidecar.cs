@@ -881,6 +881,17 @@ namespace GameMod
             public int Prod1Max = -1; // per-type cap
             public float Prod2Time;
             public int Prod2Max = -1;
+            // Full MTCN carry (Dec 21 2026 robots/matcens
+            // burn-down): complete prod list as "name:kind"
+            // (kind enemy/powerup/vehicle/unknown), D3
+            // sounds, status/spawn-random, and for
+            // matcens_unemitted[] records the emit reason.
+            // Empty/null on older sidecars (fail-open).
+            public List<string> Prods = new List<string>();
+            public List<string> Sounds = new List<string>();
+            public int Status;
+            public bool SpawnRandom;
+            public string EmitReason;
         }
 
         // glass[] record (Dec 15, 2026 breakable glass; consumer
@@ -1533,6 +1544,13 @@ namespace GameMod
             public List<RelentlessSpawnRecord> RelentlessSpawns =
                 new List<RelentlessSpawnRecord>();
             public List<MatcenRecord> Matcens =
+                new List<MatcenRecord>();
+            // Dec 21 2026: MTCN matcens with no mappable
+            // ENEMY prod (powerup/vehicle/TNT/empty/origin).
+            // Carried + logged, never bound to a stock
+            // RobotMatcen; powerup/vehicle spawner is the
+            // named next slice.
+            public List<MatcenRecord> MatcensUnemitted =
                 new List<MatcenRecord>();
             public List<GlassRecord> Glass =
                 new List<GlassRecord>();
@@ -3458,6 +3476,7 @@ namespace GameMod
                         VoiceFile = voiceFile,
                     };
                 }
+                // (ParseMatcenCarry is a static helper below.)
                 // matcens[] deep validation (BotWeapons spawn
                 // identity, Dec 13, 2026): pos + prod gnames.
                 {
@@ -3509,7 +3528,7 @@ namespace GameMod
                         if (!GetFloat(rec, "prod_2_time",
                                 out prod2Time) || prod2Time < 0f)
                             prod2Time = 0f;
-                        data.Matcens.Add(new MatcenRecord
+                        MatcenRecord mrec = new MatcenRecord
                         {
                             Pos = mpos,
                             Segnum = msegnum,
@@ -3523,7 +3542,47 @@ namespace GameMod
                             Prod1Max = prod1Max,
                             Prod2Time = prod2Time,
                             Prod2Max = prod2Max,
-                        });
+                        };
+                        ParseMatcenCarry(rec, mrec);
+                        data.Matcens.Add(mrec);
+                    }
+                    // matcens_unemitted[] (Dec 21 2026):
+                    // additive, fail-open per record -- a
+                    // malformed record is skipped + logged,
+                    // never refuses the sidecar.
+                    JArray unemitted =
+                        root["matcens_unemitted"] as JArray;
+                    if (unemitted != null)
+                    {
+                        for (int i = 0; i < unemitted.Count; i++)
+                        {
+                            JObject rec =
+                                unemitted[i] as JObject;
+                            Vector3 mpos;
+                            if (rec == null ||
+                                GetString(rec, "role") !=
+                                    "matcen" ||
+                                !GetPos(rec, out mpos))
+                            {
+                                Log("[D3Sidecar] " +
+                                    "matcens_unemitted[" + i +
+                                    "] malformed; skipped");
+                                continue;
+                            }
+                            string mname;
+                            if (!GetNullableString(rec,
+                                    "name", out mname))
+                                mname = null;
+                            MatcenRecord mrec =
+                                new MatcenRecord
+                            {
+                                Pos = mpos,
+                                Segnum = -1,
+                                Name = mname,
+                            };
+                            ParseMatcenCarry(rec, mrec);
+                            data.MatcensUnemitted.Add(mrec);
+                        }
                     }
                 }
 
@@ -8624,6 +8683,58 @@ namespace GameMod
                 return false;
             value = (string)token;
             return true;
+        }
+
+        // Full MTCN carry fields (Dec 21 2026): prods[] as
+        // "name:kind", sounds[], status/spawn_random,
+        // emit_reason. Fail-open per field; absent on older
+        // sidecars leaves the defaults.
+        private static void ParseMatcenCarry(JObject rec,
+            MatcenRecord mrec)
+        {
+            try
+            {
+                JArray prods = rec["prods"] as JArray;
+                if (prods != null)
+                {
+                    foreach (JToken tok in prods)
+                    {
+                        JObject p = tok as JObject;
+                        if (p == null)
+                            continue;
+                        string pname = GetString(p, "name");
+                        string kind = GetString(p, "kind");
+                        if (pname != null)
+                            mrec.Prods.Add(pname + ":" +
+                                (kind ?? "unknown"));
+                    }
+                }
+                JArray sounds = rec["sounds"] as JArray;
+                if (sounds != null)
+                {
+                    foreach (JToken tok in sounds)
+                    {
+                        if (tok != null &&
+                            tok.Type == JTokenType.String)
+                            mrec.Sounds.Add((string)tok);
+                    }
+                }
+                int status;
+                if (GetInt(rec, "status", out status))
+                    mrec.Status = status;
+                JToken sr = rec["spawn_random"];
+                if (sr != null &&
+                    sr.Type == JTokenType.Boolean)
+                    mrec.SpawnRandom = (bool)sr;
+                string reason;
+                if (GetNullableString(rec, "emit_reason",
+                        out reason))
+                    mrec.EmitReason = reason;
+            }
+            catch (Exception)
+            {
+                // Carry is additive; never refuse the record.
+            }
         }
 
         // Integer-or-null field, -1 when absent/null.

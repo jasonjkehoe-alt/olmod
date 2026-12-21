@@ -202,7 +202,29 @@ namespace GameMod
                 !GameplayManager.Level.IsAddOn)
                 return;
             D3Sidecar.SidecarData data = D3Sidecar.Get();
-            if (data == null || data.Matcens == null ||
+            if (data == null)
+                return;
+            // Dec 21 2026: non-emitting MTCN matcens
+            // (powerup/vehicle/TNT/empty/origin) are carried
+            // in the sidecar and logged here so the gap is
+            // visible in every flight log; the powerup/
+            // vehicle spawner is the named next slice. They
+            // are never bound to a stock RobotMatcen.
+            if (data.MatcensUnemitted != null &&
+                data.MatcensUnemitted.Count > 0)
+            {
+                foreach (D3Sidecar.MatcenRecord u in
+                    data.MatcensUnemitted)
+                    Debug.Log(kTag + " unemitted " +
+                        (u.Name ?? "?") + " reason=" +
+                        (u.EmitReason ?? "?") + " prods=[" +
+                        string.Join(",", u.Prods.ToArray()) +
+                        "] at " + u.Pos);
+                Debug.Log(kTag + " unemitted matcens=" +
+                    data.MatcensUnemitted.Count +
+                    " (carried, no spawner yet)");
+            }
+            if (data.Matcens == null ||
                 data.Matcens.Count == 0)
                 return;
             RobotMatcen[] matcens =
