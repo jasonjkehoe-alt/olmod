@@ -170,6 +170,25 @@ namespace GameMod
                    data.MatchesAfterburner(pos, kGateRadius);
         }
 
+        // Instance identity (Dec 21 2026): the bound
+        // afterburner carrier grants at any displacement;
+        // proximity is the spawned-item fallback. The
+        // Dec 21 L2 carrier went NaN early and was
+        // deactivated, so boost seemed missing all level.
+        internal static bool IsAfterburnerItem(
+            D3Sidecar.SidecarData data, Item item)
+        {
+            if (item == null || item.transform == null ||
+                item.m_type != ItemType.UPGRADE_L1)
+                return false;
+            PickupIdentity.Bound b =
+                PickupIdentity.ForItem(item);
+            if (b != null && b.Role == "afterburner")
+                return true;
+            return IsAfterburnerPickup(data,
+                item.transform.position);
+        }
+
         internal static void StartLevel()
         {
             s_active = false;
@@ -209,6 +228,10 @@ namespace GameMod
                     "AfterburnerPickup");
                 return;
             }
+            string levelTag = null;
+            try { levelTag = GameplayManager.Level.FileName; }
+            catch (Exception) { }
+            PickupIdentity.BindAll(data, levelTag);
             bool itemPresent = ItemPresent(data);
             bool? unlock = DecideStartUnlock(
                 data.AfterburnerCount, itemPresent, false);
@@ -241,10 +264,7 @@ namespace GameMod
             {
                 if (item == null || item.transform == null)
                     continue;
-                if (item.m_type != ItemType.UPGRADE_L1)
-                    continue;
-                if (IsAfterburnerPickup(data,
-                        item.transform.position))
+                if (IsAfterburnerItem(data, item))
                     return true;
             }
             return false;
@@ -493,10 +513,7 @@ namespace GameMod
                 {
                     if (item == null || item.transform == null)
                         continue;
-                    if (item.m_type != ItemType.UPGRADE_L1)
-                        continue;
-                    if (!IsAfterburnerPickup(data,
-                            item.transform.position))
+                    if (!IsAfterburnerItem(data, item))
                         continue;
                     ApplyVisual(item);
                 }
@@ -686,9 +703,8 @@ namespace GameMod
             if (GameplayManager.Level == null ||
                 !GameplayManager.Level.IsAddOn)
                 return true;
-            if (!AfterburnerPickup.IsAfterburnerPickup(
-                    D3Sidecar.Get(),
-                    __instance.transform.position))
+            if (!AfterburnerPickup.IsAfterburnerItem(
+                    D3Sidecar.Get(), __instance))
                 return true;
 
             // Matched afterburner identity (Dec 18 2026

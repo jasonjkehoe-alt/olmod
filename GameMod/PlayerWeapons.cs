@@ -861,6 +861,10 @@ namespace GameMod
             string levelTag = null;
             try { levelTag = GameplayManager.Level.FileName; }
             catch (Exception) { }
+            // Identity binds to placed item instances
+            // before any derive/graft/grant reads it
+            // (Dec 21 2026 displaced-quad flight).
+            PickupIdentity.BindAll(data, levelTag);
             DeriveFromWorld(data, levelTag);
             if (!string.IsNullOrEmpty(levelTag))
                 s_lastLevelTag = levelTag;
@@ -959,6 +963,24 @@ namespace GameMod
         // Fail-open: missing poc assets leave the orb, logic
         // unaffected, logged once per StartLevel.
         private static bool s_quadVisualMissingLogged;
+        // Quad findability light (Dec 21 2026): neutral
+        // warm white, offset above the model. Pink/magenta
+        // here is the Dec 21 defect; the verifier asserts
+        // |R-B| stays small (no pink cast) on the built DLL.
+        internal const float kQuadLightR = 1.0f;
+        internal const float kQuadLightG = 0.96f;
+        internal const float kQuadLightB = 0.90f;
+        internal const float kQuadLightRange = 5.0f;
+        internal const float kQuadLightIntensity = 0.5f;
+        internal const float kQuadLightOffsetY = 0.6f;
+        // Pure pink-cast decision (verifier driven): a
+        // light/emission colour reads pink when red and
+        // blue both dominate green by a wide margin.
+        internal static bool IsPinkCast(float r, float g,
+            float b)
+        {
+            return r - g > 0.25f && b - g > 0.25f;
+        }
 
         private static void ApplyQuadVisuals(
             D3Sidecar.SidecarData data)
@@ -988,98 +1010,122 @@ namespace GameMod
                 {
                     if (item == null || item.transform == null)
                         continue;
-                    D3Sidecar.PickupRecord rec = MatchPickup(
-                        data, item.transform.position,
-                        item.m_type);
+                    D3Sidecar.PickupRecord rec =
+                        MatchItem(data, item);
                     if (rec == null || rec.Role != "quad")
                         continue;
-                    Transform root = item.transform;
-                    if (root.Find("D3QuadLaserVisual") != null)
-                        continue;
-                    int hidden = 0;
-                    foreach (MeshRenderer mr in
-                             item.GetComponentsInChildren<
-                                 MeshRenderer>(true))
-                    {
-                        if (mr != null && mr.enabled)
-                        {
-                            mr.enabled = false;
-                            hidden++;
-                        }
-                    }
-                    foreach (ParticleSystem ps in
-                             item.GetComponentsInChildren<
-                                 ParticleSystem>(true))
-                    {
-                        if (ps != null &&
-                            ps.gameObject.activeSelf)
-                            ps.gameObject.SetActive(false);
-                    }
-                    GameObject visual =
-                        new GameObject("D3QuadLaserVisual");
-                    visual.layer = item.gameObject.layer;
-                    visual.transform.SetParent(root, false);
-                    visual.transform.localPosition = Vector3.zero;
-                    visual.transform.localRotation =
-                        Quaternion.identity;
-                    visual.transform.localScale =
-                        Vector3.one *
-                        PickupVisualScale.kScale;
-                    MeshFilter filter =
-                        visual.AddComponent<MeshFilter>();
-                    filter.sharedMesh = mesh;
-                    MeshRenderer renderer =
-                        visual.AddComponent<MeshRenderer>();
-                    // Visibility (Dec 20 2026 flight: quad
-                    // present but never found): the graft is
-                    // two thin barrel clusters, static and
-                    // unlit, easy to fly past in a dark
-                    // cavern. Spin via the stock item rotator
-                    // (Afterburner pattern; named tuning
-                    // 2 s/rev, the D3 powerup $rotate
-                    // convention), pink point light, and
-                    // slight emission on cloned materials
-                    // (shared poc mats untouched).
-                    Material[] glowMats = new Material[mats.Length];
-                    for (int mi = 0; mi < mats.Length; mi++)
-                    {
-                        glowMats[mi] = mats[mi] == null ? null
-                            : new Material(mats[mi]);
-                        if (glowMats[mi] != null &&
-                            glowMats[mi].HasProperty(
-                                "_EmissionColor"))
-                        {
-                            glowMats[mi].EnableKeyword(
-                                "_EMISSION");
-                            glowMats[mi].SetColor(
-                                "_EmissionColor",
-                                new Color(1.0f, 0.25f, 0.75f)
-                                    * 0.45f);
-                        }
-                    }
-                    renderer.sharedMaterials = glowMats;
-                    item.m_rotate_speed = 180f;
-                    GameObject quadLight =
-                        new GameObject("D3QuadLaserLight");
-                    quadLight.transform.SetParent(root, false);
-                    quadLight.transform.localPosition =
-                        Vector3.zero;
-                    Light pl = quadLight.AddComponent<Light>();
-                    pl.type = LightType.Point;
-                    pl.color = new Color(1.0f, 0.3f, 0.8f);
-                    pl.range = 6f;
-                    pl.intensity = 0.5f;
-                    Debug.Log(kTag + " quad visual grafted at " +
-                        item.transform.position +
-                        " (hidden renderers=" + hidden +
-                        ", spin=180 deg/s, pink light " +
-                        "range=6 intensity=0.5, emission).");
+                    GraftQuadVisual(item);
                 }
             }
             catch (Exception ex)
             {
                 Debug.Log(kTag + " ApplyQuadVisuals failed " +
                     "(fail open): " + ex.Message);
+            }
+        }
+
+
+        // One quad graft, shared by placed pickups and
+        // thief death drops (Dec 21 2026: a stolen quad
+        // spewed wearing the rapid carrier). Fail-open.
+        internal static bool GraftQuadVisual(Item item)
+        {
+            try
+            {
+                Mesh mesh;
+                Material[] mats;
+                if (item == null || item.transform == null ||
+                    !s_meshes.TryGetValue("quadlaser_item",
+                        out mesh) || mesh == null ||
+                    !s_meshMats.TryGetValue("quadlaser_item",
+                        out mats) || mats == null)
+                    return false;
+                Transform root = item.transform;
+                if (root.Find("D3QuadLaserVisual") != null)
+                    return true;
+                int hidden = 0;
+                foreach (MeshRenderer mr in
+                         item.GetComponentsInChildren<
+                             MeshRenderer>(true))
+                {
+                    if (mr != null && mr.enabled)
+                    {
+                        mr.enabled = false;
+                        hidden++;
+                    }
+                }
+                foreach (ParticleSystem ps in
+                         item.GetComponentsInChildren<
+                             ParticleSystem>(true))
+                {
+                    if (ps != null &&
+                        ps.gameObject.activeSelf)
+                        ps.gameObject.SetActive(false);
+                }
+                GameObject visual =
+                    new GameObject("D3QuadLaserVisual");
+                visual.layer = item.gameObject.layer;
+                visual.transform.SetParent(root, false);
+                visual.transform.localPosition = Vector3.zero;
+                visual.transform.localRotation =
+                    Quaternion.identity;
+                visual.transform.localScale =
+                    Vector3.one *
+                    PickupVisualScale.kScale;
+                MeshFilter filter =
+                    visual.AddComponent<MeshFilter>();
+                filter.sharedMesh = mesh;
+                MeshRenderer renderer =
+                    visual.AddComponent<MeshRenderer>();
+                // Visibility (Dec 20 2026 flight: quad
+                // present but never found): spin via
+                // the stock item rotator (Afterburner
+                // pattern; named tuning 2 s/rev, the
+                // D3 powerup $rotate convention) plus
+                // a findability light. Dec 21 2026
+                // flight: the Dec 20 pink point light
+                // at the model origin + magenta
+                // emission on every material tinted
+                // the WHOLE model pink -- Jason read
+                // it as a pink powerup, not the D3
+                // QuadLaser (real art: grey barrels/
+                // back, pink accent panels only,
+                // Quadpink/Quadback/Quadbarrel).
+                // Findability without recolor: NO
+                // emission tint (shared poc mats
+                // untouched, D3 art stands) and a
+                // neutral warm-white light offset
+                // above the model, so it lights the
+                // quad and its surroundings without
+                // dyeing it. Colour constants are
+                // verifier-read fields above.
+                renderer.sharedMaterials = mats;
+                item.m_rotate_speed = 180f;
+                GameObject quadLight =
+                    new GameObject("D3QuadLaserLight");
+                quadLight.transform.SetParent(root, false);
+                quadLight.transform.localPosition =
+                    new Vector3(0f, kQuadLightOffsetY, 0f);
+                Light pl = quadLight.AddComponent<Light>();
+                pl.type = LightType.Point;
+                pl.color = new Color(kQuadLightR,
+                    kQuadLightG, kQuadLightB);
+                pl.range = kQuadLightRange;
+                pl.intensity = kQuadLightIntensity;
+                Debug.Log(kTag + " quad visual grafted at " +
+                    item.transform.position +
+                    " (hidden renderers=" + hidden +
+                    ", spin=180 deg/s, neutral light " +
+                    "range=" + kQuadLightRange +
+                    " intensity=" + kQuadLightIntensity +
+                    ", no emission tint).");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " GraftQuadVisual failed " +
+                    "(fail open): " + ex.Message);
+                return false;
             }
         }
 
@@ -1110,9 +1156,7 @@ namespace GameMod
                         item.transform == null)
                         continue;
                     D3Sidecar.PickupRecord rec =
-                        MatchPickup(data,
-                            item.transform.position,
-                            item.m_type);
+                        MatchItem(data, item);
                     if (rec == null)
                         continue;
                     checkedCount++;
@@ -1172,8 +1216,8 @@ namespace GameMod
             {
                 if (item == null || item.transform == null)
                     continue;
-                D3Sidecar.PickupRecord rec = MatchPickup(data,
-                    item.transform.position, item.m_type);
+                D3Sidecar.PickupRecord rec =
+                    MatchItem(data, item);
                 if (rec == null)
                     continue;
                 if (rec.Role == "quad")
@@ -1273,6 +1317,16 @@ namespace GameMod
         private static bool ItemPresentAt(
             D3Sidecar.SidecarData data, Vector3 pos)
         {
+            // Bound instance presence (Dec 21 2026): a
+            // displaced-but-alive identity item is present,
+            // not collected; proximity is the fallback.
+            if (data != null)
+                foreach (D3Sidecar.PickupRecord rec
+                         in data.Pickups)
+                    if (Vector3.Distance(rec.Pos, pos) <=
+                            kGateRadius &&
+                        PickupIdentity.RecordPresent(rec))
+                        return true;
             foreach (Item item in
                      UnityEngine.Object.FindObjectsOfType<Item>())
             {
@@ -1344,6 +1398,22 @@ namespace GameMod
                 }
             }
             return bestDist <= kGateRadius ? best : null;
+        }
+
+        // Identity of a concrete item instance (Dec 21
+        // 2026): bound instance first, proximity fallback.
+        // Consumer roles are the identity-core classes;
+        // afterburner/super have their own consumers but
+        // super also routes here for derive/segment work.
+        internal static D3Sidecar.PickupRecord MatchItem(
+            D3Sidecar.SidecarData data, Item item)
+        {
+            return PickupIdentity.MatchItem(data, item,
+                rec => rec.Role == "player_gun" ||
+                       rec.Role == "player_ammo" ||
+                       rec.Role == "quad" ||
+                       rec.Role == "gunboy" ||
+                       rec.Role == "super_laser");
         }
 
         // Pin carrier unlocks to identity ownership: owned
@@ -1985,9 +2055,7 @@ namespace GameMod
                         D3Sidecar.SidecarData data =
                             D3Sidecar.Get();
                         D3Sidecar.PickupRecord m = data == null
-                            ? null : MatchPickup(data,
-                                item.transform.position,
-                                item.m_type);
+                            ? null : MatchItem(data, item);
                         if (m != null &&
                             PickupReach.ShouldLog(item))
                             Debug.Log(kTag + " pickup touch " +
@@ -2003,8 +2071,21 @@ namespace GameMod
                 catch (Exception) { }
                 return false;
             }
-            D3Sidecar.PickupRecord rec = MatchPickup(s_data,
-                item.transform.position, item.m_type);
+            D3Sidecar.PickupRecord rec =
+                MatchItem(s_data, item);
+            if (rec != null)
+            {
+                float displaced = Vector3.Distance(
+                    item.transform.position, rec.Pos);
+                if (displaced > kGateRadius &&
+                    PickupReach.ShouldLog(item))
+                    Debug.Log(kTag + " pickup identity " +
+                        "grant role=" + rec.Role +
+                        " bound instance displaced " +
+                        displaced.ToString("F2") +
+                        "m from placed pos (identity " +
+                        "travels with the item)");
+            }
             if (rec == null)
             {
                 float nd = NearestQuadDist(s_data,
