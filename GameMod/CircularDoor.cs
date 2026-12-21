@@ -35,8 +35,17 @@
 // above the opening; for a horizontal door (floor hatch) up is the
 // opening normal, so the disc lifts straight out like a hatch. D3 doors
 // slide (they do not swing), and the converter does not read door flags,
-// so the trigger is proximity (D3's default for doors): open within
-// 3.0 m, close when the player stays beyond 4.5 m for 2.0 s.
+// so the trigger is proximity (D3 DF_AUTO): open within 3.0 m
+// of the door SURFACE, close beyond 4.5 m from the surface.
+// Surface, not centre plane (Dec 21 2026 L2 iris: the model
+// fill is 4.064 m thick on layer 17, so its face sits 2.032 m
+// from the centre plane; with the ship's 1.0 m collider radius
+// the ship centre can never get closer than 3.032 m to the
+// plane -- a centre-plane 3.0 m test can never fire from
+// either side, and Jason was stuck underneath an unlocked
+// iris. Pre-layer-17 the fill did not block the ship, so he
+// could fly into the bore and trip the plane test; making
+// the fill solid exposed the bad trigger geometry.)
 //
 // LOCK (Nov 23, Step 3 fix option A -- D3 DF_LOCKED model, see
 // MATCEN_UPDATE_NOV23.md section 2.1): the controller carries a
@@ -83,11 +92,11 @@ namespace GameMod
         public const int kCircularDoorSpecialIndex = 33;
 
         // Proximity trigger (D3's default for doors) + animation.
-        internal const float kOpenDistance = 3.0f;    // open when the player is this close (m)
-        internal const float kCloseDistance = 4.5f;   // close only once the player is this far (m)
+        internal const float kOpenDistance = 3.0f;    // open when the player centre is this close to the door surface (m)
+        internal const float kCloseDistance = 4.5f;   // close only once the player centre is this far from the door surface (m)
         internal const float kCloseDelay = 2.0f;      // ... and stays that far this long (s)
         internal const float kSlideDuration = 1.0f;   // open/close animation time (s)
-        private const float kThickness = 0.25f;      // disc thickness (m)
+        internal const float kThickness = 0.25f;     // disc thickness (m)
         private const float kCoverageMargin = 1.02f; // disc diameter = opening * 1.02 (covers the octagon's vertices; the rim hides in the jamb)
         private const float kMinDiameter = 1.0f;     // sanity range for the converter's diameter (m)
         private const float kMaxDiameter = 20.0f;
@@ -404,7 +413,11 @@ namespace GameMod
                 + " open/close/stay " + rec.OpenS + "/"
                 + rec.CloseS + "/" + rec.StayS + "s"
                 + " fillLayer=17 fillSize=" + bc.size
-                + " cullOffMats=" + cullOff + ".");
+                + " cullOffMats=" + cullOff
+                + " openSurfDist="
+                + CircularDoorPatch.kOpenDistance.ToString("F2")
+                + "m halfThick=" + (thick * 0.5f).ToString("F3")
+                + "m.");
             return true;
         }
 
@@ -529,6 +542,12 @@ namespace GameMod
         private int m_state; // 0 closed, 1 opening, 2 open, 3 closing
         private float m_farTimer;
         private bool m_iris;
+        // Half the door's collision thickness along the normal:
+        // proximity is measured from the door face (centre
+        // plane minus this), never from the centre plane.
+        private float m_halfThick =
+            CircularDoorPatch.kThickness * 0.5f;
+        private bool m_lockedNearLogged;
         private Vector3 m_normal = Vector3.up;
         private float m_openS = 1f;
         private float m_closeS = 1f;
@@ -580,7 +599,13 @@ namespace GameMod
                 m_closedParts[i] = parts[i].transform.position;
             m_closedPos = m_closedParts[0];
             m_diameter = diameter;
-            m_iris = iris;
+            // Plane/radial proximity whenever the portal
+            // normal is known (model iris, legacy iris, and
+            // normal-known slabs); centre distance only as
+            // the no-sidecar fallback.
+            m_iris = iris || (rec != null && rec.HasNormal);
+            if (rec != null && rec.ThicknessM > 0f)
+                m_halfThick = rec.ThicknessM * 0.5f;
             if (rec != null)
             {
                 if (rec.HasNormal) m_normal = rec.Normal.normalized;
@@ -723,23 +748,27 @@ namespace GameMod
         // D3 DF_GB_IGNORE_LOCKED equivalent: the GuideBot routes through
         // locked doors by design. Fail-open: no bot (null / destroyed /
         // any exception) means "no bot near", stock behaviour.
-        // Near the disc, not just its centre: plane distance
-        // < 3 m and radial distance within the disc + 1.5 m.
-        // The old centre-distance < 3 m test on a 15.5 m floor
-        // hatch meant the player had to be dead-centre under a
-        // vertical wall before anything moved (log Dec 17:
-        // Built slab, swallowed damage, never Opening).
+        // Near the disc, not just its centre: SURFACE plane
+        // distance < planeMax and radial distance within the
+        // disc + radialExtra. Surface = centre-plane distance
+        // minus half the collision thickness, so a thick
+        // model door (L2 TransferDoor fill 4.064 m) triggers
+        // before the ship bumps its face, exactly like a thin
+        // slab. Centre-plane distance made the trigger
+        // unreachable once the fill went solid on layer 17
+        // (face 2.032 m + ship radius 1.0 m > 3.0 m test).
         private bool NearDoor(Vector3 pos, float planeMax,
                               float radialExtra)
         {
             if (!m_iris)
                 return Vector3.Distance(pos, m_closedPos) <
-                    planeMax;
+                    planeMax + m_halfThick;
             Vector3 rel = pos - m_closedPos;
             float plane = Mathf.Abs(Vector3.Dot(rel, m_normal));
+            float surface = Mathf.Max(0f, plane - m_halfThick);
             float radial = Mathf.Sqrt(Mathf.Max(0f,
                 rel.sqrMagnitude - plane * plane));
-            return plane < planeMax &&
+            return surface < planeMax &&
                 radial < m_diameter * 0.5f + radialExtra;
         }
 
@@ -762,6 +791,18 @@ namespace GameMod
         {
             bool playerNear = NearDoor(playerPos,
                 CircularDoorPatch.kOpenDistance, 1.5f);
+            if (!playerNear) m_lockedNearLogged = false;
+            if (playerNear && Locked && !m_lockedNearLogged)
+            {
+                // Diagnosis only (Dec 21 2026: an unlocked iris
+                // that never opened looked exactly like a
+                // locked one from underneath). One line per
+                // approach; no gameplay effect.
+                m_lockedNearLogged = true;
+                Debug.Log("[CircularDoor] Player near LOCKED "
+                    + "slab at " + m_closedPos
+                    + " (proximity will not open it).");
+            }
             if (playerNear && !Locked) return true;
             if (Locked && !m_gbIgnore) return false;
             return GuideBotNear();
