@@ -7212,7 +7212,7 @@ namespace GameMod
                     !GetBool(rec, "consumer_active", out active) ||
                     !GetBool(rec, "physical_active", out physical))
                 {
-                    Debug.Log("[D3Sidecar] script_state record " + i + " skipped (fail-open, rest of sidecar loads): " + ("script_state.actions[" + i +
+                    Log("[D3Sidecar] script_state record " + i + " skipped (fail-open, rest of sidecar loads): " + ("script_state.actions[" + i +
                         "] malformed record"));
                     skipped++; continue;
                 }
@@ -7258,7 +7258,7 @@ namespace GameMod
                 JObject target = rec["target"] as JObject;
                 if (target == null)
                 {
-                    Debug.Log("[D3Sidecar] script_state record " + i + " skipped (fail-open, rest of sidecar loads): " + ("script_state.actions[" + i +
+                    Log("[D3Sidecar] script_state record " + i + " skipped (fail-open, rest of sidecar loads): " + ("script_state.actions[" + i +
                         "] target missing"));
                     skipped++; continue;
                 }
@@ -7270,7 +7270,7 @@ namespace GameMod
                     !GetNullableString(target, "type",
                         out targetType))
                 {
-                    Debug.Log("[D3Sidecar] script_state record " + i + " skipped (fail-open, rest of sidecar loads): " + ("script_state.actions[" + i +
+                    Log("[D3Sidecar] script_state record " + i + " skipped (fail-open, rest of sidecar loads): " + ("script_state.actions[" + i +
                         "] target malformed"));
                     skipped++; continue;
                 }
@@ -7346,7 +7346,7 @@ namespace GameMod
                 JArray conds = rec["guard_conditions"] as JArray;
                 if (conds == null)
                 {
-                    Debug.Log("[D3Sidecar] script_state record " + i + " skipped (fail-open, rest of sidecar loads): " + ("script_state.actions[" + i +
+                    Log("[D3Sidecar] script_state record " + i + " skipped (fail-open, rest of sidecar loads): " + ("script_state.actions[" + i +
                         "] guard_conditions not an array"));
                     skipped++; continue;
                 }
@@ -7364,7 +7364,7 @@ namespace GameMod
                         !GetInt(cond, "index", out condIndex) ||
                         !GetFloat(cond, "value", out condValue))
                     {
-                        Debug.Log("[D3Sidecar] script_state record " + i + " skipped (fail-open, rest of sidecar loads): " + ("script_state.actions[" + i +
+                        Log("[D3Sidecar] script_state record " + i + " skipped (fail-open, rest of sidecar loads): " + ("script_state.actions[" + i +
                             "] guard_conditions[" + j +
                             "] malformed"));
                     skipped++; continue;
@@ -7460,7 +7460,7 @@ namespace GameMod
                 }
                 if (active != derivableActive)
                 {
-                    Debug.Log("[D3Sidecar] script_state record " + i + " skipped (fail-open, rest of sidecar loads): " + ("script_state.actions[" + i +
+                    Log("[D3Sidecar] script_state record " + i + " skipped (fail-open, rest of sidecar loads): " + ("script_state.actions[" + i +
                         "] consumer_active " + active +
                         " disagrees with its fields (" +
                         derivableActive + ")"));
@@ -7487,7 +7487,7 @@ namespace GameMod
                     derivablePhysical = false;
                 if (physical != derivablePhysical)
                 {
-                    Debug.Log("[D3Sidecar] script_state record " + i + " skipped (fail-open, rest of sidecar loads): " + ("script_state.actions[" + i +
+                    Log("[D3Sidecar] script_state record " + i + " skipped (fail-open, rest of sidecar loads): " + ("script_state.actions[" + i +
                         "] physical_active " + physical +
                         " disagrees with its fields (" +
                         derivablePhysical + ")"));
@@ -7496,7 +7496,7 @@ namespace GameMod
                 data.ScriptStateActions.Add(action);
             }
             if (skipped > 0)
-                Debug.Log("[D3Sidecar] script_state: " + skipped +
+                Log("[D3Sidecar] script_state: " + skipped +
                     " record(s) skipped fail-open.");
             return true;
         }
