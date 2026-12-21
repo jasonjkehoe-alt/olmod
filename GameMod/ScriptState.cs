@@ -51,9 +51,29 @@ namespace GameMod
     // core Serialize/Restore round-trip is harness-proven for a
     // future real save hook.
     //
-    // Fail-open: no bound sidecar / no script_state / malformed
-    // section (D3Sidecar refuses whole) leaves the level exactly
-    // as today and logs why. Census actions never execute.
+    // Fail-open: no bound sidecar / no script_state leaves the
+    // level exactly as today and logs why; one malformed
+    // script_state record is skipped alone (slice 2). Census
+    // actions never execute.
+    //
+    // Slice 2 (Dec 21 2026): recursive AND/OR guards as DNF
+    // terms, new guard atoms (distance/exists/shields/random/
+    // var-vs-var/constants), dynamic timer handlers scheduled
+    // when an arming call applies (delay expression evaluated
+    // against the store), EVT_MATCEN_CREATE roots fired by the
+    // matcen spawn hook with the spawned bot as event object.
+    //
+    // L3 completion class (Dec 21 2026): Dallas goal/end ops
+    // (aGoalCompleted/aGoalEnableDisable/end-level sequence)
+    // execute generally; EVT_INTERVAL roots poll with guard
+    // pre-check (D3 fires every frame, 0.25 s poll is the
+    // approximation); trigger/item/enemy/door collide roots
+    // and EVT_USE inventory roots observe by player proximity
+    // with guard pre-check so a failed guard never consumes
+    // the root; ENEMY destroy roots bind the placed Robot and
+    // feed qObjExists==false on death (player robot kills now
+    // feed the store). qObjOnTerrain = terrain-bounds +
+    // indoor-AABB outside test (TerrainReverb.IsOutside).
     [HarmonyPatch(typeof(GameplayManager), "StartLevel")]
     [HarmonyPriority(LevelLifecycle.PrioStartLevelScriptState)]
     public class GameplayManager_StartLevel_ScriptState
@@ -84,6 +104,28 @@ namespace GameMod
         }
     }
 
+    [HarmonyPatch(typeof(Robot), "SpawnRobotFromMatcen")]
+    public class Robot_SpawnRobotFromMatcen_ScriptState
+    {
+        static void Postfix(Vector3 spawn_position,
+            RobotMatcen matcen)
+        {
+            try
+            {
+                ScriptState.OnMatcenSpawn(
+                    matcen != null && matcen.transform != null
+                        ? matcen.transform.position
+                        : spawn_position,
+                    spawn_position);
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[D3ScriptState] matcen spawn postfix " +
+                    "failed (fail open): " + ex.Message);
+            }
+        }
+    }
+
     // Pure script-state core: store + guards + scheduling +
     // apply + serialize. No Unity types beyond the sidecar
     // record shapes.
@@ -95,6 +137,10 @@ namespace GameMod
             public float Due;
             public int Seq;
             public int Batch;
+            // Event object position (matcen spawn) captured at
+            // schedule time for event_object targets.
+            public Vector3 EventPos;
+            public bool HasEventPos;
         }
 
         public class Store
@@ -140,6 +186,31 @@ namespace GameMod
             // every guard evaluation. Absent = fail closed.
             public float[] PlayerPos;
             public bool HasPlayerPos;
+            // Slice 2: per-object shields state, destroyed
+            // prop positions fed by the Destroyable damage
+            // hook, event object position for the root
+            // currently firing, guard/delay random source
+            // (seeded for harness determinism).
+            public Dictionary<string, float> Shields =
+                new Dictionary<string, float>();
+            public HashSet<string> DestroyedPos =
+                new HashSet<string>();
+            public Vector3 CurrentEventPos;
+            public bool HasCurrentEventPos;
+            public System.Random Rng = new System.Random(12345);
+            // Sounds class (Dec 21 2026): current D3 music
+            // region (-1 = none set) + last sound per target.
+            public int MusicRegion = -1;
+            public Dictionary<string, string> ObjectSounds =
+                new Dictionary<string, string>();
+            // L3 completion class: player outside test,
+            // raw-counter guard pre-check mode, goal/end
+            // execution record.
+            public bool PlayerOnTerrain;
+            public bool RawCounters;
+            public HashSet<string> GoalsCompleted =
+                new HashSet<string>();
+            public bool EndLevelFired;
         }
 
         public static string TargetKey(
@@ -184,15 +255,25 @@ namespace GameMod
                 // is the observation (see ScheduleRoot).
                 // Supported guards still evaluate below.
                 return IsDoorOp(a);
-            // DNF-lite any_group (Dec 21 2026): members of a
-            // group pass collectively when ANY member passes;
-            // plain conjuncts must each pass.
+            // DNF-lite any_group (slice 1): members of a group
+            // pass collectively when ANY member passes; plain
+            // conjuncts must each pass. DNF terms (slice 2):
+            // the guard passes when every cond of ONE term
+            // passes (recursive AND/OR tree from the converter).
             var anyGroups = new Dictionary<int, bool>();
+            var dnfTerms = new Dictionary<int, bool>();
             foreach (D3Sidecar.GuardConditionRecord c in
                      a.GuardConditions)
             {
                 bool condPass = ConditionPasses(store, a, c);
-                if (c.AnyGroup > 0)
+                if (c.DnfTerm > 0)
+                {
+                    bool prev;
+                    dnfTerms[c.DnfTerm] =
+                        (!dnfTerms.TryGetValue(c.DnfTerm,
+                             out prev) || prev) && condPass;
+                }
+                else if (c.AnyGroup > 0)
                 {
                     bool prev;
                     anyGroups[c.AnyGroup] =
@@ -207,6 +288,13 @@ namespace GameMod
             foreach (KeyValuePair<int, bool> kv in anyGroups)
                 if (!kv.Value)
                     return false;
+            if (dnfTerms.Count > 0)
+            {
+                foreach (KeyValuePair<int, bool> kv in dnfTerms)
+                    if (kv.Value)
+                        return true;
+                return false;
+            }
             return true;
         }
 
@@ -237,7 +325,8 @@ namespace GameMod
                     // Dallas ScriptActionCtr counts completed
                     // executions, so the firing script's own
                     // counter reads one less while it runs.
-                    if ((c.Index == a.RootScript ||
+                    if (!store.RawCounters &&
+                        (c.Index == a.RootScript ||
                          c.Index == a.Script) && lhs > 0)
                         lhs -= 1;
                 }
@@ -254,6 +343,18 @@ namespace GameMod
                         store.AnimFrames.TryGetValue(
                             PosKey(c.HasPos ? c.Pos : a.RootPos),
                             out v) ? v : 0f;
+                }
+                else if (c.Kind == "player_on_terrain")
+                {
+                    lhs = store.PlayerOnTerrain ? 1f : 0f;
+                }
+                else if (c.Kind == "door_locked")
+                {
+                    bool locked;
+                    string doorName = c.Name ?? a.RootName;
+                    lhs = doorName != null &&
+                        store.DoorLocked.TryGetValue(doorName,
+                            out locked) && locked ? 1f : 0f;
                 }
                 else if (c.Kind == "event_is_player")
                 {
@@ -281,12 +382,215 @@ namespace GameMod
                         store.PlayerPos[2] <= c.Bounds[5])
                         lhs = 1f;
                 }
+                else if (c.Kind == "const")
+                {
+                    lhs = 1f;
+                }
+                else if (c.Kind == "var_var")
+                {
+                    float v, rhs;
+                    lhs = store.Vars.TryGetValue(c.Index, out v)
+                        ? v : 0f;
+                    rhs = store.Vars.TryGetValue(c.Index2, out v)
+                        ? v : 0f;
+                    return Compare(lhs, c.Op, rhs);
+                }
+                else if (c.Kind == "event_distance")
+                {
+                    if (!store.HasPlayerPos ||
+                        store.PlayerPos == null ||
+                        store.PlayerPos.Length != 3 || !c.HasPos)
+                        return false;
+                    float dx = store.PlayerPos[0] - c.Pos.x;
+                    float dy = store.PlayerPos[1] - c.Pos.y;
+                    float dz = store.PlayerPos[2] - c.Pos.z;
+                    lhs = (float)Math.Sqrt(
+                        dx * dx + dy * dy + dz * dz);
+                }
+                else if (c.Kind == "object_exists")
+                {
+                    lhs = ObjectExists(store, c.Name,
+                        c.HasPos ? (Vector3?)c.Pos : null)
+                        ? 1f : 0f;
+                }
+                else if (c.Kind == "saved_exists")
+                {
+                    string key;
+                    lhs = store.SavedHandles.TryGetValue(
+                            c.Index, out key) &&
+                        !IsDestroyedState(store, key) ? 1f : 0f;
+                }
+                else if (c.Kind == "object_shields")
+                {
+                    lhs = ObjectShields(store, c.Name,
+                        c.HasPos ? (Vector3?)c.Pos : null);
+                }
+                else if (c.Kind == "saved_shields")
+                {
+                    string key;
+                    lhs = store.SavedHandles.TryGetValue(
+                            c.Index, out key)
+                        ? ObjectShields(store, key, null) : 0f;
+                }
+                else if (c.Kind == "random_chance")
+                {
+                    lhs = (float)store.Rng.NextDouble();
+                }
+                else if (c.Kind == "random_value")
+                {
+                    if (c.Bounds == null || c.Bounds.Length < 2)
+                        return false;
+                    lhs = c.Bounds[0] + (float)store.Rng
+                        .NextDouble() * (c.Bounds[1] - c.Bounds[0]);
+                }
                 else
                 {
                     return false;
                 }
                 return Compare(lhs, c.Op, c.Value);
             }
+        }
+
+
+        private static bool IsDestroyedState(Store store,
+            string key)
+        {
+            string state;
+            return key != null &&
+                store.ObjectStates.TryGetValue(key, out state) &&
+                (state.StartsWith("destroy") ||
+                 state.StartsWith("delete") ||
+                 state.StartsWith("kill"));
+        }
+
+        // Existence/shields against the state store (slice 2):
+        // an object exists (shields alive-sentinel 1 vs the
+        // zero threshold the converter emits) until a script
+        // destroy/delete/kill, a set_shields/apply_damage
+        // record, or the Destroyable-death position feed says
+        // otherwise. Player kills of Robots are not fed (named
+        // limitation; Destroyable props are).
+        private static bool ObjectExists(Store store, string name,
+            Vector3? pos)
+        {
+            if (IsDestroyedState(store, name))
+                return false;
+            float shields;
+            if (name != null && store.Shields.TryGetValue(
+                    name, out shields) && shields <= 0f)
+                return false;
+            if (pos.HasValue &&
+                store.DestroyedPos.Contains(PosKey(pos.Value)))
+                return false;
+            return true;
+        }
+
+        private static float ObjectShields(Store store,
+            string name, Vector3? pos)
+        {
+            float shields;
+            if (name != null && store.Shields.TryGetValue(
+                    name, out shields))
+                return shields;
+            return ObjectExists(store, name, pos) ? 1f : 0f;
+        }
+
+        // Timer delay expression at arm time (slice 2).
+        public static float EvalDelay(Store store,
+            D3Sidecar.DelayExprRecord expr)
+        {
+            if (expr == null)
+                return 0f;
+            switch (expr.Kind)
+            {
+                case "const": return expr.Value;
+                case "var":
+                {
+                    float v;
+                    return store.Vars.TryGetValue(expr.Index,
+                        out v) ? v : 0f;
+                }
+                case "random":
+                {
+                    float a = EvalDelay(store, expr.A);
+                    float b = EvalDelay(store, expr.B);
+                    return a + (float)store.Rng.NextDouble() *
+                        (b - a);
+                }
+                case "add":
+                    return EvalDelay(store, expr.A) +
+                        EvalDelay(store, expr.B);
+                case "sub":
+                    return EvalDelay(store, expr.A) -
+                        EvalDelay(store, expr.B);
+                case "mul":
+                    return EvalDelay(store, expr.A) *
+                        EvalDelay(store, expr.B);
+                default:
+                    return 0f;
+            }
+        }
+
+        // Schedule dynamic timer-handler actions when an
+        // arming call applies (slice 2). Handler identity:
+        // route "timer" + handler_timer_id + handler_kind;
+        // object timers also match the handler root object
+        // (name, or position within target radius). Guards
+        // evaluate at due time (handler block entry).
+        public static int ScheduleTimerHandlers(Store store,
+            List<D3Sidecar.ScriptStateActionRecord> actions,
+            D3Sidecar.ScriptStateActionRecord arming,
+            Pending armingPending, float now)
+        {
+            string kind = arming.Op == "level_timer"
+                ? "level" : "object";
+            float delay = arming.DelayExpr != null
+                ? EvalDelay(store, arming.DelayExpr)
+                : arming.DelayS;
+            if (delay < 0f)
+                delay = 0f;
+            int batch = store.NextBatch++;
+            int scheduled = 0;
+            var roots = new HashSet<int>();
+            foreach (D3Sidecar.ScriptStateActionRecord a in
+                     actions)
+            {
+                if (a.Route != "timer" || !a.ConsumerActive ||
+                    a.HandlerKind != kind ||
+                    a.HandlerTimerId != arming.TimerId)
+                    continue;
+                if (kind == "object")
+                {
+                    bool nameMatch = a.RootName != null &&
+                        a.RootName == arming.TargetName;
+                    bool posMatch = a.HasRootPos &&
+                        arming.HasTargetPos &&
+                        Vector3.Distance(a.RootPos,
+                            arming.TargetPos) <= 3.5f;
+                    if (!nameMatch && !posMatch)
+                        continue;
+                }
+                store.PendingList.Add(new Pending
+                {
+                    Action = a,
+                    Due = now + delay,
+                    Seq = store.NextSeq++,
+                    Batch = batch,
+                    EventPos = armingPending != null
+                        ? armingPending.EventPos : Vector3.zero,
+                    HasEventPos = armingPending != null &&
+                        armingPending.HasEventPos,
+                });
+                roots.Add(a.RootScript);
+                scheduled++;
+            }
+            foreach (int root in roots)
+            {
+                int fires;
+                store.ScriptFires.TryGetValue(root, out fires);
+                store.ScriptFires[root] = fires + 1;
+            }
+            return scheduled;
         }
 
         // Guard conditions alone (Dec 15 2026 universal
@@ -314,6 +618,46 @@ namespace GameMod
                 a.Op == "door_activate");
         }
 
+        // Guard pre-check before firing a polled root (Dec 21
+        // 2026): true when at least one consumer-active action
+        // of the root has a passing guard, counters RAW (the
+        // root has not fired yet, so ScriptActionCtr reads its
+        // completed-execution value). A failed pre-check must
+        // never consume the root.
+        public static bool RootGuardPasses(Store store,
+            List<D3Sidecar.ScriptStateActionRecord> actions,
+            int rootScript)
+        {
+            bool any = false;
+            store.RawCounters = true;
+            try
+            {
+                foreach (D3Sidecar.ScriptStateActionRecord a in
+                         actions)
+                {
+                    // Only the root script's OWN actions gate
+                    // the firing: timer-chain handler actions
+                    // flattened under this root (L3 script 5
+                    // under interval root 95) carry handler
+                    // guards that pass trivially and must not
+                    // trigger the root.
+                    if (a.RootScript != rootScript ||
+                        a.Script != rootScript ||
+                        a.Route == "timer" ||
+                        (!a.ConsumerActive && !IsDoorOp(a)))
+                        continue;
+                    any = true;
+                    if (GuardPasses(store, a))
+                        return true;
+                }
+            }
+            finally
+            {
+                store.RawCounters = false;
+            }
+            return !any;
+        }
+
         // Schedule every consumer_active action of one root
         // script at now + at_s (timer-chain stages included).
         // Returns how many were scheduled. ScriptFires counts
@@ -326,6 +670,15 @@ namespace GameMod
         public static int ScheduleRoot(Store store,
             List<D3Sidecar.ScriptStateActionRecord> actions,
             int rootScript, float now, bool catchUp)
+        {
+            return ScheduleRoot(store, actions, rootScript, now,
+                catchUp, false);
+        }
+
+        public static int ScheduleRoot(Store store,
+            List<D3Sidecar.ScriptStateActionRecord> actions,
+            int rootScript, float now, bool catchUp,
+            bool allowMatcen)
         {
             int scheduled = 0;
             int batch = store.NextBatch++;
@@ -345,12 +698,21 @@ namespace GameMod
                     continue;
                 if (!a.ConsumerActive && !IsDoorOp(a))
                     continue;
+                // Timer handlers schedule from their arming
+                // call, never from a root firing; matcen roots
+                // schedule only from the spawn hook.
+                if (a.Route == "timer")
+                    continue;
+                if (a.Route == "matcen_create" && !allowMatcen)
+                    continue;
                 store.PendingList.Add(new Pending
                 {
                     Action = a,
                     Due = catchUp ? now : now + Math.Max(0f, a.AtS),
                     Seq = store.NextSeq++,
                     Batch = batch,
+                    EventPos = store.CurrentEventPos,
+                    HasEventPos = store.HasCurrentEventPos,
                 });
                 scheduled++;
             }
@@ -424,6 +786,9 @@ namespace GameMod
             }
             store.Applied++;
             string key = TargetKey(a);
+            if (a.TargetKind == "event_object" &&
+                pending.HasEventPos)
+                key = "event@" + PosKey(pending.EventPos);
             switch (a.Op)
             {
                 case "var_set":
@@ -466,6 +831,9 @@ namespace GameMod
                         a.DelayS + "s";
                 case "cancel_timer":
                     store.ArmedTimers.Remove(a.TimerId);
+                    store.PendingList.RemoveAll(p =>
+                        p.Action.Route == "timer" &&
+                        p.Action.HandlerTimerId == a.TimerId);
                     return "timer " + a.TimerId + " cancelled";
                 case "timer_show":
                     return "timer " + a.TimerId + " shown (recorded)";
@@ -540,11 +908,57 @@ namespace GameMod
                     store.AiGoals.Add(goal);
                     return "ai_goal " + goal;
                 }
+                case "play_object_sound":
+                case "play_2d_sound":
+                case "play_2d_obj_sound":
+                case "play_streaming_sound":
+                case "play_streaming_obj_sound":
+                    store.ObjectSounds[key] = a.SoundName;
+                    return "sound " + a.Op + " " + a.SoundName +
+                        " vol=" + a.Value;
+                case "stop_object_sound":
+                    store.ObjectSounds.Remove(key);
+                    return "sound stop " + key;
+                case "volume_object_sound":
+                    return "sound volume " + key + "=" + a.Value;
+                case "goal_complete":
+                    if (a.Value != 0f && a.GoalName != null)
+                        store.GoalsCompleted.Add(a.GoalName);
+                    return "goal " + a.GoalName + " completed=" +
+                        a.Value;
+                case "goal_enable":
+                    return "goal " + a.GoalName + " enabled=" +
+                        (a.Value != 0f);
+                case "end_level":
+                {
+                    bool first = !store.EndLevelFired;
+                    store.EndLevelFired = true;
+                    return "end_level " + (a.MessageName ?? "") +
+                        " delay=" + a.Value +
+                        (first ? "" : " (already fired)");
+                }
+                case "music_region":
+                case "music_region_all":
+                    store.MusicRegion = a.Index;
+                    return "music region " + a.Index +
+                        " (OMS sequencer gap; recorded)";
                 default:
                     // object_state family + attach/detach/
                     // clipboard_move: last-op state per target.
                     store.ObjectStates[key] = a.Op +
                         (a.HasValue ? ":" + a.Value : "");
+                    if (a.Op == "set_shields")
+                        store.Shields[key] = a.Value;
+                    else if (a.Op == "apply_damage")
+                    {
+                        float cur;
+                        if (store.Shields.TryGetValue(key,
+                                out cur))
+                            store.Shields[key] = cur - a.Value;
+                    }
+                    else if (a.Op == "destroy" ||
+                             a.Op == "delete" || a.Op == "kill")
+                        store.Shields[key] = 0f;
                     return "object " + key + " " + a.Op +
                         (a.HasValue ? " " + a.Value : "");
             }
@@ -581,6 +995,15 @@ namespace GameMod
             foreach (KeyValuePair<int, int> kv in store.ScriptFires)
                 sb.Append("fires ").Append(kv.Key).Append(' ')
                   .Append(kv.Value).Append('\n');
+            foreach (KeyValuePair<string, float> kv in
+                     store.Shields)
+                sb.Append("shield ").Append(kv.Key).Append(' ')
+                  .Append(kv.Value.ToString("R",
+                      System.Globalization.CultureInfo
+                          .InvariantCulture)).Append('\n');
+            foreach (string pos in store.DestroyedPos)
+                sb.Append("destroyedpos ").Append(pos)
+                  .Append('\n');
             return sb.ToString();
         }
 
@@ -658,6 +1081,20 @@ namespace GameMod
                             int.TryParse(parts[2], out n))
                             store.ScriptFires[idx] = n;
                         break;
+                    case "shield":
+                        float sv;
+                        if (parts.Length == 3 &&
+                            float.TryParse(parts[2],
+                                System.Globalization.NumberStyles
+                                    .Float,
+                                System.Globalization.CultureInfo
+                                    .InvariantCulture, out sv))
+                            store.Shields[parts[1]] = sv;
+                        break;
+                    case "destroyedpos":
+                        if (parts.Length == 2)
+                            store.DestroyedPos.Add(parts[1]);
+                        break;
                 }
             }
             return store;
@@ -683,9 +1120,25 @@ namespace GameMod
         {
             public D3Sidecar.ScriptStateActionRecord Action;
             public float Deadline;
+            public Vector3 EventPos;
+            public bool HasEventPos;
         }
         private static List<Retry> s_retries = new List<Retry>();
         internal static int DoorRevision;
+        // L3 completion class poll state.
+        private static float s_pollTimer;
+        private static HashSet<int> s_intervalLogged =
+            new HashSet<int>();
+        private class RobotBinding
+        {
+            public int Root;
+            public string Name;
+            public Vector3 Pos;
+            public Robot Bot;
+            public bool Dead;
+        }
+        private static List<RobotBinding> s_robotBindings =
+            new List<RobotBinding>();
 
         private static float Now()
         {
@@ -720,6 +1173,8 @@ namespace GameMod
                 s_store.PlayerPos =
                     new float[] { pos.x, pos.y, pos.z };
                 s_store.HasPlayerPos = true;
+                s_store.PlayerOnTerrain =
+                    TerrainReverb.IsOutside(pos);
             }
             catch (Exception)
             {
@@ -730,11 +1185,15 @@ namespace GameMod
         internal static void StartLevel()
         {
             DoorRevision++;
+            ScriptSounds.Reset();
             s_store = null;
             s_actions =
                 new List<D3Sidecar.ScriptStateActionRecord>();
             s_firedRoots = new HashSet<int>();
             s_retries = new List<Retry>();
+            s_pollTimer = 0f;
+            s_intervalLogged = new HashSet<int>();
+            s_robotBindings = new List<RobotBinding>();
             if (s_driver != null)
             {
                 UnityEngine.Object.Destroy(s_driver);
@@ -817,6 +1276,7 @@ namespace GameMod
             // Save/load restore: roots whose trigger/switch the
             // loaded level already shows fired catch up now.
             RestoreFiredRoots();
+            BindRobotDestroyRoots();
             ApplyDue();
             s_driver = new GameObject("ScriptStateDriver");
             s_driver.AddComponent<ScriptStateDriver>();
@@ -856,6 +1316,66 @@ namespace GameMod
                 value + ".");
         }
 
+        // EVT_MATCEN_CREATE roots (slice 2): fire on the
+        // matching matcen spawn (nearest root_pos within 6 m,
+        // the MatcenD3Consumer match tolerance; roots with no
+        // matcen identity fire on any spawn). Repeatable --
+        // every spawn is a Dallas event, no fired-root dedupe.
+        // The spawned bot position rides as the event object.
+        internal static void OnMatcenSpawn(Vector3 matcenPos,
+            Vector3 spawnPos)
+        {
+            if (s_store == null)
+                return;
+            float nearest = float.MaxValue;
+            foreach (D3Sidecar.ScriptStateActionRecord a in
+                     s_actions)
+            {
+                if (!a.ConsumerActive ||
+                    a.Route != "matcen_create" || !a.HasRootPos)
+                    continue;
+                float d = Vector3.Distance(matcenPos, a.RootPos);
+                if (d <= 6f && d < nearest)
+                    nearest = d;
+            }
+            var roots = new HashSet<int>();
+            foreach (D3Sidecar.ScriptStateActionRecord a in
+                     s_actions)
+            {
+                if (!a.ConsumerActive ||
+                    a.Route != "matcen_create")
+                    continue;
+                if (!a.HasRootPos ||
+                    (nearest != float.MaxValue &&
+                     Vector3.Distance(matcenPos, a.RootPos) <=
+                         nearest + 0.25f))
+                    roots.Add(a.RootScript);
+            }
+            if (roots.Count == 0)
+                return;
+            s_store.CurrentEventPos = spawnPos;
+            s_store.HasCurrentEventPos = true;
+            try
+            {
+                foreach (int root in roots)
+                {
+                    UpdatePlayerPos();
+                    int n = ScriptStateCore.ScheduleRoot(
+                        s_store, s_actions, root, Now(), false,
+                        true);
+                    if (n > 0)
+                        Debug.Log(kTag + " matcen-create root " +
+                            root + " fired; " + n +
+                            " action(s) scheduled.");
+                }
+            }
+            finally
+            {
+                s_store.HasCurrentEventPos = false;
+            }
+            ApplyDue();
+        }
+
         private static void FireRoot(int root, bool catchUp)
         {
             if (s_store == null || s_firedRoots.Contains(root))
@@ -892,14 +1412,28 @@ namespace GameMod
                 }
                 Debug.Log(kTag + " script " + a.Script + " " +
                     effect + ".");
+                if (a.Op == "level_timer" ||
+                    a.Op == "object_timer")
+                {
+                    int hn = ScriptStateCore
+                        .ScheduleTimerHandlers(s_store, s_actions,
+                            a, pending, Now());
+                    if (hn > 0)
+                        Debug.Log(kTag + " timer " + a.TimerId +
+                            " handler: " + hn +
+                            " action(s) scheduled.");
+                }
                 if ((a.PhysicalActive ||
                      ScriptStateCore.IsDoorOp(a)) &&
-                    !ApplyPhysical(a))
+                    !ApplyPhysical(a, pending.EventPos,
+                        pending.HasEventPos))
                 {
                     s_retries.Add(new Retry
                     {
                         Action = a,
                         Deadline = Now() + kRetrySeconds,
+                        EventPos = pending.EventPos,
+                        HasEventPos = pending.HasEventPos,
                     });
                 }
             }
@@ -911,10 +1445,18 @@ namespace GameMod
             if (s_store == null)
                 return;
             ObserveFired(false);
+            s_pollTimer += 0.1f;
+            if (s_pollTimer >= 0.25f)
+            {
+                s_pollTimer = 0f;
+                PollRoots();
+            }
             ApplyDue();
             for (int i = s_retries.Count - 1; i >= 0; i--)
             {
-                if (ApplyPhysical(s_retries[i].Action))
+                if (ApplyPhysical(s_retries[i].Action,
+                        s_retries[i].EventPos,
+                        s_retries[i].HasEventPos))
                 {
                     Debug.Log(kTag + " physical retry landed: " +
                         s_retries[i].Action.Fn + " " +
@@ -929,6 +1471,152 @@ namespace GameMod
                         s_retries[i].Action.TargetName + ".");
                     s_retries.RemoveAt(i);
                 }
+            }
+        }
+
+        // ENEMY destroy roots bind the placed Robot (Dec 21
+        // 2026 L3 completion): robot death is not a
+        // Destroyable damage event, so ThiefCarrier /
+        // SuperThief EVT_DESTROY never fired and qObjExists
+        // guards never saw the kill. Bind nearest Robot at
+        // level start (ghosted bots still exist as objects);
+        // PollRoots feeds the store on death.
+        private static void BindRobotDestroyRoots()
+        {
+            var seen = new HashSet<int>();
+            foreach (D3Sidecar.ScriptStateActionRecord a in
+                     s_actions)
+            {
+                if (!a.ConsumerActive ||
+                    a.Route != "object_damage" ||
+                    a.RootEvent != "EVT_DESTROY" ||
+                    a.RootType != "ENEMY" || !a.HasRootPos ||
+                    !seen.Add(a.RootScript))
+                    continue;
+                Robot bot = Nearest<Robot>(a.RootPos,
+                    kTargetRadius);
+                s_robotBindings.Add(new RobotBinding
+                {
+                    Root = a.RootScript,
+                    Name = a.RootName,
+                    Pos = a.RootPos,
+                    Bot = bot,
+                });
+                Debug.Log(kTag + " robot-destroy root " +
+                    a.RootScript + " " + a.RootName +
+                    (bot != null ? " bound" :
+                     " NO ROBOT NEAR (death unobservable)"));
+            }
+        }
+
+        private static void FireRootRepeatable(int root)
+        {
+            UpdatePlayerPos();
+            int n = ScriptStateCore.ScheduleRoot(s_store,
+                s_actions, root, Now(), false);
+            if (n > 0 && s_intervalLogged.Add(root))
+                Debug.Log(kTag + " interval root " + root +
+                    " fired; " + n + " action(s) scheduled.");
+        }
+
+        // Polled root observation (Dec 21 2026 L3 completion):
+        // EVT_INTERVAL, trigger proximity, ITEM/ENEMY/DOOR
+        // collide proximity, EVT_USE inventory, robot death.
+        // Guard pre-check first in every case: a failed guard
+        // never consumes the root (the cartridge use guard
+        // fails far from the upload nodes by design).
+        private static void PollRoots()
+        {
+            try
+            {
+                UpdatePlayerPos();
+                if (!s_store.HasPlayerPos)
+                    return;
+                Vector3 pos = new Vector3(s_store.PlayerPos[0],
+                    s_store.PlayerPos[1], s_store.PlayerPos[2]);
+                // Robot deaths first: exists-guards below read
+                // the fed store in the same poll.
+                foreach (RobotBinding bind in s_robotBindings)
+                {
+                    if (bind.Dead)
+                        continue;
+                    bool dead = bind.Bot == null;
+                    if (!dead)
+                    {
+                        try
+                        {
+                            dead = bind.Bot.m_dying ||
+                                bind.Bot.m_hp <= 0f;
+                        }
+                        catch (Exception) { dead = true; }
+                    }
+                    if (!dead)
+                        continue;
+                    bind.Dead = true;
+                    if (bind.Name != null)
+                        s_store.ObjectStates[bind.Name] =
+                            "destroy";
+                    s_store.DestroyedPos.Add(
+                        ScriptStateCore.PosKey(bind.Pos));
+                    Debug.Log(kTag + " robot " + bind.Name +
+                        " destroyed; firing root " + bind.Root +
+                        ".");
+                    FireRoot(bind.Root, false);
+                }
+                var roots = new HashSet<int>();
+                var intervalRoots = new HashSet<int>();
+                foreach (D3Sidecar.ScriptStateActionRecord a in
+                         s_actions)
+                {
+                    if (!a.ConsumerActive &&
+                        !ScriptStateCore.IsDoorOp(a))
+                        continue;
+                    if (a.Route == "interval")
+                    {
+                        intervalRoots.Add(a.RootScript);
+                        continue;
+                    }
+                    if (s_firedRoots.Contains(a.RootScript))
+                        continue;
+                    if (a.RootEvent == "EVT_USE" &&
+                        a.RootName != null &&
+                        s_store.Inventory.Contains(a.RootName))
+                    {
+                        // Auto-use approximation: Overload has
+                        // no D3 inventory-use action; the Dallas
+                        // guard (near the upload nodes) is the
+                        // trigger.
+                        roots.Add(a.RootScript);
+                        continue;
+                    }
+                    if (!a.HasRootPos)
+                        continue;
+                    float radius = -1f;
+                    if (a.Route == "trigger")
+                        radius = Math.Max(3f, a.RootRadius);
+                    else if (a.Route == "object_activation" &&
+                             a.RootEvent == "EVT_COLLIDE" &&
+                             (a.RootType == "ITEM" ||
+                              a.RootType == "ENEMY" ||
+                              a.RootType == "DOOR"))
+                        radius = kTargetRadius;
+                    if (radius > 0f &&
+                        Vector3.Distance(pos, a.RootPos) <= radius)
+                        roots.Add(a.RootScript);
+                }
+                foreach (int root in roots)
+                    if (ScriptStateCore.RootGuardPasses(s_store,
+                            s_actions, root))
+                        FireRoot(root, false);
+                foreach (int root in intervalRoots)
+                    if (ScriptStateCore.RootGuardPasses(s_store,
+                            s_actions, root))
+                        FireRootRepeatable(root);
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " poll-roots failed: " +
+                    ex.Message);
             }
         }
 
@@ -1022,6 +1710,15 @@ namespace GameMod
             if (s_store == null || instance == null)
                 return;
             Vector3 pos = instance.transform.position;
+            // Slice 2 exists/shields feed: a destroyed prop
+            // reads qObjExists==false / shields<=0 by position.
+            try
+            {
+                if (instance.m_hp <= 0f)
+                    s_store.DestroyedPos.Add(
+                        ScriptStateCore.PosKey(pos));
+            }
+            catch (Exception) { }
             // Nearest-root only (Child C, see ObserveFired).
             float nearest = float.MaxValue;
             foreach (D3Sidecar.ScriptStateActionRecord a in s_actions)
@@ -1088,8 +1785,14 @@ namespace GameMod
         // is not present yet (retry), true when applied or when
         // the op has no physical step to retry.
         private static bool ApplyPhysical(
-            D3Sidecar.ScriptStateActionRecord a)
+            D3Sidecar.ScriptStateActionRecord a,
+            Vector3 eventPos, bool hasEventPos)
         {
+            // Event-object targets (matcen spawn) bind at the
+            // spawn position captured at schedule time.
+            Vector3 effPos = a.HasTargetPos ? a.TargetPos
+                : eventPos;
+            bool hasEffPos = a.HasTargetPos || hasEventPos;
             try
             {
                 switch (a.Op)
@@ -1101,9 +1804,9 @@ namespace GameMod
                     {
                         bool visible = a.Op == "uncloak" ||
                             (a.Op == "ghost" && a.Value == 0f);
-                        if (!a.HasTargetPos)
+                        if (!hasEffPos)
                             return true;
-                        Robot robot = Nearest<Robot>(a.TargetPos,
+                        Robot robot = Nearest<Robot>(effPos,
                             kTargetRadius);
                         if (robot != null)
                         {
@@ -1112,7 +1815,7 @@ namespace GameMod
                                 robot.RevealRobot();
                             return true;
                         }
-                        Item item = Nearest<Item>(a.TargetPos,
+                        Item item = Nearest<Item>(effPos,
                             kTargetRadius);
                         if (item != null)
                         {
@@ -1127,7 +1830,7 @@ namespace GameMod
                         // Robot/Item above win first, so L1 ghost
                         // targets are unchanged.
                         Destroyable prop = Nearest<Destroyable>(
-                            a.TargetPos, kTargetRadius);
+                            effPos, kTargetRadius);
                         if (prop != null)
                         {
                             SetVisible(prop.gameObject, visible);
@@ -1139,9 +1842,9 @@ namespace GameMod
                     case "invulnerable":
                     case "vulnerable":
                     {
-                        if (!a.HasTargetPos)
+                        if (!hasEffPos)
                             return true;
-                        Robot robot = Nearest<Robot>(a.TargetPos,
+                        Robot robot = Nearest<Robot>(effPos,
                             kTargetRadius);
                         if (robot == null)
                             return false;
@@ -1244,6 +1947,40 @@ namespace GameMod
                             "method found; .sp wiring stands.");
                         return true;
                     }
+                    case "goal_complete":
+                        if (a.Value != 0f)
+                            LevelGoals.CompleteScriptState(
+                                a.GoalName);
+                        else
+                            Debug.Log(kTag + " goal_complete " +
+                                a.GoalName + " value 0 " +
+                                "(un-complete unbuilt, recorded)");
+                        return true;
+                    case "goal_enable":
+                        LevelGoals.SetEnabledExternal(a.GoalName,
+                            a.Value != 0f);
+                        return true;
+                    case "end_level":
+                    {
+                        // Stock exit sequence once; the D3
+                        // cinematic ship path/delay is the
+                        // named gap. First end wins (L1 stock
+                        // grate exit coexists).
+                        Debug.Log(kTag + " end_level " +
+                            (a.MessageName ?? "") +
+                            " -- stock exit sequence.");
+                        try
+                        {
+                            GameplayManager.ExitSequenceStart();
+                        }
+                        catch (Exception ex)
+                        {
+                            Debug.Log(kTag + " exit sequence " +
+                                "failed (fail open): " +
+                                ex.Message);
+                        }
+                        return true;
+                    }
                     case "portal_break_glass":
                         // GlassGuard owns panes; false = no pane
                         // bound yet (retry queue), already-broken
@@ -1263,9 +2000,9 @@ namespace GameMod
                     case "ai_max_speed":
                     case "ai_fov":
                     {
-                        if (!a.HasTargetPos)
+                        if (!hasEffPos)
                             return true;
-                        Robot robot = Nearest<Robot>(a.TargetPos,
+                        Robot robot = Nearest<Robot>(effPos,
                             kTargetRadius);
                         if (robot == null)
                             return false;
@@ -1358,6 +2095,19 @@ namespace GameMod
                                       "stands, frame state kept)"));
                         return true;
                     }
+                    case "play_object_sound":
+                    case "play_2d_sound":
+                    case "play_2d_obj_sound":
+                    case "play_streaming_sound":
+                    case "play_streaming_obj_sound":
+                        ScriptSounds.Play(a, effPos, hasEffPos);
+                        return true;
+                    case "stop_object_sound":
+                        ScriptSounds.StopForTarget(a);
+                        return true;
+                    case "volume_object_sound":
+                        ScriptSounds.VolumeForTarget(a);
+                        return true;
                     default:
                         return true;
                 }

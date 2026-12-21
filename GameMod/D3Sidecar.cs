@@ -1213,6 +1213,37 @@ namespace GameMod
                 new List<RoomAmbientSoundRecord>();
         }
 
+        // terrain_sounds[] records (Dec 21 2026 sounds
+        // class): TSND weather bands. ConsumerActive exact:
+        // sound page exists AND clip staged AND
+        // high_alt > low_alt.
+        internal class TerrainSoundRecord
+        {
+            public string SoundName;
+            public string Clip;
+            public bool ClipStaged;
+            public bool HasSoundPage;
+            public int LowAlt;
+            public int HighAlt;
+            public float LowVolume;
+            public float HighVolume;
+            public float AltStepM;
+            public bool ConsumerActive;
+        }
+
+        // room_reverb[] records (Dec 21 2026 sounds class):
+        // ROOM preset byte 1..25 as ENVAUD_PRESET name + AABB.
+        internal class RoomReverbRecord
+        {
+            public int Room;
+            public string RoomName;
+            public int PresetIndex;
+            public string Preset;
+            public Vector3 Centre;
+            public Vector3 Extents;
+            public bool ConsumerActive;
+        }
+
         internal class GoalRecord
         {
             public int Index;
@@ -1470,6 +1501,25 @@ namespace GameMod
             public int AnyGroup;
             public Vector3 Pos;
             public bool HasPos;
+            // Dec 21 2026 slice 2: DNF term (0 = plain conjunct
+            // or any_group form; >0 = guard passes when every
+            // cond of one term passes), second index (var_var),
+            // object name (object_exists / object_shields).
+            public int DnfTerm;
+            public int Index2 = -1;
+            public string Name;
+        }
+
+        // Timer delay expression tree (Dec 21 2026 slice 2):
+        // const|random|var|add|sub|mul, evaluated by
+        // ScriptStateCore at arm time.
+        internal class DelayExprRecord
+        {
+            public string Kind;
+            public float Value;
+            public int Index = -1;
+            public DelayExprRecord A;
+            public DelayExprRecord B;
         }
 
         internal class ScriptStateActionRecord
@@ -1490,7 +1540,8 @@ namespace GameMod
             public int TargetSlot;
             public int Script;
             public int RootScript;
-            public string Route; // level_start|trigger|object_activation|object_damage|none
+            public string Route; // level_start|trigger|object_activation|object_damage|timer|matcen_create|none
+            public string RootName;
             public Vector3 RootPos;
             public bool HasRootPos;
             public float AtS; // timer-chain delay, -1 unreachable
@@ -1517,6 +1568,33 @@ namespace GameMod
             public float AnimFlags;
             public string AnimCarrier;
             public int AnimMovingSm = -1;
+            // Slice 2 routes: timer handler identity (route
+            // "timer", AtS -1, fires when an arming call
+            // applies), delay expression on arming actions,
+            // matcen identity (route "matcen_create").
+            public int HandlerTimerId = -1;
+            public string HandlerKind; // level|object
+            public DelayExprRecord DelayExpr;
+            public int MatcenIndex = -1;
+            public string MatcenName;
+            // Sound/music extra (Dec 21 2026 sounds class):
+            // resolved D3 sound name + poc clip + page
+            // loop/distances; music region rides Index.
+            public string SoundName;
+            public string SoundClip;
+            public bool SoundClipStaged;
+            public bool SoundLoop;
+            public float SoundMinDistM;
+            public float SoundMaxDistM;
+            // L3 completion class (Dec 21 2026): root event /
+            // owner type / trigger radius for proximity,
+            // interval, use and robot-death observation;
+            // goal title + end-level message for goal/end ops.
+            public string RootEvent;
+            public string RootType;
+            public float RootRadius;
+            public string GoalName;
+            public string MessageName;
         }
 
         // Universal GuideBot legs, crossings & nav records (Dec 21 2026).
@@ -1728,6 +1806,10 @@ namespace GameMod
                 new List<SpewerRecord>();
             public List<RoomAmbientRecord> RoomAmbient =
                 new List<RoomAmbientRecord>();
+            public List<TerrainSoundRecord> TerrainSounds =
+                new List<TerrainSoundRecord>();
+            public List<RoomReverbRecord> RoomReverb =
+                new List<RoomReverbRecord>();
             public List<KeyframeRecord> Keyframes =
                 new List<KeyframeRecord>();
             public AlarmRecord Alarm; // null = level has no alarm
@@ -5198,6 +5280,10 @@ namespace GameMod
                     !ParseSpewers(root, data, out wave2aRefusal) ||
                     !ParseRoomAmbient(root, data,
                         out wave2aRefusal) ||
+                    !ParseTerrainSounds(root, data,
+                        out wave2aRefusal) ||
+                    !ParseRoomReverb(root, data,
+                        out wave2aRefusal) ||
                     !ParsePlayerWeapons(root, data,
                         out wave2aRefusal) ||
                     !ParsePlayerSecondaries(root, data,
@@ -7075,6 +7161,30 @@ namespace GameMod
                    : null);
             if (!string.IsNullOrEmpty(lightningGoal))
                 lightningTitles.Add(lightningGoal);
+            // Script-state goal route (Dec 21 2026 L3
+            // completion): counts only when an active Dallas
+            // aGoalCompleted op names the goal title.
+            var scriptStateTitles = new HashSet<string>();
+            JObject ssSection = root["script_state"] as JObject;
+            JArray ssActions = ssSection == null ? null
+                : ssSection["actions"] as JArray;
+            if (ssActions != null)
+                foreach (JToken tok in ssActions)
+                {
+                    JObject act = tok as JObject;
+                    if (act == null ||
+                        GetString(act, "op") != "goal_complete")
+                        continue;
+                    bool actActive;
+                    if (!GetBool(act, "consumer_active",
+                            out actActive) || !actActive)
+                        continue;
+                    JObject actExtra = act["extra"] as JObject;
+                    string gname = actExtra == null ? null
+                        : GetString(actExtra, "goal_name");
+                    if (!string.IsNullOrEmpty(gname))
+                        scriptStateTitles.Add(gname);
+                }
             var seen = new HashSet<int>();
             for (int i = 0; i < goals.Count; i++)
             {
@@ -7228,6 +7338,23 @@ namespace GameMod
                     return false;
                 }
                 goal.LightningChainRoute = lightningRoute;
+                bool scriptStateRoute = false;
+                if (rec["script_state_route"] != null &&
+                    !GetBool(rec, "script_state_route",
+                        out scriptStateRoute))
+                {
+                    refusal = "goals[" + i +
+                        "] script_state_route is not a bool";
+                    return false;
+                }
+                if (scriptStateRoute &&
+                    !scriptStateTitles.Contains(goal.Title))
+                {
+                    refusal = "goals[" + i +
+                        "] script_state_route without an " +
+                        "active goal_complete op naming the goal";
+                    return false;
+                }
                 if (active)
                 {
                     bool dallasRoute = false;
@@ -7247,7 +7374,8 @@ namespace GameMod
                             if (!item.HasPos)
                                 itemRoute = false;
                     if (!dallasRoute && !itemRoute &&
-                        !rescueRoute && !lightningRoute)
+                        !rescueRoute && !lightningRoute &&
+                        !scriptStateRoute)
                     {
                         refusal = "goals[" + i +
                             "] consumer_active without a completion " +
@@ -7291,6 +7419,12 @@ namespace GameMod
                 "door_lock", "door_activate", "door_set_pos",
                 "door_stop", "play_anim",
                 "portal_break_glass", "portal_render_set",
+                "play_object_sound", "play_2d_sound",
+                "play_2d_obj_sound", "play_streaming_sound",
+                "play_streaming_obj_sound", "stop_object_sound",
+                "volume_object_sound",
+                "music_region", "music_region_all",
+                "goal_complete", "goal_enable", "end_level",
             };
         private static readonly HashSet<string> kPhysicalOps =
             new HashSet<string>
@@ -7307,6 +7441,11 @@ namespace GameMod
                 "save_handle", "vulnerable", "invulnerable",
                 "portal_break_glass", "portal_render_set",
                 "play_anim",
+                "play_object_sound", "play_2d_sound",
+                "play_2d_obj_sound", "play_streaming_sound",
+                "play_streaming_obj_sound", "stop_object_sound",
+                "volume_object_sound",
+                "goal_complete", "goal_enable", "end_level",
             };
         private static readonly HashSet<string> kTargetlessOps =
             new HashSet<string>
@@ -7316,7 +7455,30 @@ namespace GameMod
                 "mission_secret_flag_set", "level_timer",
                 "cancel_timer", "timer_show", "give_invisible_key",
                 "portal_break_glass", "portal_render_set",
+                "play_2d_sound", "play_streaming_sound",
+                "music_region", "music_region_all",
+                "goal_complete", "goal_enable", "end_level",
             };
+
+
+        private static DelayExprRecord ParseDelayExpr(JObject obj)
+        {
+            if (obj == null)
+                return null;
+            string kind = GetString(obj, "kind");
+            if (kind == null)
+                return null;
+            var rec = new DelayExprRecord { Kind = kind };
+            float v;
+            if (GetFloat(obj, "value", out v))
+                rec.Value = v;
+            int idx;
+            if (GetNullableInt(obj, "index", out idx))
+                rec.Index = idx;
+            rec.A = ParseDelayExpr(obj["a"] as JObject);
+            rec.B = ParseDelayExpr(obj["b"] as JObject);
+            return rec;
+        }
 
         private static bool ParseScriptState(JObject root,
             SidecarData data, out string refusal)
@@ -7334,6 +7496,7 @@ namespace GameMod
                     "actions array";
                 return false;
             }
+            int skipped = 0;
             for (int i = 0; i < actions.Count; i++)
             {
                 JObject rec = actions[i] as JObject;
@@ -7359,9 +7522,9 @@ namespace GameMod
                     !GetBool(rec, "consumer_active", out active) ||
                     !GetBool(rec, "physical_active", out physical))
                 {
-                    refusal = "script_state.actions[" + i +
-                        "] malformed record";
-                    return false;
+                    Log("[D3Sidecar] script_state record " + i + " skipped (fail-open, rest of sidecar loads): " + ("script_state.actions[" + i +
+                        "] malformed record"));
+                    skipped++; continue;
                 }
                 var action = new ScriptStateActionRecord
                 {
@@ -7392,18 +7555,32 @@ namespace GameMod
                 float atS;
                 if (GetFloat(rec, "at_s", out atS))
                     action.AtS = atS;
+                string rootName;
+                if (GetNullableString(rec, "root_name",
+                        out rootName))
+                    action.RootName = rootName;
                 Vector3 rootPos;
                 if (GetPosArray(rec["root_pos"], out rootPos))
                 {
                     action.RootPos = rootPos;
                     action.HasRootPos = true;
                 }
+                string rootEvent, rootType;
+                if (GetNullableString(rec, "root_event",
+                        out rootEvent))
+                    action.RootEvent = rootEvent;
+                if (GetNullableString(rec, "root_type",
+                        out rootType))
+                    action.RootType = rootType;
+                float rootRadius;
+                if (GetFloat(rec, "root_radius", out rootRadius))
+                    action.RootRadius = rootRadius;
                 JObject target = rec["target"] as JObject;
                 if (target == null)
                 {
-                    refusal = "script_state.actions[" + i +
-                        "] target missing";
-                    return false;
+                    Log("[D3Sidecar] script_state record " + i + " skipped (fail-open, rest of sidecar loads): " + ("script_state.actions[" + i +
+                        "] target missing"));
+                    skipped++; continue;
                 }
                 action.TargetKind = GetString(target, "kind") ??
                     "none";
@@ -7413,9 +7590,9 @@ namespace GameMod
                     !GetNullableString(target, "type",
                         out targetType))
                 {
-                    refusal = "script_state.actions[" + i +
-                        "] target malformed";
-                    return false;
+                    Log("[D3Sidecar] script_state record " + i + " skipped (fail-open, rest of sidecar loads): " + ("script_state.actions[" + i +
+                        "] target malformed"));
+                    skipped++; continue;
                 }
                 action.TargetName = targetName;
                 action.TargetType = targetType;
@@ -7465,6 +7642,50 @@ namespace GameMod
                     if (GetNullableInt(extra, "anim_moving_sm",
                             out animMovingSm))
                         action.AnimMovingSm = animMovingSm;
+                    int handlerTimerId, matcenIndex;
+                    if (GetNullableInt(extra, "handler_timer_id",
+                            out handlerTimerId))
+                        action.HandlerTimerId = handlerTimerId;
+                    string handlerKind, matcenName;
+                    if (GetNullableString(extra, "handler_kind",
+                            out handlerKind))
+                        action.HandlerKind = handlerKind;
+                    if (GetNullableInt(extra, "matcen_index",
+                            out matcenIndex))
+                        action.MatcenIndex = matcenIndex;
+                    if (GetNullableString(extra, "matcen_name",
+                            out matcenName))
+                        action.MatcenName = matcenName;
+                    action.DelayExpr = ParseDelayExpr(
+                        extra["delay_expr"] as JObject);
+                    string soundName, soundClip;
+                    if (GetNullableString(extra, "sound_name",
+                            out soundName))
+                        action.SoundName = soundName;
+                    if (GetNullableString(extra, "sound_clip",
+                            out soundClip))
+                        action.SoundClip = soundClip;
+                    bool soundStaged, soundLoop;
+                    if (GetBool(extra, "sound_clip_staged",
+                            out soundStaged))
+                        action.SoundClipStaged = soundStaged;
+                    if (GetBool(extra, "sound_loop",
+                            out soundLoop))
+                        action.SoundLoop = soundLoop;
+                    string goalName, messageName;
+                    if (GetNullableString(extra, "goal_name",
+                            out goalName))
+                        action.GoalName = goalName;
+                    if (GetNullableString(extra, "message_name",
+                            out messageName))
+                        action.MessageName = messageName;
+                    float soundMin, soundMax;
+                    if (GetFloat(extra, "sound_min_dist_m",
+                            out soundMin))
+                        action.SoundMinDistM = soundMin;
+                    if (GetFloat(extra, "sound_max_dist_m",
+                            out soundMax))
+                        action.SoundMaxDistM = soundMax;
                 }
                 string guardGroup;
                 if (GetNullableString(rec, "guard_group",
@@ -7473,9 +7694,9 @@ namespace GameMod
                 JArray conds = rec["guard_conditions"] as JArray;
                 if (conds == null)
                 {
-                    refusal = "script_state.actions[" + i +
-                        "] guard_conditions not an array";
-                    return false;
+                    Log("[D3Sidecar] script_state record " + i + " skipped (fail-open, rest of sidecar loads): " + ("script_state.actions[" + i +
+                        "] guard_conditions not an array"));
+                    skipped++; continue;
                 }
                 for (int j = 0; j < conds.Count; j++)
                 {
@@ -7491,10 +7712,10 @@ namespace GameMod
                         !GetInt(cond, "index", out condIndex) ||
                         !GetFloat(cond, "value", out condValue))
                     {
-                        refusal = "script_state.actions[" + i +
+                        Log("[D3Sidecar] script_state record " + i + " skipped (fail-open, rest of sidecar loads): " + ("script_state.actions[" + i +
                             "] guard_conditions[" + j +
-                            "] malformed";
-                        return false;
+                            "] malformed"));
+                    skipped++; continue;
                     }
                     var guardCond = new GuardConditionRecord
                     {
@@ -7508,6 +7729,17 @@ namespace GameMod
                     if (GetNullableInt(cond, "any_group",
                             out anyGroup) && anyGroup > 0)
                         guardCond.AnyGroup = anyGroup;
+                    int dnfTerm, condIndex2;
+                    if (GetNullableInt(cond, "dnf_term",
+                            out dnfTerm) && dnfTerm > 0)
+                        guardCond.DnfTerm = dnfTerm;
+                    if (GetNullableInt(cond, "index2",
+                            out condIndex2))
+                        guardCond.Index2 = condIndex2;
+                    string condName;
+                    if (GetNullableString(cond, "name",
+                            out condName))
+                        guardCond.Name = condName;
                     Vector3 condPos;
                     if (GetPosArray(cond["pos"], out condPos))
                     {
@@ -7519,7 +7751,10 @@ namespace GameMod
                 // Re-derive consumer_active / physical_active
                 // exactly as the converter did.
                 bool derivableActive = guardSupported &&
-                    route != "none" && action.AtS >= 0f;
+                    route != "none" &&
+                    (action.AtS >= 0f ||
+                     (route == "timer" &&
+                      action.HandlerKind != null));
                 if (!kTargetlessOps.Contains(op))
                 {
                     if (action.TargetKind == "object" &&
@@ -7537,13 +7772,28 @@ namespace GameMod
                      op == "portal_render_set") &&
                     (action.Portal < 0 || action.RoomNum < 0))
                     derivableActive = false;
+                if ((op == "play_object_sound" ||
+                     op == "play_2d_sound" ||
+                     op == "play_2d_obj_sound" ||
+                     op == "play_streaming_sound" ||
+                     op == "play_streaming_obj_sound") &&
+                    !action.SoundClipStaged)
+                    derivableActive = false;
+                if ((op == "music_region" ||
+                     op == "music_region_all") && index < 0)
+                    derivableActive = false;
+                if ((op == "goal_complete" ||
+                     op == "goal_enable") &&
+                    string.IsNullOrEmpty(action.GoalName))
+                    derivableActive = false;
                 // timer_id -1 is a real D3 object timer (the
                 // object's own EVT_TIMER, e.g. Octa switch
                 // re-arm); only a null timer_id is unparsed.
                 if ((op == "level_timer" ||
                      op == "object_timer") &&
-                    (rec["delay_s"] == null ||
-                     rec["delay_s"].Type == JTokenType.Null ||
+                    ((rec["delay_s"] == null ||
+                      rec["delay_s"].Type == JTokenType.Null) &&
+                     action.DelayExpr == null ||
                      rec["timer_id"] == null ||
                      rec["timer_id"].Type == JTokenType.Null))
                     derivableActive = false;
@@ -7562,20 +7812,21 @@ namespace GameMod
                     op == "door_activate";
                 if (isDoorOp)
                 {
-                    bool doorActive = action.AtS >= 0f &&
+                    bool doorActive = (action.AtS >= 0f ||
+                        route == "timer") &&
                         action.HasTargetPos;
                     action.ConsumerActive = doorActive;
                     action.PhysicalActive = doorActive;
                     data.ScriptStateActions.Add(action);
-                    continue;
+                    skipped++; continue;
                 }
                 if (active != derivableActive)
                 {
-                    refusal = "script_state.actions[" + i +
+                    Log("[D3Sidecar] script_state record " + i + " skipped (fail-open, rest of sidecar loads): " + ("script_state.actions[" + i +
                         "] consumer_active " + active +
                         " disagrees with its fields (" +
-                        derivableActive + ")";
-                    return false;
+                        derivableActive + ")"));
+                    skipped++; continue;
                 }
                 bool derivablePhysical = active &&
                     kPhysicalOps.Contains(op);
@@ -7598,14 +7849,17 @@ namespace GameMod
                     derivablePhysical = false;
                 if (physical != derivablePhysical)
                 {
-                    refusal = "script_state.actions[" + i +
+                    Log("[D3Sidecar] script_state record " + i + " skipped (fail-open, rest of sidecar loads): " + ("script_state.actions[" + i +
                         "] physical_active " + physical +
                         " disagrees with its fields (" +
-                        derivablePhysical + ")";
-                    return false;
+                        derivablePhysical + ")"));
+                    skipped++; continue;
                 }
                 data.ScriptStateActions.Add(action);
             }
+            if (skipped > 0)
+                Log("[D3Sidecar] script_state: " + skipped +
+                    " record(s) skipped fail-open.");
             return true;
         }
 
@@ -7844,6 +8098,138 @@ namespace GameMod
                     continue;
                 }
                 data.RoomAmbient.Add(record);
+            }
+            return true;
+        }
+
+
+        // terrain_sounds[] (Dec 21 2026 sounds class):
+        // fail-open per record; consumer_active re-derived.
+        private static bool ParseTerrainSounds(JObject root,
+            SidecarData data, out string refusal)
+        {
+            refusal = null;
+            JToken token = root["terrain_sounds"];
+            if (token == null)
+                return true;
+            JArray bands = token as JArray;
+            if (bands == null)
+            {
+                refusal = "terrain_sounds is not an array";
+                return false;
+            }
+            for (int i = 0; i < bands.Count; i++)
+            {
+                JObject rec = bands[i] as JObject;
+                string soundName, clip;
+                bool staged, active;
+                int lowAlt, highAlt;
+                float lowVol, highVol, altStep;
+                if (rec == null ||
+                    !GetNullableString(rec, "sound_name",
+                        out soundName) ||
+                    !GetNullableString(rec, "clip", out clip) ||
+                    !GetBool(rec, "clip_staged", out staged) ||
+                    !GetBool(rec, "consumer_active",
+                        out active) ||
+                    !GetInt(rec, "low_alt", out lowAlt) ||
+                    !GetInt(rec, "high_alt", out highAlt) ||
+                    !GetFloat(rec, "low_volume", out lowVol) ||
+                    !GetFloat(rec, "high_volume", out highVol) ||
+                    !GetFloat(rec, "alt_step_m", out altStep))
+                {
+                    Debug.Log("[D3Sidecar] FAIL-OPEN " +
+                        "terrain_sounds[" + i +
+                        "] malformed record skipped");
+                    continue;
+                }
+                bool hasPage = rec["sound_page"] != null &&
+                    rec["sound_page"].Type != JTokenType.Null;
+                bool derivable = hasPage && staged &&
+                    !string.IsNullOrEmpty(clip) &&
+                    highAlt > lowAlt;
+                if (active != derivable)
+                {
+                    Debug.Log("[D3Sidecar] FAIL-OPEN " +
+                        "terrain_sounds[" + i + "] " +
+                        soundName + " consumer_active " +
+                        active + " disagrees with its fields (" +
+                        derivable + "); record skipped");
+                    continue;
+                }
+                data.TerrainSounds.Add(new TerrainSoundRecord
+                {
+                    SoundName = soundName, Clip = clip,
+                    ClipStaged = staged, HasSoundPage = hasPage,
+                    LowAlt = lowAlt, HighAlt = highAlt,
+                    LowVolume = lowVol, HighVolume = highVol,
+                    AltStepM = altStep,
+                    ConsumerActive = active,
+                });
+            }
+            return true;
+        }
+
+        // room_reverb[] (Dec 21 2026 sounds class):
+        // fail-open per record; preset index 1..25 with a
+        // name and AABB is consumer_active.
+        private static bool ParseRoomReverb(JObject root,
+            SidecarData data, out string refusal)
+        {
+            refusal = null;
+            JToken token = root["room_reverb"];
+            if (token == null)
+                return true;
+            JArray rooms = token as JArray;
+            if (rooms == null)
+            {
+                refusal = "room_reverb is not an array";
+                return false;
+            }
+            for (int i = 0; i < rooms.Count; i++)
+            {
+                JObject rec = rooms[i] as JObject;
+                int room, presetIndex;
+                bool active;
+                string roomName;
+                Vector3 centre, extents;
+                if (rec == null ||
+                    !GetInt(rec, "room", out room) ||
+                    !GetNullableString(rec, "room_name",
+                        out roomName) ||
+                    !GetInt(rec, "preset_index",
+                        out presetIndex) ||
+                    string.IsNullOrEmpty(
+                        GetString(rec, "preset")) ||
+                    !GetBool(rec, "consumer_active",
+                        out active) ||
+                    !GetPosArray(rec["centre"], out centre) ||
+                    !GetPosArray(rec["extents"], out extents))
+                {
+                    Debug.Log("[D3Sidecar] FAIL-OPEN " +
+                        "room_reverb[" + i +
+                        "] malformed record skipped");
+                    continue;
+                }
+                bool derivable = presetIndex >= 1 &&
+                    presetIndex <= 25;
+                if (active != derivable)
+                {
+                    Debug.Log("[D3Sidecar] FAIL-OPEN " +
+                        "room_reverb[" + i + "] room " + room +
+                        " consumer_active " + active +
+                        " disagrees with its fields (" +
+                        derivable + "); record skipped");
+                    continue;
+                }
+                data.RoomReverb.Add(new RoomReverbRecord
+                {
+                    Room = room, RoomName = roomName,
+                    PresetIndex = presetIndex,
+                    Preset = GetString(rec, "preset"),
+                    Centre = centre, Extents = extents,
+                    ConsumerActive = active,
+                });
             }
             return true;
         }
