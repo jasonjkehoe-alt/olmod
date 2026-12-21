@@ -112,6 +112,7 @@ namespace GameMod
         internal const int PrioStartLevelLevelGoals = 825;
         internal const int PrioStartLevelScriptState = 822;
         internal const int PrioStartLevelRoomAmbient = 824;
+        internal const int PrioStartLevelTerrainReverb = 823;
         internal const int PrioStartLevelAfterburner = 823;
         internal const int PrioStartLevelGlobes = 822;
         internal const int PrioStartLevelPlayerWeapons = 822;

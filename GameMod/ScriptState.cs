@@ -186,6 +186,11 @@ namespace GameMod
             public Vector3 CurrentEventPos;
             public bool HasCurrentEventPos;
             public System.Random Rng = new System.Random(12345);
+            // Sounds class (Dec 21 2026): current D3 music
+            // region (-1 = none set) + last sound per target.
+            public int MusicRegion = -1;
+            public Dictionary<string, string> ObjectSounds =
+                new Dictionary<string, string>();
         }
 
         public static string TargetKey(
@@ -830,6 +835,24 @@ namespace GameMod
                     store.AiGoals.Add(goal);
                     return "ai_goal " + goal;
                 }
+                case "play_object_sound":
+                case "play_2d_sound":
+                case "play_2d_obj_sound":
+                case "play_streaming_sound":
+                case "play_streaming_obj_sound":
+                    store.ObjectSounds[key] = a.SoundName;
+                    return "sound " + a.Op + " " + a.SoundName +
+                        " vol=" + a.Value;
+                case "stop_object_sound":
+                    store.ObjectSounds.Remove(key);
+                    return "sound stop " + key;
+                case "volume_object_sound":
+                    return "sound volume " + key + "=" + a.Value;
+                case "music_region":
+                case "music_region_all":
+                    store.MusicRegion = a.Index;
+                    return "music region " + a.Index +
+                        " (OMS sequencer gap; recorded)";
                 default:
                     // object_state family + attach/detach/
                     // clipboard_move: last-op state per target.
@@ -1055,6 +1078,7 @@ namespace GameMod
 
         internal static void StartLevel()
         {
+            ScriptSounds.Reset();
             s_store = null;
             s_actions =
                 new List<D3Sidecar.ScriptStateActionRecord>();
@@ -1772,6 +1796,19 @@ namespace GameMod
                                       "stands, frame state kept)"));
                         return true;
                     }
+                    case "play_object_sound":
+                    case "play_2d_sound":
+                    case "play_2d_obj_sound":
+                    case "play_streaming_sound":
+                    case "play_streaming_obj_sound":
+                        ScriptSounds.Play(a, effPos, hasEffPos);
+                        return true;
+                    case "stop_object_sound":
+                        ScriptSounds.StopForTarget(a);
+                        return true;
+                    case "volume_object_sound":
+                        ScriptSounds.VolumeForTarget(a);
+                        return true;
                     default:
                         return true;
                 }

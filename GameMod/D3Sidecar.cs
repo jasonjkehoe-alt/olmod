@@ -1211,6 +1211,37 @@ namespace GameMod
                 new List<RoomAmbientSoundRecord>();
         }
 
+        // terrain_sounds[] records (Dec 21 2026 sounds
+        // class): TSND weather bands. ConsumerActive exact:
+        // sound page exists AND clip staged AND
+        // high_alt > low_alt.
+        internal class TerrainSoundRecord
+        {
+            public string SoundName;
+            public string Clip;
+            public bool ClipStaged;
+            public bool HasSoundPage;
+            public int LowAlt;
+            public int HighAlt;
+            public float LowVolume;
+            public float HighVolume;
+            public float AltStepM;
+            public bool ConsumerActive;
+        }
+
+        // room_reverb[] records (Dec 21 2026 sounds class):
+        // ROOM preset byte 1..25 as ENVAUD_PRESET name + AABB.
+        internal class RoomReverbRecord
+        {
+            public int Room;
+            public string RoomName;
+            public int PresetIndex;
+            public string Preset;
+            public Vector3 Centre;
+            public Vector3 Extents;
+            public bool ConsumerActive;
+        }
+
         internal class GoalRecord
         {
             public int Index;
@@ -1543,6 +1574,15 @@ namespace GameMod
             public DelayExprRecord DelayExpr;
             public int MatcenIndex = -1;
             public string MatcenName;
+            // Sound/music extra (Dec 21 2026 sounds class):
+            // resolved D3 sound name + poc clip + page
+            // loop/distances; music region rides Index.
+            public string SoundName;
+            public string SoundClip;
+            public bool SoundClipStaged;
+            public bool SoundLoop;
+            public float SoundMinDistM;
+            public float SoundMaxDistM;
         }
 
         internal class SidecarData
@@ -1609,6 +1649,10 @@ namespace GameMod
                 new List<SpewerRecord>();
             public List<RoomAmbientRecord> RoomAmbient =
                 new List<RoomAmbientRecord>();
+            public List<TerrainSoundRecord> TerrainSounds =
+                new List<TerrainSoundRecord>();
+            public List<RoomReverbRecord> RoomReverb =
+                new List<RoomReverbRecord>();
             public List<KeyframeRecord> Keyframes =
                 new List<KeyframeRecord>();
             public AlarmRecord Alarm; // null = level has no alarm
@@ -5061,6 +5105,10 @@ namespace GameMod
                     !ParseSpewers(root, data, out wave2aRefusal) ||
                     !ParseRoomAmbient(root, data,
                         out wave2aRefusal) ||
+                    !ParseTerrainSounds(root, data,
+                        out wave2aRefusal) ||
+                    !ParseRoomReverb(root, data,
+                        out wave2aRefusal) ||
                     !ParsePlayerWeapons(root, data,
                         out wave2aRefusal) ||
                     !ParsePlayerSecondaries(root, data,
@@ -7123,6 +7171,11 @@ namespace GameMod
                 "door_lock", "door_activate", "door_set_pos",
                 "door_stop", "play_anim",
                 "portal_break_glass", "portal_render_set",
+                "play_object_sound", "play_2d_sound",
+                "play_2d_obj_sound", "play_streaming_sound",
+                "play_streaming_obj_sound", "stop_object_sound",
+                "volume_object_sound",
+                "music_region", "music_region_all",
             };
         private static readonly HashSet<string> kPhysicalOps =
             new HashSet<string>
@@ -7139,6 +7192,10 @@ namespace GameMod
                 "save_handle", "vulnerable", "invulnerable",
                 "portal_break_glass", "portal_render_set",
                 "play_anim",
+                "play_object_sound", "play_2d_sound",
+                "play_2d_obj_sound", "play_streaming_sound",
+                "play_streaming_obj_sound", "stop_object_sound",
+                "volume_object_sound",
             };
         private static readonly HashSet<string> kTargetlessOps =
             new HashSet<string>
@@ -7148,6 +7205,8 @@ namespace GameMod
                 "mission_secret_flag_set", "level_timer",
                 "cancel_timer", "timer_show", "give_invisible_key",
                 "portal_break_glass", "portal_render_set",
+                "play_2d_sound", "play_streaming_sound",
+                "music_region", "music_region_all",
             };
 
 
@@ -7338,6 +7397,27 @@ namespace GameMod
                         action.MatcenName = matcenName;
                     action.DelayExpr = ParseDelayExpr(
                         extra["delay_expr"] as JObject);
+                    string soundName, soundClip;
+                    if (GetNullableString(extra, "sound_name",
+                            out soundName))
+                        action.SoundName = soundName;
+                    if (GetNullableString(extra, "sound_clip",
+                            out soundClip))
+                        action.SoundClip = soundClip;
+                    bool soundStaged, soundLoop;
+                    if (GetBool(extra, "sound_clip_staged",
+                            out soundStaged))
+                        action.SoundClipStaged = soundStaged;
+                    if (GetBool(extra, "sound_loop",
+                            out soundLoop))
+                        action.SoundLoop = soundLoop;
+                    float soundMin, soundMax;
+                    if (GetFloat(extra, "sound_min_dist_m",
+                            out soundMin))
+                        action.SoundMinDistM = soundMin;
+                    if (GetFloat(extra, "sound_max_dist_m",
+                            out soundMax))
+                        action.SoundMaxDistM = soundMax;
                 }
                 string guardGroup;
                 if (GetNullableString(rec, "guard_group",
@@ -7423,6 +7503,16 @@ namespace GameMod
                 if ((op == "portal_break_glass" ||
                      op == "portal_render_set") &&
                     (action.Portal < 0 || action.RoomNum < 0))
+                    derivableActive = false;
+                if ((op == "play_object_sound" ||
+                     op == "play_2d_sound" ||
+                     op == "play_2d_obj_sound" ||
+                     op == "play_streaming_sound" ||
+                     op == "play_streaming_obj_sound") &&
+                    !action.SoundClipStaged)
+                    derivableActive = false;
+                if ((op == "music_region" ||
+                     op == "music_region_all") && index < 0)
                     derivableActive = false;
                 // timer_id -1 is a real D3 object timer (the
                 // object's own EVT_TIMER, e.g. Octa switch
@@ -7736,6 +7826,138 @@ namespace GameMod
                     continue;
                 }
                 data.RoomAmbient.Add(record);
+            }
+            return true;
+        }
+
+
+        // terrain_sounds[] (Dec 21 2026 sounds class):
+        // fail-open per record; consumer_active re-derived.
+        private static bool ParseTerrainSounds(JObject root,
+            SidecarData data, out string refusal)
+        {
+            refusal = null;
+            JToken token = root["terrain_sounds"];
+            if (token == null)
+                return true;
+            JArray bands = token as JArray;
+            if (bands == null)
+            {
+                refusal = "terrain_sounds is not an array";
+                return false;
+            }
+            for (int i = 0; i < bands.Count; i++)
+            {
+                JObject rec = bands[i] as JObject;
+                string soundName, clip;
+                bool staged, active;
+                int lowAlt, highAlt;
+                float lowVol, highVol, altStep;
+                if (rec == null ||
+                    !GetNullableString(rec, "sound_name",
+                        out soundName) ||
+                    !GetNullableString(rec, "clip", out clip) ||
+                    !GetBool(rec, "clip_staged", out staged) ||
+                    !GetBool(rec, "consumer_active",
+                        out active) ||
+                    !GetInt(rec, "low_alt", out lowAlt) ||
+                    !GetInt(rec, "high_alt", out highAlt) ||
+                    !GetFloat(rec, "low_volume", out lowVol) ||
+                    !GetFloat(rec, "high_volume", out highVol) ||
+                    !GetFloat(rec, "alt_step_m", out altStep))
+                {
+                    Debug.Log("[D3Sidecar] FAIL-OPEN " +
+                        "terrain_sounds[" + i +
+                        "] malformed record skipped");
+                    continue;
+                }
+                bool hasPage = rec["sound_page"] != null &&
+                    rec["sound_page"].Type != JTokenType.Null;
+                bool derivable = hasPage && staged &&
+                    !string.IsNullOrEmpty(clip) &&
+                    highAlt > lowAlt;
+                if (active != derivable)
+                {
+                    Debug.Log("[D3Sidecar] FAIL-OPEN " +
+                        "terrain_sounds[" + i + "] " +
+                        soundName + " consumer_active " +
+                        active + " disagrees with its fields (" +
+                        derivable + "); record skipped");
+                    continue;
+                }
+                data.TerrainSounds.Add(new TerrainSoundRecord
+                {
+                    SoundName = soundName, Clip = clip,
+                    ClipStaged = staged, HasSoundPage = hasPage,
+                    LowAlt = lowAlt, HighAlt = highAlt,
+                    LowVolume = lowVol, HighVolume = highVol,
+                    AltStepM = altStep,
+                    ConsumerActive = active,
+                });
+            }
+            return true;
+        }
+
+        // room_reverb[] (Dec 21 2026 sounds class):
+        // fail-open per record; preset index 1..25 with a
+        // name and AABB is consumer_active.
+        private static bool ParseRoomReverb(JObject root,
+            SidecarData data, out string refusal)
+        {
+            refusal = null;
+            JToken token = root["room_reverb"];
+            if (token == null)
+                return true;
+            JArray rooms = token as JArray;
+            if (rooms == null)
+            {
+                refusal = "room_reverb is not an array";
+                return false;
+            }
+            for (int i = 0; i < rooms.Count; i++)
+            {
+                JObject rec = rooms[i] as JObject;
+                int room, presetIndex;
+                bool active;
+                string roomName;
+                Vector3 centre, extents;
+                if (rec == null ||
+                    !GetInt(rec, "room", out room) ||
+                    !GetNullableString(rec, "room_name",
+                        out roomName) ||
+                    !GetInt(rec, "preset_index",
+                        out presetIndex) ||
+                    string.IsNullOrEmpty(
+                        GetString(rec, "preset")) ||
+                    !GetBool(rec, "consumer_active",
+                        out active) ||
+                    !GetPosArray(rec["centre"], out centre) ||
+                    !GetPosArray(rec["extents"], out extents))
+                {
+                    Debug.Log("[D3Sidecar] FAIL-OPEN " +
+                        "room_reverb[" + i +
+                        "] malformed record skipped");
+                    continue;
+                }
+                bool derivable = presetIndex >= 1 &&
+                    presetIndex <= 25;
+                if (active != derivable)
+                {
+                    Debug.Log("[D3Sidecar] FAIL-OPEN " +
+                        "room_reverb[" + i + "] room " + room +
+                        " consumer_active " + active +
+                        " disagrees with its fields (" +
+                        derivable + "); record skipped");
+                    continue;
+                }
+                data.RoomReverb.Add(new RoomReverbRecord
+                {
+                    Room = room, RoomName = roomName,
+                    PresetIndex = presetIndex,
+                    Preset = GetString(rec, "preset"),
+                    Centre = centre, Extents = extents,
+                    ConsumerActive = active,
+                });
             }
             return true;
         }
