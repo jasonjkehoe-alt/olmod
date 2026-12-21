@@ -79,7 +79,8 @@ for _ in range(count):
     plen = struct.unpack_from('<I', data, pos)[0]; pos += 4
     tex[name] = Image.open(io.BytesIO(data[pos:pos+plen])).convert('RGBA')
     pos += plen
-check('bin: 57 textures', count == 57, str(count))
+# Dec 21 merge: reticle tail 57 -> 77 exact (see hud verifier)
+check('bin: 77 textures', count == 77, str(count))
 for name in ['shieldring0','shieldring4','key_level0','key_g1',
              'key_r1','key_y1','key_x1','key_bivouac']:
     check('bin: has ' + name, name in tex)
