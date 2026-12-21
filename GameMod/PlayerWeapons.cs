@@ -2150,10 +2150,10 @@ namespace GameMod
                 else
                 {
                     // D3: already-have refuses, pickup stays.
-                    player.CallTargetAddHUDMessage(
-                        player.connectionToClient,
-                        "QUAD LASER ALREADY INSTALLED", -1,
-                        priority: false);
+                    // D3.STR 639 exact text (was invented
+                    // "QUAD LASER ALREADY INSTALLED").
+                    D3PickupFull.Show(player,
+                        D3PickupFull.kQuadHave);
                     Debug.Log(kTag + " pickup quad REFUSED " +
                         "already-have (item left in place)");
                     return true;
@@ -2211,6 +2211,8 @@ namespace GameMod
                     Debug.Log(kTag + " pickup " + rec.Role +
                         " idx=" + idx + " REFUSED full " +
                         "(item left in place)");
+                    D3PickupFull.Show(player,
+                        D3PickupFull.PrimaryMessage(idx));
                     return true; // full: leave item, skip stock
                 }
                 s_ammo[idx] = pool;
@@ -2229,6 +2231,14 @@ namespace GameMod
                 Debug.Log(kTag + " pickup " + rec.Role +
                     " REFUSED full/at-cap (item left in " +
                     "place)");
+                // D3 full/at-cap HUD text: ammo pickups
+                // share the gun's full message, GunBoy has
+                // its own (D3.STR 656, D3PickupFull).
+                D3PickupFull.Show(player,
+                    rec.Role == "gunboy"
+                        ? D3PickupFull.kGunboyFull
+                        : D3PickupFull.PrimaryMessage(
+                            rec.PlayerWeaponIndex));
                 return true;
             }
             // Stock pickup tail (LaserPickupUpgrade template).
@@ -3947,6 +3957,58 @@ namespace GameMod
         internal static int Selected
         {
             get { return s_selected; }
+        }
+
+        // D3 reticle battery state (Dec 21 2026): gpMask =
+        // gunpoints the selected primary occupies (union
+        // of battery masks, + quad mask when quad), onMask
+        // = gunpoints lit now (current firing mask when
+        // battery ready and ammo/energy suffices; D3
+        // reticle_mask hud.cpp:1762, battery-ready
+        // approximated by the stock refire timer).
+        // Mass Driver centre gunpoint maps to bit 8, the
+        // pr5 centre element (hud.cpp:1739).
+        internal static void ReticleMasks(out int gpMask,
+            out int onMask)
+        {
+            gpMask = 0;
+            onMask = 0;
+            if (!s_active)
+                return;
+            D3Sidecar.PlayerWeaponRecord rec =
+                Record(s_data, s_selected);
+            if (rec == null || rec.Masks == null ||
+                rec.Masks.Length == 0)
+                return;
+            foreach (int m in rec.Masks)
+                gpMask |= m;
+            if (s_quad)
+                gpMask |= rec.QuadMask;
+            Player player = GameManager.m_local_player;
+            PlayerShip ship = GameManager.m_player_ship;
+            float energy = player != null
+                ? (float)player.m_energy : 100f;
+            bool canFire = rec.AmmoUsage > 0f
+                ? s_ammo[s_selected] > 0
+                : energy >= rec.EnergyUsage;
+            bool ready = ship == null ||
+                ship.m_refire_time <= 0f;
+            if (canFire && ready)
+            {
+                int step = s_selected == 1
+                    ? s_vaussStep : s_step[s_selected];
+                onMask = rec.Masks[step % rec.Masks.Length];
+                if (s_quad)
+                    onMask |= rec.QuadMask;
+            }
+            if (s_selected == 6)
+            {
+                if ((gpMask & 1) != 0)
+                    gpMask = (gpMask & ~1) | (1 << 8);
+                if ((onMask & 1) != 0)
+                    onMask = (onMask & ~1) | (1 << 8);
+            }
+            onMask &= gpMask;
         }
 
         internal static bool Cycle(bool prev)

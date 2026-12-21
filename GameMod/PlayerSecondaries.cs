@@ -794,6 +794,32 @@ namespace GameMod
             get { return s_active; }
         }
 
+        // D3 reticle battery state (Dec 21 2026): gpMask =
+        // gunpoints the selected secondary occupies (union
+        // of its battery masks), onMask = gunpoints lit
+        // now (current firing mask when ammo remains;
+        // D3 reticle_mask hud.cpp:1762). No selection or
+        // inactive identity layer = no elements.
+        internal static void ReticleMasks(out int gpMask,
+            out int onMask)
+        {
+            gpMask = 0;
+            onMask = 0;
+            if (!s_active || s_selected < 0)
+                return;
+            D3Sidecar.PlayerSecondaryRecord rec =
+                Record(s_data, s_selected);
+            if (rec == null || rec.Masks == null ||
+                rec.Masks.Length == 0)
+                return;
+            foreach (int m in rec.Masks)
+                gpMask |= m;
+            if (s_ammo[s_selected] > 0)
+                onMask = rec.Masks[s_step[s_selected] %
+                    rec.Masks.Length];
+            onMask &= gpMask;
+        }
+
         // ---- Thief inventory API (Dec 17 2026) ----
         // ThiefSteal drives these; D3 rules live there.
         // Index is the D3 secondary identity 0-9 (ship
@@ -991,7 +1017,13 @@ namespace GameMod
                 sec.MaxAmmo, Math.Max(0, rec.D3AmmoCount),
                 out accepted);
             if (!accepted)
+            {
+                // D3: full pool, item stays, HUD says so
+                // (multisafe.cpp + D3.STR, D3PickupFull).
+                D3PickupFull.Show(ship.c_player,
+                    D3PickupFull.SecondaryMessage(idx));
                 return true; // full: leave item, skip stock
+            }
             s_ammo[idx] = pool;
             s_owned[idx] = true;
             Player player = ship.c_player;

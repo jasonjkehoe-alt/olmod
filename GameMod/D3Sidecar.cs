@@ -423,6 +423,10 @@ namespace GameMod
             public string MeshKey;
             public int MaxAmmo;
             public float[] Waits;
+            // Battery gunpoint masks (Dec 21 2026 D3
+            // reticle); null on older/malformed sidecars,
+            // never a refusal.
+            public int[] Masks;
             public string WeaponPageName;
             public string FireImage;
             public string HudImage;
@@ -5553,6 +5557,31 @@ namespace GameMod
                             throw new Exception("[" + i +
                                 "] wait " + k + " not positive");
                     }
+                    // Battery masks for the D3 reticle
+                    // (Dec 21 2026): additive, lenient --
+                    // absent/malformed degrades to null,
+                    // never refuses the sidecar.
+                    int[] masks = null;
+                    JArray masksArr = battery["masks"]
+                        as JArray;
+                    if (masksArr != null &&
+                        masksArr.Count > 0 &&
+                        masksArr.Count <= 8)
+                    {
+                        masks = new int[masksArr.Count];
+                        for (int k = 0; k < masksArr.Count;
+                            k++)
+                        {
+                            JToken mt = masksArr[k];
+                            if (mt.Type !=
+                                JTokenType.Integer)
+                            {
+                                masks = null;
+                                break;
+                            }
+                            masks[k] = (int)mt;
+                        }
+                    }
                     float explodeTime = 0f;
                     float explodeTimeVal;
                     if (GetNonNegativeFloat(page,
@@ -5644,6 +5673,7 @@ namespace GameMod
                         MeshKey = meshKey,
                         MaxAmmo = maxAmmo,
                         Waits = waits,
+                        Masks = masks,
                         WeaponPageName =
                             GetString(page, "name"),
                         FireImage = GetString(page,

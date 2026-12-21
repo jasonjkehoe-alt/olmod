@@ -76,12 +76,15 @@ if bin_path.exists():
     tex = u32(); names = []
     for _ in range(tex):
         names.append(name()); n=u32(); pos += n
-    check(tex == 41, 'bin texture count 41 (got %d)' % tex)
+    # 57 pre-Dec21 (verifier was stale at 41) + 20 reticle elements
+    check(tex == 77, 'bin texture count 77 (got %d)' % tex)
     check(names[:3] == ['bubble', 'CockptiCylinder', 'Cylinderface'],
           'bin texture order head matches EmbeddedTextureOrder')
-    check(names[-5:] == ['hudship', 'hudenergy', 'hudburn',
+    check(names[36:41] == ['hudship', 'hudenergy', 'hudburn',
           'retquad', 'retcenter'],
-          'bin texture order tail matches (incl reticle art)')
+          'bin texture order gauge/reticle block matches')
+    check(names[-3:] == ['ret_se4b', 'ret_lguna', 'ret_rguna'],
+          'bin texture order tail matches (reticle elements)')
     subs = u32(); sub_names = []
     for _ in range(subs):
         sub_names.append(name())
