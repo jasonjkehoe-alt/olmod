@@ -2107,6 +2107,7 @@ namespace GameMod
                 ", doors " + data.Doors.Count +
                 " (" + data.MirrorableDoorCount + " mirrorable)" +
                 ", robots " + data.Robots.Count +
+                ", bot_weapons " + data.BotWeapons.Count +
                 ", glass " + data.Glass.Count +
                 ", barrel_blasts " + data.BarrelBlasts.Count +
                 " (break sound " +
@@ -3913,12 +3914,19 @@ namespace GameMod
                 // bot_weapons[] deep validation (Dec 13, 2026
                 // consumer): additive section, absent in older
                 // sidecars (empty list, feature off -- not a
-                // refusal). Present but malformed refuses whole,
-                // like every other section: a half-parsed battery
-                // table must never drive a bot. consumer_active is
-                // recomputed here from the recipes, never trusted
-                // from the file: a sidecar claiming active with an
-                // unmapped battery is malformed data.
+                // refusal). A half-parsed battery table must
+                // never drive a bot, so a malformed RECORD is
+                // skipped whole (that bot stays stock) -- but
+                // since Dec 21 2026 (L4 steps/waits block: one
+                // misaligned battery refused the whole sidecar
+                // and every system it feeds) it degrades ALONE,
+                // loud FAIL-OPEN like room_ambient, and the
+                // rest of the sidecar loads. Only a section
+                // that is not an array at all still refuses.
+                // consumer_active is recomputed here from the
+                // recipes, never trusted from the file: a
+                // sidecar claiming active with an unmapped
+                // battery is malformed data (record skipped).
                 JToken botWeaponsToken = root["bot_weapons"];
                 if (botWeaponsToken != null)
                 {
@@ -3936,13 +3944,13 @@ namespace GameMod
                         {
                             refusalReason = "bot_weapons[" + i +
                                 "] is not an object";
-                            return null;
+                            goto NextBotWeapon;
                         }
                         if (GetString(rec, "role") != "bot_weapons")
                         {
                             refusalReason = "bot_weapons[" + i +
                                 "] role is not bot_weapons";
-                            return null;
+                            goto NextBotWeapon;
                         }
                         string gname = GetString(rec, "gname");
                         if (string.IsNullOrEmpty(gname) ||
@@ -3950,7 +3958,7 @@ namespace GameMod
                         {
                             refusalReason = "bot_weapons[" + i +
                                 "] gname missing or duplicate";
-                            return null;
+                            goto NextBotWeapon;
                         }
                         string bwEnemyType;
                         string bwSkinPrefab;
@@ -3962,7 +3970,7 @@ namespace GameMod
                             refusalReason = "bot_weapons[" + i +
                                 "] enemy_type/skin_prefab is not a " +
                                 "string or null";
-                            return null;
+                            goto NextBotWeapon;
                         }
                         bool matcenProd;
                         bool claimedActive;
@@ -3973,7 +3981,7 @@ namespace GameMod
                             refusalReason = "bot_weapons[" + i +
                                 "] matcen_prod/consumer_active is " +
                                 "not a boolean";
-                            return null;
+                            goto NextBotWeapon;
                         }
                         var bwRecord = new BotWeaponsRecord
                         {
@@ -3987,7 +3995,7 @@ namespace GameMod
                         {
                             refusalReason = "bot_weapons[" + i +
                                 "] instances is not an array";
-                            return null;
+                            goto NextBotWeapon;
                         }
                         for (int j = 0; j < instances.Count; j++)
                         {
@@ -4001,7 +4009,7 @@ namespace GameMod
                             {
                                 refusalReason = "bot_weapons[" + i +
                                     "] instances[" + j + "] malformed";
-                                return null;
+                                goto NextBotWeapon;
                             }
                             bwRecord.Instances.Add(
                                 new BotWeaponInstanceRecord
@@ -4024,7 +4032,7 @@ namespace GameMod
                                 "] batteries missing/empty or " +
                                 "unarmed flag disagrees with " +
                                 "battery count";
-                            return null;
+                            goto NextBotWeapon;
                         }
                         bool allMapped = true;
                         for (int j = 0; j < batteries.Count; j++)
@@ -4035,7 +4043,7 @@ namespace GameMod
                                 refusalReason = "bot_weapons[" + i +
                                     "] batteries[" + j +
                                     "] is not an object";
-                                return null;
+                                goto NextBotWeapon;
                             }
                             int batIndex;
                             string weapon = GetString(bat, "weapon");
@@ -4051,7 +4059,7 @@ namespace GameMod
                             {
                                 refusalReason = "bot_weapons[" + i +
                                     "] batteries[" + j + "] malformed";
-                                return null;
+                                goto NextBotWeapon;
                             }
                             float[] waitVals = new float[waits.Count];
                             bool waitsOk = true;
@@ -4090,7 +4098,7 @@ namespace GameMod
                                     "] waits are not non-negative " +
                                     "finite numbers with a " +
                                     "positive sum";
-                                return null;
+                                goto NextBotWeapon;
                             }
                             string fsName, fsFile;
                             if (!GetNullableString(bat,
@@ -4102,7 +4110,7 @@ namespace GameMod
                                     "] batteries[" + j +
                                     "] fire sound is not a string " +
                                     "or null";
-                                return null;
+                                goto NextBotWeapon;
                             }
                             var batRecord = new BotWeaponBatteryRecord
                             {
@@ -4187,7 +4195,7 @@ namespace GameMod
                                     refusalReason = "bot_weapons[" + i +
                                         "] batteries[" + j +
                                         "] overload recipe malformed";
-                                    return null;
+                                    goto NextBotWeapon;
                                 }
                                 batRecord.HasOverload = true;
                                 batRecord.Proj = proj;
@@ -4205,7 +4213,7 @@ namespace GameMod
                                         refusalReason = "bot_weapons[" +
                                             i + "] batteries[" + j +
                                             "] tint is not 3 numbers";
-                                        return null;
+                                        goto NextBotWeapon;
                                     }
                                     batRecord.HasTint = true;
                                     batRecord.Tint = new Color(
@@ -4218,7 +4226,7 @@ namespace GameMod
                                     refusalReason = "bot_weapons[" + i +
                                         "] batteries[" + j +
                                         "] clip is not a string or null";
-                                    return null;
+                                    goto NextBotWeapon;
                                 }
                                 batRecord.Clip = clip;
                                 JToken clipsToken = ov["clips"];
@@ -4258,7 +4266,7 @@ namespace GameMod
                                             "] clips is not a string/" +
                                             "null array aligned with " +
                                             "waits";
-                                        return null;
+                                        goto NextBotWeapon;
                                     }
                                     batRecord.Clips = clipVals;
                                 }
@@ -4313,7 +4321,7 @@ namespace GameMod
                                         refusalReason = "bot_weapons[" +
                                             i + "] batteries[" + j +
                                             "] visual recipe malformed";
-                                        return null;
+                                        goto NextBotWeapon;
                                     }
                                     batRecord.HasVisual = true;
                                     batRecord.VisualKind = kind;
@@ -4351,7 +4359,7 @@ namespace GameMod
                                         refusalReason = "bot_weapons[" +
                                             i + "] batteries[" + j +
                                             "] homing malformed";
-                                        return null;
+                                        goto NextBotWeapon;
                                     }
                                     batRecord.HasHoming = true;
                                     batRecord.Homing = homing;
@@ -4363,11 +4371,16 @@ namespace GameMod
                             }
                             // Per-step recipes (Dec 20 2026
                             // tank/turret): steps[] aligned
-                            // with waits. Present but
-                            // malformed refuses whole; every
-                            // step must carry a recipe or
-                            // the battery is not allMapped
-                            // (undriven whole, never half).
+                            // with waits (producer emits
+                            // effective-step space when
+                            // representable, raw-mask space
+                            // otherwise -- both aligned).
+                            // Present but malformed skips
+                            // this record alone (FAIL-OPEN
+                            // above); every step must carry
+                            // a recipe or the battery is not
+                            // allMapped (undriven whole,
+                            // never half).
                             JToken stepsToken = bat["steps"];
                             if (stepsToken != null &&
                                 stepsToken.Type != JTokenType.Null)
@@ -4383,7 +4396,7 @@ namespace GameMod
                                         "] batteries[" + j +
                                         "] steps is not an array " +
                                         "aligned with waits";
-                                    return null;
+                                    goto NextBotWeapon;
                                 }
                                 batRecord.Steps =
                                     new List<BotWeaponBatteryRecord>();
@@ -4418,7 +4431,7 @@ namespace GameMod
                                             "] steps[" + k + "] " +
                                             (stepRefusal ??
                                                 "malformed");
-                                        return null;
+                                        goto NextBotWeapon;
                                     }
                                     if (!stepRecord.HasOverload)
                                         allMapped = false;
@@ -4438,7 +4451,7 @@ namespace GameMod
                                 out meleeRefusal))
                         {
                             refusalReason = meleeRefusal;
-                            return null;
+                            goto NextBotWeapon;
                         }
                         if (claimedActive != allMapped)
                         {
@@ -4446,10 +4459,21 @@ namespace GameMod
                                 "] consumer_active " + claimedActive +
                                 " disagrees with its recipes (" +
                                 allMapped + ")";
-                            return null;
+                            goto NextBotWeapon;
                         }
                         bwRecord.ConsumerActive = allMapped;
                         data.BotWeapons.Add(bwRecord);
+                    NextBotWeapon:
+                        if (refusalReason != null)
+                        {
+                            Log("[D3Sidecar] FAIL-OPEN " +
+                                refusalReason +
+                                "; bot_weapons record " +
+                                "skipped (stock stands " +
+                                "for that bot), rest of " +
+                                "sidecar loads");
+                            refusalReason = null;
+                        }
                     }
                 }
 
