@@ -691,6 +691,37 @@ namespace GameMod
             return true;
         }
 
+        // Thief death drop graft (Dec 21 2026): wear the
+        // real D3 model for the spewed generic
+        // (ThiefAutoMap/HeadlightPowerup/Converter/Cloak/
+        // Invulnerability/primary names, AIGame.cpp
+        // SpewEverything) instead of the stock carrier.
+        // Fail-open: missing spec/assets leave stock.
+        internal static bool GraftDropVisual(Item item,
+            string d3Name)
+        {
+            try
+            {
+                if (item == null || item.transform == null)
+                    return false;
+                Spec spec = DecideSpec(d3Name);
+                if (spec == null)
+                    return false;
+                LoadVisualAssets();
+                LoadedSpec loaded;
+                if (!s_loaded.TryGetValue(spec.Id,
+                        out loaded))
+                    return false;
+                return ApplyVisual(item, loaded, d3Name);
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " GraftDropVisual failed " +
+                    "(fail open): " + ex.Message);
+                return false;
+            }
+        }
+
         internal static void Grant(Player player, Spec spec,
             D3Sidecar.PickupRecord rec)
         {

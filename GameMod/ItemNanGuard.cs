@@ -55,6 +55,12 @@ namespace GameMod
     // on the first finite scan, logging the restore.
     // Colliders that were already off (dead, relevance,
     // stock) are never touched.
+    //
+    // Dec 21 2026: bound identity pickups (PickupIdentity)
+    // and thief loot are repaired to their placed/drop
+    // position instead of neutralized -- the neutralize
+    // verdict deactivated the L2 afterburner + a quad
+    // carrier for a whole level.
     internal static class ItemNanGuard
     {
         private const string kTag = "[D3ItemNanGuard]";
@@ -375,6 +381,49 @@ namespace GameMod
                         s_nanItems++;
                     if (verdict == Verdict.Neutralize)
                     {
+                        // Bound identity pickup / thief
+                        // loot (Dec 21 2026): REPAIR to
+                        // the placed/drop position, never
+                        // neutralize. The old verdict
+                        // deactivated the L2 afterburner
+                        // carrier and a quad carrier for
+                        // the whole level (Jason: boost
+                        // missing, quad unfindable).
+                        // Identity items are D3 powerups;
+                        // losing one to a physics NaN is
+                        // a soft-lock class, repairing it
+                        // is free. Log once per instance.
+                        PickupIdentity.Bound bound =
+                            PickupIdentity.ForItem(item);
+                        if (PickupIdentity.DecideNanItem(
+                                badPos, bound != null) == 1)
+                        {
+                            t.position = bound.PlacedPos;
+                            ZeroVelocity(item.gameObject);
+                            Rigidbody brb = item.gameObject
+                                .GetComponent<Rigidbody>();
+                            if (brb != null)
+                            {
+                                brb.isKinematic = false;
+                                brb.detectCollisions = true;
+                            }
+                            if (!item.gameObject.activeSelf)
+                                item.gameObject
+                                    .SetActive(true);
+                            s_lastGood[id] =
+                                bound.PlacedPos;
+                            PickupIdentity.NoteRepair();
+                            if (s_seen.Add(id))
+                                Debug.Log(kTag +
+                                    " repaired identity " +
+                                    "item role=" + bound.Role +
+                                    " type=" + item.m_type +
+                                    " to placed pos " +
+                                    bound.PlacedPos +
+                                    " (NaN guard; NOT " +
+                                    "neutralized)");
+                            continue;
+                        }
                         Vector3 good;
                         t.position =
                             s_lastGood.TryGetValue(id,

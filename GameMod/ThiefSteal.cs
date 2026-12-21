@@ -220,6 +220,8 @@ namespace GameMod
             public float RearmAt;
             public float LastHp = -1f;
             public float SpewAt = -1f;
+            public Vector3 LastPos;
+            public bool HasLastPos;
             public readonly List<Stolen> Loot =
                 new List<Stolen>();
         }
@@ -382,6 +384,11 @@ namespace GameMod
                     s_dropped.RemoveAt(i);
                     continue;
                 }
+                // A deactivated drop (chunk/NaN guard) is
+                // reactivated, never silently unrecoverable
+                // (Dec 21 2026 death-drop class).
+                if (!d.Go.activeSelf)
+                    d.Go.SetActive(true);
                 if (Time.time - d.BornAt < 1.0f)
                     continue;
                 if (Vector3.Distance(
@@ -405,16 +412,32 @@ namespace GameMod
                 Robot robot = state.Robot;
                 if (robot == null)
                 {
-                    foreach (Stolen s in state.Loot)
-                        ReturnLoot(s);
-                    if (state.Loot.Count > 0)
-                        Debug.Log(kTag + " thief gone, "
-                            + "returned " + state.Loot.Count
-                            + " stolen item(s) directly");
+                    // Destroyed between ticks (explosion
+                    // removed it before m_dying was seen):
+                    // D3 DoDestroy still spews -- drop at
+                    // the last known position, do not
+                    // silently return loot directly.
+                    if (state.Loot.Count > 0 &&
+                        state.HasLastPos)
+                        DropLoot(state, state.LastPos,
+                            "death (destroyed)");
+                    else
+                    {
+                        foreach (Stolen s in state.Loot)
+                            ReturnLoot(s);
+                        if (state.Loot.Count > 0)
+                            Debug.Log(kTag + " thief gone "
+                                + "with no last pos, "
+                                + "returned "
+                                + state.Loot.Count
+                                + " stolen item(s) directly");
+                    }
                     dead.Add(kv.Key);
                     continue;
                 }
-                if (robot.m_dying)
+                state.LastPos = robot.transform.position;
+                state.HasLastPos = true;
+                if (robot.m_dying || robot.m_hp <= 0f)
                 {
                     DropLoot(state,
                         robot.transform.position, "death");
@@ -441,7 +464,8 @@ namespace GameMod
                 }
                 float dist = Vector3.Distance(
                     robot.transform.position, playerPos);
-                if (dist <= 2.2f
+                if (dist <= BumpRadius(robot,
+                        player.c_player_ship)
                     && Time.time >= state.RearmAt)
                 {
                     state.RearmAt = Time.time + 1.5f;
@@ -450,6 +474,110 @@ namespace GameMod
             }
             foreach (int id in dead)
                 s_thieves.Remove(id);
+        }
+
+        // D3 steal trigger is the melee hit (thief hull
+        // contacts ship hull), not a fixed centre distance:
+        // bump radius = thief bounds + ship bounds + slack,
+        // clamped so a huge bounds read cannot steal
+        // across a room. Pure core verifier-driven.
+        internal static float BumpRadiusFor(float thiefR,
+            float shipR)
+        {
+            float r = thiefR + shipR + 0.3f;
+            if (r < 2.2f) r = 2.2f;
+            if (r > 4.0f) r = 4.0f;
+            return r;
+        }
+
+        private static float BumpRadius(Robot robot,
+            PlayerShip ship)
+        {
+            float thiefR = 0f, shipR = 0f;
+            try
+            {
+                foreach (Collider c in robot
+                             .GetComponentsInChildren<
+                                 Collider>(true))
+                    if (c != null && c.enabled)
+                        thiefR = Math.Max(thiefR,
+                            c.bounds.extents.magnitude);
+                if (ship != null)
+                    foreach (Collider c in ship
+                                 .GetComponentsInChildren<
+                                     Collider>(true))
+                        if (c != null && c.enabled)
+                            shipR = Math.Max(shipR,
+                                c.bounds.extents.magnitude);
+            }
+            catch (Exception) { }
+            return BumpRadiusFor(thiefR, shipR);
+        }
+
+        // D3 spewed generic per stolen entry (AIGame.cpp
+        // SpewEverything L6746-6842): the drop wears this
+        // identity's real D3 model. Pure, verifier-driven.
+        internal static string DropD3Name(int kind, int id,
+            string name)
+        {
+            if (kind == 2)
+            {
+                switch (id)
+                {
+                    case 1: return "ThiefAutoMap";
+                    case 2: return "HeadlightPowerup";
+                    case 3: return "Converter";
+                    case 4: return "Cloak";
+                    case 5: return "Invulnerability";
+                    case 6: return "Rapidfire";
+                    case 7: return "QuadLaser";
+                    default: return name;
+                }
+            }
+            if (kind == 0 && id == 5)
+                return "Superlaser";
+            return name;
+        }
+
+        // Stock carrier prefab name per stolen entry.
+        // Pure, verifier-driven. Quad rides the IMPULSE
+        // carrier (its placed-pickup carrier), never the
+        // rapid carrier; automap/headlight/converter ride
+        // a neutral ammo carrier under their D3 graft,
+        // never the afterburner/energy identity carriers.
+        internal static string PrefabNameFor(int kind,
+            int id)
+        {
+            if (kind == 0)
+            {
+                string[] items =
+                {
+                    "entity_item_impulse",
+                    "entity_item_cyclone",
+                    "entity_item_reflex",
+                    "entity_item_crusher",
+                    "entity_item_driller",
+                    "entity_item_impulse",
+                    "entity_item_lancer",
+                    "entity_item_flak",
+                    "entity_item_thunderbolt",
+                    "entity_item_reflex",
+                };
+                return id >= 0 && id < items.Length
+                    ? items[id] : "entity_item_ammo";
+            }
+            if (kind == 2)
+            {
+                switch (id)
+                {
+                    case 4: return "entity_item_cloak";
+                    case 5: return "entity_item_invuln";
+                    case 6: return "entity_item_rapid";
+                    case 7: return "entity_item_impulse";
+                    default: return "entity_item_ammo";
+                }
+            }
+            return null; // secondaries: carrier table
         }
 
         private static string EligibleCensus()
@@ -818,8 +946,13 @@ namespace GameMod
             PlayAt("RbtThiefOveracting", pos);
             if (state.Loot.Count == 0)
             {
+                // D3 truth (SpewEverything): a thief that
+                // stole nothing spews nothing on death.
+                // The stock robot shield/energy spew is
+                // separate and stands.
                 Debug.Log(kTag + " thief " + why
-                    + " with no loot");
+                    + " with no loot (D3: spews nothing; "
+                    + "stock robot spew stands)");
                 return;
             }
             Debug.Log(kTag + " thief " + why
@@ -842,71 +975,46 @@ namespace GameMod
 
         private static ItemPrefab PrefabFor(Stolen s)
         {
-            if (s.Kind == 0)
+            string name = PrefabNameFor(s.Kind, s.Id);
+            if (name != null)
             {
-                ItemPrefab[] items =
+                try
                 {
-                    ItemPrefab.entity_item_impulse,
-                    ItemPrefab.entity_item_cyclone,
-                    ItemPrefab.entity_item_reflex,
-                    ItemPrefab.entity_item_crusher,
-                    ItemPrefab.entity_item_driller,
-                    ItemPrefab.entity_item_impulse,
-                    ItemPrefab.entity_item_lancer,
-                    ItemPrefab.entity_item_flak,
-                    ItemPrefab.entity_item_thunderbolt,
-                    ItemPrefab.entity_item_reflex,
-                };
-                return items[s.Id];
-            }
-            if (s.Kind == 1)
-            {
-                switch (PlayerSecondaries
-                            .ThiefCarrier(s.Id - 10))
+                    return (ItemPrefab)Enum.Parse(
+                        typeof(ItemPrefab), name);
+                }
+                catch (Exception)
                 {
-                    case "FALCON":
-                        return ItemPrefab
-                            .entity_item_falcon4pack;
-                    case "HUNTER":
-                        return ItemPrefab
-                            .entity_item_hunter4pack;
-                    case "MISSILE_POD":
-                        return ItemPrefab
-                            .entity_item_missile_pod;
-                    case "CREEPER":
-                        return ItemPrefab
-                            .entity_item_creeper;
-                    case "NOVA":
-                        return ItemPrefab.entity_item_nova;
-                    case "DEVASTATOR":
-                        return ItemPrefab
-                            .entity_item_devastator;
-                    case "TIMEBOMB":
-                        return ItemPrefab
-                            .entity_item_timebomb;
-                    case "VORTEX":
-                        return ItemPrefab
-                            .entity_item_vortex;
-                    default:
-                        return ItemPrefab.entity_item_ammo;
+                    return ItemPrefab.entity_item_ammo;
                 }
             }
-            switch (s.Id)
+            switch (PlayerSecondaries
+                        .ThiefCarrier(s.Id - 10))
             {
-                case 1: return ItemPrefab
-                    .entity_item_upgrade_L1;
-                case 2: return ItemPrefab
-                    .entity_item_energy;
-                case 4: return ItemPrefab
-                    .entity_item_cloak;
-                case 5: return ItemPrefab
-                    .entity_item_invuln;
-                case 6: return ItemPrefab
-                    .entity_item_rapid;
-                case 7: return ItemPrefab
-                    .entity_item_rapid;
-                default: return ItemPrefab
-                    .entity_item_ammo;
+                case "FALCON":
+                    return ItemPrefab
+                        .entity_item_falcon4pack;
+                case "HUNTER":
+                    return ItemPrefab
+                        .entity_item_hunter4pack;
+                case "MISSILE_POD":
+                    return ItemPrefab
+                        .entity_item_missile_pod;
+                case "CREEPER":
+                    return ItemPrefab
+                        .entity_item_creeper;
+                case "NOVA":
+                    return ItemPrefab.entity_item_nova;
+                case "DEVASTATOR":
+                    return ItemPrefab
+                        .entity_item_devastator;
+                case "TIMEBOMB":
+                    return ItemPrefab
+                        .entity_item_timebomb;
+                case "VORTEX":
+                    return ItemPrefab.entity_item_vortex;
+                default:
+                    return ItemPrefab.entity_item_ammo;
             }
         }
 
@@ -926,10 +1034,39 @@ namespace GameMod
                          go.GetComponentsInChildren<Collider>(
                              true))
                     c.enabled = false;
+                Item dropItem = null;
                 foreach (Item item in
                          go.GetComponentsInChildren<Item>(
                              true))
+                {
                     item.enabled = false;
+                    if (dropItem == null)
+                        dropItem = item;
+                }
+                // Real D3 art for the spewed generic
+                // (Dec 21 2026): quad wears QuadLaser,
+                // accessories/primaries their coverage
+                // model; stock carrier is only the
+                // fail-open fallback. Protected from
+                // NaN-guard neutralization.
+                string d3Name = DropD3Name(s.Kind, s.Id,
+                    s.Name);
+                bool grafted = false;
+                if (dropItem != null)
+                {
+                    if (d3Name == "QuadLaser")
+                        grafted = PlayerWeapons
+                            .GraftQuadVisual(dropItem);
+                    else
+                        grafted = D3PickupCoverage
+                            .GraftDropVisual(dropItem,
+                                d3Name);
+                }
+                PickupIdentity.ProtectLoot(go, pos,
+                    d3Name);
+                Debug.Log(kTag + " drop visual " + d3Name +
+                    " grafted=" + grafted +
+                    " carrier=" + PrefabFor(s));
                 s_dropped.Add(new Dropped
                 {
                     Go = go, Loot = s,

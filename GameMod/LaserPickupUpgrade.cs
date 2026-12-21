@@ -60,6 +60,22 @@ namespace GameMod
                    data.MatchesSuperLaser(pos, kGateRadius);
         }
 
+        // Instance identity (Dec 21 2026, same class as
+        // quad/afterburner): bound super_laser carrier
+        // grants at any displacement.
+        internal static bool IsSuperLaserItem(
+            D3Sidecar.SidecarData data, Item item)
+        {
+            if (item == null || item.transform == null)
+                return false;
+            PickupIdentity.Bound b =
+                PickupIdentity.ForItem(item);
+            if (b != null && b.Role == "super_laser")
+                return true;
+            return IsSuperLaserPickup(data,
+                item.transform.position);
+        }
+
         static bool Prefix(Item __instance, Collider other)
         {
             try { return PrefixInner(__instance, other); }
@@ -81,8 +97,8 @@ namespace GameMod
             if (GameplayManager.IsMultiplayer) return true;
             if (__instance == null || __instance.m_type != ItemType.WEAPON_REFLEX) return true;
             if (GameplayManager.Level == null || !GameplayManager.Level.IsAddOn) return true;
-            if (!IsSuperLaserPickup(D3Sidecar.Get(),
-                    __instance.transform.position)) return true;
+            if (!IsSuperLaserItem(D3Sidecar.Get(),
+                    __instance)) return true;
 
             // We own this pickup (matched super_laser
             // identity). Dec 18 2026 quad-fix class: a
