@@ -247,6 +247,7 @@
     <Compile Include="EvaderDriver.cs" />
     <Compile Include="KeyframePlayer.cs" />
     <Compile Include="ClutterAnimation.cs" />
+    <Compile Include="ClutterLights.cs" />
     <Compile Include="ItemNanGuard.cs" />
     <Compile Include="CageCollision.cs" />
     <Compile Include="PickupVisualScale.cs" />

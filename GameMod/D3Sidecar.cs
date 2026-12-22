@@ -1074,6 +1074,15 @@ namespace GameMod
             public int Script;
         }
 
+        internal class ObjectRecord
+        {
+            public string Gname; // may be null
+            public string Type; // PROP_CLUTTER / ITEM / ...
+            public int Handle;
+            public Vector3 Pos;
+            public bool HasPos;
+        }
+
         internal class ScriptedLightingRecord
         {
             public string Kind;
@@ -1095,6 +1104,19 @@ namespace GameMod
             public string InitialTexture; // may be null
             public List<FaceSwapStage> Stages =
                 new List<FaceSwapStage>();
+            // placed_object_light payload (class 10, Dec 22
+            // 2026; empty/zero for other kinds). ClutterCount
+            // -1 = field absent (pre-Dec22 sidecar; the
+            // ClutterLights consumer joins objects[] instead).
+            public string Gname;
+            public int Count;
+            public int ClutterCount = -1;
+            public float LightDistM;
+            public float LightR, LightG, LightB;
+            public float LightR2, LightG2, LightB2;
+            public float TimeInterval;
+            public float Flicker;
+            public int LightFlags;
             // room_fog payload (empty for other kinds).
             public string TriggerMode; // level_start|single|all_of
             public List<FogTrigger> TriggerSet =
@@ -1819,6 +1841,15 @@ namespace GameMod
                 new List<RobotRecord>();
             public List<ScriptedLightingRecord> ScriptedLighting =
                 new List<ScriptedLightingRecord>();
+            // objects[] records (class 10, Dec 22 2026): every
+            // placed D3 object gname/type/pos, parsed for the
+            // ClutterLights join. Absent in older sidecars =
+            // empty list. Malformed records skip fail-open
+            // (section was previously unparsed; refusing whole
+            // on a shape this DLL never validated would break
+            // deployed sidecars for a cosmetic consumer).
+            public List<ObjectRecord> Objects =
+                new List<ObjectRecord>();
             public List<SoundsourceRecord> Soundsources =
                 new List<SoundsourceRecord>();
             public List<GoalRecord> Goals =
@@ -4926,6 +4957,7 @@ namespace GameMod
                 // Active face_texture_swap records deep-validate:
                 // console trigger with position, face geometry,
                 // stages sorted by at_s with named textures.
+                ParseObjects(root, data);
                 JToken scriptedToken = root["scripted_lighting"];
                 if (scriptedToken != null)
                 {
@@ -4963,6 +4995,29 @@ namespace GameMod
                             {
                                 refusalReason = "scripted_lighting[" +
                                     i + "] " + fogRefusal;
+                                return null;
+                            }
+                            data.ScriptedLighting.Add(slRecord);
+                            continue;
+                        }
+                        if (kind == "placed_object_light")
+                        {
+                            // Class 10 (Dec 22 2026): deep-parse
+                            // the D3 generic light payload for the
+                            // ClutterLights consumer. Deployed
+                            // sidecars carry consumer_active=false
+                            // (census era) and the consumer derives
+                            // eligibility from the fields; new
+                            // sidecars claim active only when the
+                            // fields prove eligibility, and an
+                            // active lie (dist<=0, rotating-owned,
+                            // zero clutter) refuses whole.
+                            string polRefusal;
+                            if (!ParsePlacedObjectLight(rec,
+                                    slRecord, out polRefusal))
+                            {
+                                refusalReason = "scripted_lighting[" +
+                                    i + "] " + polRefusal;
                                 return null;
                             }
                             data.ScriptedLighting.Add(slRecord);
@@ -7902,6 +7957,92 @@ namespace GameMod
                 Log("[D3Sidecar] script_state: " + skipped +
                     " record(s) skipped fail-open.");
             return true;
+        }
+
+        private static bool ParsePlacedObjectLight(JObject rec,
+            ScriptedLightingRecord slRecord, out string refusal)
+        {
+            refusal = null;
+            slRecord.Gname = GetString(rec, "gname");
+            int count;
+            if (GetInt(rec, "count", out count))
+                slRecord.Count = count;
+            int clutterCount;
+            if (GetInt(rec, "clutter_count", out clutterCount))
+                slRecord.ClutterCount = clutterCount;
+            float distM;
+            if (GetFloat(rec, "light_dist_m", out distM))
+                slRecord.LightDistM = distM;
+            float interval, flicker;
+            if (GetFloat(rec, "time_interval", out interval))
+                slRecord.TimeInterval = interval;
+            if (GetFloat(rec, "flicker", out flicker))
+                slRecord.Flicker = flicker;
+            int flags;
+            if (GetInt(rec, "light_flags", out flags))
+                slRecord.LightFlags = flags;
+            Vector3 rgb, rgb2;
+            if (GetPosArray(rec["light_rgb"], out rgb))
+            {
+                slRecord.LightR = rgb.x;
+                slRecord.LightG = rgb.y;
+                slRecord.LightB = rgb.z;
+            }
+            if (GetPosArray(rec["light_rgb2"], out rgb2))
+            {
+                slRecord.LightR2 = rgb2.x;
+                slRecord.LightG2 = rgb2.y;
+                slRecord.LightB2 = rgb2.z;
+            }
+            if (slRecord.ConsumerActive &&
+                !ClutterLights.IsEligible(slRecord.Gname,
+                    slRecord.LightDistM, slRecord.ClutterCount))
+            {
+                refusal = "placed_object_light " +
+                    slRecord.Gname + " claims consumer_active " +
+                    "but is not clutter-light eligible (dist_m=" +
+                    slRecord.LightDistM + ", clutter_count=" +
+                    slRecord.ClutterCount + ")";
+                return false;
+            }
+            return true;
+        }
+
+        // objects[] parse (class 10): fail-open per record.
+        private static void ParseObjects(JObject root,
+            SidecarData data)
+        {
+            JArray objects = root["objects"] as JArray;
+            if (objects == null)
+                return;
+            int skipped = 0;
+            for (int i = 0; i < objects.Count; i++)
+            {
+                JObject rec = objects[i] as JObject;
+                if (rec == null)
+                {
+                    skipped++;
+                    continue;
+                }
+                var obj = new ObjectRecord
+                {
+                    Gname = GetString(rec, "gname"),
+                    Type = GetString(rec, "type"),
+                };
+                int handle;
+                if (GetInt(rec, "handle", out handle))
+                    obj.Handle = handle;
+                Vector3 pos;
+                if (GetPosArray(rec["pos"], out pos))
+                {
+                    obj.Pos = pos;
+                    obj.HasPos = true;
+                }
+                data.Objects.Add(obj);
+            }
+            if (skipped > 0)
+                Log("[D3Sidecar] objects: " + skipped +
+                    " malformed record(s) skipped fail-open.");
         }
 
         private static bool ParseSpewers(JObject root,

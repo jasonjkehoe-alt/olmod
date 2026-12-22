@@ -109,6 +109,8 @@ namespace GameMod
         internal const int PrioStartLevelRoomFog = 832;
         internal const int PrioStartLevelStaticFog = 831;
         internal const int PrioStartLevelSpewerState = 826;
+        // Clutter/set-piece placed-object lights (class 10).
+        internal const int PrioStartLevelClutterLights = 828;
         internal const int PrioStartLevelLevelGoals = 825;
         internal const int PrioStartLevelScriptState = 822;
         internal const int PrioStartLevelRoomAmbient = 824;
