@@ -125,7 +125,10 @@ namespace GameMod
     // countermeasure counts recorded (no deploy consumer
     // exists yet -- named); buddy GuideBot upgrades recorded
     // (no GuideBot upgrade consumer exists -- named); data
-    // cartridge mission-inventory flag + message. Primaries/
+    // cartridge + all mission items (class 11: seismic/
+    // virus/rgcartridge/covert/camera/landpoint/data-
+    // interface/bypass) mission-inventory flag + message.
+    // Primaries/
     // gunboy/superlaser grants stay with PlayerWeapons/
     // LaserPickupUpgrade (graft only here). Thief: converter
     // accessory wired into ThiefSteal (was inert); cloak/
@@ -197,6 +200,45 @@ namespace GameMod
                 "Data Cartridge",
                 new[] { "Data Cartridge" },
                 new[] { "datacartridge" }),
+            // Mission-item inventory (class 11, Dec 22 2026):
+            // every MISSION_ITEM_IDENTITIES identity now has
+            // a spec, so none rides the stock ENERGY grant.
+            // Poc item meshes for these eight are not staged
+            // yet (named earmark, poc rebuild); graft misses
+            // fail open to the stock carrier visual at 1x,
+            // the grant + HUD message are the consumer.
+            S("seismicdisruptor", kGrantMission, 0,
+                "Seismic Disruptor",
+                new[] { "Seismic Disruptor" },
+                new[] { "seismicdisruptor" }),
+            S("virussample", kGrantMission, 0,
+                "Virus Sample",
+                new[] { "Virus Sample" },
+                new[] { "virussample" }),
+            S("rgcartridge", kGrantMission, 0,
+                "RG Cartridge",
+                new[] { "Rgcartridge" },
+                new[] { "rgcartridge" }),
+            S("coverttransmitter", kGrantMission, 0,
+                "Covert Transmitter",
+                new[] { "Covert Transmitter" },
+                new[] { "coverttransmitter" }),
+            S("cameramonitor", kGrantMission, 0,
+                "Camera Monitor",
+                new[] { "Camera Monitor" },
+                new[] { "cameramonitor" }),
+            S("landpoint", kGrantMission, 0,
+                "Landpoint",
+                new[] { "Landpoint" },
+                new[] { "landpoint" }),
+            S("datainterface", kGrantMission, 0,
+                "Data Interface",
+                new[] { "Data Interface" },
+                new[] { "datainterface" }),
+            S("bypassconnector", kGrantMission, 0,
+                "Bypass Connector",
+                new[] { "Bypass Connector" },
+                new[] { "bypassconnector" }),
             S("buddyextinguisher", kGrantBuddy, 0,
                 "GuideBot Fire Extinguisher",
                 new[] { "Buddyextinguisher" },
@@ -347,6 +389,13 @@ namespace GameMod
         internal static bool HasBuddy(string id)
         {
             return s_buddy.Contains(id);
+        }
+
+        // Mission-item inventory query (class 11): spec id
+        // form (seismicdisruptor, rgcartridge, ...).
+        internal static bool HasMission(string id)
+        {
+            return id != null && s_mission.Contains(id);
         }
 
         internal static bool HasConverter

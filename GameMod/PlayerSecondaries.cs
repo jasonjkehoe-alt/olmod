@@ -39,7 +39,8 @@ namespace GameMod
     // Projectile; D3 explode_size_m rides the sidecar for
     // the record), explosion art is the D3 explode_image
     // set staged in poc (Dec 21 2026 D3WeaponExplosion;
-    // trail/smoke art staged, consumer earmarked),
+    // smoke trail rsa consumed Dec 22 class 11 via
+    // D3WeaponTrail, five smoke identities),
     // Smart/Cyclone/Mega/Impact spawn
     // is the carrier's hard-coded pattern (Explode() spawns
     // by prefab type only; m_spawn_proj_* is never read),
@@ -796,6 +797,7 @@ namespace GameMod
         internal static void Tick()
         {
             D3Homing.Tick(Time.deltaTime);
+            D3WeaponTrail.Tick();
             if (!s_active)
                 return;
             if (Time.time <= s_enforceUntil)
@@ -1451,6 +1453,13 @@ namespace GameMod
                         SizeM = rec.ExplodeSizeM,
                         TimeS = rec.ExplodeTimeS,
                     };
+            // D3 smoke trail (class 11): weapon-page smoke
+            // name (rsa for Homing/Smart/Mega/Napalm Rocket/
+            // Black Shark) drives D3WeaponTrail puffs from
+            // the staged real D3 rsa.oaf frames.
+            if (D3WeaponTrail.ShouldTrack(rec.Smoke))
+                D3WeaponTrail.Track(proj, rec.Smoke,
+                    rec.Name);
             float factor = rec.DamageFactor;
             SetPrivateFloat(proj, "m_damage",
                 rec.GenericDamage * factor);
@@ -1605,6 +1614,7 @@ namespace GameMod
                 return;
             // D3 explode_image visual (Dec 21 2026) for
             // every tracked secondary, spawn-kind or not.
+            D3WeaponTrail.Untrack(proj);
             ExplodeState ex;
             if (s_explodeTracked.TryGetValue(
                     proj.GetInstanceID(), out ex))

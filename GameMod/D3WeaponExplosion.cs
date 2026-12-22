@@ -192,6 +192,209 @@ namespace GameMod
                     ex.Message);
             }
         }
+
+        // Trail puff (class 11): same staged frame sets,
+        // growing quad over the puff life.  Quiet on miss
+        // (Spawn already logs the set miss once).
+        internal static bool SpawnPuff(Vector3 pos,
+            string smoke, string label)
+        {
+            try
+            {
+                string key = KeyFor(smoke);
+                if (key == null)
+                    return false;
+                Material[] frames;
+                if (!s_frames.TryGetValue(key, out frames))
+                {
+                    PreloadPocAssets();
+                    if (!s_frames.TryGetValue(key, out frames))
+                    {
+                        if (s_missLogged.Add(key))
+                            Debug.Log(kTag + " no poc set for " +
+                                smoke + " (key " + key +
+                                "); no trail puff (earmark)");
+                        return false;
+                    }
+                }
+                var root = new GameObject(
+                    "D3WeaponTrailPuff_" + label);
+                root.transform.position = pos;
+                var driver = root.AddComponent<
+                    D3WeaponExplosionDriver>();
+                driver.Begin(pos,
+                    D3WeaponTrail.TrailPuffSizeM(0f),
+                    D3WeaponTrail.TrailPuffLifeS, frames,
+                    D3WeaponTrail.TrailPuffSizeM(1f));
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " puff failed (fail open): " +
+                    ex.Message);
+                return false;
+            }
+        }
+    }
+
+    // D3 secondary smoke-trail consumer (class 11, Dec 22
+    // 2026).  Weapon-page smoke name rides the sidecar
+    // (PlayerSecondaryRecord.Smoke, parsed since Dec 16,
+    // never consumed): rsa for Homing/Smart/Mega/Napalm
+    // Rocket/Black Shark, empty for the other five.  Real
+    // D3 art only: rsa.oaf 3 frames staged Dec 21 in poc
+    // (mat_weaponfx_rsa_*).  Stock carrier trail renderers
+    // are disabled by the mesh graft, so this fills the
+    // gap rather than doubling.  Puff cadence/size/life
+    // are NOT on the D3 weapon page (no trail rate field
+    // carried): distance-interval puffs are the named
+    // approximation, flight-tunable, like ClutterLights
+    // intensity.  Fail-open everywhere; cap tracked shots.
+    internal static class D3WeaponTrail
+    {
+        private const string kTag = "[D3WeaponTrail]";
+        // Render-proof tuned Dec 22: 0.4 m / 0.5 s / 1.0 m
+        // read as a solid opaque band offline; sparser,
+        // shorter, smaller puffs keep the D3 smoke read
+        // without hiding the missile.  Flight-tunable.
+        internal const float kIntervalM = 0.6f;
+        internal const float kPuffLifeS = 0.35f;
+        internal const float kPuffStartM = 0.3f;
+        internal const float kPuffEndM = 0.8f;
+        internal const int kMaxTracked = 64;
+
+        private class State
+        {
+            public Projectile Proj;
+            public string Smoke;
+            public string Label;
+            public Vector3 LastPos;
+            public float AccumM;
+            public int Puffs;
+        }
+
+        private static readonly Dictionary<int, State>
+            s_tracked = new Dictionary<int, State>();
+
+        // Pure decisions (offline-verifier driven).
+        public static bool ShouldTrack(string smoke)
+        {
+            return !string.IsNullOrEmpty(smoke);
+        }
+
+        public static float TrailPuffLifeS
+        {
+            get { return kPuffLifeS; }
+        }
+
+        public static float TrailPuffSizeM(float frac)
+        {
+            float f = frac < 0f ? 0f : (frac > 1f ? 1f : frac);
+            return kPuffStartM + (kPuffEndM - kPuffStartM) * f;
+        }
+
+        // Puffs owed for accumulated travel; remainder kept
+        // by caller (accum - due*interval).
+        public static int PuffsDue(float accumM,
+            float intervalM)
+        {
+            if (accumM < intervalM || intervalM <= 0f)
+                return 0;
+            return (int)(accumM / intervalM);
+        }
+
+        internal static void Track(Projectile proj,
+            string smoke, string label)
+        {
+            try
+            {
+                if (proj == null || !ShouldTrack(smoke))
+                    return;
+                if (s_tracked.Count >= kMaxTracked &&
+                    !s_tracked.ContainsKey(
+                        proj.GetInstanceID()))
+                {
+                    Debug.Log(kTag + " cap " + kMaxTracked +
+                        " reached; not tracking " + label);
+                    return;
+                }
+                s_tracked[proj.GetInstanceID()] = new State
+                {
+                    Proj = proj,
+                    Smoke = smoke,
+                    Label = label,
+                    LastPos = proj.transform.position,
+                    AccumM = 0f,
+                    Puffs = 0,
+                };
+                Debug.Log(kTag + " tracking " + label +
+                    " smoke=" + smoke);
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " Track failed (fail open): " +
+                    ex.Message);
+            }
+        }
+
+        internal static void Untrack(Projectile proj)
+        {
+            if (proj == null)
+                return;
+            State st;
+            if (s_tracked.TryGetValue(proj.GetInstanceID(),
+                    out st))
+            {
+                s_tracked.Remove(proj.GetInstanceID());
+                Debug.Log(kTag + " untrack " + st.Label +
+                    " puffs=" + st.Puffs);
+            }
+        }
+
+        internal static void Tick()
+        {
+            if (s_tracked.Count == 0)
+                return;
+            try
+            {
+                var dead = new List<int>();
+                foreach (KeyValuePair<int, State> kv in
+                         s_tracked)
+                {
+                    State st = kv.Value;
+                    Projectile proj = st.Proj;
+                    if (proj == null || !proj.m_alive)
+                    {
+                        dead.Add(kv.Key);
+                        continue;
+                    }
+                    Vector3 pos = proj.transform.position;
+                    st.AccumM += Vector3.Distance(
+                        st.LastPos, pos);
+                    st.LastPos = pos;
+                    int due = PuffsDue(st.AccumM, kIntervalM);
+                    if (due <= 0)
+                        continue;
+                    st.AccumM -= due * kIntervalM;
+                    // One puff per tick at the current pos:
+                    // a fast missile owes several intervals
+                    // per frame, spawning them stacked reads
+                    // as one blob; the interval still gates
+                    // cadence by distance.
+                    if (D3WeaponExplosion.SpawnPuff(pos,
+                            st.Smoke, st.Label))
+                        st.Puffs++;
+                }
+                foreach (int id in dead)
+                    s_tracked.Remove(id);
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " Tick failed (fail open): " +
+                    ex.Message);
+                s_tracked.Clear();
+            }
+        }
     }
 
     internal class D3WeaponExplosionDriver : MonoBehaviour
@@ -200,13 +403,17 @@ namespace GameMod
         private MeshRenderer m_mr;
         private Material[] m_frames;
         private float m_started, m_durationS;
+        private float m_quadM, m_growToM;
 
         internal void Begin(Vector3 pos, float quadM,
-            float durationS, Material[] frames)
+            float durationS, Material[] frames,
+            float growToM = 0f)
         {
             m_started = Time.time;
             m_durationS = durationS;
             m_frames = frames;
+            m_quadM = quadM;
+            m_growToM = growToM;
             m_go = new GameObject("WeaponExplosionSprite");
             m_go.transform.position = pos;
             m_go.transform.localScale =
@@ -233,6 +440,15 @@ namespace GameMod
                 return;
             }
             m_mr.enabled = true;
+            if (m_growToM > 0f && m_durationS > 0f)
+            {
+                float frac = Mathf.Clamp01(
+                    elapsed / m_durationS);
+                float size = m_quadM +
+                    (m_growToM - m_quadM) * frac;
+                m_go.transform.localScale =
+                    new Vector3(size, size, size);
+            }
             Camera cam = Camera.main;
             if (cam != null)
                 m_go.transform.rotation =
