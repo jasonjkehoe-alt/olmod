@@ -512,6 +512,13 @@ namespace GameMod
             public float SpawnPhysRotdrag;
             public float SpawnPhysFullRotthrust;
             public float SpawnThrustTimeS;
+            // Spawn visual art (Dec 22 2026 frag): spawn
+            // page particle/fire_image names + sprite size.
+            public string SpawnFireImage;
+            public string SpawnParticle;
+            public string SpawnExplodeImage;
+            public string SpawnSmoke;
+            public float SpawnSizeM;
             // Burn block (Napalm Rocket; null = all zero).
             public float BurnSecondsPerHit;
             public float BurnCapS;
@@ -6385,6 +6392,18 @@ namespace GameMod
                             if (GetNonNegativeFloat(spawn,
                                     "thrust_time", out pv))
                                 outRec.SpawnThrustTimeS = pv;
+                            outRec.SpawnFireImage =
+                                GetString(spawn, "fire_image");
+                            outRec.SpawnParticle =
+                                GetString(spawn, "particle");
+                            outRec.SpawnExplodeImage =
+                                GetString(spawn,
+                                    "explode_image");
+                            outRec.SpawnSmoke =
+                                GetString(spawn, "smoke");
+                            if (GetNonNegativeFloat(spawn,
+                                    "size_m", out pv))
+                                outRec.SpawnSizeM = pv;
                         }
                     }
                     JObject burn = rec["burn"] as JObject;
