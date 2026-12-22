@@ -131,6 +131,7 @@ namespace GameMod
         private static float s_loopStopAt;
         private static bool s_plasmaDryLogged;
         private static bool s_applyingBurn;
+        private static bool s_ownNapalmBlockedLogged;
         private static bool s_laserDamageLogged;
         // Rest-guns state (Dec 14): per-identity mask step,
         // charge/zoom hold tracking, Omega arc, Gunboy.
@@ -314,6 +315,31 @@ namespace GameMod
         {
             if (strand == 0) return 0f;
             return (strand == 1 ? 1f : -1f) * widthM * 1.5f;
+        }
+
+        // Napalm ignition owner rule (Dec 22 2026, Jason:
+        // firing napalm immediately hurt himself). D3
+        // damage.cpp SetNapalmDamageEffect ignites on a
+        // WF_NAPALM weapon-object collision, lava contact
+        // (collide.cpp) or contact with a burning object;
+        // the Napalm page impact_size is 0 (no blast /
+        // splash radius), so there is no firing-time
+        // self-splash. Owner immunity: the player's own
+        // stream never ignites the player. Bot stream on
+        // player, player stream on robots and bot-on-bot
+        // still ignite; contact/environment paths call
+        // Ignite directly and are untouched. Earmark:
+        // flying back through a lingering own blob does
+        // not re-ignite (D3 collide_player_and_weapon has
+        // no parent exemption; owner immunity wins per
+        // Jason Dec 22, revisit only on his word).
+        internal static bool NapalmIgnites(
+            bool ownerIsPlayer, bool ownerIsBot,
+            bool targetIsPlayer)
+        {
+            if (ownerIsPlayer && targetIsPlayer)
+                return false;
+            return ownerIsPlayer || ownerIsBot;
         }
 
         internal static float BurnTickDamage(float dps,
@@ -1547,13 +1573,24 @@ namespace GameMod
                 != null;
             // D3: WF_NAPALM ignites whatever it touches --
             // player stream on bots, bot stream on player,
-            // bot stream on bots, and the player's own
-            // stream back on the player (close-range wall
-            // splash / flying through own flame, Jason
-            // Dec 20). GuideBot exempt below (D3 scripts
-            // never kill it; burn would soft-lock guidance).
-            if (!playerShot && !botShot)
+            // bot stream on bots. The player's own stream
+            // never ignites the player (Dec 22 2026 owner
+            // immunity; the Dec 20 own-splash read hurt
+            // Jason on the trigger pull). GuideBot exempt
+            // below (D3 scripts never kill it; burn would
+            // soft-lock guidance).
+            if (!NapalmIgnites(playerShot, botShot,
+                    target is PlayerShip))
+            {
+                if (playerShot && target is PlayerShip &&
+                    !s_ownNapalmBlockedLogged)
+                {
+                    s_ownNapalmBlockedLogged = true;
+                    Debug.Log(kTag + " own napalm hit on" +
+                        " player ignored (owner immunity)");
+                }
                 return;
+            }
             D3Sidecar.PlayerWeaponRecord rec = Record(s_data, 7);
             if (rec == null || rec.BurnSecondsPerHit <= 0f)
                 return;
@@ -2591,19 +2628,16 @@ namespace GameMod
                         localDir, wait + 0.05f, spd, life,
                         dia, true);
                 }
-                // Self-ignition: firing point-blank into a
-                // wall splashes flame back (D3 explode/
-                // spray hit at close range). Ray forward
-                // 2.5 m; hit = ignite self. Named tuning
-                // distance, flight-tunable.
-                RaycastHit selfHit;
-                if (Physics.Raycast(
-                        ship.c_transform.position,
-                        ship.c_transform.forward,
-                        out selfHit, 2.5f))
-                    Ignite(ship, "own napalm splash at " +
-                        selfHit.distance.ToString("F1") +
-                        "m");
+                // No self-splash ignition (Dec 22 2026):
+                // the old unmasked 2.5 m forward raycast
+                // ignited Jason on the trigger pull (log:
+                // own splash at 0.7 m, L3 cave) -- any
+                // collider ahead counted as wall splash.
+                // D3 Napalm impact_size=0: no blast, no
+                // splash radius, no firing-time self-burn.
+                // Bot flames, burning-object contact and
+                // environmental fire still burn the player
+                // through their own paths.
             }
             catch (Exception ex)
             {
