@@ -135,6 +135,34 @@ namespace GameMod
                     s_pendingKind = kKindNone;
                     if (__instance == null)
                         return;
+                    // Dec 22 2026: bound instance identity
+                    // first (matcen-spawned items have no
+                    // placed record at their position).
+                    PickupIdentity.Bound bound =
+                        PickupIdentity.ForItem(__instance);
+                    if (bound != null && bound.Record != null)
+                    {
+                        float boundAmount;
+                        int boundKind = Decide(
+                            bound.Record.D3Name,
+                            __instance.m_type.ToString(),
+                            bound.Record.D3AmmoCount,
+                            D3Difficulty.CurrentDifficulty(),
+                            GameplayManager.IsMultiplayerActive,
+                            out boundAmount);
+                        if (boundKind != kKindNone)
+                        {
+                            s_pendingKind = boundKind;
+                            s_pendingAmount = boundAmount;
+                            Debug.Log(kTag + " " +
+                                bound.Record.D3Name + " (" +
+                                __instance.m_type +
+                                ") D3 amount " + boundAmount +
+                                " kind " + boundKind +
+                                " (bound)");
+                        }
+                        return;
+                    }
                     D3Sidecar.SidecarData data = D3Sidecar.Get();
                     if (data == null || data.Pickups.Count == 0)
                         return;

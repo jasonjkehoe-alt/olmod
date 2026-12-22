@@ -155,6 +155,7 @@
     <Compile Include="MatcenD3BotFix.cs" />
     <Compile Include="MatcenGhostFix.cs" />
     <Compile Include="MatcenD3Consumer.cs" />
+    <Compile Include="MatcenProduction.cs" />
     <Compile Include="DisableTimeCheat.cs" />
     <Compile Include="ExtendedConfig.cs" />
     <Compile Include="FastLoad.cs" />

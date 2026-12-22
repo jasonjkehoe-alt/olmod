@@ -892,6 +892,31 @@ namespace GameMod
             public int Status;
             public bool SpawnRandom;
             public string EmitReason;
+            // Full per-slot carry (Dec 22 2026 vehicles/actors
+            // + powerup matcens): name/kind/time/max/priority
+            // for EVERY prod slot, so the powerup spawner and
+            // the >2-slot enemy rotation consume D3 timing
+            // instead of the name:kind summary above.
+            // MaxAliveChildren -1 = absent/unbounded in D3
+            // data; ControlType -1 = absent.
+            public List<ProdSlot> ProdSlots =
+                new List<ProdSlot>();
+            public int MaxAliveChildren = -1;
+            public int ControlType = -1;
+        }
+
+        // One MTCN prod slot (Dec 22 2026). Kind is
+        // enemy/powerup/vehicle/unknown (converter
+        // _matcen_prod_kind). Time = D3 production seconds,
+        // Max = per-type alive cap (-1 none), Priority =
+        // D3 selection weight.
+        internal class ProdSlot
+        {
+            public string Name;
+            public string Kind;
+            public float Time;
+            public int Max = -1;
+            public int Priority;
         }
 
         // glass[] record (Dec 15, 2026 breakable glass; consumer
@@ -3853,12 +3878,28 @@ namespace GameMod
                             if (!GetNullableString(rec,
                                     "name", out mname))
                                 mname = null;
+                            int uMaxProd;
+                            if (!GetInt(rec, "max_prod",
+                                    out uMaxProd))
+                                uMaxProd = -1;
+                            float uPre, uPost;
+                            if (!GetFloat(rec,
+                                    "preprod_time", out uPre)
+                                || uPre < 0f)
+                                uPre = 0f;
+                            if (!GetFloat(rec,
+                                    "postprod_time", out uPost)
+                                || uPost < 0f)
+                                uPost = 0f;
                             MatcenRecord mrec =
                                 new MatcenRecord
                             {
                                 Pos = mpos,
                                 Segnum = -1,
                                 Name = mname,
+                                MaxProd = uMaxProd,
+                                PreprodTime = uPre,
+                                PostprodTime = uPost,
                             };
                             ParseMatcenCarry(rec, mrec);
                             data.MatcensUnemitted.Add(mrec);
@@ -10059,8 +10100,28 @@ namespace GameMod
                         string pname = GetString(p, "name");
                         string kind = GetString(p, "kind");
                         if (pname != null)
+                        {
                             mrec.Prods.Add(pname + ":" +
                                 (kind ?? "unknown"));
+                            float ptime;
+                            if (!GetFloat(p, "time",
+                                    out ptime) || ptime < 0f)
+                                ptime = 0f;
+                            int pmax, pprio;
+                            if (!GetInt(p, "max", out pmax))
+                                pmax = -1;
+                            if (!GetInt(p, "priority",
+                                    out pprio))
+                                pprio = 0;
+                            mrec.ProdSlots.Add(new ProdSlot
+                            {
+                                Name = pname,
+                                Kind = kind ?? "unknown",
+                                Time = ptime,
+                                Max = pmax,
+                                Priority = pprio,
+                            });
+                        }
                     }
                 }
                 JArray sounds = rec["sounds"] as JArray;
@@ -10084,6 +10145,13 @@ namespace GameMod
                 if (GetNullableString(rec, "emit_reason",
                         out reason))
                     mrec.EmitReason = reason;
+                int maxAlive, controlType;
+                if (GetInt(rec, "max_alive_children",
+                        out maxAlive))
+                    mrec.MaxAliveChildren = maxAlive;
+                if (GetInt(rec, "control_type",
+                        out controlType))
+                    mrec.ControlType = controlType;
             }
             catch (Exception)
             {

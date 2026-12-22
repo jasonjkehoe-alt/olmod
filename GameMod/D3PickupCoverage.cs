@@ -902,6 +902,22 @@ namespace GameMod
             D3Sidecar.SidecarData data = D3Sidecar.Get();
             if (data == null)
                 return true;
+            // Dec 22 2026: bound instance identity first
+            // (matcen-spawned / displaced items have no
+            // placed record at their position).
+            PickupIdentity.Bound bound =
+                PickupIdentity.ForItem(__instance);
+            if (bound != null && bound.Record != null)
+            {
+                D3PickupCoverage.Spec boundSpec =
+                    D3PickupCoverage.DecideSpec(
+                        bound.Record.D3Name);
+                if (boundSpec != null &&
+                    boundSpec.Grant !=
+                        D3PickupCoverage.kGrantStock)
+                    return GrantWithRecord(__instance, other,
+                        boundSpec, bound.Record);
+            }
             PickupMatch.Result match = PickupMatch.Match(data,
                 __instance.transform.position,
                 PickupMatch.kGateRadius, null);
@@ -922,6 +938,17 @@ namespace GameMod
             if (spec == null ||
                 spec.Grant == D3PickupCoverage.kGrantStock)
                 return true;
+            return GrantWithRecord(__instance, other, spec,
+                match.Record);
+        }
+
+        private static bool GrantWithRecord(Item __instance,
+            Collider other, D3PickupCoverage.Spec spec,
+            D3Sidecar.PickupRecord record)
+        {
+            PickupMatch.Result match = new PickupMatch.Result();
+            match.Record = record;
+            D3Sidecar.SidecarData data = D3Sidecar.Get();
 
             // Matched coverage identity (Dec 18 2026
             // quad-fix class): PickupReach gate, never a

@@ -669,7 +669,9 @@ namespace GameMod
                         Debug.Log(kTag + " skipped (no slot for type) matcen=" + mpos + " type=" + robot.robot_type);
                         return;
                     }
-                    string prod = (slot == 0) ? entry.prod1 : entry.prod2;
+                    string prod = MatcenProduction
+                        .RotationProdFor(matcen) ??
+                        ((slot == 0) ? entry.prod1 : entry.prod2);
                     GameObject pocPrefab = null;
                     if (!s_prefabSnapshot.TryGetValue(PrefabNameFor(robot.robot_type), out pocPrefab) || pocPrefab == null)
                     {

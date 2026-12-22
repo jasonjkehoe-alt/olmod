@@ -1138,7 +1138,12 @@ namespace GameMod
                     string spawnedType =
                         spawned.robot_type.ToString();
                     D3Sidecar.RobotRecord chosen = null;
-                    if (best.Prod1 != null &&
+                    string rotationProd = MatcenProduction
+                        .RotationProdFor(matcen);
+                    if (rotationProd != null)
+                        chosen = RecordForGname(data,
+                            rotationProd);
+                    else if (best.Prod1 != null &&
                         best.Prod1 == best.Prod2)
                         chosen = r1;
                     else

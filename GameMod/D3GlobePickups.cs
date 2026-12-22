@@ -474,6 +474,40 @@ namespace GameMod
             }
         }
 
+        // Spawned-item graft (Dec 22 2026 matcen powerup
+        // spawner): identity is known exactly, no proximity
+        // record needed. Fail-open: no spec/assets = stock.
+        internal static bool GraftGlobeVisual(Item item,
+            string d3Name)
+        {
+            try
+            {
+                if (item == null || item.transform == null ||
+                    d3Name == null)
+                    return false;
+                if (item.transform.Find(kVisualChildName) !=
+                    null)
+                    return true;
+                GlobeSpec spec = DecideSpec(
+                    item.m_type.ToString(), d3Name);
+                if (spec == null)
+                    return false;
+                if (!LoadVisualAssets())
+                    return false;
+                LoadedSpec loaded;
+                if (!s_loaded.TryGetValue(spec.Key,
+                        out loaded))
+                    return false;
+                return ApplyVisual(item, loaded);
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " GraftGlobeVisual failed " +
+                    "(fail open): " + ex.Message);
+                return false;
+            }
+        }
+
         private static bool ApplyVisual(Item item, LoadedSpec loaded)
         {
             Transform root = item.transform;

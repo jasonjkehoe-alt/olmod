@@ -625,6 +625,64 @@ namespace GameMod
             return match.Record;
         }
 
+        // Spawned-item graft (Dec 22 2026 matcen powerup
+        // spawner): identity record is bound exactly, no
+        // proximity match needed. Fail-open: missing
+        // mesh/record = stock carrier stands.
+        internal static bool GraftPickupVisual(Item item,
+            D3Sidecar.PickupRecord rec,
+            D3Sidecar.SidecarData data)
+        {
+            try
+            {
+                if (item == null || item.transform == null ||
+                    rec == null || data == null)
+                    return false;
+                if (item.transform.Find(kVisualName) != null)
+                    return true;
+                D3Sidecar.PlayerSecondaryRecord sec =
+                    Record(data, rec.PlayerSecondaryIndex);
+                if (sec == null)
+                    return false;
+                string key = PickupVisualKey(sec, rec.D3Name);
+                Mesh mesh;
+                Material[] mats;
+                if (!s_meshes.TryGetValue(key, out mesh) ||
+                    !s_meshMats.TryGetValue(key, out mats))
+                {
+                    Debug.Log(kTag + " pickup visual " + key +
+                        " missing for spawned " + rec.D3Name +
+                        "; stock item stands (earmark).");
+                    return false;
+                }
+                foreach (Renderer mr in
+                         item.GetComponentsInChildren<Renderer>(
+                             true))
+                    mr.enabled = false;
+                foreach (ParticleSystem ps in
+                         item.GetComponentsInChildren<
+                             ParticleSystem>(true))
+                    ps.Stop();
+                var go = new GameObject(kVisualName);
+                go.transform.SetParent(item.transform, false);
+                go.transform.localScale = Vector3.one *
+                    PickupVisualScale.kScale;
+                go.AddComponent<MeshFilter>().sharedMesh = mesh;
+                go.AddComponent<MeshRenderer>().sharedMaterials =
+                    mats;
+                Debug.Log(kTag + " pickup visual grafted " +
+                    key + " on spawned " + rec.D3Name +
+                    " at " + item.transform.position);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " GraftPickupVisual failed " +
+                    "(fail open): " + ex.Message);
+                return false;
+            }
+        }
+
         // Pickup items wear the D3 pickup model (quad-laser
         // graft precedent): hide stock renderers/particles,
         // graft mesh_<key>_item at the item origin.

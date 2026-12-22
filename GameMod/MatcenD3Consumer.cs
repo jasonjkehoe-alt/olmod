@@ -222,15 +222,17 @@ namespace GameMod
                         "] at " + u.Pos);
                 Debug.Log(kTag + " unemitted matcens=" +
                     data.MatcensUnemitted.Count +
-                    " (carried, no spawner yet)");
+                    " (powerup slots produce via " +
+                    "MatcenProduction; vehicle/empty/origin " +
+                    "carried, no spawner yet)");
             }
-            if (data.Matcens == null ||
-                data.Matcens.Count == 0)
-                return;
             RobotMatcen[] matcens =
                 UnityEngine.Object.FindObjectsOfType<RobotMatcen>();
             if (matcens == null)
-                return;
+                matcens = new RobotMatcen[0];
+            if (data.Matcens == null)
+                data.Matcens =
+                    new List<D3Sidecar.MatcenRecord>();
             foreach (RobotMatcen m in matcens)
             {
                 try
@@ -276,7 +278,18 @@ namespace GameMod
             Debug.Log(kTag + " bound " + s_bounds.Count +
                 " of " + matcens.Length + " matcen(s), sidecar" +
                 " records=" + data.Matcens.Count);
-            if (s_bounds.Count > 0 && s_driver == null)
+            // Dec 22 2026: powerup producers + >2-slot enemy
+            // rotation register from the same records.
+            var boundPairs = new List<KeyValuePair<
+                D3Sidecar.MatcenRecord, RobotMatcen>>();
+            foreach (Bound b in s_bounds)
+                boundPairs.Add(new KeyValuePair<
+                    D3Sidecar.MatcenRecord, RobotMatcen>(
+                    b.Record, b.Matcen));
+            MatcenProduction.StartLevel(data, boundPairs);
+            if ((s_bounds.Count > 0 ||
+                 MatcenProduction.HasWork) &&
+                s_driver == null)
             {
                 s_driver = new GameObject("MatcenD3Driver");
                 UnityEngine.Object.DontDestroyOnLoad(s_driver);
@@ -286,12 +299,11 @@ namespace GameMod
 
         internal static void Tick()
         {
-            if (s_bounds.Count == 0)
-                return;
             PlayerShip ship = GameManager.m_player_ship;
             if (ship == null || ship.transform == null)
                 return;
             Vector3 playerPos = ship.transform.position;
+            MatcenProduction.Tick(playerPos);
             foreach (Bound b in s_bounds)
             {
                 try
@@ -357,6 +369,8 @@ namespace GameMod
                     Bound b = BoundFor(__instance);
                     if (b == null)
                         return true;
+                    MatcenProduction.BeforeEnemySpawn(
+                        __instance);
                     if (TotalCapReached(
                             TotalSpawns(__instance),
                             b.Record.MaxProd))
@@ -371,6 +385,7 @@ namespace GameMod
                                 "/" + b.Record.MaxProd +
                                 ") -- production done (D3)");
                         }
+                        MatcenProduction.ClearRotation();
                         return false;
                     }
                 }
@@ -384,6 +399,7 @@ namespace GameMod
 
             private static void Postfix(RobotMatcen __instance)
             {
+                MatcenProduction.AfterEnemySpawn(__instance);
                 try
                 {
                     Bound b = BoundFor(__instance);

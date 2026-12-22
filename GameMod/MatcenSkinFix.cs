@@ -852,6 +852,20 @@ namespace GameMod
                     }
                     MatcenSkinEntry entry = s_entries[idx];
                     int slot = PickSlot((int)robot.robot_type, matcen.m_spawnable_robot_1, matcen.m_spawnable_robot_2);
+                    string rotationProd = MatcenProduction
+                        .RotationProdFor(matcen);
+                    if (rotationProd != null)
+                    {
+                        if (rotationProd == entry.prod1)
+                            slot = 0;
+                        else if (rotationProd == entry.prod2)
+                            slot = 1;
+                        else
+                        {
+                            Debug.Log(kTag + " skipped (rotation prod " + rotationProd + " has no registered skin clone; D3 body graft stands) matcen=" + mpos);
+                            return;
+                        }
+                    }
                     if (slot < 0)
                     {
                         Debug.Log(kTag + " skipped (no slot for type) matcen=" + mpos + " type=" + robot.robot_type);

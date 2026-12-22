@@ -2540,7 +2540,11 @@ namespace GameMod
                         if (type2 == null && rec.Gname == best.Prod2)
                             type2 = rec.EnemyType;
                     }
-                    string prod = ChooseMatcenProd(best.Prod1,
+                    // Dec 22 2026: >2-slot rotation prod
+                    // wins; identity follows the spawn.
+                    string prod = MatcenProduction
+                        .RotationProdFor(matcen) ??
+                        ChooseMatcenProd(best.Prod1,
                         best.Prod2, type1, type2,
                         spawned.robot_type.ToString());
                     if (prod == null)

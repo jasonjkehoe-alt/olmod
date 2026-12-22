@@ -352,7 +352,9 @@ namespace GameMod
                         ? RecordForGname(data, best.Prod1) : null;
                     D3Sidecar.RobotRecord r2 = best.Prod2 != null
                         ? RecordForGname(data, best.Prod2) : null;
-                    string prod = ChooseProd(
+                    string prod = MatcenProduction
+                        .RotationProdFor(matcen) ??
+                        ChooseProd(
                         best.Prod1, best.Prod2,
                         r1 != null ? r1.EnemyType : null,
                         r2 != null ? r2.EnemyType : null,
