@@ -2236,6 +2236,17 @@ namespace GameMod
         private static string s_levelKey;
         private static bool s_refused;
         private static string s_transientLoggedKey;
+        // Molasses fix Dec 22: deferral cache. Stale-geometry /
+        // geometry-not-ready deferrals were uncached, so every
+        // per-frame Get() caller re-read + SHA-256'd the .sp +
+        // double-parsed the sidecar (~47-82 ms/call, ~300 ms
+        // frames in menus after quitting a level). Cache the
+        // deferral keyed by (level key, loaded segment count):
+        // same key+count returns null with zero file I/O; a
+        // geometry change invalidates and retries once.
+        private static string s_deferKey;
+        private static int s_deferSegCount = -1;
+        internal static int DeferAttempts;
 
         // Last refusal/defer reason for the current level key
         // (D3Rebind fail-closed HUD/log, Dec 20 2026). Null
@@ -2300,6 +2311,15 @@ namespace GameMod
                 if (s_refused)
                     return null;
             }
+            if (s_deferKey == key)
+            {
+                string deferDetail;
+                int deferSeg = LoadedSegmentCount(out deferDetail);
+                if (deferSeg == s_deferSegCount)
+                    return null;
+                s_deferKey = null;
+                s_deferSegCount = -1;
+            }
 
             try
             {
@@ -2350,6 +2370,8 @@ namespace GameMod
                 // Geometry not populated yet: transient, NOT cached,
                 // so the next consumer call retries instead of the
                 // level being poisoned by an early call.
+                s_deferKey = key; s_deferSegCount = segmentCount;
+                DeferAttempts++;
                 LogTransientOnce(key,
                     "[D3Sidecar] level geometry not ready for " + levelName +
                     " (" + segmentDetail + "); sidecar load deferred, " +
@@ -2440,6 +2462,8 @@ namespace GameMod
                         "sp_segment_count mismatch") &&
                     SidecarHashMatches(text, spHash))
                 {
+                    s_deferKey = key; s_deferSegCount = segmentCount;
+                    DeferAttempts++;
                     LogTransientOnce(key,
                         "[D3Sidecar] stale geometry for " +
                         levelName + " (loaded segment count " +
@@ -2454,6 +2478,7 @@ namespace GameMod
 
             data.SpHashVerified = spHash != null;
             LastRefusal = null;
+            s_deferKey = null; s_deferSegCount = -1;
             s_data = data;
             s_refused = false;
             s_levelKey = key;

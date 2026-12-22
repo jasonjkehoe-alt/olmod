@@ -964,6 +964,30 @@ namespace GameMod
             }
         }
 
+        // DoModeCoward NRE guard (Dec 22 molasses audit:
+        // 9,440 NREs in Jason's L3 log, c_anim.speed unguarded
+        // on D3 grafts without Animator). Swallow NRE, log
+        // once per robot; AI proceeds next tick.
+        [HarmonyPatch(typeof(Robot), "DoModeCoward")]
+        internal static class DoModeCowardPatch
+        {
+            private static Exception Finalizer(
+                Robot __instance, Exception __exception)
+            {
+                if (__exception is NullReferenceException)
+                {
+                    if (__instance != null &&
+                        s_logged.Add(
+                            __instance.GetInstanceID()))
+                        Debug.Log(kTag +
+                            " swallowed DoModeCoward NRE for " +
+                            __instance.robot_type);
+                    return null;
+                }
+                return __exception;
+            }
+        }
+
         [HarmonyPatch(typeof(Robot), "ClawSetAnimationState")]
         internal static class ClawSetAnimationStatePatch
         {
