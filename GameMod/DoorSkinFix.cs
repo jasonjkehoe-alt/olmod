@@ -446,6 +446,44 @@ namespace GameMod
             return SkinDecision.SkipNotStock;
         }
 
+        // ZERO-SKIN FALLBACK (Dec 22 2026, Jason L3 flight):
+        // every FOUNDRY1 door (13 in L3, Industrial 4/5/6/7)
+        // rendered stock Overload while the log read
+        // matched=25 skinned=112 -- the table's skin_materials
+        // said p_spider_1B, the prefab's renderers all carry
+        // mat_door_foundryA, so all 117 FOUNDRY1 renderers
+        // were skipped_other and no gate measured prefab
+        // renderer materials against the stock list. A matched
+        // door whose clone resolved but whose stock list
+        // skins ZERO renderers is a stale stock list by
+        // construction: skin every non-automap, non-glow,
+        // non-null renderer (the frame shares the leaf
+        // material on every stock prefab) and log it loud.
+        // The converter table fix is the root fix; this makes
+        // the class impossible to ship silently again and
+        // skins already-deployed levels.
+        internal static bool ShouldFallbackSkin(int skinnedThisDoor,
+            int skippedNotStockThisDoor)
+        {
+            return skinnedThisDoor == 0 &&
+                skippedNotStockThisDoor > 0;
+        }
+
+        internal static SkinDecision DecideRendererFallback(
+            string rendererObjectName, string materialName)
+        {
+            if (!string.IsNullOrEmpty(rendererObjectName) &&
+                string.Equals(rendererObjectName,
+                    kAutomapObjectName, StringComparison.Ordinal))
+                return SkinDecision.SkipAutomap;
+            if (string.IsNullOrEmpty(materialName))
+                return SkinDecision.SkipNullMaterial;
+            if (string.Equals(materialName, kGlowMaterialName,
+                    StringComparison.Ordinal))
+                return SkinDecision.SkipGlow;
+            return SkinDecision.Skin;
+        }
+
         // TRANS-PANEL FIX (Nov 30, flight-proven): an ALIEN2 trans_panel
         // renderer carries TWO materials -- slot 0 = alien_door_01_glow
         // and slot 1 = alien_door_02 (a stock material). DecideRenderer
@@ -1004,6 +1042,8 @@ namespace GameMod
                     }
                 }
 
+                int skinnedBefore = counts.renderersSkinned;
+                int skippedOtherBefore = counts.skippedNotStock;
                 for (int i = 0; i < renderers.Length; i++)
                 {
                     MeshRenderer renderer = renderers[i];
@@ -1051,6 +1091,43 @@ namespace GameMod
                             counts.skippedNotStock++;
                             break;
                     }
+                }
+
+                // Zero-skin fallback (Dec 22 2026, see
+                // ShouldFallbackSkin): stock list matched no
+                // renderer on a matched door -- skin by prefab
+                // material instead of shipping stock silently.
+                // skipped_other is un-counted for the renderers
+                // the fallback skins, so the summary line reads
+                // what the player sees.
+                if (ShouldFallbackSkin(
+                        counts.renderersSkinned - skinnedBefore,
+                        counts.skippedNotStock - skippedOtherBefore))
+                {
+                    int fallbackSkinned = 0;
+                    for (int i = 0; i < renderers.Length; i++)
+                    {
+                        MeshRenderer renderer = renderers[i];
+                        if (renderer == null)
+                            continue;
+                        string rendererName = (renderer.gameObject != null) ? renderer.gameObject.name : null;
+                        string matName = (renderer.sharedMaterial != null) ? renderer.sharedMaterial.name : null;
+                        if (DecideRendererFallback(rendererName, matName) != SkinDecision.Skin)
+                            continue;
+                        if (!TryFillSlots(renderer, entry.stockMaterials, clone, ref counts))
+                        {
+                            renderer.sharedMaterial = clone;
+                            counts.renderersSkinned++;
+                        }
+                        fallbackSkinned++;
+                    }
+                    counts.skippedNotStock -= fallbackSkinned;
+                    Debug.Log(kTag + " FALLBACK " + entry.d3Type +
+                        " at " + matchPos + ": stock list [" +
+                        string.Join(",", entry.stockMaterials.ToArray()) +
+                        "] matched 0 renderers; skinned " +
+                        fallbackSkinned +
+                        " by prefab-material fallback (stale skin_materials?)");
                 }
 
                 // Dec 2 (ALIEN2 glow): every matched ALIEN2 door

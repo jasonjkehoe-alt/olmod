@@ -238,15 +238,23 @@ namespace GameMod
     // ExplodeNow uses) EVERY hit -- repeatable, 0.25 s
     // per-switch cooldown against pellet/link spam (named
     // tuning) -- and swallow the damage. The switch never
-    // dies, never latches in our code; script-side gating
-    // (ScriptBase.did_activate) still applies where the
-    // converter wired one-shot scripts.
+    // dies, never latches in our code.
     //
-    // EARMARKS (named, not silent): AmbSwitch31/11 clips are
-    // NOT in the poc bundle (string census Dec 20: 0 hits),
-    // so no switch click yet -- staging poc clips is the
-    // P0-2/P1-2 job. Toggle animation (aObjPlayAnim) is
-    // P1-1; stock carrier has no D3 model to animate.
+    // Dec 22 2026 (Jason L3 flight): the Dec 20 assumption
+    // that script-side gating still applies was WRONG for
+    // switches whose Dallas EVT_COLLIDE root has no
+    // converter-wired ON_DESTROY link: fired 0 links, no
+    // ScriptBase.did_activate ever set, ObserveFired saw
+    // nothing, RadioDoorLock scripts 9/17 never fired and
+    // the Datalink door stayed locked (85 hits in the log).
+    // A zero-link hit now notifies ScriptState.OnSwitchHit,
+    // which guard-prechecks and fires the switch's Dallas
+    // root(s) by name. With links, the wired script feeds
+    // ObserveFired as before (no double notification).
+    //
+    // EARMARKS (named, not silent): toggle animation
+    // (aObjPlayAnim, anim_carrier no_carrier on stock
+    // switches) still has no D3 model to animate.
     // mine_31 twist / mine_32 press keep their latch
     // behaviour untouched.
     public static class D3SwitchCarrierGuard
@@ -389,13 +397,18 @@ namespace GameMod
                                 SendMessageOptions
                                     .DontRequireReceiver);
                     }
+                    int scriptRoots = 0;
+                    if (linkCount == 0)
+                        scriptRoots = ScriptState.OnSwitchHit(
+                            g.Record.Pos, g.Record.Name);
                     Debug.Log(kTag + " switch '"
                         + (g.Record.Name ?? g.Record.Gname)
                         + "' (" + g.Record.Gname + ") hit #"
                         + g.FireCount + " at "
                         + __instance.transform.position
                         + ": fired " + linkCount
-                        + " link(s), damage swallowed "
+                        + " link(s), " + scriptRoots
+                        + " Dallas root(s), damage swallowed "
                         + "(D3 flags 1, not destroyable)");
                     return false;
                 }

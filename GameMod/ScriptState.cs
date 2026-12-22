@@ -658,6 +658,84 @@ namespace GameMod
             return !any;
         }
 
+        // Switch-hit root selection (Dec 22 2026, L3 RadioDoor
+        // flight): a Dallas EVT_COLLIDE root on a SWITCH object
+        // is observed by the switch carrier hit itself. Stock
+        // carrier switches with no converter-wired ON_DESTROY
+        // link (RadioDoorSwitch1/2, RadioToggle1-4,
+        // DataTransferSwitch in L3; 33 such roots across live
+        // L1-L10) produced no ScriptBase.did_activate for
+        // ObserveFired to see, so their scripts never fired
+        // while the guard swallowed every hit. Selection is
+        // by root name when the carrier record names the
+        // switch (exact, no cross-fire between co-located
+        // switches), else nearest root position within radius.
+        public static List<int> SelectSwitchRoots(
+            List<D3Sidecar.ScriptStateActionRecord> actions,
+            string switchName, Vector3 pos, float radius)
+        {
+            var roots = new List<int>();
+            if (actions == null)
+                return roots;
+            foreach (D3Sidecar.ScriptStateActionRecord a in actions)
+            {
+                if (a.Route != "object_activation" ||
+                    a.RootEvent != "EVT_COLLIDE" ||
+                    a.RootType != "SWITCH" ||
+                    (!a.ConsumerActive && !IsDoorOp(a)) ||
+                    roots.Contains(a.RootScript))
+                    continue;
+                bool nameMatch = !string.IsNullOrEmpty(switchName) &&
+                    !string.IsNullOrEmpty(a.RootName) &&
+                    string.Equals(a.RootName, switchName,
+                        StringComparison.Ordinal);
+                if (!string.IsNullOrEmpty(switchName) &&
+                    !string.IsNullOrEmpty(a.RootName) && !nameMatch)
+                    continue;
+                if (!nameMatch && (!a.HasRootPos ||
+                    Vector3.Distance(pos, a.RootPos) > radius))
+                    continue;
+                roots.Add(a.RootScript);
+            }
+            return roots;
+        }
+
+        // A switch root is repeatable when none of its own
+        // actions carries a self script-counter one-shot guard
+        // (ScriptActionCtr_NNN < 1): Dallas toggles
+        // (RadioToggle RadioAll roots) re-fire per hit and
+        // toggle their var, while RadioDoorLock/DataTransfer
+        // roots are one-shot by their ctr guard. Timer-chain
+        // handler actions flattened under the root do not
+        // decide this (same rule as RootGuardPasses).
+        public static bool IsRepeatableSwitchRoot(
+            List<D3Sidecar.ScriptStateActionRecord> actions,
+            int rootScript)
+        {
+            bool any = false;
+            if (actions == null)
+                return false;
+            foreach (D3Sidecar.ScriptStateActionRecord a in actions)
+            {
+                if (a.RootScript != rootScript ||
+                    a.Script != rootScript || a.Route == "timer")
+                    continue;
+                any = true;
+                if (a.GuardConditions == null)
+                    continue;
+                foreach (D3Sidecar.GuardConditionRecord c in
+                         a.GuardConditions)
+                {
+                    if (c.Kind == "script_counter" &&
+                        c.Index == rootScript &&
+                        ((c.Op == "<" && c.Value <= 1f) ||
+                         (c.Op == "<=" && c.Value < 1f)))
+                        return false;
+                }
+            }
+            return any;
+        }
+
         // Schedule every consumer_active action of one root
         // script at now + at_s (timer-chain stages included).
         // Returns how many were scheduled. ScriptFires counts
@@ -1746,6 +1824,70 @@ namespace GameMod
                 FireRoot(root, false);
             if (roots.Count > 0)
                 ApplyDue();
+        }
+
+        // Switch carrier hit observation (Dec 22 2026): called
+        // by D3SwitchCarrierGuard ONLY when the stock switch
+        // has zero triggered_on_death links -- with links, the
+        // converter-wired script's did_activate already feeds
+        // ObserveFired and a second notification would
+        // double-fire repeatable roots. Guard pre-check first:
+        // a held guard never consumes the root, the switch is
+        // repeatable and can be shot again (RadioDoorLock
+        // door actions wait for the other switch's counter;
+        // their anim/sound actions pass on the first hit).
+        // Returns roots fired.
+        internal static int OnSwitchHit(Vector3 pos,
+            string switchName)
+        {
+            try
+            {
+                if (s_store == null)
+                    return 0;
+                List<int> roots = ScriptStateCore.SelectSwitchRoots(
+                    s_actions, switchName, pos, kRootRadius);
+                int fired = 0;
+                foreach (int root in roots)
+                {
+                    bool repeatable =
+                        ScriptStateCore.IsRepeatableSwitchRoot(
+                            s_actions, root);
+                    if (!repeatable && s_firedRoots.Contains(root))
+                        continue;
+                    if (!ScriptStateCore.RootGuardPasses(
+                            s_store, s_actions, root))
+                    {
+                        Debug.Log(kTag + " switch root " + root +
+                            " (" + (switchName ?? "?") +
+                            ") guard held; not consumed.");
+                        continue;
+                    }
+                    UpdatePlayerPos();
+                    int n = ScriptStateCore.ScheduleRoot(
+                        s_store, s_actions, root, Now(), false);
+                    if (!repeatable)
+                        s_firedRoots.Add(root);
+                    if (n > 0)
+                    {
+                        fired++;
+                        Debug.Log(kTag + " switch root " + root +
+                            " fired by switch hit (" +
+                            (switchName ?? "?") + "); " + n +
+                            " action(s) scheduled" +
+                            (repeatable ? " (repeatable)" : "") +
+                            ".");
+                    }
+                }
+                if (fired > 0)
+                    ApplyDue();
+                return fired;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " switch-hit failed: " +
+                    ex.Message);
+                return 0;
+            }
         }
 
         private static T Nearest<T>(Vector3 pos, float radius)
