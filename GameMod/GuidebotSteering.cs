@@ -2599,16 +2599,23 @@ namespace GameMod
             {
                 SetDestination(__instance, sidecarLegDest,
                     "sidecar-leg " + sidecarLegName + " " + fromSeg + "->" + toSeg);
-                if (sidecarLegReassert)
-                {
-                    s_sidecarLegLastDest = sidecarLegDest;
-                    s_sidecarLegLastName = sidecarLegName;
-                    s_sidecarLegLastDestValid = true;
-                }
-                else
-                {
-                    s_sidecarLegLastDestValid = false;
-                }
+                // Dec 22 L3 routing fix: EVERY matched sidecar leg is
+                // frame-final, not only reassert=true (non-monotonic)
+                // legs. Monotonic legs (210 of 327 on L3) had
+                // reassert=false, so the DoPathFollow postfix ran
+                // HoldPortalLine after the prefix leg aim and its
+                // far-centre clamp staged a competing low portal aim
+                // (136.4,24.9,198.5) against the leg aim
+                // (135.3,65.8,198.4) on leg 2530->4365 -- dest and
+                // velocity flipped sign for hundreds of frames and
+                // the bot never crossed. One owner per leg: the
+                // matched leg aim is re-asserted frame-final (the
+                // sidecar reassert flag is retained in the data but
+                // no longer gates arbitration); NoProgressRecovery
+                // still runs after the re-assert in the postfix.
+                s_sidecarLegLastDest = sidecarLegDest;
+                s_sidecarLegLastName = sidecarLegName;
+                s_sidecarLegLastDestValid = true;
                 return;
             }
             // Sidecar leg handed back (waypoints exhausted or off-leg):
@@ -2933,9 +2940,15 @@ namespace GameMod
                     !IsTerrainCube(anchor))
                 {
                     bot.m_current_segment = anchor;
-                    Debug.Log("[GuidebotSteering] re-anchored bot segment " +
-                        tracked + " (terrain cube) -> " + anchor +
-                        " (indoor segment containing bot position)");
+                    // Stock recomputes the tracked segment from
+                    // position every frame, so in an overlap cube
+                    // this fires every frame (365 lines in the
+                    // Dec 22 L3 log). Throttle the log, not the fix.
+                    if (LevelSessionCore.ShouldLog(
+                            "guidebot-reanchor", Time.time, 5f))
+                        Debug.Log("[GuidebotSteering] re-anchored bot segment " +
+                            tracked + " (terrain cube) -> " + anchor +
+                            " (indoor segment containing bot position)");
                     return anchor;
                 }
                 return tracked;
@@ -5864,9 +5877,74 @@ namespace GameMod
             if (!EvalSidecarLegPure(matched, fromSeg, toSeg, botPos,
                 ref s_activeLegNextIndex, out dest))
                 return false;
+            dest = ClampSidecarLegDestinationY(dest, fromSeg, toSeg,
+                botPos);
             legName = matched.Name;
             wantReassert = matched.Reassert;
             return true;
+        }
+
+        // Dec 22 L3 routing fix -- unreachable waypoint height.
+        // Derived sidecar legs carry D3 node waypoints whose Y can
+        // sit far outside the traversing segments' volume (L3 leg
+        // r53_n0_n1_rev 2530->4365: waypoint y=65.8, segments span
+        // y 16.1-33.7; bot pressed the ceiling at y~33.6 for
+        // hundreds of frames, alternating against the portal
+        // clamp, never crossing into 4365. Same shape r31
+        // 2219->4290: waypoint y=69.2, segments y 45.2-55.4).
+        // Universal rule, no level/seg data: when the BOT is
+        // inside the traversing leg's Y range but the selected
+        // destination Y is >1 m outside it, the destination is
+        // unreachable through the leg's floor/ceiling -- aim
+        // dest Y at the leg volume's centre height (the height
+        // stock segment-centre following uses; clamping to the
+        // ceiling corner would press the door frame), preserving XZ
+        // direction. When the bot is also outside the range
+        // (vertical shaft / descent legs, where the leg owns the
+        // vertical travel) or the dest is only slightly outside
+        // (deliberate exit aims), the destination is untouched --
+        // L1 hand legs are unaffected (their selected dests are
+        // inside the leg Y range, or the bot is outside it).
+        static Vector3 ClampSidecarLegDestinationY(Vector3 dest,
+            int fromSeg, int toSeg, Vector3 botPos)
+        {
+            try
+            {
+                LevelData ld = GameManager.m_level_data;
+                if (ld == null || ld.Segments == null)
+                    return dest;
+                if (fromSeg < 0 || toSeg < 0 ||
+                    fromSeg >= ld.Segments.Length ||
+                    toSeg >= ld.Segments.Length)
+                    return dest;
+                float lo = Mathf.Min(
+                    ld.Segments[fromSeg].MinCornerPos.y,
+                    ld.Segments[toSeg].MinCornerPos.y);
+                float hi = Mathf.Max(
+                    ld.Segments[fromSeg].MaxCornerPos.y,
+                    ld.Segments[toSeg].MaxCornerPos.y);
+                if (botPos.y < lo || botPos.y > hi)
+                    return dest; // bot outside leg volume: leg owns Y
+                if (dest.y >= lo - 1f && dest.y <= hi + 1f)
+                    return dest; // reachable / deliberate slight exit
+                float clampedY = (lo + hi) * 0.5f;
+                if (LevelSessionCore.ShouldLog(
+                        "guidebot-leg-yclamp", Time.time, 5f))
+                    Debug.Log("[GuidebotSteering] sidecar-leg dest Y clamped " +
+                        dest.y.ToString("F1") + " -> " +
+                        clampedY.ToString("F1") + " (leg " + fromSeg +
+                        "->" + toSeg + " Y range " + lo.ToString("F1") +
+                        "-" + hi.ToString("F1") + ", bot Y " +
+                        botPos.y.ToString("F1") + ")");
+                dest.y = clampedY;
+                return dest;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[GuidebotSteering] leg Y clamp failed: " +
+                    ex.Message);
+                return dest;
+            }
         }
 
         // Read-only probe for HoldPortalLine Case E / Case F (does not mutate
@@ -7829,13 +7907,86 @@ namespace GameMod
             return segs;
         }
 
-        static void Prefix(int start_seg, int end_seg, bool is_guide_bot)
+        // Dec 22 L3 routing fix: anchored BFS endpoints, set by
+        // the prefix below and read by the postfix Pass-2 re-run.
+        static int s_bfsAnchoredStart = -1;
+        static int s_bfsAnchoredEnd = -1;
+
+        static void Prefix(ref int start_seg, ref int end_seg,
+            bool is_guide_bot)
         {
             // Only the GuideBot's BFS, and only the outermost call.
             if (!is_guide_bot || s_ffPass2Guard || s_ffBfsDepth > 0)
                 return;
+            s_bfsAnchoredStart = -1;
+            s_bfsAnchoredEnd = -1;
             try
             {
+                // Anchor terrain-cube endpoints to the indoor
+                // segment containing the bot/player position.
+                // Stock CreatePathToSegment starts the BFS at the
+                // position segment, which in an overlap area is a
+                // terrain cube (L3: 5234 over indoor 2219, 4796
+                // over 2520); ReanchorBotSegment only fixes
+                // m_current_segment, which stock recomputes from
+                // position every frame. A terrain-cube start can
+                // never exit: its portal neighbours are terrain
+                // cubes, all blocked below, so BFS 5234->2223 and
+                // 4796->3552 found no path in both passes while
+                // the anchored indoor BFS (2219->2223, 6 segs)
+                // exists. The autopilot gate had already deferred
+                // to indoor routing because the anchor reaches
+                // the goal -- so nobody owned the bot. Anchoring
+                // the endpoint here makes the BFS start where the
+                // bot physically is. True-outdoor endpoints (no
+                // indoor segment contains the position) are left
+                // alone: BFS honestly fails and the Autopilot
+                // owns outdoor travel.
+                if (Robot_DoPathfindMovement_GuidebotSteering
+                        .IsTerrainCube(start_seg))
+                {
+                    Robot bot = Robot.m_guidebot;
+                    if (bot != null && bot.transform != null)
+                    {
+                        int anchor = Robot_DoPathfindMovement_GuidebotSteering
+                            .ResolveAnchorSegment(
+                                bot.transform.position, start_seg);
+                        if (anchor >= 0 && anchor != start_seg &&
+                            !Robot_DoPathfindMovement_GuidebotSteering
+                                .IsTerrainCube(anchor))
+                        {
+                            if (LevelSessionCore.ShouldLog(
+                                    "guidebot-bfs-anchor", Time.time, 5f))
+                                Debug.Log("[GuidebotSteering] BFS start anchored " +
+                                    start_seg + " (terrain cube) -> " +
+                                    anchor + " (indoor segment containing bot)");
+                            start_seg = anchor;
+                            s_bfsAnchoredStart = anchor;
+                        }
+                    }
+                }
+                if (Robot_DoPathfindMovement_GuidebotSteering
+                        .IsTerrainCube(end_seg))
+                {
+                    try
+                    {
+                        if (GameManager.m_player_ship != null)
+                        {
+                            Vector3 playerPos = GameManager.m_player_ship
+                                .transform.position;
+                            int anchor = Robot_DoPathfindMovement_GuidebotSteering
+                                .ResolveAnchorSegment(playerPos, end_seg);
+                            if (anchor >= 0 && anchor != end_seg &&
+                                !Robot_DoPathfindMovement_GuidebotSteering
+                                    .IsTerrainCube(anchor))
+                            {
+                                end_seg = anchor;
+                                s_bfsAnchoredEnd = anchor;
+                            }
+                        }
+                    }
+                    catch (Exception) { }
+                }
                 // Pass 1: block active forcefields AND terrain cubes
                 // (endpoints exempted by BlockForcefieldSegments, so
                 // a bot/target in a terrain cube can still step to an
@@ -7889,20 +8040,26 @@ namespace GameMod
                 // honestly reports no route.
                 List<int> flipped2 = null;
                 List<PathfindingType> orig2 = null;
+                // Pass 2 must re-run from the same anchored
+                // endpoints Pass 1 used (Dec 22 routing fix).
+                int pass2Start = s_bfsAnchoredStart >= 0
+                    ? s_bfsAnchoredStart : start_seg;
+                int pass2End = s_bfsAnchoredEnd >= 0
+                    ? s_bfsAnchoredEnd : end_seg;
                 BlockForcefieldSegments(TerrainCubeSegments(),
-                    start_seg, end_seg, out flipped2, out orig2);
+                    pass2Start, pass2End, out flipped2, out orig2);
                 s_ffPass2Guard = true;
                 try
                 {
                     int len2;
                     float dist2;
-                    bool ok2 = Pathfinding.FindShortestPath(start_seg, end_seg, avoid_seg,
+                    bool ok2 = Pathfinding.FindShortestPath(pass2Start, pass2End, avoid_seg,
                         max_distance, path, out len2, out dist2, is_guide_bot);
                     __result = ok2;
                     path_length = len2;
                     path_distance = dist2;
                     Debug.Log("[GuidebotSteering] guidebot BFS Pass 1 found no path for " +
-                        start_seg + " -> " + end_seg +
+                        pass2Start + " -> " + pass2End +
                         " -- Pass 2 (forcefields allowed, terrain blocked) " +
                         (ok2 ? ("found a path (" + len2 + " segs)") : "also found no path"));
                 }
