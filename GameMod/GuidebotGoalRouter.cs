@@ -309,6 +309,23 @@ namespace GameMod
         private static bool s_activeTargetOutdoor;
         private static int s_activeItemIndex = -1;
         private static int s_appliedRouteSeg = -1;
+        // Dec 22: what the router is leading to (D3 goal vs F4
+        // command target vs the player) and how the current leg
+        // routes (indoor BFS / staging exit commit / outdoor
+        // Autopilot entry / outdoor point). Commands 4-7 ride the
+        // same ActivateTarget path as Find Objective.
+        internal enum TargetKind { Goal = 0, Command = 1, Player = 2 }
+        internal enum RouteMode
+        {
+            None = 0, Indoor = 1, StagingExit = 2,
+            OutdoorEntry = 3, OutdoorPoint = 4,
+        }
+        private static TargetKind s_targetKind = TargetKind.Goal;
+        private static RouteMode s_routeMode = RouteMode.None;
+        internal static TargetKind ActiveTargetKind
+        { get { return s_targetKind; } }
+        internal static RouteMode ActiveRouteMode
+        { get { return s_routeMode; } }
         private static bool s_forceReplan;
         private static Vector3 s_holdAimTarget;
         private static int s_lastGoalRev = -1;
@@ -362,6 +379,8 @@ namespace GameMod
             s_activeTargetOutdoor = false;
             s_activeItemIndex = -1;
             s_appliedRouteSeg = -1;
+            s_targetKind = TargetKind.Goal;
+            s_routeMode = RouteMode.None;
             s_forceReplan = false;
             s_holdAimTarget = Vector3.zero;
             s_lastGoalRev = LevelGoals.StateRevision;
@@ -385,6 +404,7 @@ namespace GameMod
             s_activeGoalIndex = -1;
             s_activeTargetSeg = -1;
             s_appliedRouteSeg = -1;
+            s_routeMode = RouteMode.None;
             s_forceReplan = false;
         }
 
@@ -537,40 +557,177 @@ namespace GameMod
             return best;
         }
 
-        // When the GuideBot is indoors and the target is outdoors, pick the
-        // nearest reachable handoff mouth's CommitSeg so indoor BFS flies the
-        // bot out to the terrain, where Outdoor Autopilot takes over seamlessly.
-        private static int SelectStagingSegmentForRoute(Robot bot, int botSeg,
-            Vector3 targetPos, int targetSeg, bool targetIsOutdoor)
+        // Universal route planning (Dec 22, L3 terrain wedge).
+        // Decides HOW the bot gets to a target without ever routing
+        // segment BFS through terrain cubes:
+        //   Indoor       bot anchors indoors and indoor BFS
+        //                (terrain+forcefield blocked, or marginal
+        //                forcefield-allowed tier) reaches target.
+        //   StagingExit  bot indoors, target not indoor-reachable
+        //                (other building / outdoors): route to the
+        //                exit handoff commit reachable from the
+        //                bot; on reaching it/outdoors the router
+        //                replans and the Autopilot takes the
+        //                outdoor leg to the entry funnel/target.
+        //   OutdoorEntry bot in terrain/outdoors, indoor target:
+        //                Autopilot funnel whose commit indoor-
+        //                reaches the target (forcefield-marginal
+        //                tier included). No CreatePath from terrain.
+        //   OutdoorPoint bot outdoors, outdoor target: Autopilot
+        //                outdoor point route.
+        // Returns false only when no tier routes (honest NO_ROUTE).
+        // Pure decision over sidecar handoffs + IndoorBfsDistance;
+        // no level/segment hardcoding.
+        internal static bool PlanRoute(Robot bot, Vector3 targetPos,
+            int targetSeg, bool targetIsOutdoor,
+            out int routeSeg, out RouteMode mode, out int botAnchorSeg)
         {
-            if (!targetIsOutdoor)
-                return targetSeg;
-            bool botOutdoor = botSeg >= 0 &&
-                Robot_DoPathfindMovement_GuidebotSteering.IsOutdoorTerrainCube(botSeg);
-            if (botOutdoor)
-                return targetSeg;
-
-            D3Sidecar.SidecarData sc = D3Sidecar.Get();
-            if (sc == null || sc.Nav == null || sc.Nav.Handoffs.Count == 0)
-                return targetSeg;
-
-            int bestCommit = -1;
-            float bestScore = float.MaxValue;
-            foreach (D3Sidecar.NavHandoffRecord h in sc.Nav.Handoffs)
+            routeSeg = -1;
+            mode = RouteMode.None;
+            botAnchorSeg = -1;
+            try
             {
-                if (h.CommitSeg < 0)
-                    continue;
-                if (h.DynamicGating && h.BlockerRef != null &&
-                    IsBlockerCurrentlyClosed(h.BlockerRef))
-                    continue;
-                float outDist = Vector3.Distance(h.OutdoorPos, targetPos);
-                if (outDist < bestScore)
+                if (bot == null || bot.transform == null)
+                    return false;
+                Vector3 botPos = bot.transform.position;
+                int tracked = bot.SegmentIndex;
+                botAnchorSeg = Robot_DoPathfindMovement_GuidebotSteering
+                    .ResolveAnchorSegment(botPos, tracked);
+                bool botIndoor = botAnchorSeg >= 0 &&
+                    !Robot_DoPathfindMovement_GuidebotSteering
+                        .IsTerrainCube(botAnchorSeg);
+                int targetAnchor = targetIsOutdoor
+                    ? targetSeg
+                    : Robot_DoPathfindMovement_GuidebotSteering
+                        .ResolveAnchorSegment(targetPos, targetSeg);
+
+                D3Sidecar.SidecarData sc = D3Sidecar.Get();
+                List<D3Sidecar.NavHandoffRecord> handoffs =
+                    sc != null && sc.Nav != null ? sc.Nav.Handoffs : null;
+
+                if (targetIsOutdoor)
                 {
-                    bestScore = outDist;
-                    bestCommit = h.CommitSeg;
+                    if (!botIndoor)
+                    {
+                        routeSeg = targetSeg;
+                        mode = RouteMode.OutdoorPoint;
+                        return true;
+                    }
+                    // Indoor -> outdoor: exit commit reachable from
+                    // the bot, nearest to the outdoor target.
+                    int bestCommit = -1;
+                    float bestScore = float.MaxValue;
+                    if (handoffs != null)
+                        foreach (D3Sidecar.NavHandoffRecord h in handoffs)
+                        {
+                            if (h.CommitSeg < 0)
+                                continue;
+                            if (h.DynamicGating && h.BlockerRef != null &&
+                                IsBlockerCurrentlyClosed(h.BlockerRef))
+                                continue;
+                            // Route to the outdoor mouth segment
+                            // (connector anchor at OutdoorPos), not
+                            // just the indoor commit, so the bot
+                            // actually exits (Dec 22).
+                            int mouthSeg = Robot_DoPathfindMovement_GuidebotSteering
+                                .ResolveAnchorSegment(h.OutdoorPos, -1);
+                            if (mouthSeg < 0)
+                                continue;
+                            float inDist = Robot_DoPathfindMovement_GuidebotSteering
+                                .IndoorBfsDistance(botAnchorSeg, mouthSeg, false);
+                            if (inDist < 0f)
+                                continue;
+                            float score = inDist +
+                                Vector3.Distance(h.OutdoorPos, targetPos);
+                            if (score < bestScore)
+                            {
+                                bestScore = score;
+                                bestCommit = mouthSeg;
+                            }
+                        }
+                    if (bestCommit < 0)
+                        return false;
+                    routeSeg = bestCommit;
+                    mode = RouteMode.StagingExit;
+                    return true;
                 }
+
+                // Indoor target.
+                if (targetAnchor < 0)
+                    return false;
+                if (botIndoor)
+                {
+                    float d = Robot_DoPathfindMovement_GuidebotSteering
+                        .IndoorBfsDistance(botAnchorSeg, targetAnchor, true);
+                    if (d < 0f)
+                        d = Robot_DoPathfindMovement_GuidebotSteering
+                            .IndoorBfsDistance(botAnchorSeg, targetAnchor, false);
+                    if (d >= 0f)
+                    {
+                        routeSeg = targetAnchor;
+                        mode = RouteMode.Indoor;
+                        return true;
+                    }
+                    // Other building: exit staging, provided some
+                    // entry funnel commit reaches the target.
+                    bool entryExists = false;
+                    int bestExit = -1;
+                    float bestExitScore = float.MaxValue;
+                    if (handoffs != null)
+                        foreach (D3Sidecar.NavHandoffRecord h in handoffs)
+                        {
+                            if (h.CommitSeg < 0)
+                                continue;
+                            if (Robot_DoPathfindMovement_GuidebotSteering
+                                    .IndoorBfsDistance(h.CommitSeg, targetAnchor, false) >= 0f)
+                                entryExists = true;
+                            if (h.DynamicGating && h.BlockerRef != null &&
+                                IsBlockerCurrentlyClosed(h.BlockerRef))
+                                continue;
+                            int mouthSeg = Robot_DoPathfindMovement_GuidebotSteering
+                                .ResolveAnchorSegment(h.OutdoorPos, -1);
+                            if (mouthSeg < 0)
+                                continue;
+                            float inDist = Robot_DoPathfindMovement_GuidebotSteering
+                                .IndoorBfsDistance(botAnchorSeg, mouthSeg, false);
+                            if (inDist < 0f)
+                                continue;
+                            if (inDist < bestExitScore)
+                            {
+                                bestExitScore = inDist;
+                                bestExit = mouthSeg;
+                            }
+                        }
+                    if (!entryExists || bestExit < 0)
+                        return false;
+                    routeSeg = bestExit;
+                    mode = RouteMode.StagingExit;
+                    return true;
+                }
+
+                // Bot in terrain/outdoors, indoor target: entry
+                // funnel must exist (Autopilot selects the actual
+                // funnel; here we only prove one routes).
+                if (handoffs != null)
+                    foreach (D3Sidecar.NavHandoffRecord h in handoffs)
+                    {
+                        if (h.CommitSeg < 0)
+                            continue;
+                        if (Robot_DoPathfindMovement_GuidebotSteering
+                                .IndoorBfsDistance(h.CommitSeg, targetAnchor, false) >= 0f)
+                        {
+                            routeSeg = targetAnchor;
+                            mode = RouteMode.OutdoorEntry;
+                            return true;
+                        }
+                    }
+                return false;
             }
-            return bestCommit >= 0 ? bestCommit : targetSeg;
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " PlanRoute failed: " + ex.Message);
+                return false;
+            }
         }
 
         internal static bool IsBlockerCurrentlyClosed(D3Sidecar.NavBlockerRefRecord bref)
@@ -694,73 +851,9 @@ namespace GameMod
                 Vector3 livePos = ResolveLiveTargetPos(
                     res.TargetPos, goalRec != null ? goalRec.CompMode : null);
                 int targetSeg = ResolveSegmentForWorldPos(livePos, res.TargetSeg, res.IsOutdoor);
-                int botSeg = bot.SegmentIndex;
-                int routeSeg = SelectStagingSegmentForRoute(
-                    bot, botSeg, livePos, targetSeg, res.IsOutdoor);
-
-                // Validate route unless we are heading to an outdoor target while
-                // already outdoors (Outdoor Autopilot handles outdoor->outdoor directly).
-                bool botOutdoor = botSeg >= 0 &&
-                    Robot_DoPathfindMovement_GuidebotSteering.IsOutdoorTerrainCube(botSeg);
-                bool routeOk = (res.IsOutdoor && botOutdoor);
-                if (!routeOk && routeSeg >= 0)
-                {
-                    s_forceReplan = true;
-                    float distOut;
-                    routeOk = bot.CreatePathToSegment(routeSeg, 9999f, out distOut);
-                    s_forceReplan = false;
-                }
-
-                if (!routeOk)
-                {
-                    Deactivate("NO_ROUTE");
-                    Hud("The goal isn't currently reachable.");
-                    PlayCue(SFXCue.guidebot_response_negative);
-                    Robot.GuidebotStatusString = "GOAL UNREACHABLE";
-                    Robot.AI_guidebot_submode = AIGuidebotSubmodeType.WANDER_NEAR_PLAYER;
-                    Robot.m_guidebot_goal = AIGuidebotSubmodeType.NONE;
-                    Debug.Log(kTag + " NO_ROUTE to goal " + res.GoalIndex +
-                        " (" + res.Title + ") targetSeg=" + targetSeg +
-                        " routeSeg=" + routeSeg + " outdoor=" + res.IsOutdoor +
-                        " -> fallback WANDER_NEAR_PLAYER");
-                    return false;
-                }
-
-                float now = (float)GameplayManager.m_game_time;
-                bool goalChanged = (s_activeGoalIndex != res.GoalIndex);
-                s_active = true;
-                s_activeGoalIndex = res.GoalIndex;
-                s_activeGoalTitle = res.Title;
-                s_activeTargetPos = livePos;
-                s_activeTargetSeg = targetSeg;
-                s_activeTargetOutdoor = res.IsOutdoor;
-                s_activeItemIndex = res.ItemIndex;
-                s_appliedRouteSeg = routeSeg;
-                s_phase = FollowPhase.Leading;
-                s_phaseEnteredTime = now;
-                s_lastPlayerVisibleTime = now;
-                s_fetchedAfterArrive = false;
-                AppliedRouteCount++;
-
-                Robot.AI_guidebot_submode = AIGuidebotSubmodeType.GO_TO_EXIT;
-                Robot.m_guidebot_goal = AIGuidebotSubmodeType.NONE;
-                Robot.m_guidebot_special_goal_segment = routeSeg;
-                Robot.m_guidebot_goal_segment = routeSeg;
-                Robot.m_guidebot_lead_mode = Robot.GuidebotLeadModes.TO_GOAL;
-                Robot.GuidebotStatusString = "OBJECTIVE: " + res.Title.ToUpperInvariant();
-                bot.sub_move_timer = 3f;
-                RefreshDeactivateTimer();
-
-                if (goalChanged)
-                {
-                    PlayCue(SFXCue.guidebot_command_follow);
-                    Hud("FOLLOW ME: " + res.Title.ToUpperInvariant());
-                }
-                Debug.Log(kTag + " ACTIVE goal " + res.GoalIndex + " (" + res.Title +
-                    ") item=" + res.ItemIndex + " pos=" + livePos +
-                    " targetSeg=" + targetSeg + " routeSeg=" + routeSeg +
-                    " outdoor=" + res.IsOutdoor + " appliedCount=" + AppliedRouteCount);
-                return true;
+                return ActivateTarget(bot, livePos, targetSeg,
+                    res.IsOutdoor, res.Title, res.GoalIndex,
+                    res.ItemIndex, TargetKind.Goal);
             }
             catch (Exception ex)
             {
@@ -769,9 +862,133 @@ namespace GameMod
             }
         }
 
+        // Shared activation for Find Objective and F4 find-*
+        // commands (Dec 22). Plans the route tier first; only an
+        // indoor/staging leg builds a segment path, and it builds
+        // it from the re-anchored indoor segment -- never BFS from
+        // a terrain cube (the L3 4804 wedge). Outdoor tiers set the
+        // goal segment and let the Autopilot engage next steering
+        // tick. NO_ROUTE is honest: HUD + wander fallback.
+        internal static bool ActivateTarget(Robot bot, Vector3 targetPos,
+            int targetSeg, bool targetOutdoor, string title,
+            int goalIndex, int itemIndex, TargetKind kind)
+        {
+            try
+            {
+                if (bot == null)
+                    bot = Robot.m_guidebot;
+                if (bot == null)
+                {
+                    Debug.Log(kTag + " ActivateTarget: no GuideBot");
+                    return false;
+                }
+                Robot_DoPathfindMovement_GuidebotSteering
+                    .ReanchorBotSegment(bot);
+                // Same-target re-activation is a no-op (Dec 22 log:
+                // 716 ACTIVE replans for one goal -- stock
+                // FindNextGuidebotObjective calls + F4 presses each
+                // rebuilt the path and reset phase/index, so the
+                // bot never got going). Refresh timers only.
+                if (s_active && s_targetKind == kind &&
+                    s_activeGoalIndex == goalIndex &&
+                    s_phase != FollowPhase.Arrived &&
+                    Vector3.Distance(s_activeTargetPos, targetPos) < 1.0f)
+                {
+                    RefreshDeactivateTimer();
+                    return true;
+                }
+                int routeSeg;
+                RouteMode mode;
+                int botAnchor;
+                bool routeOk = PlanRoute(bot, targetPos, targetSeg,
+                    targetOutdoor, out routeSeg, out mode, out botAnchor);
+                if (routeOk && (mode == RouteMode.Indoor ||
+                        mode == RouteMode.StagingExit))
+                {
+                    s_forceReplan = true;
+                    float distOut;
+                    routeOk = bot.CreatePathToSegment(
+                        routeSeg, 9999f, out distOut);
+                    s_forceReplan = false;
+                }
+                if (!routeOk)
+                {
+                    Deactivate("NO_ROUTE");
+                    Hud("The goal isn't currently reachable.");
+                    PlayCue(SFXCue.guidebot_response_negative);
+                    Robot.GuidebotStatusString = "GOAL UNREACHABLE";
+                    Robot.AI_guidebot_submode =
+                        AIGuidebotSubmodeType.WANDER_NEAR_PLAYER;
+                    Robot.m_guidebot_goal = AIGuidebotSubmodeType.NONE;
+                    Debug.Log(kTag + " NO_ROUTE to " + kind + " (" +
+                        title + ") targetSeg=" + targetSeg +
+                        " outdoor=" + targetOutdoor + " botAnchor=" +
+                        botAnchor + " -> fallback WANDER_NEAR_PLAYER");
+                    return false;
+                }
+                float now = (float)GameplayManager.m_game_time;
+                bool goalChanged = s_activeGoalIndex != goalIndex ||
+                    s_targetKind != kind || !s_active;
+                s_active = true;
+                s_targetKind = kind;
+                s_routeMode = mode;
+                s_activeGoalIndex = goalIndex;
+                s_activeGoalTitle = title;
+                s_activeTargetPos = targetPos;
+                s_activeTargetSeg = targetOutdoor
+                    ? targetSeg
+                    : Robot_DoPathfindMovement_GuidebotSteering
+                        .ResolveAnchorSegment(targetPos, targetSeg);
+                s_activeTargetOutdoor = targetOutdoor;
+                s_activeItemIndex = itemIndex;
+                s_appliedRouteSeg = routeSeg;
+                s_phase = FollowPhase.Leading;
+                s_phaseEnteredTime = now;
+                s_lastPlayerVisibleTime = now;
+                s_fetchedAfterArrive = false;
+                AppliedRouteCount++;
+                Robot.AI_guidebot_submode =
+                    AIGuidebotSubmodeType.GO_TO_EXIT;
+                Robot.m_guidebot_goal = AIGuidebotSubmodeType.NONE;
+                Robot.m_guidebot_special_goal_segment = routeSeg;
+                Robot.m_guidebot_goal_segment = routeSeg;
+                Robot.m_guidebot_lead_mode =
+                    Robot.GuidebotLeadModes.TO_GOAL;
+                Robot.GuidebotStatusString =
+                    "OBJECTIVE: " + (title ?? "").ToUpperInvariant();
+                bot.sub_move_timer = 3f;
+                RefreshDeactivateTimer();
+                if (goalChanged)
+                {
+                    PlayCue(SFXCue.guidebot_command_follow);
+                    Hud("FOLLOW ME: " + (title ?? "").ToUpperInvariant());
+                }
+                Debug.Log(kTag + " ACTIVE " + kind + " goal " +
+                    goalIndex + " (" + title + ") item=" + itemIndex +
+                    " pos=" + targetPos + " targetSeg=" +
+                    s_activeTargetSeg + " routeSeg=" + routeSeg +
+                    " mode=" + mode + " botAnchor=" + botAnchor +
+                    " outdoor=" + targetOutdoor +
+                    " appliedCount=" + AppliedRouteCount);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " ActivateTarget failed: " + ex);
+                return false;
+            }
+        }
+
         internal static void Tick(Robot bot)
         {
-            if (bot == null || !bot.m_is_guide_bot || !s_active)
+            if (bot == null || !bot.m_is_guide_bot)
+                return;
+            // Re-anchor even when the router is idle so return/
+            // escort/wander start from the indoor segment the bot
+            // is physically in, not an overlap terrain cube.
+            Robot_DoPathfindMovement_GuidebotSteering
+                .ReanchorBotSegment(bot);
+            if (!s_active)
                 return;
             try
             {
@@ -790,11 +1007,11 @@ namespace GameMod
 
                 // 1. Dynamic state-revision replanning (goal completed/enabled,
                 //    forcefield dropped/pass picked up, iris/door unlocked).
-                bool revChanged =
-                    s_lastGoalRev != LevelGoals.StateRevision ||
+                bool revChanged = s_targetKind == TargetKind.Goal &&
+                    (s_lastGoalRev != LevelGoals.StateRevision ||
                     s_lastFfRev != ForcefieldGates.StateRevision ||
                     s_lastCircRev != CircularDoorPatch.StateRevision ||
-                    s_lastDoorRev != ScriptState.DoorRevision;
+                    s_lastDoorRev != ScriptState.DoorRevision);
                 if (revChanged)
                 {
                     int prevGoal = s_activeGoalIndex;
@@ -806,6 +1023,51 @@ namespace GameMod
                     if (ok && prevGoal != s_activeGoalIndex)
                         PlayCue(SFXCue.guidebot_objective_found);
                     return;
+                }
+
+                // 1b. Staging-exit transition: bot reached the exit
+                // commit / is outdoors -- replan the same target so
+                // the outdoor Autopilot leg engages (Dec 22).
+                if (s_routeMode == RouteMode.StagingExit &&
+                    s_phase == FollowPhase.Leading)
+                {
+                    int tracked = bot.SegmentIndex;
+                    bool outdoors = tracked >= 0 &&
+                        Robot_DoPathfindMovement_GuidebotSteering
+                            .IsTerrainCube(tracked) &&
+                        Robot_DoPathfindMovement_GuidebotSteering
+                            .ResolveAnchorSegment(bot.transform.position,
+                                tracked) == tracked;
+                    bool atMouth = tracked == s_appliedRouteSeg;
+                    if (outdoors || atMouth)
+                    {
+                        // Flip to the outdoor leg directly (no
+                        // ActivateTarget replan loop): Autopilot
+                        // engages on OutdoorEntry/OutdoorPoint.
+                        s_routeMode = s_activeTargetOutdoor
+                            ? RouteMode.OutdoorPoint
+                            : RouteMode.OutdoorEntry;
+                        s_appliedRouteSeg = s_activeTargetSeg;
+                        Robot.m_guidebot_special_goal_segment =
+                            s_activeTargetSeg;
+                        Robot.m_guidebot_goal_segment =
+                            s_activeTargetSeg;
+                        s_forceReplan = true;
+                        Debug.Log(kTag + " staging exit reached (seg " +
+                            tracked + ", outdoors=" + outdoors +
+                            ") -- outdoor leg to " + s_activeGoalTitle +
+                            " mode=" + s_routeMode);
+                        return;
+                    }
+                }
+
+                // 1c. Player target (Return to Ship) tracks the ship.
+                if (s_targetKind == TargetKind.Player &&
+                    GameManager.m_player_ship != null)
+                {
+                    s_activeTargetPos =
+                        GameManager.m_player_ship.transform.position;
+                    s_activeTargetSeg = GameManager.m_player_ship.SegmentIndex;
                 }
 
                 // 2. Periodic multi-item / moving-target refresh (e.g. L2 turrets).
@@ -833,8 +1095,10 @@ namespace GameMod
                             if (ns >= 0 && ns != s_activeTargetSeg)
                             {
                                 s_activeTargetSeg = ns;
-                                int rs = SelectStagingSegmentForRoute(
-                                    bot, bot.SegmentIndex, updated, ns, s_activeTargetOutdoor);
+                                int rs; RouteMode rm; int ba;
+                                PlanRoute(bot, updated, ns,
+                                    s_activeTargetOutdoor,
+                                    out rs, out rm, out ba);
                                 if (rs >= 0 && rs != s_appliedRouteSeg)
                                 {
                                     s_appliedRouteSeg = rs;
@@ -908,7 +1172,8 @@ namespace GameMod
                 case FollowPhase.Returning:
                     Robot.m_guidebot_lead_mode = Robot.GuidebotLeadModes.TO_PLAYER;
                     Robot.GuidebotStatusString = "COMING BACK TO YOU";
-                    Hud("I AM COMING BACK TO GET YOU.");
+                    if (GuideBotCommands.ChatterEnabled)
+                        Hud("I AM COMING BACK TO GET YOU.");
                     float retDist;
                     try { bot.CreatePathToPlayer(9999f, out retDist, true); }
                     catch (Exception ex)
@@ -923,11 +1188,14 @@ namespace GameMod
                     if (evt == "player_rejoined")
                     {
                         PlayCue(SFXCue.guidebot_command_follow);
-                        Hud("COME ON!");
+                        if (GuideBotCommands.ChatterEnabled)
+                            Hud("COME ON!");
                     }
-                    int rs = SelectStagingSegmentForRoute(
-                        bot, bot.SegmentIndex, s_activeTargetPos,
-                        s_activeTargetSeg, s_activeTargetOutdoor);
+                    int rs; RouteMode rm; int ba;
+                    PlanRoute(bot, s_activeTargetPos,
+                        s_activeTargetSeg, s_activeTargetOutdoor,
+                        out rs, out rm, out ba);
+                    s_routeMode = rm;
                     if (rs >= 0)
                     {
                         s_appliedRouteSeg = rs;

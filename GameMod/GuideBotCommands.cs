@@ -15,23 +15,28 @@ namespace GameMod
     // powerup/my powerups/robot/thief/marker, escort, repair,
     // rename, use item, chatter toggle.
     //
-    // This skeleton wires only commands with a proven stock API
-    // path in this codebase:
-    //   1 Find Objective: Robot.FindNextGuidebotObjective(true)
-    //     -> Robot.m_guidebot_goal (GuidebotAutoExit precedent;
-    //     stock DoModeGuidebot applies via GuidebotSetGoal).
-    //   2 Return to Ship: m_guidebot_goal = GO_TO_PLAYER
-    //     (enum proven; GuidebotSetGoal handling UNPROVEN --
-    //     earmark, verify in flight/log before trusting).
-    //   3 Escort/Wait: m_guidebot_goal = WANDER_NEAR_PLAYER
-    //     (same earmark).
-    //   8 Chatter toggle: local flag only (no consumer yet).
-    // Find shield/energy/powerup/robot/thief/marker, exit ship,
-    // repair, rename, use item: menu entries present, command
-    // logs "not wired" -- named earmarks, never faked. Wiring
-    // find-* needs a proven way to set the special goal segment
-    // without stock lead logic overwriting it each tick; that
-    // probe is the next job, not guessed here.
+    // Dec 22 2026 (L3 flight: "menu comes up, commands don't
+    // act"): every menu entry now acts or is not on the menu.
+    //   1 Find Objective: GuidebotGoalRouter (universal route
+    //     tiers; L1 canonical spawn->key stock path preserved).
+    //   2 Return to Ship: router Player target (tracks ship) --
+    //     the old code set only m_guidebot_goal, which stock
+    //     GuidebotSetGoal overwrote; submode is what acts.
+    //   3 Escort/Wait: AI_guidebot_submode = WANDER_NEAR_PLAYER
+    //     (same fix; goal enum alone did nothing).
+    //   4/5/6 Find Shield/Energy/Powerup: nearest live item of
+    //     that type -> router Command target (same route tiers
+    //     as Find Objective, incl. terrain/outdoor staging).
+    //   7 Find Robot/Thief: thief if live, else nearest robot.
+    //   8 Chatter toggle: consumer is the router's phase HUD
+    //     messages (waiting/coming-back/come-on).
+    // Exit ship / repair / rename / use item / find marker have
+    // no honest implementation (bot always out, no supplies or
+    // markers in converted levels) and are NOT on the menu --
+    // removed Dec 22 instead of "(not wired)" entries Jason
+    // could press to no effect. Every command gives HUD
+    // feedback, including none-found / unreachable.
+    // Shift+1..8 are D3 quick commands (no menu needed).
     //
     // Driver pattern mirrors D3HudDriver (MonoBehaviour Update +
     // OnGUI, DontDestroyOnLoad). Spawned from a DoModeGuidebot
@@ -241,6 +246,7 @@ namespace GameMod
         private static GameObject s_driver;
         private static bool s_open;
         private static bool s_chatter = true;
+        internal static bool ChatterEnabled { get { return s_chatter; } }
         private static bool s_failed;
 
         internal static void EnsureDriver()
@@ -251,8 +257,7 @@ namespace GameMod
             UnityEngine.Object.DontDestroyOnLoad(s_driver);
             s_driver.AddComponent<GuideBotCommandsDriver>();
             Debug.Log("[GuideBotCommands] F4 menu driver live " +
-                "(skeleton: objective/return/escort/chatter " +
-                "wired, find-* earmarked)");
+                "(1-8 wired Dec 22; unwired D3 entries removed)");
         }
 
         internal static void Tick()
@@ -286,6 +291,17 @@ namespace GameMod
                 Debug.Log("[GuideBotCommands] F4 menu " +
                     (s_open ? "open" : "closed"));
                 return;
+            }
+            // D3 quick commands: Shift+number, menu closed.
+            if (!s_open && (Input.GetKey(KeyCode.LeftShift) ||
+                    Input.GetKey(KeyCode.RightShift)))
+            {
+                for (int n = 1; n <= 8; n++)
+                    if (Input.GetKeyDown(KeyCode.Alpha0 + n))
+                    {
+                        Command(n);
+                        return;
+                    }
             }
             if (!s_open)
                 return;
@@ -345,57 +361,225 @@ namespace GameMod
             }
         }
 
+        private static void Hud(string msg)
+        {
+            try { GameplayManager.AddHUDMessage(msg, -1, true); }
+            catch (Exception) { }
+            Debug.Log("[GuideBotCommands] " + msg);
+        }
+
+        private static Robot Bot()
+        {
+            return Robot.m_guidebot;
+        }
+
+        // Nearest live item matching a predicate, from the bot.
+        private static bool FindLiveItem(
+            Func<Item, bool> match, out Vector3 pos, out int seg,
+            out string label)
+        {
+            pos = Vector3.zero; seg = -1; label = null;
+            Robot bot = Bot();
+            if (bot == null || RobotManager.m_master_item_list == null)
+                return false;
+            Vector3 from = bot.transform.position;
+            float best = float.MaxValue;
+            for (int i = 0; i < RobotManager.m_master_item_list.Count; i++)
+            {
+                Item it = RobotManager.m_master_item_list[i];
+                if (it == null || it.gameObject == null ||
+                    !it.gameObject.activeInHierarchy || !match(it))
+                    continue;
+                float d = Vector3.Distance(from, it.transform.position);
+                if (d < best)
+                {
+                    best = d;
+                    pos = it.transform.position;
+                    seg = it.m_current_segment;
+                    label = it.m_type.ToString();
+                }
+            }
+            return seg >= 0 || best < float.MaxValue;
+        }
+
+        private static bool FindLiveRobot(out Vector3 pos, out int seg,
+            out string label)
+        {
+            pos = Vector3.zero; seg = -1; label = null;
+            Robot bot = Bot();
+            if (bot == null || RobotManager.m_master_robot_list == null)
+                return false;
+            Vector3 from = bot.transform.position;
+            float best = float.MaxValue;
+            float bestThief = float.MaxValue;
+            Vector3 thiefPos = Vector3.zero;
+            int thiefSeg = -1;
+            for (int i = 0; i < RobotManager.m_master_robot_list.Count; i++)
+            {
+                Robot r = RobotManager.m_master_robot_list[i];
+                if (r == null || r.m_is_guide_bot || r.c_go == null ||
+                    !r.c_go.activeInHierarchy || r.m_hp <= 0f)
+                    continue;
+                float d = Vector3.Distance(from, r.transform.position);
+                string name = r.c_go.name != null
+                    ? r.c_go.name.ToLowerInvariant() : "";
+                if (name.Contains("thief") && d < bestThief)
+                {
+                    bestThief = d;
+                    thiefPos = r.transform.position;
+                    thiefSeg = r.SegmentIndex;
+                }
+                if (d < best)
+                {
+                    best = d;
+                    pos = r.transform.position;
+                    seg = r.SegmentIndex;
+                    label = "ROBOT";
+                }
+            }
+            if (thiefSeg >= 0 || bestThief < float.MaxValue)
+            {
+                pos = thiefPos; seg = thiefSeg; label = "THIEF";
+                return true;
+            }
+            return best < float.MaxValue;
+        }
+
+        private static void FindTarget(string title, bool found,
+            Vector3 pos, int seg, string label)
+        {
+            Robot bot = Bot();
+            if (bot == null)
+            {
+                Hud("GUIDEBOT NOT DEPLOYED");
+                return;
+            }
+            if (!found)
+            {
+                Hud("NO " + title.ToUpperInvariant() + " FOUND");
+                return;
+            }
+            bool outdoor = seg >= 0 &&
+                Robot_DoPathfindMovement_GuidebotSteering
+                    .IsTerrainCube(seg) &&
+                Robot_DoPathfindMovement_GuidebotSteering
+                    .ResolveAnchorSegment(pos, seg) == seg;
+            bool ok = GuidebotGoalRouter.ActivateTarget(bot, pos, seg,
+                outdoor, title + (label != null ? " (" + label + ")" : ""),
+                -1, -1, GuidebotGoalRouter.TargetKind.Command);
+            if (!ok)
+                Hud(title.ToUpperInvariant() + " UNREACHABLE");
+        }
+
         private static void Command(int n)
         {
+            Robot bot = Bot();
             switch (n)
             {
                 case 1:
                     if (GuidebotGoalRouter.ShouldHandleFindObjective())
                     {
-                        GuidebotGoalRouter.ActivateCurrentGoal(Robot.m_guidebot);
+                        if (!GuidebotGoalRouter.ActivateCurrentGoal(bot))
+                            Hud("OBJECTIVE UNREACHABLE / NONE ACTIVE");
                         break;
                     }
                     int next = Robot.FindNextGuidebotObjective(
                         force_find: true);
                     if (next == -1)
                     {
-                        Debug.Log("[GuideBotCommands] find " +
-                            "objective: none remaining");
+                        Hud("NO OBJECTIVE REMAINING");
                         return;
                     }
                     Robot.m_guidebot_goal =
                         (AIGuidebotSubmodeType)next;
-                    Debug.Log("[GuideBotCommands] find objective" +
-                        " -> " + (AIGuidebotSubmodeType)next);
+                    Hud("FIND OBJECTIVE: " +
+                        (AIGuidebotSubmodeType)next);
                     break;
                 case 2:
-                    GuidebotGoalRouter.Deactivate("F4 return to ship");
-                    Robot.m_guidebot_goal =
-                        AIGuidebotSubmodeType.GO_TO_PLAYER;
-                    Debug.Log("[GuideBotCommands] return to ship" +
-                        " (GO_TO_PLAYER goal; SetGoal handling " +
-                        "unproven earmark)");
+                {
+                    // Return to Ship: router Player target tracks
+                    // the ship through the same route tiers.
+                    PlayerShip ship = GameManager.m_player_ship;
+                    if (bot == null || ship == null)
+                    {
+                        Hud("GUIDEBOT NOT DEPLOYED");
+                        break;
+                    }
+                    bool ok = GuidebotGoalRouter.ActivateTarget(bot,
+                        ship.transform.position, ship.SegmentIndex,
+                        ship.SegmentIndex >= 0 &&
+                            Robot_DoPathfindMovement_GuidebotSteering
+                                .IsTerrainCube(ship.SegmentIndex),
+                        "Return to Ship", -1, -1,
+                        GuidebotGoalRouter.TargetKind.Player);
+                    if (!ok)
+                    {
+                        // Fallback that still acts: stock submode.
+                        GuidebotGoalRouter.Deactivate("F4 return fallback");
+                        Robot.AI_guidebot_submode =
+                            AIGuidebotSubmodeType.GO_TO_PLAYER;
+                        Robot.m_guidebot_goal =
+                            AIGuidebotSubmodeType.NONE;
+                        Robot.m_guidebot_lead_mode =
+                            Robot.GuidebotLeadModes.TO_PLAYER;
+                        Hud("RETURNING TO SHIP");
+                    }
                     break;
+                }
                 case 3:
                     GuidebotGoalRouter.Deactivate("F4 escort/wait");
-                    Robot.m_guidebot_goal =
+                    Robot.AI_guidebot_submode =
                         AIGuidebotSubmodeType.WANDER_NEAR_PLAYER;
-                    Debug.Log("[GuideBotCommands] escort/wait " +
-                        "(WANDER_NEAR_PLAYER goal; unproven " +
-                        "earmark)");
+                    Robot.m_guidebot_goal = AIGuidebotSubmodeType.NONE;
+                    Robot.m_guidebot_lead_mode =
+                        Robot.GuidebotLeadModes.TO_PLAYER;
+                    Hud("GUIDEBOT ESCORTING / WAITING");
                     break;
+                case 4:
+                {
+                    Vector3 pos; int seg; string label;
+                    bool found = FindLiveItem(
+                        it => it.m_type == ItemType.POWERUP_SHIELD,
+                        out pos, out seg, out label);
+                    FindTarget("Shield", found, pos, seg, label);
+                    break;
+                }
+                case 5:
+                {
+                    Vector3 pos; int seg; string label;
+                    bool found = FindLiveItem(
+                        it => it.m_type == ItemType.POWERUP_ENERGY ||
+                              it.m_type == ItemType.POWERUP_AMMO,
+                        out pos, out seg, out label);
+                    FindTarget("Energy", found, pos, seg, label);
+                    break;
+                }
+                case 6:
+                {
+                    Vector3 pos; int seg; string label;
+                    bool found = FindLiveItem(
+                        it => it.m_type != ItemType.NONE &&
+                              it.m_type != ItemType.NUM &&
+                              it.m_type != ItemType.KEY_SECURITY,
+                        out pos, out seg, out label);
+                    FindTarget("Powerup", found, pos, seg, label);
+                    break;
+                }
+                case 7:
+                {
+                    Vector3 pos; int seg; string label;
+                    bool found = FindLiveRobot(out pos, out seg, out label);
+                    FindTarget("Robot", found, pos, seg, label);
+                    break;
+                }
                 case 8:
                     s_chatter = !s_chatter;
-                    Debug.Log("[GuideBotCommands] chatter " +
-                        (s_chatter ? "allowed" : "disallowed") +
-                        " (flag only, no consumer yet)");
+                    Hud("GUIDEBOT CHATTER " +
+                        (s_chatter ? "ON" : "OFF"));
                     break;
                 default:
-                    Debug.Log("[GuideBotCommands] command " + n +
-                        " not wired yet (find shield/energy/" +
-                        "powerup/robot/thief/marker, exit, " +
-                        "repair, rename, use item are named " +
-                        "earmarks; see report)");
+                    Hud("NO GUIDEBOT COMMAND " + n +
+                        " (1-8; exit/repair/rename/marker not in D3 levels)");
                     break;
             }
         }
@@ -414,12 +598,12 @@ namespace GameMod
                 "1 Find Objective",
                 "2 Return to Ship",
                 "3 Escort / Wait",
-                "4 Find Shield (not wired)",
-                "5 Find Energy (not wired)",
-                "6 Find Powerup (not wired)",
-                "7 Find Robot/Thief (not wired)",
+                "4 Find Shield",
+                "5 Find Energy",
+                "6 Find Powerup",
+                "7 Find Robot/Thief",
                 "8 Chatter " + (s_chatter ? "on" : "off"),
-                "9 Exit/Repair/Rename (not wired)",
+                "Shift+1-8 quick commands",
                 "Esc close",
             };
             GUI.Box(new Rect(40, 40, 320, 24 * lines.Length + 16),
