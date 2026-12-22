@@ -60,9 +60,109 @@ namespace GameMod
     // support + antivirus are implemented conservatively
     // below, control is a named earmark (no D3 evidence
     // found for what Buddycontrol does in SP).
+    // Dec 22 flight (Jason): napalm gun + bot flames
+    // opaque chunky, cannot see behind; D3 fire
+    // transparent smooth, see behind. Root cause
+    // measured on live poc: mat_napalm_blob_0..12 are
+    // Particles/Alpha Blended (SrcAlpha/OneMinus),
+    // _TintColor (0.5,0.5,0.5,0.5) => effective alpha
+    // 2*0.5*texA = texA, and texA is a binary mask
+    // (0/255, mean 30..133/255 by frame) over dark
+    // flame RGB. Normal blend REPLACES the background
+    // inside the mask; stacked stream quads saturate
+    // to opaque. D3 truth (viseffect.cpp DrawVisEffect
+    // SPRAY_INDEX): AT_SATURATE_TEXTURE =
+    // GL_SRC_ALPHA/GL_ONE additive (renderer
+    // HardwareOpenGL.cpp), alpha value val *
+    // FIREBALL_ALPHA (fireball.h 0.9), val = 1 to half
+    // life then linear fade to 0, ZWrite off. Additive
+    // never occludes: dst coefficient 1, flame adds
+    // texRGB*texA*0.9*val. Fix DLL-only: clone the
+    // poc frame materials to Particles/Additive
+    // (One/One; tint grey 0.5*0.9 = 0.45 so 2*tint =
+    // 0.9 = FIREBALL_ALPHA, texA binary so RGB mask
+    // carries the shape, black outside adds nothing),
+    // stream particles pick frame x fade-bucket clones
+    // for the D3 half-life fade. Same saturate clones
+    // feed bot FlameRAS, player blob/burn visuals
+    // (SaturateInPlace at their preloads). Damage,
+    // timing, diameter, spacing unchanged. Burn
+    // canopy overlay is OnGUI (no additive GUI blend):
+    // alpha cut 0.82/0.70 -> 0.45/0.38, named approx.
     internal static class NapalmStream
     {
         private const string kTag = "[D3NapalmStream]";
+        // D3 FIREBALL_ALPHA (fireball.h:169).
+        internal const float kFireballAlpha = 0.9f;
+
+        // Pure: D3 spray alpha by normalised life
+        // (viseffect.cpp val curve x FIREBALL_ALPHA).
+        public static float SprayAlpha(float normTime)
+        {
+            float t = normTime;
+            if (t < 0f) t = 0f;
+            if (t > 1f) t = 1f;
+            float val = t > 0.5f
+                ? 1f - (t - 0.5f) / 0.5f : 1f;
+            return val * kFireballAlpha;
+        }
+
+        // Pure: Particles/Additive tint grey for a D3
+        // saturate alpha (shader out = 2*tint*tex,
+        // One/One blend ignores tint alpha for RGB).
+        public static float AdditiveTintGrey(float alpha)
+        {
+            return 0.5f * alpha;
+        }
+
+        // Pure: fade bucket 0..8 (alpha factor 1..0 in
+        // eighths) for a normalised life.
+        public static int FadeBucket(float normTime)
+        {
+            float f = SprayAlpha(normTime) / kFireballAlpha;
+            int b = (int)Math.Round((1f - f) * 8f);
+            if (b < 0) b = 0;
+            if (b > 8) b = 8;
+            return b;
+        }
+
+        // Clone poc napalm frame materials to D3
+        // saturate/additive in place (idempotent).
+        // Fail-open: no additive shader = originals stand
+        // and log (opaque earmark, never silent).
+        internal static void SaturateInPlace(
+            List<Material> mats)
+        {
+            if (mats == null || mats.Count == 0)
+                return;
+            if (mats[0] != null && mats[0].name != null
+                && mats[0].name.EndsWith("_sat"))
+                return;
+            Shader sh = Shader.Find("Particles/Additive");
+            if (sh == null)
+            {
+                Debug.Log(kTag + " Particles/Additive " +
+                    "missing; alpha-blended napalm stands " +
+                    "(earmark)");
+                return;
+            }
+            float grey = AdditiveTintGrey(kFireballAlpha);
+            for (int i = 0; i < mats.Count; i++)
+            {
+                if (mats[i] == null) continue;
+                Material clone = new Material(mats[i]);
+                clone.shader = sh;
+                clone.name = mats[i].name + "_sat";
+                clone.SetColor("_TintColor",
+                    new Color(grey, grey, grey, grey));
+                clone.renderQueue = 3000;
+                mats[i] = clone;
+            }
+            Debug.Log(kTag + " napalm saturate clones=" +
+                mats.Count + " shader=Particles/Additive" +
+                " tintGrey=" + grey.ToString("F2") +
+                " (D3 FIREBALL_ALPHA 0.9 additive)");
+        }
         // D3 spray numbers (sidecar overrides speed/life/
         // diameter at the call site; these are the page
         // defaults: 170 u/s x0.2, life 0.6, dia 0.8).
@@ -132,6 +232,8 @@ namespace GameMod
 
         private static readonly List<Material> s_mats =
             new List<Material>();
+        // Frame x fade-bucket (0..8) saturate clones.
+        private static Material[,] s_fadeMats;
         private static readonly List<Particle> s_pool =
             new List<Particle>();
         private static readonly List<Emitter> s_emitters =
@@ -163,6 +265,30 @@ namespace GameMod
             {
                 Debug.Log(kTag + " preload failed (fail " +
                     "open): " + ex.Message);
+            }
+            SaturateInPlace(s_mats);
+            if (s_mats.Count > 0 && s_fadeMats == null)
+            {
+                s_fadeMats = new Material[s_mats.Count, 9];
+                for (int i = 0; i < s_mats.Count; i++)
+                    for (int b = 0; b < 9; b++)
+                    {
+                        if (b == 0)
+                        {
+                            s_fadeMats[i, b] = s_mats[i];
+                            continue;
+                        }
+                        float grey = AdditiveTintGrey(
+                            kFireballAlpha * (1f - b / 8f));
+                        Material clone =
+                            new Material(s_mats[i]);
+                        clone.name = s_mats[i].name +
+                            "_fade" + b;
+                        clone.SetColor("_TintColor",
+                            new Color(grey, grey, grey,
+                                grey));
+                        s_fadeMats[i, b] = clone;
+                    }
             }
             if (s_mats.Count > 0)
                 Debug.Log(kTag + " spray frames=" +
@@ -291,11 +417,14 @@ namespace GameMod
                 int idx = SprayFrame(norm, s_mats.Count);
                 if (idx >= 0 && p.Mr != null)
                 {
+                    // D3 half-life fade via bucket clone.
+                    Material want = s_fadeMats != null
+                        ? s_fadeMats[idx, FadeBucket(norm)]
+                        : s_mats[idx];
                     Material[] cur = p.Mr.sharedMaterials;
-                    if (cur.Length != 1 ||
-                        cur[0] != s_mats[idx])
+                    if (cur.Length != 1 || cur[0] != want)
                         p.Mr.sharedMaterials =
-                            new Material[] { s_mats[idx] };
+                            new Material[] { want };
                 }
                 // Grow slightly downrange (screenshot cone
                 // widening; D3 size is constant, growth is
@@ -419,7 +548,7 @@ namespace GameMod
                     Texture tex = s_mats[idx].mainTexture;
                     if (tex == null) continue;
                     GUI.color = new Color(1f, 0.85f, 0.7f,
-                        0.82f * s_burnOverlayStrength);
+                        0.45f * s_burnOverlayStrength);
                     GUI.DrawTexture(
                         new Rect(x, y, size, size), tex);
                 }
@@ -434,7 +563,7 @@ namespace GameMod
                     Texture tex = s_mats[idx].mainTexture;
                     if (tex == null) continue;
                     GUI.color = new Color(1f, 0.8f, 0.65f,
-                        0.7f * s_burnOverlayStrength);
+                        0.38f * s_burnOverlayStrength);
                     GUI.DrawTexture(new Rect(-size * 0.5f,
                         fy * h - size * 0.5f, size, size),
                         tex);

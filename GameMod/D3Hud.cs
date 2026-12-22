@@ -82,6 +82,33 @@ namespace GameMod
     // the label lines (WeaponIconRect). Selection changes
     // log icon name + cropped size once.
     //
+    // Dec 22 flight (Jason): primary/secondary squares
+    // opaque; D3 semi-transparent gray, see the weapon
+    // and through it. Root cause: Dec 20 flood-key only
+    // cleared housing corners; the enclosed window
+    // (33,41,49) stayed opaque and DrawPanelGui drew
+    // housing+icon+label at GUI alpha 1. D3 truth:
+    // hud.h HUD_ALPHA 192, hud.cpp defaults every item
+    // alpha to it, hud.inf/pyrocockpit.inf override
+    // none, saturation_count 0 => RenderHUDQuad
+    // AT_CONSTANT_TEXTURE (SrcAlpha/OneMinusSrcAlpha)
+    // at alpha 192/255 = 0.753. Fix: whole panel,
+    // gauge and numbers draw at ease*kHudAlpha, so the
+    // gray window shows the world through it (24.7%
+    // background) while icon/label stay readable.
+    // Ship/gauges (Jason Dec 22 question): D3 ship
+    // bitmap does NOT recolor when hurt --
+    // RenderHUDShipStatus/RenderShipMonitor draw
+    // ship_bmp at item alpha (cloak fades it, invuln
+    // adds a pulse ring overlay). Damage shows on the
+    // ShieldRing01-05 frame around the ship + shield
+    // number (ring gone below 10%), energy on both
+    // hudenergy arcs (spent alpha/4) + number, burn
+    // on the hudburn arc + number. That wiring was
+    // already live here (m_hitpoints/m_energy/boost
+    // heat, GaugeTexture rebuild on change, values
+    // logged every 5 s); no ship recolor added.
+    //
     // DEFAULT OFF (preserved, Jason Dec 16: flew the HUD,
     // did not like it, stock HUD default; Dec 20 go was to
     // rebuild the final state, not evidence to flip the
@@ -120,6 +147,18 @@ namespace GameMod
     {
         private const string kTag = "[D3Hud]";
         private const float kAnimSeconds = 2.0f;   // COCKPIT_ANIM_TIME
+        // D3 HUD_ALPHA (hud.h:308) = 192; hud.inf sets
+        // no per-item alpha override.
+        internal const float kHudAlpha = 192f / 255f;
+
+        // Pure: panel/gauge draw alpha at settle ease.
+        internal static float PanelAlpha(float ease)
+        {
+            float e = ease;
+            if (e < 0f) e = 0f;
+            if (e > 1f) e = 1f;
+            return e * kHudAlpha;
+        }
         private const float kFrameMax = 9.0f;      // frame_max
 
         // Final-state layout, screen fractions (render proof
@@ -203,7 +242,7 @@ namespace GameMod
 
         // D3 shield-ring frame (huddisplay.cpp
         // RenderHUDShieldValue): img = ceil((1-sf-0.1)*5);
-        // img>=5 draws nothing (shield <=10%), img<0 clamps
+        // img>=5 draws nothing (shield <10%), img<0 clamps
         // to frame 0 (full ring). Returns -1 = no ring.
         internal static int ShieldRingFrame(float shieldFrac)
         {
@@ -1451,20 +1490,25 @@ namespace GameMod
 
                 float gd = kGaugeD * H;
                 float gcy = GaugeCy(s.ease) * H;
+                float hudA = PanelAlpha(s.ease);
                 if (s.gauge != null)
+                {
+                    GUI.color = new Color(1f, 1f, 1f, hudA);
                     GUI.DrawTexture(new Rect(0.5f * W - gd * 0.5f,
                         gcy - gd * 0.5f, gd, gd), s.gauge);
+                    GUI.color = prev;
+                }
 
                 float dy = (1f - s.ease) * 0.20f;
                 DrawNumber(s.energy.ToString(), kNumEnergyX,
                     kNumSideY + dy, W, H,
-                    new Color(1f, 0.75f, 0.15f, 1f));
+                    new Color(1f, 0.75f, 0.15f, hudA));
                 DrawNumber(s.shield.ToString(), kNumShieldX,
                     kNumSideY + dy, W, H,
-                    new Color(0.8f, 0.85f, 0.95f, 1f));
+                    new Color(0.8f, 0.85f, 0.95f, hudA));
                 DrawNumber(s.burn.ToString(), 0.5f,
                     kNumBurnY + dy, W, H,
-                    new Color(1f, 0.25f, 0.2f, 1f));
+                    new Color(1f, 0.25f, 0.2f, hudA));
 
                 // D3 reticle geometry (hud.cpp:1868): 64x32
                 // elements in 640x480 HUD space, centre
@@ -1612,6 +1656,12 @@ namespace GameMod
             // (hose must sit on the right, window
             // centre-left, both panels; Dec 20 flip).
             // Icons/gauge/reticle are not flipped.
+            // Dec 22: D3 HUD_ALPHA 192/255 over the whole
+            // panel (housing window gray + icon + label),
+            // world visible through it.
+            Color prev = GUI.color;
+            float hudA = PanelAlpha(s.ease);
+            GUI.color = new Color(1f, 1f, 1f, hudA);
             if (s.housing != null)
                 GUI.DrawTextureWithTexCoords(
                     new Rect(px, py, pw, ph), s.housing,
@@ -1629,7 +1679,7 @@ namespace GameMod
             List<string> lines = PanelLines(
                 label != null ? label.ToUpperInvariant() : "");
             s_panelStyle.normal.textColor =
-                new Color(0.15f, 1f, 0.35f, 1f);
+                new Color(0.15f, 1f, 0.35f, hudA);
             for (int i = 0; i < lines.Count; i++)
             {
                 float lh = ph * 0.11f;
@@ -1650,6 +1700,7 @@ namespace GameMod
                 GUI.DrawTexture(new Rect(r[0], r[1], r[2],
                     r[3]), icon);
             }
+            GUI.color = prev;
         }
     }
 

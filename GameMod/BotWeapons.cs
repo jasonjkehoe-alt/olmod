@@ -1659,6 +1659,10 @@ namespace GameMod
                                 break;
                             s_napalmMats.Add(nm);
                         }
+                        // Dec 22: D3 saturate/additive
+                        // clones (see NapalmStream).
+                        NapalmStream.SaturateInPlace(
+                            s_napalmMats);
                     }
                     foreach (string key in new string[]
                         { "plasma", "concussion" })

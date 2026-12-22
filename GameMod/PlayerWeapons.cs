@@ -687,6 +687,9 @@ namespace GameMod
                         if (s_napalmMats.Count > 0)
                             break;
                     }
+                    // Dec 22: D3 saturate/additive clones
+                    // (see NapalmStream).
+                    NapalmStream.SaturateInPlace(s_napalmMats);
                     Debug.Log(kTag + " preloaded napalm blob" +
                         " frames=" + s_napalmMats.Count);
                 }
