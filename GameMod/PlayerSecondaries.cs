@@ -112,6 +112,8 @@ namespace GameMod
             public float GenericDamage;
             public float SpeedMps;
             public float LifeS;
+            public string ArtImage;
+            public float SizeM;
             public Player OwnerPlayer;
         }
         private static readonly Dictionary<int, SpawnState>
@@ -1340,10 +1342,13 @@ namespace GameMod
             if (proj == null)
                 return;
             // Submunition fired by SpawnSubmunitions: apply
-            // the D3 spawn page numbers, nothing else. Its
-            // visual is stock flak (orangespark.oaf /
-            // Napalm.oaf art is not staged in poc -- named
-            // earmark, no silent substitute art).
+            // the D3 spawn page numbers.  Visual: real D3
+            // spawn art billboard following the shot
+            // (Dec 22 2026 frag -- orangespark IS staged
+            // in poc as mat_weaponfx_orangespark_*; the
+            // old HideVisual-only path made the 20 frag
+            // fragments invisible in Jason's flight).
+            // Stock flak mesh stays hidden underneath.
             if (s_pendingSpawn != null
                 && team == ProjTeam.PLAYER
                 && proj.m_type == ProjPrefab.proj_flak_cannon)
@@ -1370,6 +1375,10 @@ namespace GameMod
                 }
                 proj.m_homing_strength = 0f;
                 HideVisual(proj);
+                D3WeaponExplosion.SpawnFollow(proj,
+                    sp.ArtImage, sp.SizeM,
+                    sp.LifeS > 0f ? sp.LifeS : 1f,
+                    sp.Name ?? sp.Kind);
                 RestoreOrigLight(proj);
                 return;
             }
@@ -1566,6 +1575,12 @@ namespace GameMod
                             rec.SpawnGenericDamage,
                         SpeedMps = rec.SpawnSpeedMps,
                         LifeS = rec.SpawnLifeS,
+                        ArtImage =
+                            !string.IsNullOrEmpty(
+                                rec.SpawnParticle)
+                            ? rec.SpawnParticle
+                            : rec.SpawnFireImage,
+                        SizeM = rec.SpawnSizeM,
                         OwnerPlayer = ownerPlayer,
                     };
             }

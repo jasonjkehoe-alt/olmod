@@ -193,6 +193,59 @@ namespace GameMod
             }
         }
 
+        // Spawn-submunition visual (Dec 22 2026 frag):
+        // billboard following the projectile for its D3
+        // life, cycling the spawn page's particle/
+        // fire_image frame set (frag particles:
+        // orangespark, 6 frames staged in poc).  Before
+        // this the submunition visual was hidden outright
+        // (HideVisual, stock flak) -- Jason fired Frag,
+        // the burst ran (log count=20) and no fragments
+        // were visible.  Fail-open on missing set.
+        internal static bool SpawnFollow(Projectile proj,
+            string art, float sizeM, float lifeS,
+            string label)
+        {
+            try
+            {
+                string key = KeyFor(art);
+                if (key == null || proj == null
+                        || lifeS <= 0f)
+                    return false;
+                Material[] frames;
+                if (!s_frames.TryGetValue(key, out frames))
+                {
+                    PreloadPocAssets();
+                    if (!s_frames.TryGetValue(key,
+                            out frames))
+                    {
+                        if (s_missLogged.Add(key))
+                            Debug.Log(kTag + " no poc set "
+                                + "for spawn art " + art
+                                + " (key " + key + "); "
+                                + "submunition visual "
+                                + "hidden (earmark)");
+                        return false;
+                    }
+                }
+                var root = new GameObject(
+                    "D3SpawnVisual_" + label);
+                root.transform.position =
+                    proj.transform.position;
+                var driver = root.AddComponent<
+                    D3WeaponExplosionDriver>();
+                driver.BeginFollow(proj.transform,
+                    QuadSizeM(sizeM), lifeS, frames);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " spawn visual failed "
+                    + "(fail open): " + ex.Message);
+                return false;
+            }
+        }
+
         // Trail puff (class 11): same staged frame sets,
         // growing quad over the puff life.  Quiet on miss
         // (Spawn already logs the set miss once).
@@ -404,6 +457,7 @@ namespace GameMod
         private Material[] m_frames;
         private float m_started, m_durationS;
         private float m_quadM, m_growToM;
+        private Transform m_follow;
 
         internal void Begin(Vector3 pos, float quadM,
             float durationS, Material[] frames,
@@ -427,8 +481,20 @@ namespace GameMod
             m_mr.enabled = false;
         }
 
+        internal void BeginFollow(Transform follow,
+            float quadM, float durationS,
+            Material[] frames)
+        {
+            Begin(follow != null ? follow.position
+                : Vector3.zero, quadM, durationS, frames);
+            m_follow = follow;
+        }
+
         private void LateUpdate()
         {
+            if (m_follow != null && m_go != null)
+                m_go.transform.position =
+                    m_follow.position;
             float elapsed = Time.time - m_started;
             int idx = D3WeaponExplosion.FrameIndex(elapsed,
                 m_frames.Length, m_durationS);
