@@ -284,8 +284,20 @@ namespace GameMod
             s_driver.AddComponent<D3KeyPickupsDriver>();
         }
 
+        internal static void SessionReset()
+        {
+            s_data = null;
+            if (s_driver != null)
+            {
+                UnityEngine.Object.Destroy(s_driver);
+                s_driver = null;
+            }
+        }
+
         internal static void Tick()
         {
+            if (!LevelSession.InGameplay())
+                return;
             if (s_data != null)
                 ApplyAll("rescan");
         }

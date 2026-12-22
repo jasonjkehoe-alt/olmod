@@ -378,6 +378,8 @@ namespace GameMod
 
         internal static void AlertScan()
         {
+            if (!LevelSession.InGameplay())
+                return;
             if (s_turrets.Count == 0)
                 return;
             int difficulty =

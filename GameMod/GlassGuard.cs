@@ -998,7 +998,16 @@ namespace GameMod
                         continue;
                     foreach (Material m in mats)
                     {
-                        if (m == null || m.mainTexture == null ||
+                        // HasProperty first (Dec 22 session
+                        // leak): touching mainTexture on a
+                        // material whose shader has no
+                        // _MainTex logs a Unity warning EVERY
+                        // access -- this 1 s all-renderer scan
+                        // produced 221,679 warnings in one
+                        // level. Never touch it unguarded.
+                        if (m == null ||
+                            !m.HasProperty("_MainTex") ||
+                            m.mainTexture == null ||
                             !texNames.Contains(m.mainTexture.name))
                             continue;
                         string mn = m.name ?? "";
@@ -1438,11 +1447,32 @@ namespace GameMod
 
         private static float s_nextGlassReassert;
 
+        // Session-leak cleanup (Dec 22): drop pane bindings
+        // and the rescan driver on level exit so the menu
+        // does no all-renderer scans against a dead level.
+        internal static void SessionReset()
+        {
+            s_panes.Clear();
+            s_byDestroyable.Clear();
+            s_glassMaterial = null;
+            if (s_driver != null)
+            {
+                UnityEngine.Object.Destroy(s_driver);
+                s_driver = null;
+            }
+        }
+
         internal static void Tick()
         {
+            if (!LevelSession.InGameplay())
+                return;
             if (Time.time >= s_nextGlassReassert)
             {
-                s_nextGlassReassert = Time.time + 1f;
+                // Quiet re-assert at 5 s, not 1 s: baked
+                // glass does not appear mid-level, and the
+                // all-renderer scan is the priciest rescan
+                // in the mod (Dec 22 session leak).
+                s_nextGlassReassert = Time.time + 5f;
                 ForceBakedGlassTransparent(quiet: true);
             }
             ApplyPendingAlpha();
