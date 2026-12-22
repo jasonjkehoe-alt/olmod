@@ -187,6 +187,7 @@
     <Compile Include="GuidebotGoalRouter.cs" />
     <Compile Include="GuidebotDebugBeams.cs" />
     <Compile Include="GuideBotCommands.cs" />
+    <Compile Include="GuideBotReskin.cs" />
     <Compile Include="SwitchRotateOnce.cs" />
     <Compile Include="HatchHandlePress.cs" />
     <Compile Include="CircularDoor.cs" />

@@ -64,8 +64,185 @@ namespace GameMod
         }
     }
 
+    // Combined bigger wheel (Dec 22 2026, Jason go, slice D):
+    // stock HOLOGUIDE hold opens the stock wheel; this overlay
+    // draws a bigger 12-sector wheel on the same surface (one
+    // bot, one surface, controller stick via WHEEL_* analog).
+    // Sectors 0-7 are the stock commands verbatim (same goal
+    // assignments/flags as IssueGuidebotCommandFromWheel);
+    // 8 Return to Ship, 9 Escort/Wait, 10 Chatter, 11 Legs
+    // A/B are the D3/batch extras that are actually wired.
+    // Unwired D3 commands (find shield/energy/powerup/robot/
+    // thief/marker, exit, repair, rename, use item) stay
+    // named earmarks on the F4 alias, never faked on the
+    // wheel. F4 remains as alias until Jason flight-proves
+    // the wheel complete. Selection: WHEEL analog stick;
+    // no wheel input = stock move-direction command stands
+    // (stock behaviour preserved exactly). On release the
+    // IssueGuidebotCommandFromWheel prefix consumes our
+    // pending sector and skips stock issue.
+    [HarmonyPatch(typeof(PlayerShip),
+        "IssueGuidebotCommandFromWheel")]
+    public class PlayerShip_IssueGuidebot_CombinedWheel
+    {
+        static bool Prefix(ref bool __result)
+        {
+            try
+            {
+                if (GuideBotCommands.ConsumeWheelSector())
+                {
+                    __result = true;
+                    return false;
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[GuideBotWheel] issue failed (stock " +
+                    "stands): " + ex.Message);
+            }
+            return true;
+        }
+    }
+
     internal static class GuideBotCommands
     {
+        internal static readonly string[] WheelLabels =
+        {
+            "Find Objective", "Energy Center", "Find Robot",
+            "Cryotube", "Go Away", "Powerup", "Energy/Ammo",
+            "Armor", "Return to Ship", "Escort/Wait",
+            "Chatter", "Legs A/B",
+        };
+        private static int s_wheelSector = -1;
+        private static int s_wheelPending = -1;
+        private static float s_wheelPendingAt;
+        private static bool s_wheelOpen;
+
+        // Pure angle->sector (0 = top, clockwise, 12 sectors).
+        internal static int SectorForAngle(float x, float y)
+        {
+            if (x * x + y * y < 0.04f)
+                return -1;
+            double deg = Math.Atan2(x, y) * 180.0 / Math.PI;
+            if (deg < 0) deg += 360.0;
+            return (int)((deg + 15.0) / 30.0) % 12;
+        }
+
+        internal static bool ConsumeWheelSector()
+        {
+            if (s_wheelPending < 0)
+                return false;
+            if (Time.time - s_wheelPendingAt > 2f)
+            {
+                s_wheelPending = -1;
+                return false;
+            }
+            int sector = s_wheelPending;
+            s_wheelPending = -1;
+            ExecuteWheelSector(sector);
+            Robot.m_guidebot_command = -1;
+            return true;
+        }
+
+        private static void ExecuteWheelSector(int sector)
+        {
+            Debug.Log("[GuideBotWheel] sector " + sector + " " +
+                WheelLabels[sector]);
+            try
+            {
+                GameplayManager.AddHUDMessage("GUIDEBOT: " +
+                    WheelLabels[sector].ToUpper());
+            }
+            catch (Exception) { }
+            switch (sector)
+            {
+                case 0: Command(1); break;
+                case 1:
+                    GuidebotGoalRouter.Deactivate("wheel energy");
+                    Robot.m_guidebot_goal =
+                        AIGuidebotSubmodeType.GO_TO_ENERGY_CENTER;
+                    Robot.m_player_reached_energy_center = false;
+                    break;
+                case 2:
+                    GuidebotGoalRouter.Deactivate("wheel robot");
+                    Robot.m_guidebot_goal =
+                        AIGuidebotSubmodeType.GO_TO_ROBOT;
+                    Robot.m_player_killed_guidebot_robot = false;
+                    Robot.m_guidebot_find_robot_again =
+                        (float)GameplayManager.m_game_time + 1.5f;
+                    break;
+                case 3:
+                    GuidebotGoalRouter.Deactivate("wheel cryo");
+                    Robot.m_guidebot_goal =
+                        AIGuidebotSubmodeType.GO_TO_CRYOTUBE;
+                    Robot.m_player_reached_cryotube = false;
+                    break;
+                case 4:
+                    GuidebotGoalRouter.Deactivate("wheel away");
+                    Robot.m_guidebot_goal =
+                        AIGuidebotSubmodeType.GO_AWAY;
+                    break;
+                case 5:
+                    GuidebotGoalRouter.Deactivate("wheel powerup");
+                    Robot.m_guidebot_goal =
+                        AIGuidebotSubmodeType.GO_TO_POWERUP;
+                    Robot.m_player_picked_up_guidebot_powerup =
+                        false;
+                    break;
+                case 6:
+                    GuidebotGoalRouter.Deactivate("wheel e/a");
+                    Robot.m_guidebot_goal = AIGuidebotSubmodeType
+                        .GO_TO_ENERGY_OR_AMMO;
+                    Robot.m_player_picked_up_guidebot_powerup =
+                        false;
+                    break;
+                case 7:
+                    GuidebotGoalRouter.Deactivate("wheel armor");
+                    Robot.m_guidebot_goal =
+                        AIGuidebotSubmodeType.GO_TO_ARMOR;
+                    Robot.m_player_picked_up_guidebot_powerup =
+                        false;
+                    break;
+                case 8: Command(2); break;
+                case 9: Command(3); break;
+                case 10: Command(8); break;
+                case 11: ToggleLegsAb(); break;
+            }
+            if (sector != 4 && sector < 8)
+                Robot.m_guidebot_go_away = false;
+        }
+
+        private static void TickWheel()
+        {
+            Player player = GameManager.m_local_player;
+            bool open = player != null &&
+                player.c_player_ship != null &&
+                player.c_player_ship.m_wheel_select_state ==
+                    WheelSelectState.GUIDEBOT &&
+                Robot.GuidebotAlive;
+            if (open)
+            {
+                float x = Controls.AnalogValue(
+                    CCInput.WHEEL_LEFT, CCInput.WHEEL_RIGHT, false);
+                float y = Controls.AnalogValue(
+                    CCInput.WHEEL_DOWN, CCInput.WHEEL_UP, false);
+                int sector = SectorForAngle(x, y);
+                if (sector >= 0)
+                    s_wheelSector = sector;
+                s_wheelOpen = true;
+            }
+            else if (s_wheelOpen)
+            {
+                s_wheelOpen = false;
+                if (s_wheelSector >= 0)
+                {
+                    s_wheelPending = s_wheelSector;
+                    s_wheelPendingAt = Time.time;
+                    s_wheelSector = -1;
+                }
+            }
+        }
+
         private static GameObject s_driver;
         private static bool s_open;
         private static bool s_chatter = true;
@@ -100,6 +277,7 @@ namespace GameMod
         {
             if (s_failed)
                 return;
+            TickWheel();
             // Dec 22 2026 A/B: F6 toggles universal <-> hand
             // GuideBot legs live (rollback without redeploy).
             if (Input.GetKeyDown(KeyCode.F6))
@@ -408,7 +586,11 @@ namespace GameMod
 
         internal static void DrawMenu()
         {
-            if (!s_open || s_failed)
+            if (s_failed)
+                return;
+            if (s_wheelOpen)
+                DrawWheel();
+            if (!s_open)
                 return;
             string[] lines =
             {
@@ -426,6 +608,33 @@ namespace GameMod
             };
             GUI.Box(new Rect(40, 40, 320, 24 * lines.Length + 16),
                 string.Join("\n", lines));
+        }
+
+        private static void DrawWheel()
+        {
+            float cx = Screen.width * 0.5f;
+            float cy = Screen.height * 0.5f;
+            float radius = Mathf.Min(Screen.width,
+                Screen.height) * 0.34f;
+            var style = new GUIStyle(GUI.skin.label);
+            style.alignment = TextAnchor.MiddleCenter;
+            style.fontSize = 20;
+            for (int i = 0; i < 12; i++)
+            {
+                double a = i * Math.PI / 6.0;
+                float x = cx + (float)Math.Sin(a) * radius;
+                float y = cy - (float)Math.Cos(a) * radius;
+                style.normal.textColor = i == s_wheelSector
+                    ? Color.yellow : Color.white;
+                GUI.Label(new Rect(x - 110, y - 16, 220, 32),
+                    (i == s_wheelSector ? "> " : "") +
+                    WheelLabels[i], style);
+            }
+            style.normal.textColor = Color.cyan;
+            GUI.Label(new Rect(cx - 160, cy - 16, 320, 32),
+                s_wheelSector >= 0
+                    ? WheelLabels[s_wheelSector]
+                    : "GUIDEBOT (stick to select)", style);
         }
     }
 
