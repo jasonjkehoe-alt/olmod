@@ -953,7 +953,20 @@ namespace GameMod
         // but returns the path distance, -1 when unreachable).
         // Used ONLY for door selection: pick the funnel whose commit
         // segment has the shortest OPEN indoor path to the goal.
-        static float IndoorBfsDistance(int fromSeg, int toSeg)
+        internal static float IndoorBfsDistance(int fromSeg, int toSeg)
+        {
+            return IndoorBfsDistance(fromSeg, toSeg, true);
+        }
+
+        // Terrain cubes are ALWAYS blocked here (outdoor travel is
+        // the Autopilot/nav graph, never segment BFS through terrain
+        // cubes -- Dec 22 L3: BFS 4804->3552 routed up through
+        // terrain cubes 4805/4806 and wedged on the ceiling).
+        // blockForcefields=false is the marginal tier: route exists
+        // but crosses an active forcefield, so the bot leads to the
+        // forcefield mouth instead of staying put.
+        internal static float IndoorBfsDistance(int fromSeg, int toSeg,
+            bool blockForcefields)
         {
             if (fromSeg < 0 || toSeg < 0)
                 return -1f;
@@ -964,8 +977,10 @@ namespace GameMod
             try
             {
                 LevelData ld = GameManager.m_level_data;
-                List<int> blocked = new List<int>(
-                    Pathfinding_FindShortestPath_ForcefieldAware.ActiveForcefieldSegments());
+                List<int> blocked = blockForcefields
+                    ? new List<int>(
+                        Pathfinding_FindShortestPath_ForcefieldAware.ActiveForcefieldSegments())
+                    : new List<int>();
                 if (ld != null && ld.Segments != null)
                 {
                     for (int i = 0; i < ld.Segments.Length; i++)
@@ -1524,23 +1539,37 @@ namespace GameMod
                 float bestOpenDist = float.MaxValue;
                 AutopilotFunnel bestAny = null;
                 float bestAnyDist = float.MaxValue;
+                AutopilotFunnel bestMarginal = null;
+                float bestMarginalDist = float.MaxValue;
                 foreach (AutopilotFunnel f in s_apFunnels)
                 {
                     float d = IndoorBfsDistance(f.CommitSeg, goalSeg);
-                    if (d < 0f)
+                    if (d >= 0f)
+                    {
+                        if (d < bestAnyDist)
+                        {
+                            bestAnyDist = d;
+                            bestAny = f;
+                        }
+                        if (!IsFunnelBlockerClosed(f) && d < bestOpenDist)
+                        {
+                            bestOpenDist = d;
+                            bestOpen = f;
+                        }
                         continue;
-                    if (d < bestAnyDist)
-                    {
-                        bestAnyDist = d;
-                        bestAny = f;
                     }
-                    if (!IsFunnelBlockerClosed(f) && d < bestOpenDist)
+                    // Marginal tier (Dec 22): commit reaches the goal
+                    // only through an active forcefield. Still offer
+                    // the funnel -- the bot leads to the forcefield
+                    // mouth (D3 behaviour) instead of no route at all.
+                    float dm = IndoorBfsDistance(f.CommitSeg, goalSeg, false);
+                    if (dm >= 0f && dm < bestMarginalDist)
                     {
-                        bestOpenDist = d;
-                        bestOpen = f;
+                        bestMarginalDist = dm;
+                        bestMarginal = f;
                     }
                 }
-                return bestOpen ?? bestAny;
+                return bestOpen ?? bestAny ?? bestMarginal;
             }
             catch (Exception ex)
             {
@@ -1620,8 +1649,14 @@ namespace GameMod
                     }
                 }
 
-                // Mode 3: Outdoor -> Indoor funnel entry (L1 + L2-L15)
-                int goalSeg = Robot.m_guidebot_goal_segment;
+                // Mode 3: Outdoor -> Indoor funnel entry (L1 + L2-L15).
+                // When the goal router owns the target, its final
+                // target segment is the goal -- m_guidebot_goal_segment
+                // may hold a staging/exit commit segment (Dec 22).
+                int goalSeg = GuidebotGoalRouter.IsActive &&
+                        !GuidebotGoalRouter.ActiveTargetIsOutdoor
+                    ? GuidebotGoalRouter.ActiveTargetSeg
+                    : Robot.m_guidebot_goal_segment;
                 if (goalSeg < 0)
                     goalSeg = Robot.m_guidebot_special_goal_segment;
                 if (goalSeg < 0)
@@ -2314,7 +2349,41 @@ namespace GameMod
                         apPosSeg = ld.FindSegmentContainingWorldPosition(apPos, apSeg);
                 }
                 catch (Exception) { }
-                if (apPosSeg >= 0 && IsOutdoorTerrainCube(apPosSeg))
+                bool inTerrainCube =
+                    (apPosSeg >= 0 && IsTerrainCube(apPosSeg)) ||
+                    (apSeg >= 0 && IsTerrainCube(apSeg)) ||
+                    // Router outdoor leg (staging exit mouth is a
+                    // connector segment, not a terrain cube).
+                    (GuidebotGoalRouter.IsActive &&
+                        (GuidebotGoalRouter.ActiveRouteMode ==
+                            GuidebotGoalRouter.RouteMode.OutdoorEntry ||
+                         GuidebotGoalRouter.ActiveRouteMode ==
+                            GuidebotGoalRouter.RouteMode.OutdoorPoint));
+                if (inTerrainCube && !s_apEngaged)
+                {
+                    // Overlap cube (Dec 22 L3 seg 4804/4805): tracked
+                    // segment is a terrain cube but the bot's position
+                    // is inside a real indoor segment (3108) that
+                    // indoor-reaches the goal. Re-anchor and let
+                    // indoor legs/BFS own it -- no Autopilot, no
+                    // terrain-cube BFS. Only a terrain bot with NO
+                    // indoor route engages the outdoor Autopilot.
+                    int anchor = ResolveAnchorSegment(apPos, apSeg);
+                    if (anchor >= 0 && !IsTerrainCube(anchor))
+                    {
+                        int goalSeg = GuidebotGoalRouter.IsActive &&
+                                !GuidebotGoalRouter.ActiveTargetIsOutdoor
+                            ? GuidebotGoalRouter.ActiveTargetSeg
+                            : Robot.m_guidebot_goal_segment;
+                        if (goalSeg < 0 ||
+                            IndoorBfsDistance(anchor, goalSeg, false) >= 0f)
+                        {
+                            ReanchorBotSegment(__instance);
+                            inTerrainCube = false;
+                        }
+                    }
+                }
+                if (inTerrainCube)
                 {
                     if (!s_apEngaged)
                     {
@@ -2780,6 +2849,102 @@ namespace GameMod
             {
                 Debug.Log("[GuidebotSteering] terrain-cube check failed: " + ex.ToString());
                 return false;
+            }
+        }
+
+        // Anchor segment for a world position (Dec 22, L3 seg
+        // 4804/4805): terrain cubes overlap building interiors, so
+        // the tracked/position segment can be a terrain cube while
+        // the bot is physically inside a real indoor segment
+        // (L3: pos (137.7,32.2,216.7) is in indoor seg 3108 AND
+        // terrain cube 4805; indoor BFS 3108->Datlink seg 3148 is
+        // 13 segs/0 terrain, while BFS from 4804 routes up through
+        // terrain cubes and wedges). Prefer the smallest-volume
+        // non-terrain segment whose AABB contains the position AND
+        // whose polyhedron the stock lookup confirms with that
+        // segment as hint (guards L1-style indoor 16x8x16 cubes:
+        // a position truly inside such a cube does not confirm a
+        // merely-overlapping neighbour). Falls back to hintSeg.
+        internal static int ResolveAnchorSegment(Vector3 pos, int hintSeg)
+        {
+            try
+            {
+                LevelData ld = GameManager.m_level_data;
+                if (ld == null || ld.Segments == null)
+                    return hintSeg;
+                if (hintSeg >= 0 && hintSeg < ld.Segments.Length &&
+                    !IsTerrainCube(hintSeg))
+                    return hintSeg;
+                int best = -1;
+                float bestVol = float.MaxValue;
+                for (int i = 0; i < ld.Segments.Length; i++)
+                {
+                    if (IsTerrainCube(i))
+                        continue;
+                    Vector3 mn = ld.Segments[i].MinCornerPos;
+                    Vector3 mx = ld.Segments[i].MaxCornerPos;
+                    if (pos.x < mn.x || pos.x > mx.x ||
+                        pos.y < mn.y || pos.y > mx.y ||
+                        pos.z < mn.z || pos.z > mx.z)
+                        continue;
+                    float vol = (mx.x - mn.x) * (mx.y - mn.y) *
+                        (mx.z - mn.z);
+                    if (vol >= bestVol)
+                        continue;
+                    int confirmed = -1;
+                    try
+                    {
+                        confirmed = ld.FindSegmentContainingWorldPosition(
+                            pos, i);
+                    }
+                    catch (Exception) { }
+                    if (confirmed != i)
+                        continue;
+                    best = i;
+                    bestVol = vol;
+                }
+                return best >= 0 ? best : hintSeg;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[GuidebotSteering] ResolveAnchorSegment failed: " +
+                    ex.Message);
+                return hintSeg;
+            }
+        }
+
+        // If the bot's tracked segment is a terrain cube but its
+        // position anchors to a real indoor segment, move the
+        // tracked segment there so stock CreatePathToSegment,
+        // wander picks and steering legs all start indoors.
+        // Returns the anchor (or the tracked segment unchanged).
+        internal static int ReanchorBotSegment(Robot bot)
+        {
+            try
+            {
+                if (bot == null || bot.transform == null)
+                    return -1;
+                int tracked = bot.m_current_segment;
+                if (tracked < 0 || !IsTerrainCube(tracked))
+                    return tracked;
+                int anchor = ResolveAnchorSegment(
+                    bot.transform.position, tracked);
+                if (anchor >= 0 && anchor != tracked &&
+                    !IsTerrainCube(anchor))
+                {
+                    bot.m_current_segment = anchor;
+                    Debug.Log("[GuidebotSteering] re-anchored bot segment " +
+                        tracked + " (terrain cube) -> " + anchor +
+                        " (indoor segment containing bot position)");
+                    return anchor;
+                }
+                return tracked;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[GuidebotSteering] ReanchorBotSegment failed: " +
+                    ex.Message);
+                return bot != null ? bot.m_current_segment : -1;
             }
         }
 
@@ -7289,6 +7454,10 @@ namespace GameMod
         {
             if (__instance == null || !__instance.m_is_guide_bot)
                 return true;
+            // Dec 22: never build a path starting in an overlap
+            // terrain cube when the bot is physically indoors.
+            Robot_DoPathfindMovement_GuidebotSteering.ReanchorBotSegment(
+                __instance);
             if (GuidebotGoalRouter.ConsumeForceReplan())
                 return true; // Dynamic state or objective changed: force fresh BFS.
             if (__instance.Global_path == null || __instance.Global_path_length <= 0)
@@ -7629,6 +7798,31 @@ namespace GameMod
             }
         }
 
+        // All terrain-cube segments (Dec 22): GuideBot segment BFS
+        // must never route THROUGH terrain cubes. Outdoor travel is
+        // the Autopilot/nav graph; a terrain-cube BFS path (L3
+        // 4804->4805->4806 up through the ceiling to seg 3552)
+        // wedges the bot and reads as "commands don't act".
+        internal static List<int> TerrainCubeSegments()
+        {
+            var segs = new List<int>();
+            try
+            {
+                LevelData ld = GameManager.m_level_data;
+                if (ld == null || ld.Segments == null)
+                    return segs;
+                for (int i = 0; i < ld.Segments.Length; i++)
+                    if (Robot_DoPathfindMovement_GuidebotSteering.IsTerrainCube(i))
+                        segs.Add(i);
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[GuidebotSteering] TerrainCubeSegments failed: " +
+                    ex.Message);
+            }
+            return segs;
+        }
+
         static void Prefix(int start_seg, int end_seg, bool is_guide_bot)
         {
             // Only the GuideBot's BFS, and only the outermost call.
@@ -7636,18 +7830,24 @@ namespace GameMod
                 return;
             try
             {
+                // Pass 1: block active forcefields AND terrain cubes
+                // (endpoints exempted by BlockForcefieldSegments, so
+                // a bot/target in a terrain cube can still step to an
+                // adjacent indoor segment, never travel cube-to-cube).
+                List<int> blocked = new List<int>(ActiveForcefieldSegments());
+                blocked.AddRange(TerrainCubeSegments());
                 List<int> flipped;
                 List<PathfindingType> orig;
-                BlockForcefieldSegments(ActiveForcefieldSegments(), start_seg, end_seg,
+                BlockForcefieldSegments(blocked, start_seg, end_seg,
                     out flipped, out orig);
                 if (flipped.Count == 0)
-                    return; // no active forcefields to block: Pass 1 IS stock
+                    return; // nothing to block: Pass 1 IS stock
                 s_ffFlippedSegs = flipped;
                 s_ffFlippedOrig = orig;
                 s_ffBfsDepth = 1;
-                Debug.Log("[GuidebotSteering] forcefield BFS Pass 1: blocked " + flipped.Count +
-                    " active forcefield seg(s) (" + string.Join(",", flipped.ConvertAll(delegate (int s) { return s.ToString(); }).ToArray()) +
-                    ") for " + start_seg + " -> " + end_seg);
+                Debug.Log("[GuidebotSteering] guidebot BFS Pass 1: blocked " +
+                    flipped.Count + " forcefield/terrain seg(s) for " +
+                    start_seg + " -> " + end_seg);
             }
             catch (Exception ex)
             {
@@ -7674,9 +7874,17 @@ namespace GameMod
                 RestoreForcefieldSegments(flipped, orig);
                 if (__result)
                     return; // Pass 1 found a forcefield-free path: done
-                // Pass 1 found NO path: fall back to the stock BFS
-                // (Pass 2). The guard keeps the prefix from flipping
-                // again, so this is a clean stock call.
+                // Pass 1 found NO path. Pass 2 (Dec 22): forcefields
+                // allowed again (lead to the forcefield mouth), but
+                // terrain cubes STILL blocked -- the old stock Pass 2
+                // is what routed L3 up through terrain cubes
+                // 4805/4806. No terrain path is ever returned; the
+                // caller/router then stages via nav/Autopilot or
+                // honestly reports no route.
+                List<int> flipped2 = null;
+                List<PathfindingType> orig2 = null;
+                BlockForcefieldSegments(TerrainCubeSegments(),
+                    start_seg, end_seg, out flipped2, out orig2);
                 s_ffPass2Guard = true;
                 try
                 {
@@ -7687,11 +7895,16 @@ namespace GameMod
                     __result = ok2;
                     path_length = len2;
                     path_distance = dist2;
-                    Debug.Log("[GuidebotSteering] forcefield BFS Pass 1 found no path for " +
-                        start_seg + " -> " + end_seg + " -- Pass 2 (stock) " +
+                    Debug.Log("[GuidebotSteering] guidebot BFS Pass 1 found no path for " +
+                        start_seg + " -> " + end_seg +
+                        " -- Pass 2 (forcefields allowed, terrain blocked) " +
                         (ok2 ? ("found a path (" + len2 + " segs)") : "also found no path"));
                 }
-                finally { s_ffPass2Guard = false; }
+                finally
+                {
+                    s_ffPass2Guard = false;
+                    RestoreForcefieldSegments(flipped2, orig2);
+                }
             }
             catch (Exception ex)
             {
@@ -8005,7 +8218,9 @@ namespace GameMod
     [HarmonyPatch(typeof(Robot), "GuidebotChooseWanderSegment")]
     public class Robot_GuidebotChooseWanderSegment_GuidebotSteering
     {
-        static bool Prefix(Robot __instance, int my_seg)
+        private static int s_wanderGuardLogCount;
+
+        static bool Prefix(Robot __instance, ref int my_seg)
         {
             try
             {
@@ -8013,12 +8228,27 @@ namespace GameMod
                     return true;
                 if (!Robot_DoPathfindMovement_GuidebotSteering.IsValidSegment(my_seg))
                 {
-                    Debug.Log("[GuidebotSteering] wander guard: skipping GuidebotChooseWanderSegment, my_seg invalid (" + my_seg + ") -- fail-open, bot stays put");
+                    if (++s_wanderGuardLogCount % 300 == 1)
+                        Debug.Log("[GuidebotSteering] wander guard: skipping GuidebotChooseWanderSegment, my_seg invalid (" + my_seg + ") -- fail-open, bot stays put");
                     return false;
                 }
                 if (Robot_DoPathfindMovement_GuidebotSteering.IsTerrainCube(my_seg))
                 {
-                    Debug.Log("[GuidebotSteering] wander guard: skipping GuidebotChooseWanderSegment, my_seg " + my_seg + " is a terrain cube -- fail-open, bot stays put");
+                    // Dec 22: overlap cube -- if the bot is physically
+                    // in an indoor segment, wander from there instead
+                    // of staying put forever (882 guard hits in the
+                    // Dec 22 L3 log). True outdoors (no anchor) keeps
+                    // the original fail-open guard, log throttled.
+                    int anchor = Robot_DoPathfindMovement_GuidebotSteering
+                        .ReanchorBotSegment(__instance);
+                    if (anchor >= 0 && anchor != my_seg &&
+                        !Robot_DoPathfindMovement_GuidebotSteering.IsTerrainCube(anchor))
+                    {
+                        my_seg = anchor;
+                        return true;
+                    }
+                    if (++s_wanderGuardLogCount % 300 == 1)
+                        Debug.Log("[GuidebotSteering] wander guard: skipping GuidebotChooseWanderSegment, my_seg " + my_seg + " is a terrain cube with no indoor anchor -- fail-open, bot stays put (throttled)");
                     return false;
                 }
                 return true;
