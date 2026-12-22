@@ -248,6 +248,7 @@
     <Compile Include="KeyframePlayer.cs" />
     <Compile Include="ClutterAnimation.cs" />
     <Compile Include="ClutterLights.cs" />
+    <Compile Include="RoomPulseLights.cs" />
     <Compile Include="ItemNanGuard.cs" />
     <Compile Include="CageCollision.cs" />
     <Compile Include="PickupVisualScale.cs" />

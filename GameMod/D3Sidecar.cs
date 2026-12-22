@@ -1333,6 +1333,28 @@ namespace GameMod
                 new List<Vector3>();
         }
 
+        // geometry_rooms[] records (grind class 12 geometry,
+        // Dec 22 2026): D3 room pulse/strobe/flicker lighting
+        // + mirror faces, previously read-then-dropped by
+        // every converter ROOM walker. ConsumerActive is
+        // exact: pulse/strobe/flicker records are driven by
+        // RoomPulseLights; mirror-only records are census.
+        // The parse re-derives ConsumerActive from the
+        // record's own fields; a lie refuses the sidecar.
+        internal class GeometryRoomRecord
+        {
+            public int RoomNum;
+            public string RoomName; // may be null
+            public Vector3 Centre;
+            public Vector3 Extents;
+            public int PulseTime;
+            public int PulseOffset;
+            public bool Strobe;
+            public bool Flicker;
+            public int MirrorFace;
+            public bool ConsumerActive;
+        }
+
         // Door + bot sound records (Wave 2B, Dec 13 2026 --
         // additive fields on doors[]/circular_doors[]/pits[]/
         // robots[], schema stays 1; absent in older sidecars,
@@ -1856,6 +1878,8 @@ namespace GameMod
                 new List<GoalRecord>();
             public List<FogCarrierRecord> FogCarriers =
                 new List<FogCarrierRecord>();
+            public List<GeometryRoomRecord> GeometryRooms =
+                new List<GeometryRoomRecord>();
             public List<ScriptStateActionRecord> ScriptStateActions =
                 new List<ScriptStateActionRecord>();
             public List<SpewerRecord> Spewers =
@@ -5371,6 +5395,8 @@ namespace GameMod
                 if (!ParseGoals(root, data, out wave2aRefusal) ||
                     !ParseFogCarriers(root, data,
                         out wave2aRefusal) ||
+                    !ParseGeometryRooms(root, data,
+                        out wave2aRefusal) ||
                     !ParseScriptState(root, data,
                         out wave2aRefusal) ||
                     !ParseSpewers(root, data, out wave2aRefusal) ||
@@ -8500,6 +8526,75 @@ namespace GameMod
                     return false;
                 }
                 data.FogCarriers.Add(carrier);
+            }
+            return true;
+        }
+
+        private static bool ParseGeometryRooms(JObject root,
+            SidecarData data, out string refusal)
+        {
+            refusal = null;
+            JToken token = root["geometry_rooms"];
+            if (token == null)
+                return true;
+            JArray rooms = token as JArray;
+            if (rooms == null)
+            {
+                refusal = "geometry_rooms is not an array";
+                return false;
+            }
+            var seenRooms = new HashSet<int>();
+            for (int i = 0; i < rooms.Count; i++)
+            {
+                JObject rec = rooms[i] as JObject;
+                int roomNum, pulseTime, pulseOffset;
+                int mirrorFace;
+                bool strobe, flicker, active;
+                string roomName;
+                Vector3 centre, extents;
+                if (rec == null ||
+                    !GetInt(rec, "room_num", out roomNum) ||
+                    !seenRooms.Add(roomNum) ||
+                    !GetNullableString(rec, "room_name",
+                        out roomName) ||
+                    !GetPosArray(rec["centre"], out centre) ||
+                    !GetPosArray(rec["extents"], out extents) ||
+                    extents.x < 0f || extents.y < 0f ||
+                    extents.z < 0f ||
+                    !GetInt(rec, "pulse_time",
+                        out pulseTime) ||
+                    pulseTime < 0 || pulseTime > 255 ||
+                    !GetInt(rec, "pulse_offset",
+                        out pulseOffset) ||
+                    pulseOffset < 0 || pulseOffset > 255 ||
+                    !GetBool(rec, "strobe", out strobe) ||
+                    !GetBool(rec, "flicker", out flicker) ||
+                    !GetInt(rec, "mirror_face",
+                        out mirrorFace) ||
+                    mirrorFace < -1 ||
+                    !GetBool(rec, "consumer_active",
+                        out active) ||
+                    active != (pulseTime > 0 || strobe ||
+                        flicker))
+                {
+                    refusal = "geometry_rooms[" + i +
+                        "] malformed record";
+                    return false;
+                }
+                data.GeometryRooms.Add(
+                    new GeometryRoomRecord
+                    {
+                        RoomNum = roomNum,
+                        RoomName = roomName,
+                        Centre = centre,
+                        Extents = extents,
+                        PulseTime = pulseTime,
+                        PulseOffset = pulseOffset,
+                        Strobe = strobe,
+                        Flicker = flicker,
+                        MirrorFace = mirrorFace,
+                        ConsumerActive = active,
+                    });
             }
             return true;
         }
