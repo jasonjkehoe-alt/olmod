@@ -53,8 +53,55 @@ namespace GameMod
                 if (v.Go != null)
                     UnityEngine.Object.Destroy(v.Go);
             s_voices.Clear();
-            s_clips.Clear();
+            // Preloaded clips survive Reset (Dec 22 2026):
+            // StartLevel Reset runs after the PostLoadCleanup
+            // preload; clearing here re-broke AmbSwitch.
             s_missingLogged.Clear();
+        }
+
+        // PostLoadCleanup Prefix preload (Dec 22 2026, Jason
+        // L3 flight: AmbSwitch3 "not in any loaded bundle"):
+        // the poc bundle is unloaded before any switch is
+        // shot, so LoadClip's loaded-bundle scan found
+        // nothing. Cache every sidecar script-sound clip
+        // (plus AmbSwitch1-4) while the bundle is loaded --
+        // GuideBotReskin preload pattern.
+        internal static void Preload()
+        {
+            var wanted = new HashSet<string>
+            {
+                "AmbSwitch1", "AmbSwitch2", "AmbSwitch3",
+                "AmbSwitch4",
+            };
+            D3Sidecar.SidecarData data = D3Sidecar.Get();
+            if (data != null)
+                foreach (D3Sidecar.ScriptStateActionRecord a in
+                         data.ScriptStateActions)
+                    if (!string.IsNullOrEmpty(a.SoundClip))
+                        wanted.Add(a.SoundClip);
+            int found = 0;
+            foreach (AssetBundle bundle in
+                     AssetBundle.GetAllLoadedAssetBundles())
+            {
+                if (bundle == null)
+                    continue;
+                foreach (string name in wanted)
+                {
+                    AudioClip clip;
+                    if (s_clips.TryGetValue(name, out clip) &&
+                        clip != null)
+                        continue;
+                    clip = bundle.LoadAsset<AudioClip>(name);
+                    if (clip != null)
+                    {
+                        s_clips[name] = clip;
+                        found++;
+                    }
+                }
+            }
+            Debug.Log(kTag + " preloaded " + found +
+                " script clip(s) in PostLoadCleanup prefix" +
+                " (cache " + s_clips.Count + ")");
         }
 
         // Pure volume law (offline-verifier driven): Dallas
