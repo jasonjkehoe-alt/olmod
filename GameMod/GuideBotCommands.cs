@@ -64,23 +64,28 @@ namespace GameMod
         }
     }
 
-    // Combined bigger wheel (Dec 22 2026, Jason go, slice D):
-    // stock HOLOGUIDE hold opens the stock wheel; this overlay
-    // draws a bigger 12-sector wheel on the same surface (one
-    // bot, one surface, controller stick via WHEEL_* analog).
-    // Sectors 0-7 are the stock commands verbatim (same goal
-    // assignments/flags as IssueGuidebotCommandFromWheel);
-    // 8 Return to Ship, 9 Escort/Wait, 10 Chatter, 11 Legs
-    // A/B are the D3/batch extras that are actually wired.
-    // Unwired D3 commands (find shield/energy/powerup/robot/
-    // thief/marker, exit, repair, rename, use item) stay
-    // named earmarks on the F4 alias, never faked on the
-    // wheel. F4 remains as alias until Jason flight-proves
-    // the wheel complete. Selection: WHEEL analog stick;
-    // no wheel input = stock move-direction command stands
-    // (stock behaviour preserved exactly). On release the
+    // Centered D3 wheel (Dec 22 2026, Jason L3 flight): he
+    // likes the big centered circle, wants it closer/smaller
+    // (radius 0.34 -> 0.23 of min screen dim, font 20 -> 17),
+    // the OTHER stock wheel gone, and D3 commands in the
+    // centered wheel. So on D3 sidecar levels the stock
+    // UIElement.DrawGuidebotWheel draw is suppressed (prefix
+    // below; stock levels untouched) and the 12 sectors are
+    // D3-first: 0 Find Objective, 1 Return, 2 Escort,
+    // 3 Find Shield, 4 Find Energy, 5 Find Powerup,
+    // 6 Find Robot, 7 Chatter (the wired F4 Command(1..8)),
+    // then the stock leftovers that still act: 8 Energy
+    // Center, 9 Armor, 10 Go Away, 11 Cryotube (same goal
+    // assignments/flags as IssueGuidebotCommandFromWheel).
+    // Legs A/B is OFF the wheel (F6 keeps it). F4 alias
+    // retained. Selection: WHEEL analog stick; no-stick
+    // release fallback unchanged (no pending sector = stock
+    // move-direction command stands). On release the
     // IssueGuidebotCommandFromWheel prefix consumes our
-    // pending sector and skips stock issue.
+    // pending sector and skips stock issue. Eye-call: if the
+    // HOLOGUIDE STATUS panel lived inside DrawGuidebotWheel
+    // it is suppressed with the stock wheel -- Jason's eye
+    // decides whether it comes back.
     [HarmonyPatch(typeof(PlayerShip),
         "IssueGuidebotCommandFromWheel")]
     public class PlayerShip_IssueGuidebot_CombinedWheel
@@ -104,14 +109,49 @@ namespace GameMod
         }
     }
 
+    // Suppress the stock wheel draw on D3 sidecar levels only
+    // (Dec 22 2026): Jason saw two wheels -- stock + centered
+    // D3. Stock levels / multiplayer keep the stock wheel.
+    [HarmonyPatch(typeof(UIElement), "DrawGuidebotWheel")]
+    public class UIElement_DrawGuidebotWheel_SuppressStock
+    {
+        private static bool s_logged;
+
+        static bool Prefix()
+        {
+            try
+            {
+                if (!GameplayManager.IsMultiplayer &&
+                    D3Sidecar.Get() != null)
+                {
+                    if (!s_logged)
+                    {
+                        s_logged = true;
+                        Debug.Log("[GuideBotWheel] stock " +
+                            "DrawGuidebotWheel suppressed on " +
+                            "D3 level (centered D3 wheel only)");
+                    }
+                    return false;
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[GuideBotWheel] stock-wheel " +
+                    "suppress failed (stock stands): " +
+                    ex.Message);
+            }
+            return true;
+        }
+    }
+
     internal static class GuideBotCommands
     {
         internal static readonly string[] WheelLabels =
         {
-            "Find Objective", "Energy Center", "Find Robot",
-            "Cryotube", "Go Away", "Powerup", "Energy/Ammo",
-            "Armor", "Return to Ship", "Escort/Wait",
-            "Chatter", "Legs A/B",
+            "Find Objective", "Return to Ship", "Escort/Wait",
+            "Find Shield", "Find Energy", "Find Powerup",
+            "Find Robot", "Chatter", "Energy Center",
+            "Armor", "Go Away", "Cryotube",
         };
         private static int s_wheelSector = -1;
         private static int s_wheelPending = -1;
@@ -156,59 +196,42 @@ namespace GameMod
             catch (Exception) { }
             switch (sector)
             {
+                // D3-first sectors 0-7 = wired F4 Command(1..8).
                 case 0: Command(1); break;
-                case 1:
+                case 1: Command(2); break;
+                case 2: Command(3); break;
+                case 3: Command(4); break;
+                case 4: Command(5); break;
+                case 5: Command(6); break;
+                case 6: Command(7); break;
+                case 7: Command(8); break;
+                // Stock leftovers that still act.
+                case 8:
                     GuidebotGoalRouter.Deactivate("wheel energy");
                     Robot.m_guidebot_goal =
                         AIGuidebotSubmodeType.GO_TO_ENERGY_CENTER;
                     Robot.m_player_reached_energy_center = false;
                     break;
-                case 2:
-                    GuidebotGoalRouter.Deactivate("wheel robot");
-                    Robot.m_guidebot_goal =
-                        AIGuidebotSubmodeType.GO_TO_ROBOT;
-                    Robot.m_player_killed_guidebot_robot = false;
-                    Robot.m_guidebot_find_robot_again =
-                        (float)GameplayManager.m_game_time + 1.5f;
-                    break;
-                case 3:
-                    GuidebotGoalRouter.Deactivate("wheel cryo");
-                    Robot.m_guidebot_goal =
-                        AIGuidebotSubmodeType.GO_TO_CRYOTUBE;
-                    Robot.m_player_reached_cryotube = false;
-                    break;
-                case 4:
-                    GuidebotGoalRouter.Deactivate("wheel away");
-                    Robot.m_guidebot_goal =
-                        AIGuidebotSubmodeType.GO_AWAY;
-                    break;
-                case 5:
-                    GuidebotGoalRouter.Deactivate("wheel powerup");
-                    Robot.m_guidebot_goal =
-                        AIGuidebotSubmodeType.GO_TO_POWERUP;
-                    Robot.m_player_picked_up_guidebot_powerup =
-                        false;
-                    break;
-                case 6:
-                    GuidebotGoalRouter.Deactivate("wheel e/a");
-                    Robot.m_guidebot_goal = AIGuidebotSubmodeType
-                        .GO_TO_ENERGY_OR_AMMO;
-                    Robot.m_player_picked_up_guidebot_powerup =
-                        false;
-                    break;
-                case 7:
+                case 9:
                     GuidebotGoalRouter.Deactivate("wheel armor");
                     Robot.m_guidebot_goal =
                         AIGuidebotSubmodeType.GO_TO_ARMOR;
                     Robot.m_player_picked_up_guidebot_powerup =
                         false;
                     break;
-                case 8: Command(2); break;
-                case 9: Command(3); break;
-                case 10: Command(8); break;
-                case 11: ToggleLegsAb(); break;
+                case 10:
+                    GuidebotGoalRouter.Deactivate("wheel away");
+                    Robot.m_guidebot_goal =
+                        AIGuidebotSubmodeType.GO_AWAY;
+                    break;
+                case 11:
+                    GuidebotGoalRouter.Deactivate("wheel cryo");
+                    Robot.m_guidebot_goal =
+                        AIGuidebotSubmodeType.GO_TO_CRYOTUBE;
+                    Robot.m_player_reached_cryotube = false;
+                    break;
             }
-            if (sector != 4 && sector < 8)
+            if (sector != 10)
                 Robot.m_guidebot_go_away = false;
         }
 
@@ -615,10 +638,10 @@ namespace GameMod
             float cx = Screen.width * 0.5f;
             float cy = Screen.height * 0.5f;
             float radius = Mathf.Min(Screen.width,
-                Screen.height) * 0.34f;
+                Screen.height) * 0.23f;
             var style = new GUIStyle(GUI.skin.label);
             style.alignment = TextAnchor.MiddleCenter;
-            style.fontSize = 20;
+            style.fontSize = 17;
             for (int i = 0; i < 12; i++)
             {
                 double a = i * Math.PI / 6.0;

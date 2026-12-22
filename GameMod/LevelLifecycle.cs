@@ -82,6 +82,10 @@ namespace GameMod
         internal const int PrioPostLoadPrefixKeys = 909;
         // Pickup coverage graft preload (Dec 18 2026).
         internal const int PrioPostLoadPrefixPickupCoverage = 908;
+        // GuideBot Buddybot reskin preload (Dec 22 2026: graft
+        // ran after bundle unload, assets missing, s_failed
+        // latched; preload+cache while bundle still loaded).
+        internal const int PrioPostLoadPrefixGuideBotReskin = 907;
         // PostLoadCleanup postfixes (act on activated scene).
         internal const int PrioPostLoadPostfixReflectionProbeFix = 560;
         internal const int PrioPostLoadPostfixDoorSkin = 550;

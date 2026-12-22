@@ -37,6 +37,15 @@ namespace GameMod
     // Fail-open: poc assets missing / any exception = stock
     // GuideBot untouched, logged once. Stock renderers are
     // hidden only after the full hierarchy builds.
+    //
+    // Preload (Dec 22 2026 fix, Jason L3 flight: stock green
+    // hologuide, log "poc buddybot assets missing"): the graft
+    // runs from DoModeGuidebot, long after PostLoadCleanup's
+    // body unloaded the poc bundle, so the bundle scan found
+    // nothing and s_failed latched for the session. Assets are
+    // now PRELOADED + cached in a PostLoadCleanup Prefix while
+    // the bundle is still loaded (SpewerState/BotWeapons
+    // pattern); s_failed re-arms every level load.
     [HarmonyPatch(typeof(Robot), "DoModeGuidebot")]
     [HarmonyPriority(490)]
     public class Robot_DoModeGuidebot_GuideBotReskin
@@ -56,6 +65,22 @@ namespace GameMod
         }
     }
 
+    [HarmonyPatch(typeof(UserLevelLoader), "PostLoadCleanup")]
+    [HarmonyPriority(
+        LevelLifecycle.PrioPostLoadPrefixGuideBotReskin)]
+    public class UserLevelLoader_PostLoadCleanup_GuideBotReskin
+    {
+        static void Prefix()
+        {
+            try { GuideBotReskin.Preload(); }
+            catch (Exception ex)
+            {
+                Debug.Log("[GuideBotReskin] PostLoadCleanup " +
+                    "preload failed (fail open): " + ex.Message);
+            }
+        }
+    }
+
     internal static class GuideBotReskin
     {
         private const string kTag = "[GuideBotReskin]";
@@ -63,6 +88,9 @@ namespace GameMod
         private static readonly HashSet<int> s_done =
             new HashSet<int>();
         private static bool s_failed;
+        private static Mesh[] s_meshes;
+        private static Material[][] s_mats;
+        private static string s_lastMissing;
 
         // Rig chain verbatim from enemy_buddybot_rig.json.
         private static readonly int[] kParents =
@@ -89,6 +117,40 @@ namespace GameMod
             { 0.006095f, 0.030839f, -0.34117f },
         };
 
+        // PostLoadCleanup Prefix: bundle still loaded. Re-arm
+        // the per-level failure latch, then cache the buddybot
+        // meshes/materials so the DoModeGuidebot graft (after
+        // the bundle unload) finds them. Log line lands before
+        // StartLevel -- the smoke gate checks that ordering.
+        internal static void Preload()
+        {
+            s_failed = false;
+            s_done.Clear();
+            Mesh[] meshes;
+            Material[][] mats;
+            if (LoadAssets(out meshes, out mats))
+            {
+                s_meshes = meshes;
+                s_mats = mats;
+                int matCount = 0;
+                foreach (Material[] m in mats)
+                    matCount += m.Length;
+                Debug.Log(kTag + " preloaded buddybot assets " +
+                    "in PostLoadCleanup prefix: " +
+                    meshes.Length + " meshes, " + matCount +
+                    " materials (before StartLevel)");
+            }
+            else
+            {
+                s_meshes = null;
+                s_mats = null;
+                Debug.Log(kTag + " preload: poc buddybot " +
+                    "assets missing (first missing: " +
+                    (s_lastMissing ?? "?") + "); graft will " +
+                    "retry/fail open this level");
+            }
+        }
+
         internal static void Ensure(Robot bot)
         {
             if (s_failed || bot == null || bot.c_go == null)
@@ -106,14 +168,24 @@ namespace GameMod
                 s_done.Add(id);
                 return;
             }
-            Mesh[] meshes;
-            Material[][] mats;
-            if (!LoadAssets(out meshes, out mats))
+            Mesh[] meshes = s_meshes;
+            Material[][] mats = s_mats;
+            if (meshes == null || mats == null)
             {
-                s_failed = true;
-                Debug.Log(kTag + " poc buddybot assets missing; " +
-                    "stock GuideBot stands (fail open)");
-                return;
+                // No preload cache (stock-load path / preload
+                // miss): one live bundle scan as fallback.
+                if (!LoadAssets(out meshes, out mats))
+                {
+                    s_failed = true;
+                    Debug.Log(kTag + " poc buddybot assets " +
+                        "missing (first missing: " +
+                        (s_lastMissing ?? "?") + "); stock " +
+                        "GuideBot stands (fail open, re-arms " +
+                        "next level)");
+                    return;
+                }
+                s_meshes = meshes;
+                s_mats = mats;
             }
             var root = new GameObject(kChildName);
             root.transform.SetParent(bot.transform, false);
@@ -175,6 +247,7 @@ namespace GameMod
         private static bool LoadAssets(out Mesh[] meshes,
             out Material[][] mats)
         {
+            s_lastMissing = null;
             meshes = new Mesh[kParents.Length];
             mats = new Material[kParents.Length][];
             foreach (AssetBundle bundle in
@@ -189,6 +262,9 @@ namespace GameMod
                         "mesh_buddybot_sub" + i);
                     if (mesh == null || mesh.subMeshCount == 0)
                     {
+                        if (s_lastMissing == null)
+                            s_lastMissing =
+                                "mesh_buddybot_sub" + i;
                         ok = false;
                         break;
                     }
@@ -199,6 +275,10 @@ namespace GameMod
                             "mat_buddybot_sub" + i + "_" + j);
                         if (m[j] == null)
                         {
+                            if (s_lastMissing == null)
+                                s_lastMissing =
+                                    "mat_buddybot_sub" + i +
+                                    "_" + j;
                             ok = false;
                             break;
                         }
