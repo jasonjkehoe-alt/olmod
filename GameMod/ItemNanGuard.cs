@@ -527,6 +527,8 @@ namespace GameMod
 
         internal static void Scan()
         {
+            if (!LevelSession.InGameplay())
+                return;
             ScanPlayer();
             ScanRobots();
             s_nanItems = 0;

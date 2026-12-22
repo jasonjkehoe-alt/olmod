@@ -6150,8 +6150,14 @@ namespace GameMod
             if (s_lastDest != key)
             {
                 s_lastDest = key;
-                Debug.Log("[GuidebotSteering] overriding destination -> " +
-                    dest.ToString() + " (" + what + ")");
+                // Throttled (Dec 22 session leak): a moving
+                // destination changed the key every tick --
+                // 6,250 lines in one level. At most one
+                // line per 5 s; destination itself ungated.
+                if (LevelSessionCore.ShouldLog(
+                        "guidebot-dest", Time.time, 5f))
+                    Debug.Log("[GuidebotSteering] overriding destination -> " +
+                        dest.ToString() + " (" + what + ")");
             }
         }
 

@@ -356,8 +356,20 @@ namespace GameMod
             }
         }
 
+        internal static void SessionReset()
+        {
+            s_data = null;
+            if (s_driver != null)
+            {
+                UnityEngine.Object.Destroy(s_driver);
+                s_driver = null;
+            }
+        }
+
         internal static void Tick()
         {
+            if (!LevelSession.InGameplay())
+                return;
             TickFrameOnly();
             if (s_data != null)
                 ApplyAll("rescan");

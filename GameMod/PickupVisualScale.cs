@@ -90,10 +90,27 @@ namespace GameMod
                    name.StartsWith("_particles");
         }
 
+        internal static void SessionReset()
+        {
+            s_scaled.Clear();
+            s_keyLogged.Clear();
+            s_levelTag = null;
+            if (s_driver != null)
+            {
+                UnityEngine.Object.Destroy(s_driver);
+                s_driver = null;
+            }
+        }
+
         internal static void ApplyAll(string when)
         {
             try
             {
+                // Rescans do no menu work (Dec 22 session
+                // leak); startlevel/rebind binds ungated.
+                if (when == "rescan" &&
+                    !LevelSession.InGameplay())
+                    return;
                 if (GameplayManager.IsMultiplayer)
                     return;
                 D3Sidecar.SidecarData data = D3Sidecar.Get();

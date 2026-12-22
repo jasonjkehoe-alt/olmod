@@ -202,7 +202,7 @@ namespace GameMod
                     for (int i = 0; i < shared.Length; i++)
                     {
                         Material sharedMat = shared[i];
-                        if (sharedMat == null || sharedMat.mainTexture == null)
+                        if (sharedMat == null || !sharedMat.HasProperty("_MainTex") || sharedMat.mainTexture == null)
                             continue;
                         if (!sharedMat.HasProperty("_EmissionColor") || !sharedMat.HasProperty("_EmissionMap"))
                             continue;

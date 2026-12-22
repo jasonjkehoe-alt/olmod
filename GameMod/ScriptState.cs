@@ -1406,8 +1406,26 @@ namespace GameMod
                     pending, Now());
                 if (effect == null)
                 {
-                    Debug.Log(kTag + " script " + a.Script + " " +
-                        a.Fn + " skipped (guard).");
+                    // Throttled (Dec 22 session leak):
+                    // script 63 alone logged 3,600 guard
+                    // skips in one level. First line, then
+                    // at most one per 30 s per script+fn.
+                    string skipKey = "scriptskip:" +
+                        a.Script + ":" + a.Fn;
+                    if (LevelSessionCore.ShouldLog(
+                            skipKey, Now(), 30f))
+                    {
+                        int suppressed =
+                            LevelSessionCore.TakeSuppressed(
+                                skipKey);
+                        Debug.Log(kTag + " script " +
+                            a.Script + " " + a.Fn +
+                            " skipped (guard)" +
+                            (suppressed > 0
+                                ? " (+" + suppressed +
+                                  " suppressed)"
+                                : "") + ".");
+                    }
                     continue;
                 }
                 Debug.Log(kTag + " script " + a.Script + " " +

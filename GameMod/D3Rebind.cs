@@ -174,6 +174,18 @@ namespace GameMod
             }
         }
 
+        // Session-leak cleanup (Dec 22): watcher state does
+        // not carry into the menu/next level. The driver
+        // object itself is reused (single, guarded).
+        internal static void SessionReset()
+        {
+            s_consumersMissedBind = false;
+            s_reasserted = false;
+            s_failClosedShown = false;
+            s_saveDeserializeSeen = false;
+            s_watchUntil = 0f;
+        }
+
         internal static void OnSaveDeserialize()
         {
             s_saveDeserializeSeen = true;

@@ -70,6 +70,9 @@ namespace GameMod
 
         private void Update()
         {
+            // No menu census (Dec 22 session leak).
+            if (!LevelSession.InGameplay())
+                return;
             if (Time.unscaledTime < m_next)
                 return;
             m_next = Time.unscaledTime + kWindowS;

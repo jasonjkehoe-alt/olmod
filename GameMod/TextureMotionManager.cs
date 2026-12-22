@@ -943,7 +943,7 @@ namespace GameMod
                 for (int i = 0; i < shared.Length; i++)
                 {
                     Material sharedMat = shared[i];
-                    if (sharedMat == null || sharedMat.mainTexture == null)
+                    if (sharedMat == null || !sharedMat.HasProperty("_MainTex") || sharedMat.mainTexture == null) // HasProperty guard: unguarded mainTexture warns per access (Dec 22)
                         continue;
                     string texName = sharedMat.mainTexture.name;
                     if (string.IsNullOrEmpty(texName))
@@ -1038,7 +1038,7 @@ namespace GameMod
                 for (int j = 0; j < shared2.Length; j++)
                 {
                     Material sharedMat2 = shared2[j];
-                    if (sharedMat2 == null || sharedMat2.mainTexture == null)
+                    if (sharedMat2 == null || !sharedMat2.HasProperty("_MainTex") || sharedMat2.mainTexture == null)
                         continue;
                     string texName2 = sharedMat2.mainTexture.name;
                     if (string.IsNullOrEmpty(texName2))

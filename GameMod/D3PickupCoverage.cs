@@ -431,11 +431,33 @@ namespace GameMod
             return s + "}";
         }
 
+        // Load-attempt cache (Dec 22 session leak): the
+        // permanently-missing specs made every 1 s rescan
+        // re-probe every bundle and re-log the summary
+        // (1,539 lines/level). Only re-probe when the
+        // loaded-bundle set changes; log only on change.
+        private static int s_loadAttemptBundles = -1;
+        private static int s_loadLoggedCount = -1;
+
         internal static void PreloadVisualAssets()
         {
             s_loaded.Clear();
             s_missLogged.Clear();
+            s_loadAttemptBundles = -1;
+            s_loadLoggedCount = -1;
             LoadVisualAssets();
+        }
+
+        internal static void SessionReset()
+        {
+            s_data = null;
+            s_hasConverter = false;
+            s_fullmap = false;
+            if (s_driver != null)
+            {
+                UnityEngine.Object.Destroy(s_driver);
+                s_driver = null;
+            }
         }
 
         private static bool TryLoadKey(AssetBundle bundle,
@@ -493,6 +515,15 @@ namespace GameMod
                 return true;
             try
             {
+                int bundleCount = 0;
+                foreach (AssetBundle b in
+                         AssetBundle.GetAllLoadedAssetBundles())
+                    if (b != null)
+                        bundleCount++;
+                if (bundleCount == s_loadAttemptBundles &&
+                    s_loaded.Count > 0)
+                    return true; // already probed this set
+                s_loadAttemptBundles = bundleCount;
                 foreach (AssetBundle bundle in
                          AssetBundle.GetAllLoadedAssetBundles())
                 {
@@ -520,8 +551,10 @@ namespace GameMod
                         }
                     }
                 }
-                if (s_loaded.Count > 0)
+                if (s_loaded.Count > 0 &&
+                    s_loaded.Count != s_loadLoggedCount)
                 {
+                    s_loadLoggedCount = s_loaded.Count;
                     string missing = "";
                     foreach (Spec spec in kSpecs)
                         if (!s_loaded.ContainsKey(spec.Id))
@@ -536,6 +569,8 @@ namespace GameMod
                             : ""));
                     return true;
                 }
+                if (s_loaded.Count > 0)
+                    return true;
             }
             catch (Exception ex)
             {
@@ -576,6 +611,8 @@ namespace GameMod
 
         internal static void Tick()
         {
+            if (!LevelSession.InGameplay())
+                return;
             if (s_data != null)
                 ApplyAll("rescan");
             TickConverter();
