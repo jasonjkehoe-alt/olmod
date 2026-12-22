@@ -258,6 +258,8 @@ namespace GameMod
                 Run("PickupVisualScale",
                     PickupVisualScale.SessionReset);
                 Run("D3Rebind", D3Rebind.SessionReset);
+                Run("D3Countermeasures",
+                    D3Countermeasures.SessionReset);
             }
             catch (Exception ex)
             {

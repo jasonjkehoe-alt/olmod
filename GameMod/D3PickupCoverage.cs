@@ -122,8 +122,11 @@ namespace GameMod
     // D3 is hold-key, auto is the named deviation -- no
     // spare input binding); fullmap reveals automap;
     // headlight unlocks headlights; chaff/seeker/prox/betty
-    // countermeasure counts recorded (no deploy consumer
-    // exists yet -- named); buddy GuideBot upgrades recorded
+    // countermeasure counts recorded here and deployed by
+    // D3Countermeasures (Dec 22 2026 wheel-to-pick /
+    // button-to-drop; D3 grants/caps multisafe.cpp
+    // HandleCounterMeasurePowerups); buddy GuideBot
+    // upgrades recorded
     // (no GuideBot upgrade consumer exists -- named); data
     // cartridge + all mission items (class 11: seismic/
     // virus/rgcartridge/covert/camera/landpoint/data-
@@ -133,8 +136,10 @@ namespace GameMod
     // LaserPickupUpgrade (graft only here). Thief: converter
     // accessory wired into ThiefSteal (was inert); cloak/
     // invuln/headlight/automap already stealable there.
-    // State resets at StartLevel (save/load limit, same
-    // class as D3Rapidfire).
+    // Counter counts re-derive from the world at
+    // StartLevel (placed minus present, Gunboy rule) and
+    // campaign-carry (CampaignCarry DerivedCounter-
+    // measures bit); other state resets at StartLevel.
     internal static class D3PickupCoverage
     {
         private const string kTag = "[D3PickupCov]";
@@ -194,7 +199,9 @@ namespace GameMod
             S("fullmap", kGrantFullmap, 0, "Full Map",
                 new[] { "Fullmap", "ThiefAutoMap" },
                 new[] { "fullmap" }),
-            S("chaff", kGrantCounter, 10, "Chaff",
+            // D3 grant +4 cap 12 (multisafe.cpp:2803-2812);
+            // was +10 uncapped before Dec 22 2026.
+            S("chaff", kGrantCounter, 4, "Chaff",
                 new[] { "Chaff" }, new[] { "chaff" }),
             S("datacartridge", kGrantMission, 0,
                 "Data Cartridge",
@@ -266,7 +273,9 @@ namespace GameMod
             S("headlight", kGrantHeadlight, 0, "Headlight",
                 new[] { "HeadlightPowerup", "Headlight" },
                 new[] { "headlight", "headlightpowerup" }),
-            S("proxminepowerup", kGrantCounter, 1,
+            // D3 grant +4 cap 12 (multisafe.cpp:2947-2956);
+            // was +1 uncapped before Dec 22 2026.
+            S("proxminepowerup", kGrantCounter, 4,
                 "Proximity Mine",
                 new[] { "ProxMinePowerup" },
                 new[] { "proxminepowerup" }),
@@ -332,9 +341,11 @@ namespace GameMod
         }
 
         // Pure countermeasure count: sidecar ammo_count wins
-        // when positive, else the table default (pack size
-        // in the name for seeker3/betty4; chaff/prox named
-        // defaults, ammo_count is 0 in live sidecars).
+        // when positive, else the table default. Table
+        // defaults are the D3 grants (multisafe.cpp
+        // HandleCounterMeasurePowerups: chaff +4, prox +4,
+        // seeker +3, betty +4; ammo_count is 0 in live
+        // sidecars, so the table is the live path).
         internal static int DecideCount(Spec spec,
             int ammoCount)
         {
@@ -429,6 +440,109 @@ namespace GameMod
             foreach (KeyValuePair<string, int> kv in s_counters)
                 s += kv.Key + ":" + kv.Value + " ";
             return s + "}";
+        }
+
+        // ---- Countermeasure count API (Dec 22 2026) ----
+        // Storage stays here (s_counters keyed by spec id);
+        // D3Countermeasures owns the type table, caps and
+        // deploy. Cap math is D3 partial-grant: added =
+        // min(grant, cap - held); pickup consumed iff
+        // added >= 1 (multisafe.cpp:2800-2983).
+
+        internal static int CounterCount(string specId)
+        {
+            int cur;
+            return specId != null &&
+                s_counters.TryGetValue(specId, out cur)
+                ? cur : 0;
+        }
+
+        internal static void SetCounter(string specId,
+            int count)
+        {
+            if (specId == null)
+                return;
+            s_counters[specId] = Math.Max(0, count);
+        }
+
+        internal static bool TryConsumeCounter(string specId)
+        {
+            int cur = CounterCount(specId);
+            if (cur <= 0)
+                return false;
+            s_counters[specId] = cur - 1;
+            return true;
+        }
+
+        // Pure grant decision: new total after a capped
+        // partial grant; added = result - held.
+        internal static int CounterGrant(int held, int cap,
+            int grant)
+        {
+            return Math.Min(cap,
+                Math.Max(0, held) + Math.Max(0, grant));
+        }
+
+        // Campaign carry order: chaff, prox, seeker, betty
+        // (D3Countermeasures type order minus Gunboy, whose
+        // count rides PlayerWeapons carry as before).
+        internal static readonly string[] kCounterIds =
+        {
+            "chaff", "proxminepowerup", "seeker3pack",
+            "betty4pack",
+        };
+
+        internal static int[] CampaignSnapshotCounters()
+        {
+            int[] counts = new int[kCounterIds.Length];
+            for (int i = 0; i < kCounterIds.Length; i++)
+                counts[i] = CounterCount(kCounterIds[i]);
+            return counts;
+        }
+
+        // Merge max(derived, carried) capped at 12 (D3 cap
+        // for all four, multisafe.cpp). Returns summary.
+        internal static string CampaignRestoreCounters(
+            int[] carried)
+        {
+            string s = "";
+            for (int i = 0; i < kCounterIds.Length; i++)
+            {
+                int carry = carried != null &&
+                    i < carried.Length ? carried[i] : 0;
+                int merged = Math.Min(
+                    D3Countermeasures.kCounterCap,
+                    Math.Max(CounterCount(kCounterIds[i]),
+                        carry));
+                s_counters[kCounterIds[i]] = merged;
+                s += kCounterIds[i] + "=" + merged + " ";
+            }
+            return s.Trim();
+        }
+
+        // Deployed-visual accessor (Dec 22 2026): the
+        // pickup item meshes/materials for a spec id, for
+        // D3Countermeasures deployed objects. Named
+        // earmark: pickup model stands in for the deployed
+        // D3 model (ProxMine.OOF / Seeker.oof / Betty.OOF /
+        // Chaff.oof are not in the poc bundle; a poc slice
+        // swaps them later). False = caller falls back to
+        // a sphere and logs MISS, never invisible-silent.
+        internal static bool TryGetDeployedVisual(
+            string specId, out Mesh[] meshes,
+            out Material[][] materials)
+        {
+            meshes = null;
+            materials = null;
+            if (specId == null)
+                return false;
+            LoadVisualAssets();
+            LoadedSpec loaded;
+            if (!s_loaded.TryGetValue(specId, out loaded))
+                return false;
+            meshes = loaded.Meshes;
+            materials = loaded.Materials;
+            return meshes != null && meshes.Length > 0;
         }
 
         // Load-attempt cache (Dec 22 session leak): the
@@ -594,19 +708,100 @@ namespace GameMod
                 UnityEngine.Object.Destroy(s_driver);
                 s_driver = null;
             }
-            if (GameplayManager.IsMultiplayer)
-                return;
-            if (GameplayManager.Level == null ||
+            if (GameplayManager.IsMultiplayer ||
+                GameplayManager.Level == null ||
                 !GameplayManager.Level.IsAddOn)
+            {
+                CampaignCarry.NoteDerived(
+                    CampaignCarry.DerivedCountermeasures,
+                    "D3PickupCoverage");
                 return;
+            }
             D3Sidecar.SidecarData data = D3Sidecar.Get();
             if (data == null)
+                // Unbound on an add-on level = not settled;
+                // the rebind re-assert StartLevel marks
+                // derived instead (PlayerWeapons pattern),
+                // so a late bind cannot wipe a carry.
                 return;
             s_data = data;
+            DeriveCounters(data);
             ApplyAll("startlevel");
             s_driver = new GameObject("D3PickupCoverageDriver");
             UnityEngine.Object.DontDestroyOnLoad(s_driver);
             s_driver.AddComponent<D3PickupCoverageDriver>();
+            CampaignCarry.NoteDerived(
+                CampaignCarry.DerivedCountermeasures,
+                "D3PickupCoverage");
+        }
+
+        // Counter re-derivation (Dec 22 2026): collected
+        // countermeasure pickups grant again, capped --
+        // placed minus present times grant, the Gunboy
+        // rule (PlayerWeapons.DeriveFromWorld). Generous
+        // named rule: spent mines come back on save-load /
+        // death-restart if the pickup is gone, same as gun
+        // ammo. BindAll is idempotent per level tag, so
+        // binding here (coverage StartLevel postfix runs
+        // before PlayerWeapons') only moves the same bind
+        // earlier; RecordPresent then reads bound items.
+        private static void DeriveCounters(
+            D3Sidecar.SidecarData data)
+        {
+            try
+            {
+                string levelTag = null;
+                try
+                {
+                    levelTag = GameplayManager.Level.FileName;
+                }
+                catch (Exception) { }
+                PickupIdentity.BindAll(data, levelTag);
+                var placed = new Dictionary<string, int>();
+                var present = new Dictionary<string, int>();
+                foreach (D3Sidecar.PickupRecord rec
+                         in data.Pickups)
+                {
+                    Spec spec = DecideSpec(rec.D3Name);
+                    if (spec == null ||
+                        spec.Grant != kGrantCounter)
+                        continue;
+                    int n;
+                    placed.TryGetValue(spec.Id, out n);
+                    placed[spec.Id] = n + 1;
+                    if (PickupIdentity.RecordPresent(rec))
+                    {
+                        present.TryGetValue(spec.Id, out n);
+                        present[spec.Id] = n + 1;
+                    }
+                }
+                string summary = "";
+                foreach (string id in kCounterIds)
+                {
+                    Spec spec = null;
+                    foreach (Spec s in kSpecs)
+                        if (s.Id == id)
+                            spec = s;
+                    int p, q;
+                    placed.TryGetValue(id, out p);
+                    present.TryGetValue(id, out q);
+                    int count = Math.Min(
+                        D3Countermeasures.kCounterCap,
+                        Math.Max(0, p - q) *
+                            (spec != null ? spec.Count : 0));
+                    s_counters[id] = count;
+                    summary += id + "=" + count +
+                        " (placed " + p + " present " + q +
+                        ") ";
+                }
+                Debug.Log(kTag + " countermeasures derived: " +
+                    summary.Trim());
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " DeriveCounters failed " +
+                    "(fail open, counts zero): " + ex.Message);
+            }
         }
 
         internal static void Tick()
@@ -812,6 +1007,7 @@ namespace GameMod
             D3Sidecar.PickupRecord rec)
         {
             string extra = "";
+            string hudOverride = null;
             switch (spec.Grant)
             {
                 case kGrantCloak:
@@ -838,14 +1034,20 @@ namespace GameMod
                     break;
                 case kGrantCounter:
                 {
+                    // D3 partial grant at cap (multisafe.cpp):
+                    // added = min(grant, cap - held); the
+                    // full-cap refusal (added 0, item left)
+                    // is gated in GrantWithRecord before XP.
                     int n = DecideCount(spec,
                         rec != null ? rec.D3AmmoCount : 0);
-                    int cur;
-                    s_counters.TryGetValue(spec.Id, out cur);
-                    s_counters[spec.Id] = cur + n;
-                    extra = "count+" + n + " total=" +
-                        s_counters[spec.Id] +
-                        " (deploy consumer named not-done)";
+                    int cur = CounterCount(spec.Id);
+                    int total = CounterGrant(cur,
+                        D3Countermeasures.kCounterCap, n);
+                    s_counters[spec.Id] = total;
+                    extra = "count+" + (total - cur) +
+                        " total=" + total + " cap=" +
+                        D3Countermeasures.kCounterCap;
+                    hudOverride = spec.Hud + " x" + total;
                     break;
                 }
                 case kGrantMission:
@@ -864,7 +1066,11 @@ namespace GameMod
             }
             Debug.Log(kTag + " granted " + spec.Id + " " +
                 extra + " state: " + StateSummary());
-            if (spec.Hud != null)
+            if (hudOverride != null)
+                player.CallTargetAddHUDMessage(
+                    player.connectionToClient,
+                    hudOverride, -1, priority: false);
+            else if (spec.Hud != null)
                 player.CallTargetAddHUDMessage(
                     player.connectionToClient,
                     Loc.LSN(spec.Hud), -1, priority: false);
@@ -1073,6 +1279,25 @@ namespace GameMod
             if (!reachable)
                 PickupReach.LogBypass("[D3PickupCov]",
                     spec.Id, __instance, playerPos);
+
+            // Countermeasure full cap (Dec 22 2026, D3
+            // multisafe.cpp): added would be 0, so the
+            // pickup stays in place with the full HUD text;
+            // no XP/FX/stats/script-link/destroy. Partial
+            // grant at cap still consumes (Grant caps it).
+            if (spec.Grant ==
+                    D3PickupCoverage.kGrantCounter &&
+                D3PickupCoverage.CounterCount(spec.Id) >=
+                    D3Countermeasures.kCounterCap)
+            {
+                D3PickupFull.Show(c_player,
+                    D3PickupFull.CounterMessage(spec.Id));
+                Debug.Log("[D3PickupCov] pickup " + spec.Id +
+                    " REFUSED full cap=" +
+                    D3Countermeasures.kCounterCap +
+                    " (item left in place)");
+                return false;
+            }
 
             if (Robot.m_guidebot_powerup_goal == ItemType.NUM ||
                 __instance.m_type ==

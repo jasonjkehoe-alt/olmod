@@ -262,6 +262,7 @@ namespace GameMod {
             uConsole.RegisterCommand("xp", "Set XP", new uConsole.DebugCommand(CmdXP));
             uConsole.RegisterCommand("loadout_mask", "Manually set the loadout mask", CmdLoadoutMask);
             uConsole.RegisterCommand("d3gun", "Dev grant D3 player gun (index|name|all|quad) in a D3 sidecar level", PlayerWeapons.DevGrantCommand);
+            uConsole.RegisterCommand("d3cm", "Dev grant D3 countermeasures (gunboy|chaff|prox|seeker|betty|all) to cap in a D3 sidecar level", D3Countermeasures.DevGrantCommand);
             uConsole.RegisterCommand("d3missile", "Dev grant D3 missile (index|name|all) in a D3 sidecar level", PlayerSecondaries.DevGrantCommand);
             uConsole.RegisterCommand("d3thief", "Dev thief status|steal|drop in a D3 sidecar level", ThiefSteal.DevCommand);
             uConsole.RegisterCommand("d3hud", "D3 cockpit HUD on|off (default off; F3 toggles in D3 levels, stock HUD stands)", D3Hud.DevCommand);

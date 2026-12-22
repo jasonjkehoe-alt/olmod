@@ -210,6 +210,7 @@
     <Compile Include="SkyLightGate.cs" />
     <Compile Include="D3GlobePickups.cs" />
     <Compile Include="D3PickupCoverage.cs" />
+    <Compile Include="D3Countermeasures.cs" />
     <Compile Include="D3KeyPickups.cs" />
     <Compile Include="D3Rapidfire.cs" />
     <Compile Include="D3Sidecar.cs" />

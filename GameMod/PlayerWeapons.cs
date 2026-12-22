@@ -33,7 +33,10 @@ namespace GameMod
     // (slice 3), and the rest guns (Wave 3 rest, Dec 14):
     // Microwave ring volley, Fusion charge-release, MassDriver
     // zoom-release, EMD homing volley, Omega electrical arc,
-    // quad laser pattern, Gunboy countermeasure companion.
+    // quad laser pattern, Gunboy countermeasure inventory
+    // (deploy owned by D3Countermeasures since Dec 22
+    // 2026: wheel to pick, button to drop, stationary
+    // turret -- no auto-deploy, no trailing companion).
     // All 10 primaries are fire_built. Laser/Super Laser
     // fire (quad and non-quad) is owned here for SPAWN
     // GEOMETRY only when the sidecar carries
@@ -146,9 +149,9 @@ namespace GameMod
         private static Light s_arcLight;
         private static GameObject s_arcGo;
         private static int s_gunboyCount;
-        private static GameObject s_gunboyGo;
-        private static float s_gunboyFireAt;
-        private static int s_gunboyStep;
+        // Deployed Gunboy turrets live in D3Countermeasures
+        // (Dec 22 2026); this file owns only the inventory
+        // count, pickup grant, derive/carry, bolt patch.
         private static readonly Dictionary<string, Mesh>
             s_meshes = new Dictionary<string, Mesh>();
         private static readonly Dictionary<string, Material[]>
@@ -816,17 +819,11 @@ namespace GameMod
             s_zoomRestoreAt = 0f;
             s_omegaFiring = false;
             s_gunboyCount = 0;
-            s_gunboyStep = 0;
             if (s_arcGo != null)
             {
                 UnityEngine.Object.Destroy(s_arcGo);
                 s_arcGo = null;
                 s_arc = null;
-            }
-            if (s_gunboyGo != null)
-            {
-                UnityEngine.Object.Destroy(s_gunboyGo);
-                s_gunboyGo = null;
             }
             StopLoop();
             s_loopSource = null;
@@ -1285,8 +1282,10 @@ namespace GameMod
                 " derived=" + quadDerived + " quad=" + s_quad);
             // Gunboy count re-derived like ammo: collected
             // pickups grant, capped (generous on reload, same
-            // named rule as gun ammo). Companion redeploys in
-            // Tick when count > 0 and none active.
+            // named rule as gun ammo). The count sits in
+            // inventory until Jason drops it with the
+            // countermeasure button (D3Countermeasures);
+            // deployed turrets do not survive StartLevel.
             if (data.Gunboy != null)
                 s_gunboyCount = Math.Min(data.Gunboy.Cap,
                     Math.Max(0, gunboyPlaced - gunboyPresent) *
@@ -1525,7 +1524,9 @@ namespace GameMod
                 StopLoop();
             TickBurn();
             TickRestGuns();
-            TickGunboy();
+            // No Gunboy tick here: deployed turrets tick in
+            // D3Countermeasures (Dec 22 2026). Nothing in
+            // this file spawns a Gunboy on pickup/derive.
         }
 
         // ---- Napalm burn tracker (shared FlameRAS consumer) ----
@@ -2781,6 +2782,13 @@ namespace GameMod
                 SetPrivateFloat(proj, "m_damage",
                     gb.GenericDamage * gb.DamageFactor);
                 SetPrivateFloat(proj, "m_lifetime", gb.LifeS);
+                // Hit attribution (Dec 22 2026): register the
+                // exact bolt instance so D3Countermeasures
+                // can log gunboy hits from ProcessCollision
+                // (weapon+owner alone cannot: MassDriver also
+                // fires proj_beam as the player).
+                D3Countermeasures.NoteGunboyBolt(proj,
+                    gb.GenericDamage * gb.DamageFactor);
                 if (gb.AppliedSpeedMps > 0f &&
                     proj.c_rigidbody != null &&
                     proj.c_rigidbody.velocity.sqrMagnitude >
@@ -3489,119 +3497,79 @@ namespace GameMod
             }
         }
 
-        // ---- Gunboy companion ----
+        // ---- Gunboy inventory (deploy: D3Countermeasures) ----
 
-        // Auto-deploy on pickup/derive (D3 manual counter-
-        // measure input has no Overload equivalent -- named
-        // deviation). One active; count is inventory.
-        private static void TickGunboy()
+        // Dec 22 2026 (Jason go: wheel to pick, button to
+        // drop): the auto-deploying trailing companion is
+        // gone. Pickup/derive only add inventory; Jason
+        // drops a stationary turret with the countermeasure
+        // button. D3Countermeasures owns deployed turrets,
+        // lifetime/HP/fire/hit logging; this file keeps the
+        // count, grant, derive/carry and the bolt patch
+        // (ApplyShot gunboy branch, proj_beam + red laser).
+
+        internal static int GunboyCount
         {
-            D3Sidecar.GunboyRecord gb = s_data == null ? null
-                : s_data.Gunboy;
-            if (gb == null)
-                return;
-            Player player = GameManager.m_local_player;
-            PlayerShip ship = player == null ? null
-                : player.c_player_ship;
-            if (ship == null)
-                return;
-            if (s_gunboyGo == null && s_gunboyCount > 0)
+            get { return s_gunboyCount; }
+        }
+
+        internal static bool TryConsumeGunboy()
+        {
+            if (s_gunboyCount <= 0)
+                return false;
+            s_gunboyCount--;
+            return true;
+        }
+
+        internal static void SetGunboyCount(int count)
+        {
+            int cap = s_data != null && s_data.Gunboy != null
+                ? s_data.Gunboy.Cap : 4;
+            s_gunboyCount = Math.Min(cap, Math.Max(0, count));
+        }
+
+        internal static D3Sidecar.GunboyRecord GunboySidecar
+        {
+            get { return s_data == null ? null : s_data.Gunboy; }
+        }
+
+        // Fire one turret bolt: proj_beam from the turret
+        // transform, bracketed by s_pendingGunboy so the
+        // Projectile.Fire postfix (ApplyShot) patches D3
+        // damage/life/speed + red laser visual exactly as
+        // the companion did. Owner = player (kill credit).
+        internal static void FireGunboyBolt(Player player,
+            Vector3 pos, Quaternion rot)
+        {
+            s_pendingGunboy = true;
+            try
             {
-                s_gunboyCount--;
-                s_gunboyGo = new GameObject("D3Gunboy");
-                Mesh mesh;
-                Material[] mats;
-                if (s_meshes.TryGetValue("gunboy", out mesh) &&
-                    s_meshMats.TryGetValue("gunboy", out mats))
-                {
-                    MeshFilter mf =
-                        s_gunboyGo.AddComponent<MeshFilter>();
-                    mf.sharedMesh = mesh;
-                    MeshRenderer mr =
-                        s_gunboyGo.AddComponent<MeshRenderer>();
-                    mr.sharedMaterials = mats;
-                }
-                else
-                {
-                    GameObject ball = GameObject.CreatePrimitive(
-                        PrimitiveType.Sphere);
-                    ball.transform.SetParent(
-                        s_gunboyGo.transform, false);
-                    ball.transform.localScale =
-                        Vector3.one * 0.5f;
-                    Collider col = ball.GetComponent<Collider>();
-                    if (col != null)
-                        UnityEngine.Object.Destroy(col);
-                    Debug.Log(kTag + " gunboy mesh missing; " +
-                        "sphere fallback stands.");
-                }
-                s_gunboyGo.transform.position =
-                    ship.c_transform.position +
-                    ship.c_transform.right * 1.2f;
-                Debug.Log(kTag + " gunboy deployed, inventory=" +
-                    s_gunboyCount);
+                ProjectileManager.PlayerFire(player,
+                    ProjPrefab.proj_beam, pos, rot, 0f,
+                    WeaponUnlock.LEVEL_0, false, 0);
             }
-            if (s_gunboyGo == null)
-                return;
-            Transform tr = s_gunboyGo.transform;
-            Vector3 want = ship.c_transform.position +
-                ship.c_transform.right * 1.2f +
-                ship.c_transform.up * 0.4f -
-                ship.c_transform.forward * 0.5f;
-            tr.position = Vector3.Lerp(tr.position, want,
-                Math.Min(1f, Time.deltaTime * 4f));
-            // Nearest robot in range with line of sight;
-            // range is named tuning (D3 robot AI range not
-            // exported).
-            Robot best = null;
-            float bestDist = 30f;
-            foreach (Robot robot in
-                     RobotManager.m_master_robot_list)
+            finally
             {
-                if (robot == null || robot.m_dying ||
-                    robot.m_is_guide_bot)
-                    continue;
-                float dist = Vector3.Distance(tr.position,
-                    robot.c_transform.position);
-                if (dist >= bestDist)
-                    continue;
-                if (Physics.Linecast(tr.position,
-                        robot.c_transform.position))
-                    continue;
-                best = robot;
-                bestDist = dist;
+                s_pendingGunboy = false;
             }
-            if (best != null)
-            {
-                tr.LookAt(best.c_transform.position);
-                if (Time.time >= s_gunboyFireAt)
-                {
-                    int step = gb.Waits.Length > 0
-                        ? s_gunboyStep % gb.Waits.Length : 0;
-                    s_gunboyFireAt = Time.time +
-                        (gb.Waits.Length > step
-                            ? gb.Waits[step] : 0.5f);
-                    s_gunboyStep++;
-                    s_pendingGunboy = true;
-                    try
-                    {
-                        ProjectileManager.PlayerFire(player,
-                            ProjPrefab.proj_beam, tr.position,
-                            tr.rotation, 0f,
-                            WeaponUnlock.LEVEL_0, false, 0);
-                    }
-                    finally
-                    {
-                        s_pendingGunboy = false;
-                    }
-                }
-            }
-            else
-            {
-                tr.rotation = Quaternion.Slerp(tr.rotation,
-                    ship.c_transform.rotation,
-                    Math.Min(1f, Time.deltaTime * 4f));
-            }
+        }
+
+        // Real D3 GunboyTiny.OOF mesh from poc (mesh_gunboy,
+        // preloaded with the gun meshes). False = caller
+        // sphere-fallbacks and logs MISS.
+        internal static bool TryBuildGunboyVisual(
+            GameObject go)
+        {
+            Mesh mesh;
+            Material[] mats;
+            if (!s_meshes.TryGetValue("gunboy", out mesh) ||
+                !s_meshMats.TryGetValue("gunboy", out mats))
+                return false;
+            MeshFilter mf = go.AddComponent<MeshFilter>();
+            mf.sharedMesh = mesh;
+            MeshRenderer mr = go.AddComponent<MeshRenderer>();
+            mr.sharedMaterials = mats;
+            return true;
         }
 
         // ---- projectile visuals (pool-safe graft) ----

@@ -70,6 +70,33 @@ namespace GameMod
 
         internal const string kGunboyFull =
             "You Can't Carry Any More GunBoys";
+
+        // Countermeasure full texts (Dec 22 2026 deploy
+        // job). D3 caps 12/12/12/12 (multisafe.cpp
+        // HandleCounterMeasurePowerups); the exact D3.STR
+        // strings for these four were not in the audit
+        // evidence, so these follow the GunBoy shape and
+        // are named tuning, not quoted D3 text. Keyed by
+        // D3PickupCoverage spec id.
+        internal static string CounterMessage(string specId)
+        {
+            switch (specId)
+            {
+                case "chaff":
+                    return "You Can't Carry Any More Chaff";
+                case "proxminepowerup":
+                    return "You Can't Carry Any More " +
+                        "Proximity Mines";
+                case "seeker3pack":
+                    return "You Can't Carry Any More " +
+                        "Seeker Mines";
+                case "betty4pack":
+                    return "You Can't Carry Any More " +
+                        "Bouncing Betties";
+                default:
+                    return null;
+            }
+        }
         internal const string kQuadHave =
             "You already have Quad Lasers";
 

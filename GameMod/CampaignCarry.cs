@@ -71,6 +71,11 @@ namespace GameMod
         private static int[] s_secAmmo;
         private static int s_secSelected;
         private static bool s_afterburner;
+        // Countermeasure counters (Dec 22 2026): chaff/
+        // prox/seeker/betty counts in D3PickupCoverage
+        // kCounterIds order. Gunboy count already rides
+        // s_gunboy above. Deployed objects never carry.
+        private static int[] s_counters;
         private static GameObject s_driver;
         private static float s_retryUntil;
         // Post-derive gate (Dec 20 2026 flight: restore ran
@@ -84,9 +89,17 @@ namespace GameMod
         internal const int DerivedPlayerWeapons = 1;
         internal const int DerivedPlayerSecondaries = 2;
         internal const int DerivedAfterburner = 4;
+        // D3PickupCoverage counter derivation (Dec 22
+        // 2026). Coverage marks derived on every settled
+        // StartLevel path (MP/non-addon/data-bound); the
+        // unbound-add-on path defers to the rebind
+        // re-assert, same as PlayerWeapons, so restore
+        // cannot run before counters derive and then be
+        // wiped by the derivation.
+        internal const int DerivedCountermeasures = 8;
         private const int kDerivedAll =
             DerivedPlayerWeapons | DerivedPlayerSecondaries |
-            DerivedAfterburner;
+            DerivedAfterburner | DerivedCountermeasures;
         private static string s_derivedTag;
         private static int s_derivedMask;
 
@@ -174,6 +187,9 @@ namespace GameMod
                 s_secSelected = ssel;
                 s_afterburner =
                     AfterburnerPickup.CampaignCollected;
+                s_counters =
+                    D3PickupCoverage
+                        .CampaignSnapshotCounters();
                 s_snapshotTag = tag;
                 s_hasSnapshot = !string.IsNullOrEmpty(tag);
                 s_derivedTag = null;
@@ -183,7 +199,8 @@ namespace GameMod
                     " primaries=[" + Describe(po, pa) + "]" +
                     " secondaries=[" + Describe(so, sa) + "]" +
                     " quad=" + quad + " gunboy=" + gunboy +
-                    " afterburner=" + s_afterburner);
+                    " afterburner=" + s_afterburner +
+                    " counters=[" + DescribeCounters() + "]");
             }
             catch (Exception ex)
             {
@@ -211,6 +228,20 @@ namespace GameMod
                     ? null : GameplayManager.Level.FileName;
             }
             catch (Exception) { return null; }
+        }
+
+        private static string DescribeCounters()
+        {
+            if (s_counters == null)
+                return "";
+            var parts = new System.Collections.Generic
+                .List<string>();
+            for (int i = 0; i < s_counters.Length &&
+                     i < D3PickupCoverage.kCounterIds.Length;
+                 i++)
+                parts.Add(D3PickupCoverage.kCounterIds[i] +
+                    "=" + s_counters[i]);
+            return string.Join(" ", parts.ToArray());
         }
 
         private static string Describe(bool[] owned, int[] ammo)
@@ -272,6 +303,12 @@ namespace GameMod
                 s_secOwned, s_secAmmo, s_secSelected);
             bool abOk = AfterburnerPickup.CampaignRestore(
                 s_afterburner);
+            // Counters merge max(derived, carried) capped
+            // (D3PickupCoverage); derivation already settled
+            // (DerivedCountermeasures gate above).
+            string countersMerged =
+                D3PickupCoverage.CampaignRestoreCounters(
+                    s_counters);
             if (!primOk || !secOk)
             {
                 Debug.Log(kTag + " restore waiting (" + why +
@@ -288,7 +325,8 @@ namespace GameMod
                 Describe(s_secOwned, s_secAmmo) + "]" +
                 " quad=" + s_quad + " gunboy=" + s_gunboy +
                 " afterburner=" + s_afterburner +
-                " (afterburner applied=" + abOk + ")");
+                " (afterburner applied=" + abOk + ")" +
+                " counters=[" + countersMerged + "]");
             s_hasSnapshot = false;
             s_snapshotTag = null;
             LogTransition(tag, bound, "carry restored");

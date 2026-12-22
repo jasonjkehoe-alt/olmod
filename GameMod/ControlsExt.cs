@@ -20,6 +20,10 @@ namespace GameMod
             {
                 case CCInputExt.TOGGLE_LOADOUT_PRIMARY:
                     return Loc.LS("TOGGLE LOADOUT PRIMARY");
+                case CCInputExt.COUNTERMEASURE_WHEEL:
+                    return Loc.LS("COUNTERMEASURE WHEEL");
+                case CCInputExt.COUNTERMEASURE_DROP:
+                    return Loc.LS("COUNTERMEASURE DROP");
                 default:
                     return Loc.LS("UNKNOWN");
             }
@@ -124,6 +128,17 @@ namespace GameMod
         TAUNT_4 = 64,
         TAUNT_5 = 65,
         TAUNT_6 = 66,
+        // D3 countermeasures (Dec 22 2026, Jason go: wheel
+        // to pick, button to drop). Hold WHEEL, stick picks
+        // Gunboy/Chaff/Prox/Seeker/Betty, release confirms;
+        // tap DROP deploys the selected type. Ship unbound;
+        // Jason binds two free buttons in Controls ->
+        // Additional Controls (Menus DrawAdditionalBindings).
+        // Persistence is automatic (pilot .xconfigmod loops
+        // 60..MAX_ARRAY_SIZE). Keyboard fallback F7/F8 in
+        // D3Countermeasures. Consumer: D3Countermeasures.
+        COUNTERMEASURE_WHEEL = 67,
+        COUNTERMEASURE_DROP = 68,
 
     };
 
