@@ -79,9 +79,13 @@ namespace GameMod
     // never occludes: dst coefficient 1, flame adds
     // texRGB*texA*0.9*val. Fix DLL-only: clone the
     // poc frame materials to Particles/Additive
-    // (One/One; tint grey 0.5*0.9 = 0.45 so 2*tint =
-    // 0.9 = FIREBALL_ALPHA, texA binary so RGB mask
-    // carries the shape, black outside adds nothing),
+    // (measured in live poc: SrcAlpha/One, ZWrite off;
+    // tint (0.5,0.5,0.5,0.45*val) so shader RGB =
+    // 2*0.5*texRGB and fragment alpha = 2*0.45*val*
+    // texA = 0.9*val*texA, blend adds texRGB*0.9*val*
+    // texA exactly like D3 saturate; texA binary so
+    // the RGB mask carries the shape, black outside
+    // adds nothing),
     // stream particles pick frame x fade-bucket clones
     // for the D3 half-life fade. Same saturate clones
     // feed bot FlameRAS, player blob/burn visuals
@@ -89,6 +93,21 @@ namespace GameMod
     // timing, diameter, spacing unchanged. Burn
     // canopy overlay is OnGUI (no additive GUI blend):
     // alpha cut 0.82/0.70 -> 0.45/0.38, named approx.
+    // Dec 22 audit (Jason: still opaque in flight):
+    // Shader.Find("Particles/Additive") is NULL in
+    // game -- the shader exists only inside the poc
+    // bundle, Unity strips it from the player build,
+    // so SaturateInPlace failed open and the alpha-
+    // blended originals stood opaque. Fix: take the
+    // shader from a poc donor material that already
+    // carries it (mat_laser_red_1 etc, name verified
+    // Particles/Additive in the live poc), cache it,
+    // clone frame mats onto it. Second defect: spray
+    // PreloadAssets was lazy (first NoteFiring, after
+    // PostLoadCleanup unloaded the bundle) so spray
+    // frames never loaded; PlayerWeapons.PreloadAssets
+    // and BotWeapons.LoadBoltAssets now call it
+    // eagerly inside the bundle-still-loaded window.
     internal static class NapalmStream
     {
         private const string kTag = "[D3NapalmStream]";
@@ -107,12 +126,128 @@ namespace GameMod
             return val * kFireballAlpha;
         }
 
-        // Pure: Particles/Additive tint grey for a D3
-        // saturate alpha (shader out = 2*tint*tex,
-        // One/One blend ignores tint alpha for RGB).
+        // Pure: tint-alpha for a D3 saturate alpha
+        // (shader alpha out = 2*tintA*texA, SrcAlpha/One
+        // blend, so tintA = alpha/2; FIREBALL_ALPHA 0.9
+        // at val 1 gives 0.45).
         public static float AdditiveTintGrey(float alpha)
         {
             return 0.5f * alpha;
+        }
+
+        // Pure: full Particles/Additive tint for D3
+        // saturate at life factor val (1 to half life,
+        // then fading): RGB 0.5 grey (2*0.5 = 1, texture
+        // colour unscaled), alpha 0.45*val (fragment
+        // alpha 0.9*val*texA = FIREBALL_ALPHA*val*texA).
+        public static Color SaturateTint(float val)
+        {
+            float v = val;
+            if (v < 0f) v = 0f;
+            if (v > 1f) v = 1f;
+            return new Color(0.5f, 0.5f, 0.5f,
+                AdditiveTintGrey(kFireballAlpha) * v);
+        }
+
+        // Donor materials already carrying the poc
+        // Particles/Additive shader (verified in live
+        // poc: mat_laser_*_1/_2 all share that shader,
+        // SrcAlpha/One; _0 body too but _1 star is the
+        // canonical glow layer). Shader.Find is null in
+        // game (shader only in poc bundle), so the
+        // donor's shader instance is cached here and
+        // frame materials are cloned onto it.
+        private static readonly string[] kDonorMats =
+        {
+            "mat_laser_red_1", "mat_laser_red_2",
+            "mat_laser_blue_1", "mat_laser_blue_2",
+            "mat_laser_green_1", "mat_laser_green_2",
+            "mat_laser_purple_1", "mat_laser_purple_2",
+            "mat_laser_yellow_1", "mat_laser_yellow_2",
+        };
+        private static Shader s_additiveShader;
+        private static string s_donorName;
+        private static bool s_donorMissingLogged;
+
+        internal static string DonorName
+        {
+            get { return s_donorName; }
+        }
+
+        // Cached poc Particles/Additive shader, or null
+        // (loud log once until it succeeds). Must first
+        // run while the poc bundle is loaded (preload
+        // window); the cached Shader + clones keep it
+        // alive after bundle unload, like bolt mats.
+        internal static Shader AdditiveShader()
+        {
+            if (s_additiveShader != null)
+                return s_additiveShader;
+            try
+            {
+                foreach (AssetBundle bundle in
+                         AssetBundle.GetAllLoadedAssetBundles())
+                {
+                    if (bundle == null) continue;
+                    foreach (string name in kDonorMats)
+                    {
+                        Material donor =
+                            bundle.LoadAsset<Material>(name);
+                        if (donor == null ||
+                            donor.shader == null)
+                            continue;
+                        if (donor.shader.name !=
+                            "Particles/Additive")
+                        {
+                            Debug.Log(kTag + " donor " +
+                                name + " shader=" +
+                                donor.shader.name +
+                                " (want Particles/Additive)" +
+                                "; skipping donor");
+                            continue;
+                        }
+                        s_additiveShader = donor.shader;
+                        s_donorName = name;
+                        s_donorMissingLogged = false;
+                        Debug.Log(kTag +
+                            " donor shader cached donor=" +
+                            name + " shader=" +
+                            donor.shader.name +
+                            " (poc bundle; Shader.Find" +
+                            " is null in game)");
+                        return s_additiveShader;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " donor shader scan " +
+                    "failed (fail open): " + ex.Message);
+            }
+            Shader found = Shader.Find("Particles/Additive");
+            if (found != null)
+            {
+                s_additiveShader = found;
+                s_donorName = "Shader.Find";
+                s_donorMissingLogged = false;
+                Debug.Log(kTag + " donor shader cached " +
+                    "donor=Shader.Find shader=" +
+                    found.name);
+                return s_additiveShader;
+            }
+            if (!s_donorMissingLogged)
+            {
+                s_donorMissingLogged = true;
+                Debug.Log(kTag + " ERROR donor shader " +
+                    "missing: no poc donor material " +
+                    "(mat_laser_red_1 etc) in loaded " +
+                    "bundles and Shader.Find" +
+                    "(Particles/Additive)=null; alpha-" +
+                    "blended flames stand OPAQUE " +
+                    "(earmark) -- eager preload missed " +
+                    "the bundle window?");
+            }
+            return null;
         }
 
         // Pure: fade bucket 0..8 (alpha factor 1..0 in
@@ -126,42 +261,40 @@ namespace GameMod
             return b;
         }
 
-        // Clone poc napalm frame materials to D3
-        // saturate/additive in place (idempotent).
-        // Fail-open: no additive shader = originals stand
-        // and log (opaque earmark, never silent).
-        internal static void SaturateInPlace(
+        // Clone poc frame materials to D3 saturate/
+        // additive in place (idempotent; true when the
+        // list is saturated). Fail-open: no donor shader
+        // = originals stand, ERROR logged in
+        // AdditiveShader (opaque earmark, never silent),
+        // and a later preload retries.
+        internal static bool SaturateInPlace(
             List<Material> mats)
         {
             if (mats == null || mats.Count == 0)
-                return;
+                return false;
             if (mats[0] != null && mats[0].name != null
                 && mats[0].name.EndsWith("_sat"))
-                return;
-            Shader sh = Shader.Find("Particles/Additive");
+                return true;
+            Shader sh = AdditiveShader();
             if (sh == null)
-            {
-                Debug.Log(kTag + " Particles/Additive " +
-                    "missing; alpha-blended napalm stands " +
-                    "(earmark)");
-                return;
-            }
-            float grey = AdditiveTintGrey(kFireballAlpha);
+                return false;
+            Color tint = SaturateTint(1f);
             for (int i = 0; i < mats.Count; i++)
             {
                 if (mats[i] == null) continue;
                 Material clone = new Material(mats[i]);
                 clone.shader = sh;
                 clone.name = mats[i].name + "_sat";
-                clone.SetColor("_TintColor",
-                    new Color(grey, grey, grey, grey));
+                clone.SetColor("_TintColor", tint);
                 clone.renderQueue = 3000;
                 mats[i] = clone;
             }
             Debug.Log(kTag + " napalm saturate clones=" +
-                mats.Count + " shader=Particles/Additive" +
-                " tintGrey=" + grey.ToString("F2") +
-                " (D3 FIREBALL_ALPHA 0.9 additive)");
+                mats.Count + " donor=" + s_donorName +
+                " shader=" + sh.name +
+                " tint=(0.50,0.50,0.50,0.45)" +
+                " (D3 FIREBALL_ALPHA 0.9 SrcAlpha/One)");
+            return true;
         }
         // D3 spray numbers (sidecar overrides speed/life/
         // diameter at the call site; these are the page
@@ -242,34 +375,67 @@ namespace GameMod
         private static bool s_logged;
         private static GameObject s_driver;
 
+        private static bool s_fadeSaturated;
+        private static bool s_sprayMissingLogged;
+        private static string s_lastSprayLog;
+
+        // Eager preload: PlayerWeapons.PreloadAssets and
+        // BotWeapons.LoadBoltAssets call this inside the
+        // PostLoadCleanup Prefix bundle window. The lazy
+        // NoteFiring call stays as fallback only -- by
+        // first shot the bundle is unloaded and the scan
+        // finds nothing (Dec 22 audit).
         internal static void PreloadAssets()
         {
-            if (s_mats.Count > 0) return;
-            try
+            if (s_mats.Count > 0 && s_fadeMats != null &&
+                s_fadeSaturated)
+                return;
+            if (s_mats.Count == 0)
             {
-                foreach (AssetBundle bundle in
-                         AssetBundle.GetAllLoadedAssetBundles())
+                try
                 {
-                    if (bundle == null) continue;
-                    for (int i = 0; i < 13; i++)
+                    foreach (AssetBundle bundle in
+                             AssetBundle.GetAllLoadedAssetBundles())
                     {
-                        Material m = bundle.LoadAsset<Material>(
-                            "mat_napalm_blob_" + i);
-                        if (m == null) break;
-                        s_mats.Add(m);
+                        if (bundle == null) continue;
+                        for (int i = 0; i < 13; i++)
+                        {
+                            Material m =
+                                bundle.LoadAsset<Material>(
+                                    "mat_napalm_blob_" + i);
+                            if (m == null) break;
+                            s_mats.Add(m);
+                        }
+                        if (s_mats.Count > 0) break;
                     }
-                    if (s_mats.Count > 0) break;
+                }
+                catch (Exception ex)
+                {
+                    Debug.Log(kTag + " preload failed " +
+                        "(fail open): " + ex.Message);
                 }
             }
-            catch (Exception ex)
+            if (s_mats.Count == 0)
             {
-                Debug.Log(kTag + " preload failed (fail " +
-                    "open): " + ex.Message);
+                if (!s_sprayMissingLogged)
+                {
+                    s_sprayMissingLogged = true;
+                    Debug.Log(kTag + " ERROR spray " +
+                        "frames=0: mat_napalm_blob_0..12 " +
+                        "not in loaded bundles (bundle " +
+                        "unloaded? eager preload " +
+                        "missed); napalm spray visual " +
+                        "absent (earmark)");
+                }
+                return;
             }
-            SaturateInPlace(s_mats);
-            if (s_mats.Count > 0 && s_fadeMats == null)
+            s_sprayMissingLogged = false;
+            bool saturated = SaturateInPlace(s_mats);
+            if (s_fadeMats == null ||
+                (saturated && !s_fadeSaturated))
             {
-                s_fadeMats = new Material[s_mats.Count, 9];
+                s_fadeMats =
+                    new Material[s_mats.Count, 9];
                 for (int i = 0; i < s_mats.Count; i++)
                     for (int b = 0; b < 9; b++)
                     {
@@ -278,22 +444,28 @@ namespace GameMod
                             s_fadeMats[i, b] = s_mats[i];
                             continue;
                         }
-                        float grey = AdditiveTintGrey(
-                            kFireballAlpha * (1f - b / 8f));
                         Material clone =
                             new Material(s_mats[i]);
                         clone.name = s_mats[i].name +
                             "_fade" + b;
                         clone.SetColor("_TintColor",
-                            new Color(grey, grey, grey,
-                                grey));
+                            SaturateTint(1f - b / 8f));
                         s_fadeMats[i, b] = clone;
                     }
+                s_fadeSaturated = saturated;
             }
-            if (s_mats.Count > 0)
-                Debug.Log(kTag + " spray frames=" +
-                    s_mats.Count +
-                    " trueTex=NapalmGunBlob.oaf");
+            string line = kTag + " spray frames=" +
+                s_mats.Count + " donor=" +
+                (s_donorName ?? "none") + " shader=" +
+                (saturated ? "Particles/Additive"
+                    : "alpha-blended-stand") +
+                " saturated=" + saturated +
+                " trueTex=NapalmGunBlob.oaf";
+            if (line != s_lastSprayLog)
+            {
+                s_lastSprayLog = line;
+                Debug.Log(line);
+            }
         }
 
         internal static Material[] Frames
