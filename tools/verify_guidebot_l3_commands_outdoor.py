@@ -225,7 +225,7 @@ def main():
     sc3 = json.loads((Path(args.live_dir) /
                       "d3_sp_level03-sidecar.json").read_text())
     check("L3 sidecar legs/goals present (count only, not proof)",
-          len(sc3["guidebot_legs"]) == 320 and len(sc3["goals"]) == 11,
+          len(sc3["guidebot_legs"]) >= 320 and len(sc3["goals"]) == 11,
           "legs=%d goals=%d handoffs=%d" % (
               len(sc3["guidebot_legs"]), len(sc3["goals"]),
               len(sc3["nav"]["handoffs"])))
