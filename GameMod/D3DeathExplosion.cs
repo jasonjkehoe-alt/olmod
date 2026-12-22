@@ -30,7 +30,7 @@ namespace GameMod
     // + SmokePuff.oaf (9), 64x64, frametime 0.07 s, staged
     // by tools/stage_explosion_assets.py into poc materials
     // mat_explosion_<set>_<i> (napalm-blob recipe:
-    // Particles/Alpha Blended, shaped alpha, neutral
+    // AA/BB saturate/additive Dec 22 B slice, smoke alpha, neutral
     // tint).  Sound is the real DefaultRobotExplode1b/2b
     // pair already in the poc (Wave 2B), played positional
     // at the sound-page distances scaled x0.20 (min
@@ -137,6 +137,13 @@ namespace GameMod
                     }
                     if (mats.Count == set.Value)
                     {
+                        // Dec 22 2026 B slice: D3 fireball draw
+                        // is saturate/additive (FIREBALL_ALPHA
+                        // 0.9), not alpha-blended. AA/BB are
+                        // fireballs -> saturate clones (napalm
+                        // mechanism); smoke stays alpha.
+                        if (set.Key == "aa" || set.Key == "bb")
+                            NapalmStream.SaturateInPlace(mats);
                         s_frames[set.Key] = mats.ToArray();
                         Debug.Log(kTag + " preloaded " +
                             set.Key + " frames=" + mats.Count);
