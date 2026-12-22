@@ -267,6 +267,15 @@ namespace GameMod
             // D3 secondaries (Dec 16, 2026): missile index
             // 0-9 for role player_secondary; -1 otherwise.
             public int PlayerSecondaryIndex;
+            // Dec 22 2026 upgrade-screen removal: identity
+            // provenance + secret flag. identity_via
+            // "secret_orb" marks the converter-invented L1
+            // secret globes (no D3 object) that
+            // D3UpgradeScreen removes; real D3 carriers carry
+            // "entity". Typed-or-null on parse; older sidecars
+            // without the keys read null/false.
+            public string IdentityVia;
+            public bool Secret;
         }
 
 
@@ -3566,6 +3575,27 @@ namespace GameMod
                             "0-9 or null";
                         return null;
                     }
+                    string identityVia;
+                    if (!GetNullableString(rec, "identity_via",
+                            out identityVia))
+                    {
+                        refusalReason = "pickups[" + i +
+                            "] identity_via is not typed-or-null";
+                        return null;
+                    }
+                    bool secret = false;
+                    if (rec["secret"] != null &&
+                        rec["secret"].Type != JTokenType.Null)
+                    {
+                        if (rec["secret"].Type !=
+                            JTokenType.Boolean)
+                        {
+                            refusalReason = "pickups[" + i +
+                                "] secret is not a bool or null";
+                            return null;
+                        }
+                        secret = (bool)rec["secret"];
+                    }
                     if (role == "player_secondary" && psIndex < 0)
                     {
                         refusalReason = "pickups[" + i +
@@ -3590,6 +3620,8 @@ namespace GameMod
                         D3AmmoCount = ammoCount,
                         PlayerWeaponIndex = pwIndex,
                         PlayerSecondaryIndex = psIndex,
+                        IdentityVia = identityVia,
+                        Secret = secret,
                     });
                 }
 
