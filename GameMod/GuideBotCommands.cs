@@ -95,6 +95,13 @@ namespace GameMod
         {
             if (s_failed)
                 return;
+            // Dec 22 2026 A/B: F6 toggles universal <-> hand
+            // GuideBot legs live (rollback without redeploy).
+            if (Input.GetKeyDown(KeyCode.F6))
+            {
+                ToggleLegsAb();
+                return;
+            }
             if (Input.GetKeyDown(KeyCode.F4))
             {
                 s_open = !s_open;
@@ -117,6 +124,46 @@ namespace GameMod
                     s_open = false;
                     return;
                 }
+            }
+        }
+
+        internal static void ToggleLegsAb()
+        {
+            try
+            {
+                D3Sidecar.SidecarData sc = D3Sidecar.Get();
+                if (sc == null || !sc.GuidebotLegsAbAvailable)
+                {
+                    Debug.Log("[GuideBotCommands] F6 legs A/B: " +
+                        "no A/B sections on this level");
+                    return;
+                }
+                string next = sc.GuidebotLegsMode == "universal"
+                    ? "hand" : "universal";
+                if (sc.ApplyGuidebotLegsMode(next))
+                {
+                    Robot_DoPathfindMovement_GuidebotSteering
+                        .ClearCrossingsTableCache();
+                    GuidebotGoalRouter.Deactivate(
+                        "F6 legs A/B -> " + next);
+                    Debug.Log("[GuideBotCommands] F6 legs A/B -> " +
+                        next + " (legs=" + sc.GuidebotLegs.Count +
+                        ", crossings source=" +
+                        (sc.GuidebotCrossings != null
+                            ? sc.GuidebotCrossings.Source : "none") +
+                        ")");
+                    try
+                    {
+                        GameplayManager.AddHUDMessage(
+                            "GUIDEBOT LEGS: " + next.ToUpper());
+                    }
+                    catch (Exception) { }
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[GuideBotCommands] F6 toggle failed: " +
+                    ex.Message);
             }
         }
 

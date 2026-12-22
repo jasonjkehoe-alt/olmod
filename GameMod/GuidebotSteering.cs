@@ -6953,6 +6953,16 @@ namespace GameMod
             return table;
         }
 
+        // Dec 22 2026: F6 A/B toggle clears the crossings table
+        // cache so the next tick rebuilds from the active set.
+        public static void ClearCrossingsTableCache()
+        {
+            s_table = null;
+            s_tableFailed = false;
+            s_tableLevel = null;
+            s_lastDest = null;
+        }
+
         static CrossingsTable GetTable()
         {
             string level = null;
@@ -6976,9 +6986,26 @@ namespace GameMod
             s_tableLevel = level;
             s_lastDest = null;
 
-            // 1. Legacy canonical crossings .txt first (L1 verbatim).
+            // Dec 22 2026 A/B: universal mode must NOT read the
+            // legacy canonical txt (that is the hand control);
+            // it falls through to the universal sidecar set.
+            bool universalAb = false;
+            try
+            {
+                D3Sidecar.SidecarData scAb = D3Sidecar.Get();
+                universalAb = scAb != null &&
+                    scAb.GuidebotLegsAbAvailable &&
+                    scAb.GuidebotLegsMode == "universal";
+            }
+            catch (Exception) { }
+            // 1. Legacy canonical crossings .txt first (L1 verbatim,
+            // hand mode only when A/B sections are present).
             string text = null;
-            try { text = DataReader.GetGuidebotCrossingsData(); }
+            try
+            {
+                if (!universalAb)
+                    text = DataReader.GetGuidebotCrossingsData();
+            }
             catch (Exception ex)
             {
                 Debug.Log("[GuidebotSteering] crossings txt loader failed: " + ex.ToString());

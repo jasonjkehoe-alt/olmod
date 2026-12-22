@@ -1899,6 +1899,42 @@ namespace GameMod
                 new List<GuidebotLegRecord>();
             public int GuidebotLegsRejected;
             public GuidebotCrossingsRecord GuidebotCrossings;
+            // Dec 22 2026 A/B (Jason go): hand control + universal
+            // derivation carried side by side; GuidebotLegs /
+            // GuidebotCrossings above are the ACTIVE set selected
+            // by GuidebotLegsMode ("universal" default on L1,
+            // "hand" rollback; F6 toggles live). Levels without
+            // the A/B sections keep mode "universal" semantics
+            // (their only set is the universal derivation).
+            public List<GuidebotLegRecord> GuidebotLegsHand =
+                new List<GuidebotLegRecord>();
+            public List<GuidebotLegRecord> GuidebotLegsUniversal =
+                new List<GuidebotLegRecord>();
+            public GuidebotCrossingsRecord GuidebotCrossingsHand;
+            public GuidebotCrossingsRecord GuidebotCrossingsUniversal;
+            public string GuidebotLegsMode = "universal";
+            public bool GuidebotLegsAbAvailable;
+            public bool ApplyGuidebotLegsMode(string mode)
+            {
+                if (!GuidebotLegsAbAvailable)
+                    return false;
+                if (mode == "hand" && GuidebotLegsHand.Count > 0)
+                {
+                    GuidebotLegs = GuidebotLegsHand;
+                    GuidebotCrossings = GuidebotCrossingsHand;
+                    GuidebotLegsMode = "hand";
+                    return true;
+                }
+                if (mode == "universal" &&
+                    GuidebotLegsUniversal.Count > 0)
+                {
+                    GuidebotLegs = GuidebotLegsUniversal;
+                    GuidebotCrossings = GuidebotCrossingsUniversal;
+                    GuidebotLegsMode = "universal";
+                    return true;
+                }
+                return false;
+            }
             public NavGraphRecord Nav;
 
             // Inclusive containment in terrain_bounds; false when
@@ -5426,6 +5462,7 @@ namespace GameMod
                 // whole sidecar.
                 ParseGuidebotLegs(root, data);
                 ParseGuidebotCrossings(root, data);
+                ParseGuidebotLegsAb(root, data);
                 ParseNav(root, data);
                 return data;
             }
@@ -9303,6 +9340,80 @@ namespace GameMod
         private static bool IsSegInRange(int seg, int segCount)
         {
             return seg >= 0 && seg < segCount;
+        }
+
+        // Dec 22 2026 A/B sections: parse hand/universal sets by
+        // reusing the fail-open parsers against aliased root keys,
+        // then select the active set by guidebot_legs_mode.
+        // Missing/malformed A/B sections fail open to the legacy
+        // single set (hand on L1, universal elsewhere).
+        private static void ParseGuidebotLegsAb(JObject root,
+            SidecarData data)
+        {
+            try
+            {
+                if (root["guidebot_legs_universal"] == null ||
+                    root["guidebot_legs_hand"] == null)
+                    return;
+                var savedLegs = data.GuidebotLegs;
+                var savedCross = data.GuidebotCrossings;
+                JToken savedLegTok = root["guidebot_legs"];
+                JToken savedCrossTok = root["guidebot_crossings"];
+                try
+                {
+                    root["guidebot_legs"] =
+                        root["guidebot_legs_hand"].DeepClone();
+                    if (root["guidebot_crossings_hand"] != null)
+                        root["guidebot_crossings"] =
+                            root["guidebot_crossings_hand"].DeepClone();
+                    data.GuidebotLegs =
+                        new List<GuidebotLegRecord>();
+                    ParseGuidebotLegs(root, data);
+                    ParseGuidebotCrossings(root, data);
+                    data.GuidebotLegsHand = data.GuidebotLegs;
+                    data.GuidebotCrossingsHand =
+                        data.GuidebotCrossings;
+                    root["guidebot_legs"] =
+                        root["guidebot_legs_universal"].DeepClone();
+                    if (root["guidebot_crossings_universal"] != null)
+                        root["guidebot_crossings"] =
+                            root["guidebot_crossings_universal"]
+                                .DeepClone();
+                    data.GuidebotLegs =
+                        new List<GuidebotLegRecord>();
+                    ParseGuidebotLegs(root, data);
+                    ParseGuidebotCrossings(root, data);
+                    data.GuidebotLegsUniversal = data.GuidebotLegs;
+                    data.GuidebotCrossingsUniversal =
+                        data.GuidebotCrossings;
+                }
+                finally
+                {
+                    root["guidebot_legs"] = savedLegTok;
+                    root["guidebot_crossings"] = savedCrossTok;
+                    data.GuidebotLegs = savedLegs;
+                    data.GuidebotCrossings = savedCross;
+                }
+                data.GuidebotLegsAbAvailable =
+                    data.GuidebotLegsHand.Count > 0 &&
+                    data.GuidebotLegsUniversal.Count > 0;
+                string mode = GetString(root, "guidebot_legs_mode");
+                if (mode != "hand" && mode != "universal")
+                    mode = "universal";
+                if (data.GuidebotLegsAbAvailable &&
+                    data.ApplyGuidebotLegsMode(mode))
+                    Log("[D3Sidecar] guidebot legs A/B: hand=" +
+                        data.GuidebotLegsHand.Count +
+                        " universal=" +
+                        data.GuidebotLegsUniversal.Count +
+                        " active=" + data.GuidebotLegsMode +
+                        " (F6 toggles, rollback=hand)");
+            }
+            catch (Exception ex)
+            {
+                Log("[D3Sidecar] FAIL-OPEN guidebot A/B parse: " +
+                    ex.Message + "; legacy set stays active");
+            }
         }
 
         private static void ParseGuidebotLegs(JObject root, SidecarData data)
