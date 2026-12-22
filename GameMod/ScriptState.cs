@@ -208,6 +208,14 @@ namespace GameMod
             // execution record.
             public bool PlayerOnTerrain;
             public bool RawCounters;
+            // Event actor kind (Dec 22 2026 bump dispatch):
+            // default weapon (every pre-existing observation
+            // route is player-weapon driven); bump sets
+            // EventIsWeapon=false, EventIsBump=true around
+            // the root firing so qObjIsPlayerWeapon guards
+            // hold and qObjIsPlayerOrPlayerWeapon guards pass.
+            public bool EventIsWeapon = true;
+            public bool EventIsBump;
             public HashSet<string> GoalsCompleted =
                 new HashSet<string>();
             public bool EndLevelFired;
@@ -358,8 +366,9 @@ namespace GameMod
                 }
                 else if (c.Kind == "event_is_player")
                 {
-                    // Every observation route is player-driven.
-                    lhs = 1f;
+                    lhs = EventPlayerPasses(store.EventIsWeapon,
+                        store.EventIsBump, a.GuardText)
+                        ? 1f : 0f;
                 }
                 else if (c.Kind == "event_in_room")
                 {
@@ -616,6 +625,27 @@ namespace GameMod
         {
             return a != null && (a.Op == "door_lock" ||
                 a.Op == "door_activate");
+        }
+
+        // Bump-vs-shoot guard truth (Dec 22 2026): Dallas
+        // qObjIsPlayerOrPlayerWeapon allows bump or shoot;
+        // qObjIsPlayerWeapon is shoot-only. The converter
+        // collapsed both to event_is_player, so the guard
+        // source text is the distinguishing evidence. Pure,
+        // offline-verifier driven.
+        public static bool GuardAllowsBump(string guardText)
+        {
+            return guardText != null &&
+                guardText.Contains(
+                    "qObjIsPlayerOrPlayerWeapon");
+        }
+
+        public static bool EventPlayerPasses(bool isWeapon,
+            bool isBump, string guardText)
+        {
+            if (isWeapon)
+                return true;
+            return isBump && GuardAllowsBump(guardText);
         }
 
         // Guard pre-check before firing a polled root (Dec 21
@@ -1285,6 +1315,7 @@ namespace GameMod
                 return;
             }
             s_actions = data.ScriptStateActions;
+            SwitchGraft.MarkPlayAnimPhysical(data);
             s_store = new ScriptStateCore.Store();
             s_startTime = Time.time;
             int active = 0;
@@ -1858,10 +1889,24 @@ namespace GameMod
         internal static int OnSwitchHit(Vector3 pos,
             string switchName)
         {
+            return OnSwitchHit(pos, switchName, true);
+        }
+
+        // isWeapon=false is a player bump/touch (Dec 22
+        // 2026): weapon-only Dallas roots guard-hold and are
+        // not consumed; player-or-weapon roots fire.
+        internal static int OnSwitchHit(Vector3 pos,
+            string switchName, bool isWeapon)
+        {
+            bool prevWeapon = true, prevBump = false;
             try
             {
                 if (s_store == null)
                     return 0;
+                prevWeapon = s_store.EventIsWeapon;
+                prevBump = s_store.EventIsBump;
+                s_store.EventIsWeapon = isWeapon;
+                s_store.EventIsBump = !isWeapon;
                 List<int> roots = ScriptStateCore.SelectSwitchRoots(
                     s_actions, switchName, pos, kRootRadius);
                 int fired = 0;
@@ -1889,7 +1934,8 @@ namespace GameMod
                     {
                         fired++;
                         Debug.Log(kTag + " switch root " + root +
-                            " fired by switch hit (" +
+                            " fired by switch " +
+                            (isWeapon ? "hit" : "bump") + " (" +
                             (switchName ?? "?") + "); " + n +
                             " action(s) scheduled" +
                             (repeatable ? " (repeatable)" : "") +
@@ -1906,6 +1952,30 @@ namespace GameMod
                     ex.Message);
                 return 0;
             }
+            finally
+            {
+                if (s_store != null)
+                {
+                    s_store.EventIsWeapon = prevWeapon;
+                    s_store.EventIsBump = prevBump;
+                }
+            }
+        }
+
+        // Does any Dallas EVT_COLLIDE root on this switch
+        // allow a player bump (qObjIsPlayerOrPlayerWeapon)?
+        internal static bool BumpAllowed(string switchName)
+        {
+            if (s_actions == null ||
+                string.IsNullOrEmpty(switchName))
+                return false;
+            foreach (D3Sidecar.ScriptStateActionRecord a in
+                     s_actions)
+                if (a.RootName == switchName &&
+                    a.RootEvent == "EVT_COLLIDE" &&
+                    ScriptStateCore.GuardAllowsBump(a.GuardText))
+                    return true;
+            return false;
         }
 
         private static T Nearest<T>(Vector3 pos, float radius)
@@ -2234,7 +2304,15 @@ namespace GameMod
                             D3Sidecar.Get();
                         bool loop = ((int)a.AnimFlags & 1) != 0;
                         bool played;
-                        if (a.AnimCarrier == "moving_child")
+                        if (a.AnimCarrier == "no_carrier")
+                            // Dec 22 2026 switch graft: the
+                            // exact D3 model grafted onto the
+                            // stock carrier is the carrier.
+                            played = SwitchGraft.PlayAnim(
+                                a.TargetName, a.TargetPos,
+                                a.TargetGname, a.AnimStart,
+                                a.AnimEnd, a.AnimTimeS, loop);
+                        else if (a.AnimCarrier == "moving_child")
                             played = KeyframePlayer
                                 .PlayMovingChild(data,
                                     a.TargetGname, a.TargetPos,

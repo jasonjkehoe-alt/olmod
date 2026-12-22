@@ -190,6 +190,8 @@
     <Compile Include="GuideBotReskin.cs" />
     <Compile Include="SwitchRotateOnce.cs" />
     <Compile Include="HatchHandlePress.cs" />
+    <Compile Include="SwitchGraft.cs" />
+    <Compile Include="SwitchGraftData.cs" />
     <Compile Include="CircularDoor.cs" />
     <Compile Include="CombinedProbe.cs" />
     <Compile Include="SkyProbe.cs" />

@@ -86,6 +86,7 @@ namespace GameMod
         // ran after bundle unload, assets missing, s_failed
         // latched; preload+cache while bundle still loaded).
         internal const int PrioPostLoadPrefixGuideBotReskin = 907;
+        internal const int PrioPostLoadPrefixSwitchGraft = 906;
         // PostLoadCleanup postfixes (act on activated scene).
         internal const int PrioPostLoadPostfixReflectionProbeFix = 560;
         internal const int PrioPostLoadPostfixDoorSkin = 550;
@@ -150,6 +151,7 @@ namespace GameMod
         // Pickup coverage graft/grant (Dec 18 2026): after
         // keys/rapidfire/rescue so their grafts win ties.
         internal const int PrioStartLevelPickupCoverage = 812;
+        internal const int PrioStartLevelSwitchGraft = 811;
         internal const int PrioStartLevelFireDamage = 820;
         internal const int PrioStartLevelBlackSteam = 810;
         internal const int PrioStartLevelTextureMotion = 800;

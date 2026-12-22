@@ -374,6 +374,29 @@ namespace GameMod
             return true;
         }
 
+        // Switch-graft carrier (Dec 22 2026): the record is
+        // no_carrier in the sidecar, but SwitchGraft built the
+        // exact moving_smN hierarchy, so the playback gate
+        // does not apply. Bind still requires every track
+        // child (never half-drive).
+        internal static bool PlayOnGraft(
+            D3Sidecar.KeyframeRecord rec, Transform carrier,
+            float from, float to, float cycleS, bool loop)
+        {
+            if (rec == null || rec.Tracks.Count == 0 ||
+                carrier == null)
+                return false;
+            KeyframeMotion motion =
+                carrier.gameObject.GetComponent<KeyframeMotion>();
+            if (motion == null)
+                motion = carrier.gameObject
+                    .AddComponent<KeyframeMotion>();
+            if (!motion.Bind(rec))
+                return false;
+            motion.Play(from, to, cycleS, loop);
+            return true;
+        }
+
         internal static bool PlayOn(D3Sidecar.KeyframeRecord rec,
             Transform carrier, float from, float to, float cycleS,
             bool loop)

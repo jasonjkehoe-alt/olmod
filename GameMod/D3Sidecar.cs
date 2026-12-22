@@ -1020,6 +1020,11 @@ namespace GameMod
             public string Carrier; // stock / mine_30/31/32...
             public bool Destroyable;
             public Vector3 Pos;
+            // Dec 22 2026 switch graft: D3 model/family from
+            // the taxonomy record (may be null on old
+            // sidecars / cooling controls).
+            public string Model;
+            public string Family;
         }
 
         // scripted_lighting[] records (contract section 4, added
@@ -1632,6 +1637,12 @@ namespace GameMod
             public float AtS; // timer-chain delay, -1 unreachable
             public bool GuardSupported;
             public string GuardGroup; // Dallas if-block identity
+            // Dallas guard source text (Dec 22 2026): the
+            // converter collapses qObjIsPlayerWeapon and
+            // qObjIsPlayerOrPlayerWeapon to event_is_player;
+            // the text still distinguishes shoot-only from
+            // bump-or-shoot for the bump dispatch.
+            public string GuardText;
             public List<GuardConditionRecord> GuardConditions =
                 new List<GuardConditionRecord>();
             public bool ConsumerActive;
@@ -4375,6 +4386,9 @@ namespace GameMod
                                     GetString(rec, "carrier"),
                                 Destroyable = sdest,
                                 Pos = spos,
+                                Model = GetString(rec, "model"),
+                                Family =
+                                    GetString(rec, "family"),
                             });
                         }
                         if (swSkipped > 0)
@@ -7926,6 +7940,10 @@ namespace GameMod
                 if (GetNullableString(rec, "guard_group",
                         out guardGroup))
                     action.GuardGroup = guardGroup;
+                string guardText;
+                if (GetNullableString(rec, "guard",
+                        out guardText))
+                    action.GuardText = guardText;
                 JArray conds = rec["guard_conditions"] as JArray;
                 if (conds == null)
                 {

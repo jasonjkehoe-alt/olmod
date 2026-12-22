@@ -252,10 +252,10 @@ namespace GameMod
     // root(s) by name. With links, the wired script feeds
     // ObserveFired as before (no double notification).
     //
-    // EARMARKS (named, not silent): toggle animation
-    // (aObjPlayAnim, anim_carrier no_carrier on stock
-    // switches) still has no D3 model to animate.
-    // mine_31 twist / mine_32 press keep their latch
+    // EARMARKS (named, not silent): toggle animation +
+    // D3 model now ride SwitchGraft.cs (Dec 22 2026);
+    // cooling-control switches (no taxonomy model) stay
+    // stock. mine_31 twist / mine_32 press keep their latch
     // behaviour untouched.
     public static class D3SwitchCarrierGuard
     {
@@ -363,8 +363,7 @@ namespace GameMod
             Debug.Log(kTag + " guarded " + s_guarded.Count
                 + " of " + candidates.Count
                 + " non-destroyable stock switch(es) "
-                + "(repeatable, never disappear; AmbSwitch "
-                + "clips not in poc -- earmark)");
+                + "(repeatable, never disappear)");
         }
 
         [HarmonyPatch(typeof(Destroyable), "ApplyDamage")]
@@ -400,7 +399,7 @@ namespace GameMod
                     int scriptRoots = 0;
                     if (linkCount == 0)
                         scriptRoots = ScriptState.OnSwitchHit(
-                            g.Record.Pos, g.Record.Name);
+                            g.Record.Pos, g.Record.Name, true);
                     Debug.Log(kTag + " switch '"
                         + (g.Record.Name ?? g.Record.Gname)
                         + "' (" + g.Record.Gname + ") hit #"
