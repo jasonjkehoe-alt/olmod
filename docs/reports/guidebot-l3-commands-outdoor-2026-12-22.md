@@ -1,7 +1,10 @@
 # GuideBot L3: F4 commands don't act + terrain wedge — Dec 22 2026
 
 State: **STAGED on branch `dec22-guidebot-l3-commands-outdoor`
-(worktree `D:\gb-l3-olmod-wt`, base OLMod `3a7668c`), NOT deployed,
+(worktree `D:\gb-l3-olmod-wt`, base `3a7668c`, merged forward onto
+olmod-d3/main `c98782e` incl. parallel GuideBot wheel/reskin/
+explosion slices; wheel sectors 8/9/10 dispatch Command(2/3/8)
+so they inherit the wired return/escort/chatter), NOT deployed,
 NOT merged, NOT flight-proven.** Converter unchanged
 (origin/main `23b659b0`).
 
@@ -12,7 +15,8 @@ NOT merged, NOT flight-proven.** Converter unchanged
   last write 09:18 CT). Live GameMod.dll at flight time is now
   overwritten by parallel work (hash at audit 09:29:
   `53fe6470...`); staged DLL from this branch:
-  `f8c4f650d72175f8e55d2b8f833a48fdc408cae507e3dfc2b75eaec88cfbb5fc`.
+  `ce2f3b6f44ba13709b74e931be5ca12d4dd714457f7b3890888b50362f3ec88a`
+  (merged tree; pre-merge build was `f8c4f650...`).
 - **Trigger anchor:** L28577 `[GuidebotGoalRouter] NO_ROUTE to
   goal 6 (Disable Access Forcefield) targetSeg=2622` after
   forcefield BFS `3103 -> 2622` found no path (L28572-75);
@@ -116,8 +120,8 @@ anchor 3108->Datlink 3148 = 13/0, 3108->key 3552 = 92/0,
 staging 3108->mouth 5179 = 34/0, funnel commit 2617 ->
 Datlink 44/0 and key 111/0, commit 2618 indoor-dead
 rejected; L1 control above.
-Build: MSBuild Release Rebuild exit 0, DLL `f8c4f650...`
-(3,462,656 B at first build; final hash above).
+Build: MSBuild Release Rebuild exit 0 on merged tree, DLL
+`ce2f3b6f...` (3,468,288 B), verifier re-run 39/0.
 
 ## Files
 
