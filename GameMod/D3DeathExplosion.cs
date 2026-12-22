@@ -109,6 +109,19 @@ namespace GameMod
 
         internal static void PreloadPocAssets()
         {
+            // Retry saturate on already-loaded fireball
+            // frames if an earlier preload ran without a
+            // donor shader (idempotent, Dec 22 audit).
+            foreach (string key in new[] { "aa", "bb" })
+            {
+                Material[] arr;
+                if (s_frames.TryGetValue(key, out arr))
+                {
+                    var list = new List<Material>(arr);
+                    if (NapalmStream.SaturateInPlace(list))
+                        s_frames[key] = list.ToArray();
+                }
+            }
             foreach (AssetBundle bundle in
                      AssetBundle.GetAllLoadedAssetBundles())
             {

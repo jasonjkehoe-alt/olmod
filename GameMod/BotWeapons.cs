@@ -1614,6 +1614,11 @@ namespace GameMod
         // loudly logged once.
         private static bool LoadBoltAssets()
         {
+            // Eager napalm spray preload inside the
+            // bundle window, even when bolt assets are
+            // already complete (lazy first-shot preload
+            // found the bundle unloaded, Dec 22 audit).
+            NapalmStream.PreloadAssets();
             if (s_boltMeshes.Count >= 4 && s_ringMat != null
                 && s_modelMeshes.Count >= 2)
                 return true;
@@ -1699,6 +1704,9 @@ namespace GameMod
                 Debug.Log(kTag + " LoadBoltAssets failed " +
                     "(fail open): " + ex.Message);
             }
+            // Retry saturate if an earlier preload ran
+            // without a donor shader (idempotent).
+            NapalmStream.SaturateInPlace(s_napalmMats);
             bool complete = s_boltMeshes.Count >= 4
                 && s_boltMatSets.Count >= 4 && s_ringMat != null
                 && s_modelMeshes.Count >= 2;

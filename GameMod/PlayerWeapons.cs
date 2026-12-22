@@ -687,12 +687,18 @@ namespace GameMod
                         if (s_napalmMats.Count > 0)
                             break;
                     }
-                    // Dec 22: D3 saturate/additive clones
-                    // (see NapalmStream).
-                    NapalmStream.SaturateInPlace(s_napalmMats);
                     Debug.Log(kTag + " preloaded napalm blob" +
                         " frames=" + s_napalmMats.Count);
                 }
+                // Dec 22: D3 saturate/additive clones via
+                // poc donor shader (see NapalmStream);
+                // outside the count guard so a failed
+                // first attempt retries next preload.
+                NapalmStream.SaturateInPlace(s_napalmMats);
+                // Eager spray preload inside the bundle
+                // window (lazy first-shot preload found
+                // the bundle unloaded, Dec 22 audit).
+                NapalmStream.PreloadAssets();
             }
             catch (Exception ex)
             {
