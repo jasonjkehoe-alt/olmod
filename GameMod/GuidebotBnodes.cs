@@ -893,6 +893,8 @@ namespace GameMod
                     continue;
                 foreach (BNodeEdge edge in edges)
                 {
+                    if (edge == null || edge.Cost < 0)
+                        continue;
                     if (!allowed.Contains(edge.To) || !dist.ContainsKey(edge.To))
                         continue;
                     float nd = best + edge.Cost;
@@ -908,11 +910,19 @@ namespace GameMod
             var rev = new List<string>();
             string cur = goalKey;
             rev.Add(cur);
+            var prevSeen = new HashSet<string> { cur };
             while (cur != startKey)
             {
                 string p = null;
                 if (!prev.TryGetValue(cur, out p) || p == null)
                     return false;
+                if (!prevSeen.Add(p) || prevSeen.Count > dist.Count + 16)
+                {
+                    Debug.Log("[GuidebotBnodes] HANG GUARD: " +
+                        "TryFindPath prev-chain cycle at " + p +
+                        " (" + startKey + " -> " + goalKey + ")");
+                    return false;
+                }
                 cur = p;
                 rev.Add(cur);
             }

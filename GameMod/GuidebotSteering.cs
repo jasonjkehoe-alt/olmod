@@ -886,6 +886,9 @@ namespace GameMod
         }
 
         private static bool s_apEngaged;
+        // Dec 22 L2 hang guard: bounded Autopilot engage retries.
+        private static float s_apNextEngageAttempt;
+        private static int s_apEngageFailCount;
         private static bool s_apOutdoorTargetActive;
         private static Vector3 s_apOutdoorTargetPos;
         private static bool s_apReturningToPlayer;
@@ -972,6 +975,19 @@ namespace GameMod
                 return -1f;
             if (fromSeg == toSeg)
                 return 0f;
+            // Dec 22 L2 hang guard: indoor BFS to/from a terrain
+            // cube is never a valid indoor route (outdoor travel is
+            // the Autopilot). Fail fast instead of searching the
+            // whole indoor graph for an outdoor goal segment.
+            if (IsTerrainCube(fromSeg) || IsTerrainCube(toSeg))
+            {
+                if (LevelSessionCore.ShouldLog(
+                        "guidebot-indoor-bfs-terrain", Time.time, 5f))
+                    Debug.Log("[GuidebotSteering] HANG GUARD: " +
+                        "terrain endpoint -- indoor BFS skipped (" +
+                        fromSeg + " -> " + toSeg + ")");
+                return -1f;
+            }
             List<int> flipped = null;
             List<PathfindingType> orig = null;
             try
@@ -1218,6 +1234,91 @@ namespace GameMod
             }
         }
 
+        // Reverse Dijkstra: distance from every outdoor node TO
+        // goalKey, computed ONCE (Dec 22 L2 hang guard: the old
+        // PickJoinChain ran a full Dijkstra per candidate entry
+        // node and retried every frame on failure). Bounded by
+        // node count; NaN/negative edges skipped; guard trips log
+        // loud and return what was computed (fail-open park).
+        static Dictionary<string, float> DijkstraOutdoorDistancesTo(
+            string goalKey)
+        {
+            var dist = new Dictionary<string, float>();
+            try
+            {
+                if (s_apClearAdj == null || goalKey == null)
+                    return dist;
+                // Reverse adjacency (edges are directed).
+                var rev = new Dictionary<string, List<AutopilotEdge>>();
+                foreach (KeyValuePair<string, List<AutopilotEdge>> kv
+                         in s_apClearAdj)
+                {
+                    if (kv.Value == null) continue;
+                    foreach (AutopilotEdge e in kv.Value)
+                    {
+                        if (e == null || e.To == null ||
+                            float.IsNaN(e.Dist) || e.Dist < 0f)
+                            continue;
+                        List<AutopilotEdge> lst;
+                        if (!rev.TryGetValue(e.To, out lst))
+                        {
+                            lst = new List<AutopilotEdge>();
+                            rev[e.To] = lst;
+                        }
+                        lst.Add(new AutopilotEdge
+                            { To = kv.Key, Dist = e.Dist });
+                    }
+                }
+                var visited = new HashSet<string>();
+                dist[goalKey] = 0f;
+                int kDijkstraGuard = rev.Count + s_apClearAdj.Count + 16;
+                int iter = 0;
+                while (true)
+                {
+                    if (++iter > kDijkstraGuard)
+                    {
+                        Debug.Log("[GuidebotAutopilot] HANG GUARD: " +
+                            "reverse Dijkstra iteration cap " +
+                            kDijkstraGuard + " tripped for goal " +
+                            goalKey);
+                        break;
+                    }
+                    string u = null;
+                    float best = float.MaxValue;
+                    foreach (KeyValuePair<string, float> kv in dist)
+                    {
+                        if (!visited.Contains(kv.Key) && kv.Value < best)
+                        {
+                            best = kv.Value;
+                            u = kv.Key;
+                        }
+                    }
+                    if (u == null)
+                        break;
+                    visited.Add(u);
+                    List<AutopilotEdge> edges;
+                    if (!rev.TryGetValue(u, out edges) || edges == null)
+                        continue;
+                    foreach (AutopilotEdge e in edges)
+                    {
+                        if (e == null || e.To == null ||
+                            float.IsNaN(e.Dist) || e.Dist < 0f)
+                            continue;
+                        float nd = dist[u] + e.Dist;
+                        float cur;
+                        if (!dist.TryGetValue(e.To, out cur) || nd < cur)
+                            dist[e.To] = nd;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[GuidebotAutopilot] DijkstraOutdoorDistancesTo failed: " +
+                    ex.Message);
+            }
+            return dist;
+        }
+
         // Dijkstra over the clearance-validated outdoor graph.
         // Returns the node-key path start -> goal inclusive, or null.
         static List<string> DijkstraOutdoor(string startKey, string goalKey)
@@ -1230,8 +1331,18 @@ namespace GameMod
                 var prev = new Dictionary<string, string>();
                 var visited = new HashSet<string>();
                 dist[startKey] = 0f;
+                int kDijkstraGuard = s_apClearAdj.Count + 16;
+                int iter = 0;
                 while (true)
                 {
+                    if (++iter > kDijkstraGuard)
+                    {
+                        Debug.Log("[GuidebotAutopilot] HANG GUARD: " +
+                            "DijkstraOutdoor iteration cap " +
+                            kDijkstraGuard + " tripped (" + startKey +
+                            " -> " + goalKey + ")");
+                        return null;
+                    }
                     string u = null;
                     float best = float.MaxValue;
                     foreach (KeyValuePair<string, float> kv in dist)
@@ -1265,8 +1376,18 @@ namespace GameMod
                     return null;
                 var path = new List<string>();
                 string cur2 = goalKey;
+                var prevSeen = new HashSet<string>();
                 while (cur2 != null)
                 {
+                    if (!prevSeen.Add(cur2) ||
+                        prevSeen.Count > s_apClearAdj.Count + 16)
+                    {
+                        Debug.Log("[GuidebotAutopilot] HANG GUARD: " +
+                            "DijkstraOutdoor prev-chain cycle at " +
+                            cur2 + " (" + startKey + " -> " +
+                            goalKey + ") -- no route");
+                        return null;
+                    }
                     path.Add(cur2);
                     string p;
                     prev.TryGetValue(cur2, out p);
@@ -1307,24 +1428,20 @@ namespace GameMod
                 {
                     return a.Key.CompareTo(b.Key);
                 });
+                // Dec 22 L2 hang guard: ONE reverse Dijkstra from
+                // the approach node prices every candidate entry;
+                // the old code ran a full Dijkstra per candidate.
+                Dictionary<string, float> distToGoal =
+                    DijkstraOutdoorDistancesTo(approachKey);
                 float bestCost = float.MaxValue;
-                List<string> bestChain = null;
+                string bestEntry = null;
                 foreach (KeyValuePair<float, string> cand in cands)
                 {
                     if (cand.Key > bestCost)
                         break;
-                    List<string> chain = DijkstraOutdoor(cand.Value, approachKey);
-                    if (chain == null)
+                    float graphDist;
+                    if (!distToGoal.TryGetValue(cand.Value, out graphDist))
                         continue;
-                    // Dijkstra distance = sum of leg lengths.
-                    float graphDist = 0f;
-                    for (int i = 0; i + 1 < chain.Count; i++)
-                    {
-                        Vector3 a, b;
-                        if (graph.Nodes.TryGetValue(chain[i], out a) &&
-                            graph.Nodes.TryGetValue(chain[i + 1], out b))
-                            graphDist += Vector3.Distance(a, b);
-                    }
                     float total = cand.Key + graphDist;
                     if (total >= bestCost)
                         continue;
@@ -1334,9 +1451,11 @@ namespace GameMod
                     if (!IsSphereCastClear(origin, nodePos, radius))
                         continue;
                     bestCost = total;
-                    bestChain = chain;
+                    bestEntry = cand.Value;
                 }
-                return bestChain;
+                if (bestEntry == null)
+                    return null;
+                return DijkstraOutdoor(bestEntry, approachKey);
             }
             catch (Exception ex)
             {
@@ -1411,8 +1530,12 @@ namespace GameMod
                     {
                         return a.Key.CompareTo(b.Key);
                     });
+                    Dictionary<string, float> distToGoal =
+                        DijkstraOutdoorDistancesTo(f.ApproachKey);
                     foreach (KeyValuePair<float, string> cand in cands)
                     {
+                        if (!distToGoal.ContainsKey(cand.Value))
+                            continue;
                         chain = DijkstraOutdoor(cand.Value, f.ApproachKey);
                         if (chain != null)
                             break;
@@ -1578,21 +1701,59 @@ namespace GameMod
             }
         }
 
+        static void NoteEngageFailure(string why, float t0)
+        {
+            s_apEngageFailCount++;
+            float nowT = 0f;
+            try { nowT = (float)GameplayManager.m_game_time; }
+            catch (Exception) { }
+            // Back off 1 s, doubling to an 8 s cap: fail-open park /
+            // stock steering owns the bot meanwhile, never a hang.
+            float backoff = Mathf.Min(8f,
+                1f * (1 << Mathf.Min(3, s_apEngageFailCount - 1)));
+            s_apNextEngageAttempt = nowT + backoff;
+            float ms = (Time.realtimeSinceStartup - t0) * 1000f;
+            Debug.Log("[GuidebotAutopilot] HANG GUARD: engage failed (" +
+                why + ") attempt " + s_apEngageFailCount +
+                ", engage elapsed " + ms.ToString("F0") +
+                " ms, next attempt in " + backoff + " s");
+        }
+
+        static void NoteEngageSuccess(float t0)
+        {
+            s_apEngageFailCount = 0;
+            s_apNextEngageAttempt = 0f;
+            float ms = (Time.realtimeSinceStartup - t0) * 1000f;
+            if (ms > 100f)
+                Debug.Log("[GuidebotAutopilot] engage elapsed " +
+                    ms.ToString("F0") + " ms (slow engage)");
+        }
+
         // Engage the Autopilot: supports (a) Outdoor -> Player double-back,
         // (b) Outdoor -> Outdoor D3 objectives (L2 turrets/shuttle, L3 LT,
         // L9 ship, L13 aft matcen), and (c) Outdoor -> Indoor funnel entry.
         static bool TryEngageAutopilot(Robot bot, int botSeg, Vector3 botPos)
         {
+            float engageT0 = Time.realtimeSinceStartup;
             try
             {
                 if (bot == null || s_apEngaged)
+                    return false;
+                // Dec 22 L2 hang guard: bounded replan. A failed
+                // engage must not re-run graph load / edge
+                // validation / route planning every FixedUpdate.
+                float nowT = (float)GameplayManager.m_game_time;
+                if (nowT < s_apNextEngageAttempt)
                     return false;
                 GuidebotBnodes.BNodeGraph graph = GuidebotBnodes.GetGraph();
                 LevelData ld = GameManager.m_level_data;
                 if (graph == null || ld == null)
                     return false;
                 if (!EnsureAutopilotData(graph, ld))
+                {
+                    NoteEngageFailure("EnsureAutopilotData", engageT0);
                     return false;
+                }
 
                 s_apOutdoorTargetActive = false;
                 s_apReturningToPlayer = false;
@@ -1617,7 +1778,10 @@ namespace GameMod
                             s_apLastProgressTime = (float)GameplayManager.m_game_time;
                             s_apEngaged = true;
                             RefreshDeactivateTimer();
-                            Debug.Log("[GuidebotAutopilot] ENGAGED outdoor_to_player route " +
+                            NoteEngageSuccess(engageT0);
+                            NoteEngageSuccess(engageT0);
+                            NoteEngageSuccess(engageT0);
+                Debug.Log("[GuidebotAutopilot] ENGAGED outdoor_to_player route " +
                                 s_apRoute.Length + " wps from botSeg " + botSeg);
                             return true;
                         }
@@ -1660,12 +1824,21 @@ namespace GameMod
                 if (goalSeg < 0)
                     goalSeg = Robot.m_guidebot_special_goal_segment;
                 if (goalSeg < 0)
+                {
+                    NoteEngageFailure("no goal segment", engageT0);
                     return false;
+                }
                 AutopilotFunnel f = SelectAutopilotFunnel(goalSeg);
                 if (f == null)
+                {
+                    NoteEngageFailure("no funnel for goal " + goalSeg, engageT0);
                     return false;
+                }
                 if (!PlanAutopilotRoute(botPos, f.Name, graph))
+                {
+                    NoteEngageFailure("PlanAutopilotRoute " + f.Name, engageT0);
                     return false;
+                }
                 s_apSavedSubmode = Robot.AI_guidebot_submode;
                 s_apSavedGoalSeg = Robot.m_guidebot_goal_segment;
                 s_apSavedSpecialGoalSeg = Robot.m_guidebot_special_goal_segment;
@@ -1684,6 +1857,7 @@ namespace GameMod
             catch (Exception ex)
             {
                 Debug.Log("[GuidebotAutopilot] TryEngageAutopilot failed: " + ex.ToString());
+                NoteEngageFailure("exception", engageT0);
                 return false;
             }
         }
@@ -2884,6 +3058,7 @@ namespace GameMod
                     return hintSeg;
                 int best = -1;
                 float bestVol = float.MaxValue;
+                int confirmGuard = 0;
                 for (int i = 0; i < ld.Segments.Length; i++)
                 {
                     if (IsTerrainCube(i))
@@ -2898,6 +3073,13 @@ namespace GameMod
                         (mx.z - mn.z);
                     if (vol >= bestVol)
                         continue;
+                    if (++confirmGuard > 128)
+                    {
+                        Debug.Log("[GuidebotSteering] HANG GUARD: " +
+                            "ResolveAnchorSegment confirmation cap " +
+                            "tripped at hint " + hintSeg);
+                        break;
+                    }
                     int confirmed = -1;
                     try
                     {
@@ -7538,6 +7720,30 @@ namespace GameMod
         {
             if (__instance == null || !__instance.m_is_guide_bot)
                 return true;
+            // Dec 22 L2 hang guard: never feed a terrain-cube goal
+            // segment into stock CreatePathToSegment/BFS while the
+            // router's outdoor leg owns travel. The Autopilot
+            // (DoPathfindMovement, same GuideBotLeadPlayer call)
+            // owns the outdoor leg; stock BFS to a terrain goal
+            // is the hang path. Fail-open: bot parks / Autopilot
+            // engages, GuideBotLeadPlayer sees no indoor path.
+            if (GuidebotGoalRouter.IsActive &&
+                (GuidebotGoalRouter.ActiveRouteMode ==
+                     GuidebotGoalRouter.RouteMode.OutdoorPoint ||
+                 GuidebotGoalRouter.ActiveRouteMode ==
+                     GuidebotGoalRouter.RouteMode.OutdoorEntry) &&
+                Robot_DoPathfindMovement_GuidebotSteering
+                    .IsTerrainCube(end_seg))
+            {
+                __result = false;
+                s_createPathSkipped = true;
+                if (LevelSessionCore.ShouldLog(
+                        "guidebot-terrain-goal-skip", Time.time, 5f))
+                    Debug.Log("[GuidebotSteering] HANG GUARD: " +
+                        "outdoor leg owns terrain goal seg " + end_seg +
+                        " -- stock CreatePathToSegment/BFS skipped");
+                return false;
+            }
             // Dec 22: never build a path starting in an overlap
             // terrain cube when the bot is physically indoors.
             Robot_DoPathfindMovement_GuidebotSteering.ReanchorBotSegment(
