@@ -1,5 +1,7 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
+using Overload;
 using UnityEngine;
 
 namespace GameMod
@@ -21,6 +23,29 @@ namespace GameMod
     // play of the same clip on the same target replaces the
     // voice (D3 object sounds are per-object). stop/volume
     // address every voice on the target.
+    //
+    // Comms-audio fix (Dec 22 2026, Jason L3 flight:
+    // periodic comm VO chipmunks/wrong speed, first at
+    // level start into a black screen):
+    // (1) Rate: the decoded Vox*.wav staged in the poc are
+    // mono 22050 Hz sample sequences mislabelled stereo
+    // 22050 (census: 82/83 Vox clips smoothness ratio
+    // 0.506-0.629 + L/R corr >0.70; the one true-stereo
+    // outlier VoxL02SpecificB is 0.879/0.162 and is spared;
+    // mono controls AmbSwitch3/ltng1 untouched). Played as
+    // stereo, each ear hears every other sample at 22050:
+    // 2x pitch, half duration. CorrectClip detects the
+    // interleaved-mono signature from the clip data itself
+    // (no name list) and rebuilds a mono 22050 clip from
+    // the same samples in order: pitch ratio 0.5, duration
+    // ratio 2.0 vs the broken playback.
+    // (2) Gate: level-start cues/VO fired from StartLevel
+    // (root script 0, VoxL03StartLevel) played before the
+    // first rendered frame. Play() now queues while the
+    // gate is closed; the gate opens only after GAMEPLAY
+    // + player ship + 2 end-of-frame renders, then the
+    // queue flushes in order. 30 s fail-open so a cue is
+    // never lost if gameplay state never reports.
     //
     // Honest limits: voices sit at the target's placed
     // position, not parented to a moving entity (switches /
@@ -47,8 +72,84 @@ namespace GameMod
         private static readonly HashSet<string> s_missingLogged =
             new HashSet<string>();
 
+        // Level-start gate state (see header). Reset() at
+        // StartLevel closes it; the driver opens it after
+        // the first rendered gameplay frames.
+        internal const float kGateFailOpenSeconds = 30f;
+        private static bool s_gateOpen;
+        private static float s_resetTime;
+        private static GameObject s_gateDriver;
+
+        private class QueuedPlay
+        {
+            public D3Sidecar.ScriptStateActionRecord Action;
+            public Vector3 Pos;
+            public bool HasPos;
+            public float VolumeOverride = -1f;
+        }
+
+        private static readonly List<QueuedPlay> s_queue =
+            new List<QueuedPlay>();
+
+        // Pure gate laws (offline-verifier driven).
+        internal static bool GateShouldQueue(bool gateOpen,
+            float secondsSinceReset)
+        {
+            return !gateOpen &&
+                secondsSinceReset < kGateFailOpenSeconds;
+        }
+
+        internal static bool GateShouldOpen(bool gameplay,
+            bool playerShip, int renderedFrames,
+            float secondsSinceReset)
+        {
+            if (secondsSinceReset >= kGateFailOpenSeconds)
+                return true;
+            return gameplay && playerShip &&
+                renderedFrames >= 2;
+        }
+
+        // Pure interleaved-mono law (offline-verifier
+        // driven): stereo 22050 clip whose interleaved
+        // sample sequence is far smoother than either
+        // channel alone (smoothRatio < 0.70) with highly
+        // correlated channels (corr > 0.70) is a mono
+        // 22050 sequence mislabelled stereo.
+        internal static bool IsInterleavedMono(
+            float smoothRatio, float corr, int channels,
+            int frequency)
+        {
+            return channels == 2 && frequency == 22050 &&
+                smoothRatio < 0.70f && corr > 0.70f;
+        }
+
+        // Playback correction ratios vs broken stereo
+        // playback: pitch halves, duration doubles.
+        internal static float CorrectedPitchRatio(
+            bool interleavedMono)
+        {
+            return interleavedMono ? 0.5f : 1f;
+        }
+
+        internal static float CorrectedDurationRatio(
+            bool interleavedMono)
+        {
+            return interleavedMono ? 2f : 1f;
+        }
+
         internal static void Reset()
         {
+            s_gateOpen = false;
+            s_resetTime = Time.time;
+            s_queue.Clear();
+            if (s_gateDriver != null)
+            {
+                UnityEngine.Object.Destroy(s_gateDriver);
+                s_gateDriver = null;
+            }
+            s_gateDriver = new GameObject(
+                "ScriptSoundsGateDriver");
+            s_gateDriver.AddComponent<ScriptSoundsGateDriver>();
             foreach (Voice v in s_voices)
                 if (v.Go != null)
                     UnityEngine.Object.Destroy(v.Go);
@@ -94,7 +195,7 @@ namespace GameMod
                     clip = bundle.LoadAsset<AudioClip>(name);
                     if (clip != null)
                     {
-                        s_clips[name] = clip;
+                        s_clips[name] = CorrectClip(clip, name);
                         found++;
                     }
                 }
@@ -102,6 +203,105 @@ namespace GameMod
             Debug.Log(kTag + " preloaded " + found +
                 " script clip(s) in PostLoadCleanup prefix" +
                 " (cache " + s_clips.Count + ")");
+        }
+
+        // Rebuild an interleaved-mono clip as mono 22050
+        // from the same samples in order; anything else
+        // (mono controls, true stereo) passes through
+        // untouched. Fail-open: any error returns the
+        // original clip.
+        internal static AudioClip CorrectClip(AudioClip clip,
+            string name)
+        {
+            try
+            {
+                if (clip == null || clip.channels != 2 ||
+                    clip.frequency != 22050 || clip.samples <= 0)
+                    return clip;
+                float[] data = new float[clip.samples * 2];
+                if (!clip.GetData(data, 0))
+                    return clip;
+                double madAll = 0, madL = 0;
+                double sumL = 0, sumR = 0, sumLR = 0;
+                int frames = clip.samples;
+                for (int i = 0; i < frames; i++)
+                {
+                    float l = data[i * 2];
+                    float r = data[i * 2 + 1];
+                    sumL += (double)l * l;
+                    sumR += (double)r * r;
+                    sumLR += (double)l * r;
+                    if (i + 1 < frames)
+                    {
+                        madAll += Math.Abs(data[i * 2 + 1] - l) +
+                            Math.Abs(data[i * 2 + 2] - r);
+                        madL += Math.Abs(data[i * 2 + 2] - l);
+                    }
+                }
+                if (madL <= 0 || sumL <= 0 || sumR <= 0)
+                    return clip;
+                float smooth = (float)((madAll / 2.0) / madL);
+                float corr = (float)(sumLR /
+                    Math.Sqrt(sumL * sumR));
+                if (!IsInterleavedMono(smooth, corr,
+                        clip.channels, clip.frequency))
+                    return clip;
+                AudioClip fixedClip = AudioClip.Create(
+                    name + "_mono22050", data.Length, 1,
+                    22050, false);
+                fixedClip.SetData(data, 0);
+                Debug.Log(kTag + " rate-corrected " + name +
+                    ": interleaved mono mislabelled stereo" +
+                    " 22050 (smooth=" + smooth.ToString("0.000") +
+                    " corr=" + corr.ToString("0.000") +
+                    "); rebuilt mono 22050, pitch ratio " +
+                    CorrectedPitchRatio(true) +
+                    " duration ratio " +
+                    CorrectedDurationRatio(true) +
+                    " (" + clip.length.ToString("0.00") +
+                    "s -> " + fixedClip.length.ToString("0.00") +
+                    "s).");
+                return fixedClip;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " CorrectClip " + name +
+                    " failed (fail open): " + ex.Message);
+                return clip;
+            }
+        }
+
+        internal static void OpenGate(string reason)
+        {
+            if (s_gateOpen)
+                return;
+            s_gateOpen = true;
+            int queued = s_queue.Count;
+            Debug.Log(kTag + " level-start gate OPEN (" +
+                reason + "); flushing " + queued +
+                " queued cue(s).");
+            var flush = new List<QueuedPlay>(s_queue);
+            s_queue.Clear();
+            foreach (QueuedPlay q in flush)
+            {
+                if (q.VolumeOverride >= 0f)
+                {
+                    // Volume addressed while queued: play
+                    // at the addressed volume via a shallow
+                    // value swap, restored after.
+                    float oldValue = q.Action.Value;
+                    bool oldHas = q.Action.HasValue;
+                    q.Action.Value = q.VolumeOverride;
+                    q.Action.HasValue = true;
+                    PlayNow(q.Action, q.Pos, q.HasPos);
+                    q.Action.Value = oldValue;
+                    q.Action.HasValue = oldHas;
+                }
+                else
+                {
+                    PlayNow(q.Action, q.Pos, q.HasPos);
+                }
+            }
         }
 
         // Pure volume law (offline-verifier driven): Dallas
@@ -132,6 +332,7 @@ namespace GameMod
                     clip = bundle.LoadAsset<AudioClip>(name);
                     if (clip != null)
                     {
+                        clip = CorrectClip(clip, name);
                         s_clips[name] = clip;
                         return clip;
                     }
@@ -160,6 +361,31 @@ namespace GameMod
         // Play one script_state sound action. positional =
         // play_object_sound; everything else is 2D.
         internal static bool Play(
+            D3Sidecar.ScriptStateActionRecord a,
+            Vector3 pos, bool hasPos)
+        {
+            if (GateShouldQueue(s_gateOpen,
+                    Time.time - s_resetTime))
+            {
+                s_queue.Add(new QueuedPlay
+                {
+                    Action = a,
+                    Pos = pos,
+                    HasPos = hasPos,
+                });
+                Debug.Log(kTag + " queued level-start cue " +
+                    a.Op + " " + a.SoundName + " clip=" +
+                    a.SoundClip + " (gate closed, " +
+                    s_queue.Count + " queued; plays after" +
+                    " first rendered gameplay frame).");
+                return true;
+            }
+            if (!s_gateOpen)
+                OpenGate("fail-open timeout at Play");
+            return PlayNow(a, pos, hasPos);
+        }
+
+        private static bool PlayNow(
             D3Sidecar.ScriptStateActionRecord a,
             Vector3 pos, bool hasPos)
         {
@@ -245,6 +471,14 @@ namespace GameMod
             Prune();
             string targetKey = ScriptStateCore.TargetKey(a);
             int stopped = 0;
+            for (int i = s_queue.Count - 1; i >= 0; i--)
+            {
+                if (ScriptStateCore.TargetKey(
+                        s_queue[i].Action) != targetKey)
+                    continue;
+                s_queue.RemoveAt(i);
+                stopped++;
+            }
             for (int i = s_voices.Count - 1; i >= 0; i--)
             {
                 if (s_voices[i].TargetKey != targetKey)
@@ -266,6 +500,14 @@ namespace GameMod
             string targetKey = ScriptStateCore.TargetKey(a);
             float volume = PlayVolume(a.Value, a.HasValue);
             int touched = 0;
+            foreach (QueuedPlay q in s_queue)
+            {
+                if (ScriptStateCore.TargetKey(q.Action) !=
+                        targetKey)
+                    continue;
+                q.VolumeOverride = volume;
+                touched++;
+            }
             foreach (Voice v in s_voices)
             {
                 if (v.TargetKey != targetKey ||
@@ -278,6 +520,56 @@ namespace GameMod
                 targetKey + " vol=" + volume + ": " + touched +
                 " voice(s).");
             return touched;
+        }
+    }
+
+    // Waits for GAMEPLAY + player ship, then two
+    // end-of-frame renders (first rendered frame has
+    // actually presented; nothing plays into black),
+    // then opens the ScriptSounds level-start gate.
+    // 30 s fail-open.
+    public class ScriptSoundsGateDriver : MonoBehaviour
+    {
+        private IEnumerator Start()
+        {
+            float start = Time.time;
+            int rendered = 0;
+            while (true)
+            {
+                float elapsed = Time.time - start;
+                bool gameplay = false;
+                bool ship = false;
+                try
+                {
+                    gameplay = GameManager.m_game_state ==
+                        GameManager.GameState.GAMEPLAY;
+                    ship = GameManager.m_player_ship != null;
+                }
+                catch (Exception)
+                {
+                    // Fail open via timeout below.
+                }
+                if (ScriptSounds.GateShouldOpen(gameplay,
+                        ship, rendered, elapsed))
+                {
+                    ScriptSounds.OpenGate(
+                        elapsed >=
+                            ScriptSounds.kGateFailOpenSeconds
+                            ? "fail-open timeout"
+                            : "gameplay + player ship + " +
+                              rendered + " rendered frame(s)");
+                    yield break;
+                }
+                if (gameplay && ship)
+                {
+                    yield return new WaitForEndOfFrame();
+                    rendered++;
+                }
+                else
+                {
+                    yield return null;
+                }
+            }
         }
     }
 }
