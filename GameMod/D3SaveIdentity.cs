@@ -77,6 +77,15 @@ namespace GameMod
             public int SecSelected = -1;
             public bool Afterburner;
             public int[] Counters;
+            // Mission/Dallas chain state (Dec 22 2026
+            // cartridge/thief slice): mission spec ids,
+            // Dallas inventory names, true flag indices,
+            // fired root scripts. Absent in older saves
+            // (null = derivation only, as before).
+            public string[] Mission;
+            public string[] DallasInventory;
+            public int[] DallasFlags;
+            public int[] DallasFiredRoots;
             public int SkippedFields;
         }
 
@@ -134,6 +143,12 @@ namespace GameMod
             id.SecSelected = ReadInt(o, "sec_selected", -1, id);
             id.Afterburner = ReadBool(o, "afterburner", id);
             id.Counters = ReadInts(o, "counters", id);
+            id.Mission = ReadStrings(o, "mission", id);
+            id.DallasInventory = ReadStrings(o,
+                "dallas_inventory", id);
+            id.DallasFlags = ReadInts(o, "dallas_flags", id);
+            id.DallasFiredRoots = ReadInts(o,
+                "dallas_fired_roots", id);
             return id;
         }
 
@@ -200,13 +215,40 @@ namespace GameMod
                 JArray a = o[key] as JArray;
                 if (a == null)
                     return null;
-                int[] r = new int[Math.Min(a.Count, 16)];
+                // 256 cap: dallas_fired_roots can carry
+                // most of a level's ~90 root scripts.
+                int[] r = new int[Math.Min(a.Count, 256)];
                 for (int i = 0; i < r.Length; i++)
                 {
                     try { r[i] = a[i].Value<int>(); }
                     catch (Exception) { id.SkippedFields++; }
                 }
                 return r;
+            }
+            catch (Exception) { id.SkippedFields++; return null; }
+        }
+
+        private static string[] ReadStrings(JObject o,
+            string key, Identity id)
+        {
+            try
+            {
+                JArray a = o[key] as JArray;
+                if (a == null)
+                    return null;
+                var r = new System.Collections.Generic
+                    .List<string>();
+                for (int i = 0; i < a.Count && i < 64; i++)
+                {
+                    try
+                    {
+                        string v = a[i].Value<string>();
+                        if (!string.IsNullOrEmpty(v))
+                            r.Add(v);
+                    }
+                    catch (Exception) { id.SkippedFields++; }
+                }
+                return r.ToArray();
             }
             catch (Exception) { id.SkippedFields++; return null; }
         }
@@ -248,6 +290,23 @@ namespace GameMod
                 id["counters"] = new JArray(
                     D3PickupCoverage
                         .CampaignSnapshotCounters());
+                // Mission/Dallas chain state (Dec 22 2026
+                // cartridge/thief slice): restored
+                // inventory re-arms EVT_USE, restored
+                // flags keep switch guards true, fired
+                // roots never re-fire. Older DLLs ignore
+                // the fields.
+                id["mission"] = new JArray(
+                    D3PickupCoverage.MissionSnapshot());
+                string[] dallasInv; int[] dallasFlags;
+                int[] dallasRoots;
+                ScriptState.PersistSnapshot(out dallasInv,
+                    out dallasFlags, out dallasRoots);
+                id["dallas_inventory"] =
+                    new JArray(dallasInv);
+                id["dallas_flags"] = new JArray(dallasFlags);
+                id["dallas_fired_roots"] =
+                    new JArray(dallasRoots);
                 // Robot identity (D3SaveRobotIdentity):
                 // gname is not in stock Game.Robots, so
                 // embed it; older DLLs ignore the field.
@@ -390,6 +449,19 @@ namespace GameMod
                 {
                     string counters = D3PickupCoverage
                         .CampaignRestoreCounters(id.Counters);
+                    // Dallas state first (fired roots +
+                    // flags), then mission ids: restored
+                    // inventory arms EVT_USE exactly as
+                    // an in-session grant does.
+                    ScriptState.RestorePersisted(
+                        id.DallasInventory, id.DallasFlags,
+                        id.DallasFiredRoots);
+                    string mission = D3PickupCoverage
+                        .MissionRestore(id.Mission);
+                    if (!string.IsNullOrEmpty(mission))
+                        Debug.Log(kTag +
+                            " mission restored [" + mission +
+                            "]");
                     Debug.Log(kTag + " identity restored " +
                         "level=" + tag + " quad=" + id.Quad +
                         " afterburner=" + id.Afterburner +

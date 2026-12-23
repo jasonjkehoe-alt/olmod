@@ -520,6 +520,116 @@ namespace GameMod
             return s.Trim();
         }
 
+        // ---- Mission inventory save/restore/derive ----
+        // (Dec 22 2026 cartridge/thief slice) Mission
+        // items lived only in s_mission statics: save
+        // after Acquire, load, and the cartridge was gone
+        // from mission + Dallas inventory, so Place could
+        // never arm. Persist spec ids in D3Identity;
+        // Dallas names/flags/fired roots persist via
+        // ScriptState. Pre-fix saves derive from the
+        // world (placed minus present, counter rule):
+        // a collected mission pickup is absent, a
+        // ghosted one (Final Cartridge) is present with
+        // its trigger disabled, so derivation pos-matches
+        // the right Dallas object.
+        internal static string[] MissionSnapshot()
+        {
+            return new List<string>(s_mission).ToArray();
+        }
+
+        internal static string MissionRestore(string[] ids)
+        {
+            if (ids == null)
+                return "";
+            foreach (string id in ids)
+                if (!string.IsNullOrEmpty(id))
+                    s_mission.Add(id);
+            return string.Join(",", ids);
+        }
+
+        private static void DeriveMission(
+            D3Sidecar.SidecarData data)
+        {
+            try
+            {
+                // Save-load only: on a fresh start every
+                // placed mission pickup is in the world,
+                // and a binding/chunk miss must never
+                // false-derive a held cartridge.
+                bool loadingSave = false;
+                try
+                {
+                    loadingSave =
+                        GameplayManager.IsLoadingSave;
+                }
+                catch (Exception) { }
+                if (!loadingSave)
+                    return;
+                string levelTag = null;
+                try
+                {
+                    levelTag = GameplayManager.Level.FileName;
+                }
+                catch (Exception) { }
+                PickupIdentity.BindAll(data, levelTag);
+                int derived = 0;
+                foreach (D3Sidecar.PickupRecord rec
+                         in data.Pickups)
+                {
+                    Spec spec = DecideSpec(rec.D3Name);
+                    if (spec == null ||
+                        (spec.Grant != kGrantMission &&
+                         spec.Grant != kGrantBuddy))
+                        continue;
+                    if (PickupIdentity.RecordPresent(rec))
+                        continue;
+                    // Stronger present check: any live
+                    // Item at the placed position (bound
+                    // or not, ghosted renderers off) is
+                    // present, not collected.
+                    bool itemThere = false;
+                    foreach (Item it in UnityEngine.Object
+                                 .FindObjectsOfType<Item>())
+                        if (it != null &&
+                            Vector3.Distance(
+                                it.transform.position,
+                                rec.Pos) <= 3.5f)
+                        {
+                            itemThere = true;
+                            break;
+                        }
+                    if (itemThere)
+                        continue;
+                    // Absent placed mission pickup =
+                    // collected before the save. Feed the
+                    // exact Dallas object at this record
+                    // position (Original, not Final).
+                    if (spec.Grant == kGrantMission)
+                        s_mission.Add(spec.Id);
+                    else
+                        s_buddy.Add(spec.Id);
+                    derived++;
+                    Debug.Log(kTag + " mission derived " +
+                        spec.Id + " at " + rec.Pos +
+                        " (placed pickup absent; " +
+                        "save-load restore)");
+                    ScriptState.OnMissionItemGranted(
+                        spec.Id, spec.D3Names, rec.Pos, true,
+                        "derived");
+                }
+                if (derived > 0)
+                    Debug.Log(kTag + " mission derivation: " +
+                        derived + " item(s) restored from " +
+                        "world; state: " + StateSummary());
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " DeriveMission failed " +
+                    "(fail open): " + ex.Message);
+            }
+        }
+
         // Deployed-visual accessor (Dec 22 2026): the
         // pickup item meshes/materials for a spec id, for
         // D3Countermeasures deployed objects. Named
@@ -726,6 +836,7 @@ namespace GameMod
                 return;
             s_data = data;
             DeriveCounters(data);
+            DeriveMission(data);
             ApplyAll("startlevel");
             s_driver = new GameObject("D3PickupCoverageDriver");
             UnityEngine.Object.DontDestroyOnLoad(s_driver);
@@ -1053,19 +1164,32 @@ namespace GameMod
                 case kGrantMission:
                     s_mission.Add(spec.Id);
                     extra = "mission inventory flag set";
-                    // Dec 22 2026 L3 superthief intro: feed the
-                    // Dallas inventory so EVT_USE root 48 can
-                    // fire (flag 9 -> DataTransferSwitch root
-                    // 60 -> intro timers). The grant bypassed
-                    // script 28's inv_add, so the chain died.
-                    if (spec.Id == "datacartridge")
-                        ScriptState.AddInventoryExternal(
-                            "Original Cartridge");
+                    // General Dallas feed (Dec 22 2026
+                    // cartridge/thief slice): the grant
+                    // bypasses the Dallas EVT_COLLIDE
+                    // inv_add script, so route it through
+                    // ScriptState.OnMissionItemGranted --
+                    // pos-matched Dallas object name into
+                    // inventory (EVT_USE armed) + acquire
+                    // root fired guard-checked (goal
+                    // enables). Replaces the hardcoded
+                    // datacartridge -> "Original Cartridge"
+                    // feed, which armed the wrong chain
+                    // when the ghosted Final Cartridge was
+                    // grabbed early.
+                    ScriptState.OnMissionItemGranted(
+                        spec.Id, spec.D3Names,
+                        rec != null ? rec.Pos : Vector3.zero,
+                        rec != null, "grant");
                     break;
                 case kGrantBuddy:
                     s_buddy.Add(spec.Id);
                     extra = "GuideBot upgrade recorded " +
                         "(consumer named not-done)";
+                    ScriptState.OnMissionItemGranted(
+                        spec.Id, spec.D3Names,
+                        rec != null ? rec.Pos : Vector3.zero,
+                        rec != null, "buddy grant");
                     break;
                 case kGrantHeadlight:
                     player.m_unlock_headlight = true;
@@ -1246,6 +1370,23 @@ namespace GameMod
             Collider other, D3PickupCoverage.Spec spec,
             D3Sidecar.PickupRecord record)
         {
+            // Dallas-ghosted/hidden item: not in the
+            // world, grant refused, item left in place
+            // (Dec 22 2026: ghosted Final Cartridge +
+            // hidden DataHolder cloak were grabbed
+            // invisibly at the upload nodes, poisoning
+            // the whole chain). SetVisible disables the
+            // trigger; this registry gate is the second
+            // line if a trigger still fires.
+            if (CartridgeThiefCore.GhostGrantRefused(
+                    ScriptState.IsGhostedItem(__instance)))
+            {
+                Debug.Log("[D3PickupCov] grant REFUSED " +
+                    spec.Id + " at " +
+                    __instance.transform.position +
+                    " (Dallas-ghosted item, not in world)");
+                return false;
+            }
             PickupMatch.Result match = new PickupMatch.Result();
             match.Record = record;
             D3Sidecar.SidecarData data = D3Sidecar.Get();

@@ -933,7 +933,19 @@ namespace GameMod
             foreach (D3Sidecar.BotWeaponsRecord rec in
                      data.BotWeapons)
             {
-                if (rec.ConsumerActive && rec.Gname == gname)
+                // RecordLatchable, not ConsumerActive (Dec 22
+                // 2026 cartridge/thief slice): superthief is
+                // consumer_active=false (Laser-5 battery has
+                // no recipe), so a save-load superthief never
+                // latched here -- no ThiefSteal tracking, no
+                // skin graft, no identity for ScriptState
+                // ghost/cloak/clipboard binding, and the intro
+                // physical applies gave up on the roamed
+                // invisible bot. TryLatch already uses
+                // RecordLatchable; the save-load path must too.
+                if (RecordLatchable(rec.Gname,
+                        rec.ConsumerActive) &&
+                    rec.Gname == gname)
                 {
                     record = rec;
                     break;
@@ -971,8 +983,12 @@ namespace GameMod
                 (record.Unarmed
                     ? " UNARMED (stock fire suppressed)"
                     : ""));
-            BotKeyframeDriver.OnLatched(robot, gname);
+            // Thief first, as in TryLatch: the superthief
+            // skin graft renames the stock moving_sm
+            // hierarchy so the keyframe driver binds the
+            // real superthief rig, not the carrier.
             ThiefSteal.OnLatched(robot, gname);
+            BotKeyframeDriver.OnLatched(robot, gname);
             BotMelee.OnLatched(robot, gname);
             return true;
         }

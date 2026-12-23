@@ -1148,17 +1148,35 @@ namespace GameMod
         // nearest-robot guess at its placed position.
         internal static Robot RobotForGname(string gname)
         {
+            // Prefer the alive, active instance (Dec 22
+            // 2026 cartridge/thief slice): after a
+            // save-load the placed instance can linger
+            // inactive beside the respawned thief, and
+            // binding physical ops to it leaves the real
+            // bot ghosted/invisible/unhittable.
+            Robot fallback = null;
             foreach (KeyValuePair<int, ThiefState> kv
                      in s_thieves)
             {
                 ThiefState st = kv.Value;
                 if (st.Robot == null)
                     continue;
-                if ((gname == "superthief" && st.Super) ||
-                    (gname == "Thiefbot" && !st.Super))
-                    return st.Robot;
+                if (!((gname == "superthief" && st.Super) ||
+                      (gname == "Thiefbot" && !st.Super)))
+                    continue;
+                try
+                {
+                    if (st.Robot.gameObject
+                            .activeInHierarchy &&
+                        !st.Robot.m_dying &&
+                        st.Robot.m_hp > 0f)
+                        return st.Robot;
+                }
+                catch (Exception) { }
+                if (fallback == null)
+                    fallback = st.Robot;
             }
-            return null;
+            return fallback;
         }
 
         internal static void PreloadSkin()

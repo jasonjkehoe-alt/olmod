@@ -7922,6 +7922,20 @@ namespace GameMod
                 }
                 action.TargetName = targetName;
                 action.TargetType = targetType;
+                // Target generic name (Dec 22 2026 cartridge/
+                // thief slice): target.gname is the D3 generic
+                // identity (superthief, Data Cartridge, ...).
+                // It was never parsed -- only extra.target_gname
+                // (play_anim carrier) populated TargetGname, so
+                // ScriptState identity binding for ghost/cloak/
+                // clipboard targets always saw null and fell
+                // back to nearest-at-placed-pos, which misses a
+                // roamed ghosted thief. extra.target_gname
+                // below still overrides for play_anim.
+                string targetGname0;
+                if (GetNullableString(target, "gname",
+                        out targetGname0))
+                    action.TargetGname = targetGname0;
                 Vector3 targetPos;
                 if (GetPosArray(target["pos"], out targetPos))
                 {

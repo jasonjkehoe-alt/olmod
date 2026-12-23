@@ -1209,6 +1209,130 @@ namespace GameMod
         }
     }
 
+    // Pure decision core for the Dec 22 2026 cartridge/
+    // thief chain slice. No Unity state: the verifier
+    // harness drives these exact shipped decisions through
+    // the full acquire -> place -> switch -> steal -> kill
+    // -> reacquire chain, including the out-of-order
+    // refusals Jason's flight hit (ghosted Final Cartridge
+    // grabbed early at the upload nodes, Place completing
+    // before Acquire, flag 9 poisoning script 28, and the
+    // SuperThief intro physical applies giving up).
+    public static class CartridgeThiefCore
+    {
+        // Dallas generic-name normalisation: "Data
+        // Cartridge" / "Builders' Icon" / "X-1 Security
+        // Pass" -> datacartridge / buildersicon /
+        // x1securitypass. Mission spec ids/keys are already
+        // in this form.
+        public static string NormalizeName(string name)
+        {
+            if (name == null)
+                return null;
+            return name.Replace(" ", "").Replace("-", "")
+                .Replace("'", "").ToLowerInvariant();
+        }
+
+        // A mission-item grant matches a Dallas inv_add
+        // target when the target generic name normalises
+        // to the spec id or one of its identity keys.
+        public static bool MissionNameMatches(string specId,
+            string[] keys, string targetGname)
+        {
+            string g = NormalizeName(targetGname);
+            if (g == null || g.Length == 0)
+                return false;
+            if (g == NormalizeName(specId))
+                return true;
+            if (keys != null)
+                foreach (string k in keys)
+                    if (g == NormalizeName(k))
+                        return true;
+            return false;
+        }
+
+        // Nearest candidate index, -1 when none. The grant
+        // record position picks Original vs Final
+        // Cartridge (same generic, different placed pos)
+        // and DisruptorPowerup1-4 likewise.
+        public static int ChooseNearestIndex(float[] dists)
+        {
+            if (dists == null || dists.Length == 0)
+                return -1;
+            int best = 0;
+            for (int i = 1; i < dists.Length; i++)
+                if (dists[i] < dists[best])
+                    best = i;
+            return best;
+        }
+
+        // Script-critical physical ops never give up: a
+        // ghost/cloak/uncloak/clipboard target that is not
+        // bindable yet (roamed, save-load respawn, item
+        // not yet present) must land eventually, or the
+        // chain silently dies invisible (Dec 22 flight:
+        // "physical apply gave up" x5, thief 0/37
+        // renderers, 0/11 colliders). Other ops keep the
+        // 15 s fail-open retry.
+        public static bool PhysicalRetryKeepsTrying(
+            string op)
+        {
+            return op == "ghost" || op == "hide" ||
+                op == "cloak" || op == "uncloak" ||
+                op == "clipboard_move" ||
+                op == "clipboard_store";
+        }
+
+        // A Dallas-ghosted/hidden item is not in the world:
+        // its pickup grant is refused even if a trigger
+        // somehow fires (trigger colliders are also
+        // disabled by SetVisible; this is the second gate).
+        public static bool GhostGrantRefused(bool ghosted)
+        {
+            return ghosted;
+        }
+
+        // Chain decisions (Dallas guards, L3 instance;
+        // the shapes are general): place/use fires only
+        // with the item in Dallas inventory inside the
+        // guard distance; the upload switch fires only
+        // after place set its flag; a ghosted/cloaked
+        // thief cannot steal; reacquire fires only after
+        // the thief is dead and place happened.
+        public static bool PlaceFires(bool inInventory,
+            float distM, float guardDistM)
+        {
+            return inInventory && distM < guardDistM;
+        }
+
+        public static bool SwitchFires(bool placedFlag)
+        {
+            return placedFlag;
+        }
+
+        public static bool ThiefCanSteal(bool visible,
+            bool collidersOn)
+        {
+            return visible && collidersOn;
+        }
+
+        public static bool ReacquireFires(bool thiefDead,
+            bool placedFlag)
+        {
+            return thiefDead && placedFlag;
+        }
+
+        // Final-cartridge drop is physical only when the
+        // item exists, is unghosted (renderers on) and
+        // its pickup trigger is live again.
+        public static bool DropIsPhysical(bool itemPresent,
+            int renderersOn, int triggersOn)
+        {
+            return itemPresent && renderersOn > 0 &&
+                triggersOn > 0;
+        }
+    }
+
     internal static class ScriptState
     {
         private const string kTag = "[D3ScriptState]";
@@ -1230,6 +1354,25 @@ namespace GameMod
             public float Deadline;
             public Vector3 EventPos;
             public bool HasEventPos;
+            public float NextLog;
+        }
+        // Dallas-ghosted/hidden pickup items (Dec 22 2026
+        // cartridge/thief slice): instance IDs whose
+        // grant must be refused. SetVisible also disables
+        // their trigger colliders; this registry is the
+        // grant-intercept gate if a trigger still fires.
+        // The ghosted Final Cartridge at the upload nodes
+        // was grabbed invisibly before Acquire, completing
+        // Place/Reacquire out of order and setting flag 9,
+        // which then guard-blocked script 28 forever.
+        private static readonly HashSet<int> s_ghostedItems =
+            new HashSet<int>();
+
+        internal static bool IsGhostedItem(Item item)
+        {
+            return item != null &&
+                s_ghostedItems.Contains(
+                    item.GetInstanceID());
         }
         private static List<Retry> s_retries = new List<Retry>();
         internal static int DoorRevision;
@@ -1307,6 +1450,8 @@ namespace GameMod
             s_firedRoots = new HashSet<int>();
             s_retries = new List<Retry>();
             s_pollTimer = 0f;
+            s_ghostedItems.Clear();
+            s_hasClipboardPos = false;
             s_intervalLogged = new HashSet<int>();
             s_robotBindings = new List<RobotBinding>();
             if (s_driver != null)
@@ -1448,6 +1593,223 @@ namespace GameMod
                 s_store.Inventory.Add(name);
                 Debug.Log(kTag + " external inventory += " +
                     name + ".");
+            }
+        }
+
+        // Dallas inventory snapshot for save identity
+        // (Dec 22 2026 cartridge/thief slice): restored
+        // inventory must re-arm EVT_USE roots after a
+        // save/load, exactly as an in-session grant does.
+        internal static string[] InventorySnapshot()
+        {
+            if (s_store == null)
+                return new string[0];
+            return s_store.Inventory.ToArray();
+        }
+
+        // Mission-item grant -> Dallas inventory-add /
+        // EVT_USE arming, general (Dec 22 2026): every
+        // mission spec, every level. The Dallas inv_add
+        // target whose generic name matches the spec
+        // (CartridgeThiefCore.MissionNameMatches), nearest
+        // to the granted pickup record position, is the
+        // object the player now holds: Original vs Final
+        // Cartridge and DisruptorPowerup1-4 share a
+        // generic and differ only by placed position, so
+        // the old hardcoded "Original Cartridge" feed
+        // armed the wrong chain when the ghosted Final
+        // was grabbed early. Feeding the name arms
+        // EVT_USE; firing the matching EVT_COLLIDE
+        // inv_add root (guard-checked, never consuming a
+        // guard-blocked root) runs its goal_enable /
+        // goal_complete / inv_add actions at acquire
+        // time -- Place enables on Acquire, not on a
+        // proximity-poll race after the item is consumed.
+        // Specs with no Dallas inv_add in this level
+        // (virussample, rgcartridge, landpoint,
+        // bypassconnector census) keep the mission flag
+        // only and log so.
+        internal static void OnMissionItemGranted(
+            string specId, string[] keys, Vector3 grantPos,
+            bool hasGrantPos, string why)
+        {
+            try
+            {
+                if (s_store == null || specId == null)
+                    return;
+                var cands =
+                    new List<D3Sidecar
+                        .ScriptStateActionRecord>();
+                var dists = new List<float>();
+                foreach (D3Sidecar.ScriptStateActionRecord a
+                         in s_actions)
+                {
+                    if (!a.ConsumerActive ||
+                        (a.Op != "inv_add" &&
+                         a.Op != "inv_add_named") ||
+                        a.TargetName == null ||
+                        !CartridgeThiefCore
+                            .MissionNameMatches(specId, keys,
+                                a.TargetGname))
+                        continue;
+                    // One candidate per Dallas object name:
+                    // prefer its EVT_COLLIDE root (the
+                    // acquire script) over EVT_USE repeats.
+                    int existing = -1;
+                    for (int i = 0; i < cands.Count; i++)
+                        if (cands[i].TargetName ==
+                            a.TargetName)
+                            existing = i;
+                    float d = hasGrantPos && a.HasTargetPos
+                        ? Vector3.Distance(grantPos,
+                            a.TargetPos)
+                        : 0f;
+                    if (existing >= 0)
+                    {
+                        if (cands[existing].RootEvent !=
+                                "EVT_COLLIDE" &&
+                            a.RootEvent == "EVT_COLLIDE")
+                        {
+                            cands[existing] = a;
+                            dists[existing] = d;
+                        }
+                        continue;
+                    }
+                    cands.Add(a);
+                    dists.Add(d);
+                }
+                if (cands.Count == 0)
+                {
+                    Debug.Log(kTag + " mission grant " +
+                        specId + " (" + why + "): no Dallas " +
+                        "inv_add target in this level; " +
+                        "mission flag only.");
+                    return;
+                }
+                int pick = CartridgeThiefCore
+                    .ChooseNearestIndex(dists.ToArray());
+                D3Sidecar.ScriptStateActionRecord chosen =
+                    cands[pick];
+                AddInventoryExternal(chosen.TargetName);
+                Debug.Log(kTag + " mission grant " + specId +
+                    " (" + why + ") -> Dallas inventory '" +
+                    chosen.TargetName + "' (gname " +
+                    chosen.TargetGname + ", root " +
+                    chosen.RootScript + " " +
+                    chosen.RootEvent + ", dist " +
+                    dists[pick].ToString("0.0") +
+                    "m); EVT_USE armed.");
+                if (chosen.RootEvent == "EVT_COLLIDE" &&
+                    !s_firedRoots.Contains(
+                        chosen.RootScript) &&
+                    ScriptStateCore.RootGuardPasses(s_store,
+                        s_actions, chosen.RootScript))
+                {
+                    FireRoot(chosen.RootScript, false);
+                    ApplyDue();
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " mission grant feed " +
+                    "failed (fail open): " + ex.Message);
+            }
+        }
+
+        // Save-load restore: re-feed persisted Dallas
+        // inventory names and run their acquire roots
+        // (guard-checked) so goal enables + EVT_USE
+        // arming match the in-session grant path.
+        internal static void RestoreDallasInventory(
+            string[] names)
+        {
+            if (names == null)
+                return;
+            foreach (string name in names)
+            {
+                if (string.IsNullOrEmpty(name))
+                    continue;
+                AddInventoryExternal(name);
+                foreach (D3Sidecar.ScriptStateActionRecord a
+                         in s_actions)
+                {
+                    if (!a.ConsumerActive ||
+                        a.Op != "inv_add" ||
+                        a.TargetName != name ||
+                        a.RootEvent != "EVT_COLLIDE" ||
+                        s_firedRoots.Contains(a.RootScript))
+                        continue;
+                    if (ScriptStateCore.RootGuardPasses(
+                            s_store, s_actions,
+                            a.RootScript))
+                    {
+                        Debug.Log(kTag +
+                            " restored inventory '" + name +
+                            "' firing acquire root " +
+                            a.RootScript + ".");
+                        FireRoot(a.RootScript, false);
+                        ApplyDue();
+                    }
+                    break;
+                }
+            }
+        }
+
+        // Dallas state persistence (Dec 22 2026
+        // cartridge/thief slice): flags + inventory +
+        // fired roots ride D3Identity in the save. Without
+        // it, save-after-Place + load reset flag 9, so
+        // the DataTransferSwitch guard failed forever;
+        // save-after-Acquire + load lost the cartridge
+        // from Dallas inventory, so EVT_USE never armed.
+        internal static void PersistSnapshot(
+            out string[] inventory, out int[] trueFlags,
+            out int[] firedRoots)
+        {
+            inventory = InventorySnapshot();
+            var flags = new List<int>();
+            if (s_store != null)
+                foreach (KeyValuePair<int, bool> kv
+                         in s_store.Flags)
+                    if (kv.Value)
+                        flags.Add(kv.Key);
+            trueFlags = flags.ToArray();
+            firedRoots = new List<int>(s_firedRoots)
+                .ToArray();
+        }
+
+        internal static void RestorePersisted(
+            string[] inventory, int[] trueFlags,
+            int[] firedRoots)
+        {
+            try
+            {
+                if (s_store == null)
+                    return;
+                if (firedRoots != null)
+                    foreach (int root in firedRoots)
+                        s_firedRoots.Add(root);
+                if (trueFlags != null)
+                    foreach (int idx in trueFlags)
+                        s_store.Flags[idx] = true;
+                string flagList = "";
+                if (trueFlags != null)
+                    foreach (int idx in trueFlags)
+                        flagList += idx + " ";
+                Debug.Log(kTag + " restored Dallas state: " +
+                    "flags=[" + flagList.Trim() +
+                    "] firedRoots=" +
+                    (firedRoots == null ? 0
+                        : firedRoots.Length) +
+                    " inventory=" +
+                    (inventory == null ? 0
+                        : inventory.Length) + ".");
+                RestoreDallasInventory(inventory);
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " Dallas restore failed " +
+                    "(fail open): " + ex.Message);
             }
         }
 
@@ -1620,11 +1982,40 @@ namespace GameMod
                 }
                 else if (Now() > s_retries[i].Deadline)
                 {
-                    Debug.Log(kTag + " physical apply gave up " +
-                        "(fail-open, state recorded): " +
-                        s_retries[i].Action.Fn + " " +
-                        s_retries[i].Action.TargetName + ".");
-                    s_retries.RemoveAt(i);
+                    // Script-critical ops never give up
+                    // (CartridgeThiefCore): re-arm and keep
+                    // trying, logging at most every 15 s.
+                    // Giving up is how the SuperThief intro
+                    // died invisible on Dec 22.
+                    if (CartridgeThiefCore
+                            .PhysicalRetryKeepsTrying(
+                                s_retries[i].Action.Op))
+                    {
+                        if (Now() >= s_retries[i].NextLog)
+                        {
+                            Debug.Log(kTag +
+                                " physical apply still " +
+                                "retrying (script-critical, " +
+                                "never gives up): " +
+                                s_retries[i].Action.Fn + " " +
+                                s_retries[i].Action
+                                    .TargetName + ".");
+                            s_retries[i].NextLog =
+                                Now() + kRetrySeconds;
+                        }
+                        s_retries[i].Deadline =
+                            Now() + kRetrySeconds;
+                    }
+                    else
+                    {
+                        Debug.Log(kTag +
+                            " physical apply gave up " +
+                            "(fail-open, state recorded): " +
+                            s_retries[i].Action.Fn + " " +
+                            s_retries[i].Action.TargetName +
+                            ".");
+                        s_retries.RemoveAt(i);
+                    }
                 }
             }
         }
@@ -2037,10 +2428,68 @@ namespace GameMod
                 if (r != null && !r.gameObject.name.StartsWith(
                         ThiefSteal.kStockHiddenPrefix))
                     r.enabled = visible;
+            // ALL colliders, triggers included (Dec 22
+            // 2026 cartridge/thief slice): ghost = not in
+            // the world. Leaving trigger colliders live
+            // made the ghosted Final Cartridge + hidden
+            // DataHolder cloak grabbable invisibly at the
+            // upload nodes; uncloak/unghost must likewise
+            // restore hittability (renderers + colliders
+            // ON), which the counts log now proves.
             foreach (Collider c in
                      go.GetComponentsInChildren<Collider>(true))
-                if (c != null && !c.isTrigger)
+                if (c != null)
                     c.enabled = visible;
+        }
+
+        private static string VisibilityCounts(GameObject go)
+        {
+            int rOn = 0, rTot = 0, cOn = 0, cTot = 0, tOn = 0;
+            foreach (Renderer r in
+                     go.GetComponentsInChildren<Renderer>(true))
+            {
+                if (r == null || r.gameObject.name.StartsWith(
+                        ThiefSteal.kStockHiddenPrefix))
+                    continue;
+                rTot++;
+                if (r.enabled) rOn++;
+            }
+            foreach (Collider c in
+                     go.GetComponentsInChildren<Collider>(true))
+            {
+                if (c == null) continue;
+                cTot++;
+                if (c.enabled) cOn++;
+                if (c.isTrigger && c.enabled) tOn++;
+            }
+            return "renderers=" + rOn + "/" + rTot +
+                " colliders=" + cOn + "/" + cTot +
+                " triggersOn=" + tOn;
+        }
+
+        // Identity-first robot bind for physical ops: the
+        // tracked thief instance (wherever it roamed),
+        // then the destroy-root binding by Dallas name,
+        // then nearest at the placed position. A roamed
+        // ghosted bot is never at its placed position, so
+        // nearest-only silently gave up (Dec 22 flight).
+        private static Robot BoundRobot(
+            D3Sidecar.ScriptStateActionRecord a,
+            Vector3 effPos, bool hasEffPos)
+        {
+            Robot robot = a.TargetGname != null
+                ? ThiefSteal.RobotForGname(a.TargetGname)
+                : null;
+            if (robot != null)
+                return robot;
+            if (a.TargetName != null)
+                foreach (RobotBinding bind in s_robotBindings)
+                    if (bind.Name == a.TargetName &&
+                        bind.Bot != null && !bind.Dead)
+                        return bind.Bot;
+            return hasEffPos
+                ? Nearest<Robot>(effPos, kTargetRadius)
+                : null;
         }
 
         // Physical subset. Returns false when the target entity
@@ -2068,20 +2517,17 @@ namespace GameMod
                             (a.Op == "ghost" && a.Value == 0f);
                         if (!hasEffPos)
                             return true;
-                        // Identity bind first (Dec 22 2026): a
+                        // Identity bind first (BoundRobot): a
                         // ghosted thief roams, so nearest-at-
                         // placed-pos misses and the intro
                         // unghost silently gave up -- Jason's
-                        // invisible superthief. The tracked
-                        // instance is the target wherever it is.
-                        Robot robot = a.TargetGname != null
-                            ? ThiefSteal.RobotForGname(
-                                a.TargetGname)
-                            : null;
-                        if (robot == null)
-                            robot = Nearest<Robot>(effPos,
-                                kTargetRadius);
-                        if (robot != null)
+                        // invisible superthief. TargetGname
+                        // is parsed from target.gname now
+                        // (it was always null before).
+                        Robot robot = BoundRobot(a, effPos,
+                            hasEffPos);
+                        if (robot != null &&
+                            a.TargetType == "ENEMY")
                         {
                             SetVisible(robot.gameObject, visible);
                             if (visible)
@@ -2089,18 +2535,36 @@ namespace GameMod
                             Debug.Log(kTag + " " + a.Op + " " +
                                 a.TargetName + " visible=" +
                                 visible + " at " +
-                                robot.transform.position +
+                                robot.transform.position + " " +
+                                VisibilityCounts(
+                                    robot.gameObject) +
                                 " (script " + a.Script + ").");
                             if (a.Op == "uncloak" &&
                                 a.TargetGname == "superthief")
                                 ThiefSteal.AnnounceIntro(robot);
                             return true;
                         }
-                        Item item = Nearest<Item>(effPos,
-                            kTargetRadius);
+                        Item item = a.TargetType == "ITEM" ||
+                                a.TargetType == null
+                            ? Nearest<Item>(effPos,
+                                kTargetRadius)
+                            : null;
                         if (item != null)
                         {
                             SetVisible(item.gameObject, visible);
+                            if (visible)
+                                s_ghostedItems.Remove(
+                                    item.GetInstanceID());
+                            else
+                                s_ghostedItems.Add(
+                                    item.GetInstanceID());
+                            Debug.Log(kTag + " " + a.Op + " " +
+                                a.TargetName + " item visible=" +
+                                visible + " at " +
+                                item.transform.position + " " +
+                                VisibilityCounts(
+                                    item.gameObject) +
+                                " (script " + a.Script + ").");
                             return true;
                         }
                         // Destroyable prop fallback (Dec 15 2026
@@ -2123,12 +2587,44 @@ namespace GameMod
                     {
                         if (a.HasTargetPos)
                         {
-                            s_clipboardPos = a.TargetPos;
+                            // Live position, not placed
+                            // (Dec 22 2026): script 87
+                            // stores the SuperThief at
+                            // death so the Final Cartridge
+                            // drops where it died; the
+                            // placed pos is 100+ m away
+                            // after roaming. Placed pos is
+                            // the fallback when unbound.
+                            Vector3 livePos = a.TargetPos;
+                            string liveSrc = "placed";
+                            Robot storeBot = BoundRobot(a,
+                                a.TargetPos, true);
+                            if (storeBot != null &&
+                                a.TargetType == "ENEMY")
+                            {
+                                livePos = storeBot.transform
+                                    .position;
+                                liveSrc = "live robot";
+                            }
+                            else if (a.TargetType == "ITEM")
+                            {
+                                Item storeItem =
+                                    Nearest<Item>(a.TargetPos,
+                                        kTargetRadius);
+                                if (storeItem != null)
+                                {
+                                    livePos = storeItem
+                                        .transform.position;
+                                    liveSrc = "live item";
+                                }
+                            }
+                            s_clipboardPos = livePos;
                             s_hasClipboardPos = true;
                             Debug.Log(kTag +
                                 " clipboard_store " +
                                 a.TargetName + " pos=" +
-                                s_clipboardPos + " (script " +
+                                s_clipboardPos + " (" +
+                                liveSrc + ", script " +
                                 a.Script + ").");
                         }
                         return true;
@@ -2144,13 +2640,9 @@ namespace GameMod
                                 "(script " + a.Script + ").");
                             return true;
                         }
-                        Robot robot = a.TargetGname != null
-                            ? ThiefSteal.RobotForGname(
-                                a.TargetGname)
+                        Robot robot = a.TargetType == "ENEMY"
+                            ? BoundRobot(a, effPos, hasEffPos)
                             : null;
-                        if (robot == null && hasEffPos)
-                            robot = Nearest<Robot>(effPos,
-                                kTargetRadius);
                         if (robot != null)
                         {
                             robot.transform.position =
@@ -2162,7 +2654,8 @@ namespace GameMod
                                 a.Script + ").");
                             return true;
                         }
-                        Item item = hasEffPos
+                        Item item = hasEffPos &&
+                                a.TargetType != "ENEMY"
                             ? Nearest<Item>(effPos,
                                 kTargetRadius)
                             : null;
@@ -2173,8 +2666,10 @@ namespace GameMod
                             Debug.Log(kTag +
                                 " clipboard_move item " +
                                 a.TargetName + " -> " +
-                                s_clipboardPos + " (script " +
-                                a.Script + ").");
+                                s_clipboardPos + " " +
+                                VisibilityCounts(
+                                    item.gameObject) +
+                                " (script " + a.Script + ").");
                             return true;
                         }
                         return false;
@@ -2391,7 +2886,12 @@ namespace GameMod
                             Item item = Nearest<Item>(a.TargetPos,
                                 kTargetRadius);
                             if (item != null)
-                                SetVisible(item.gameObject, false);
+                            {
+                                SetVisible(item.gameObject,
+                                    false);
+                                s_ghostedItems.Add(
+                                    item.GetInstanceID());
+                            }
                         }
                         return true;
                     }
