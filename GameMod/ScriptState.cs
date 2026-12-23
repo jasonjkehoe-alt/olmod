@@ -1740,6 +1740,26 @@ namespace GameMod
             return ghosted;
         }
 
+        // Recorded Dallas object-state -> ghost/cloak
+        // (Dec 23 2026 re-diagnosis): the store is the
+        // authority when the entity tag was created
+        // after the ghost op ran (fresh level start:
+        // script ghost fires before TagSceneEntities,
+        // so a tag-only read saw Ghosted=false and
+        // every inert gate passed the mercenaries).
+        public static bool ObjectStateGhosted(string state)
+        {
+            return state != null &&
+                (state.StartsWith("ghost:1") ||
+                 state.StartsWith("hide"));
+        }
+
+        public static bool ObjectStateCloaked(string state)
+        {
+            return state != null &&
+                state.StartsWith("cloak");
+        }
+
         // Tag state for a visibility op. Ghost/hide and
         // cloak are distinct states; conflating cloak
         // into Ghosted (the old SetVisible) would make
@@ -1933,9 +1953,70 @@ namespace GameMod
                 return false;
             D3EntityTag tag = robot.gameObject
                 .GetComponent<D3EntityTag>();
-            return tag != null &&
-                ScriptStateCore.GhostBlocksCombat(
-                    tag.Ghosted, tag.Cloaked);
+            if (tag == null)
+                return false;
+            if (tag.Ghosted)
+                return true;
+            // Store fallback: ghost op ran before this
+            // tag existed (fresh start) or the tag was
+            // recreated on load with Ghosted=false.
+            // The recorded Dallas object state wins.
+            if (s_store != null && tag.CustomName != null)
+            {
+                string state;
+                if (s_store.ObjectStates.TryGetValue(
+                        tag.CustomName, out state) &&
+                    ScriptStateCore.ObjectStateGhosted(state))
+                    return true;
+            }
+            return false;
+        }
+
+        // Heal one robot: if Dallas state says ghosted,
+        // re-assert inert (tag + park + renderers/
+        // colliders off) regardless of awakened/save
+        // state. Idempotent; cloaked robots untouched.
+        internal static bool HealGhostedRobot(Robot robot,
+            string why)
+        {
+            try
+            {
+                if (robot == null || robot.m_is_guide_bot ||
+                    !IsGhostedRobot(robot))
+                    return false;
+                SetVisible(robot.gameObject, false,
+                    true, false);
+                return true;
+            }
+            catch (Exception) { return false; }
+        }
+
+        internal static int HealGhostedRobots(string why)
+        {
+            int healed = 0;
+            try
+            {
+                foreach (Robot robot in Resources
+                             .FindObjectsOfTypeAll<Robot>())
+                {
+                    if (robot == null ||
+                        robot.gameObject == null ||
+                        robot.gameObject.scene.name == null)
+                        continue;
+                    if (HealGhostedRobot(robot, why))
+                        healed++;
+                }
+                if (healed > 0)
+                    Debug.Log(kTag + " ghost heal (" + why +
+                        "): " + healed +
+                        " ghosted robot(s) re-inerted.");
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " ghost heal failed (" +
+                    why + ", fail open): " + ex.Message);
+            }
+            return healed;
         }
         private static List<Retry> s_retries = new List<Retry>();
         internal static int DoorRevision;
@@ -2656,6 +2737,7 @@ namespace GameMod
                 // Physical re-apply: ghost/cloak object
                 // states + door locks land idempotently.
                 ReapplyPhysicalStates();
+                HealGhostedRobots("save-restore");
                 HealSoftLockedUseRoots();
                 Debug.Log(kTag + " D3State script restore: " +
                     "inventory=" + s_store.Inventory.Count +
@@ -3513,6 +3595,16 @@ namespace GameMod
             D3EntityTag entityTag = go == null
                 ? null
                 : go.GetComponent<D3EntityTag>();
+            // Create the tag if missing (Dec 23 2026
+            // re-diagnosis): at fresh level start the
+            // script ghost op runs BEFORE
+            // TagSceneEntities, so writing Ghosted only
+            // to a pre-existing tag silently dropped
+            // it; the later-created tag defaulted
+            // Ghosted=false and every inert gate read
+            // false in flight.
+            if (entityTag == null && go != null)
+                entityTag = go.AddComponent<D3EntityTag>();
             if (entityTag != null)
             {
                 // Ghost and cloak are distinct (Dec 23

@@ -36,7 +36,7 @@ def main():
     ap.add_argument("--staged-dll", required=True)
     ap.add_argument("--live-dll", required=True)
     ap.add_argument("--repo", required=True)
-    ap.add_argument("--base", default="0cfca36")
+    ap.add_argument("--base", default="3410bba")
     a = ap.parse_args()
     print("staged %s sha256 %s" % (a.staged_dll, sha256(a.staged_dll)))
     print("live   %s sha256 %s" % (a.live_dll, sha256(a.live_dll)))
@@ -135,6 +135,23 @@ def main():
     check("EvaderDriver ghost gate",
           read("GameMod/EvaderDriver.cs").count(
               "IsGhostedRobot") >= 2)
+    # Re-diagnosis entry reproduction (Dec 23 evening
+    # flight, deployed 68e11e89 failed): fresh L4 start,
+    # script ghost op runs BEFORE TagSceneEntities
+    # creates D3EntityTag. Old SetVisible wrote Ghosted
+    # only to a pre-existing tag -> tag created later
+    # with Ghosted=false -> every inert gate read false,
+    # mercs drove/fired invisible, colliders 0/2.
+    ss_src = read("GameMod/ScriptState.cs")
+    ds_src = read("GameMod/D3SaveState.cs")
+    check("SetVisible creates tag if missing",
+          "AddComponent<D3EntityTag>" in ss_src)
+    check("IsGhostedRobot store fallback",
+          "ObjectStateGhosted" in ss_src and
+          "ObjectStates.TryGetValue" in ss_src)
+    check("heal call sites tag-scene/complete/robot-start",
+          ds_src.count("HealGhostedRobot") >= 3 and
+          "HealGhostedRobots" in ss_src)
     check("ScriptState gates + park",
           "Robot_set_AI_mode_GhostGate" in
           read("GameMod/ScriptState.cs") and

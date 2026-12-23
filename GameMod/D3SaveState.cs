@@ -675,6 +675,12 @@ namespace GameMod
                                 ScriptState.CustomNameAt(
                                     robot.transform.position,
                                     "ENEMY");
+                        // Ghost op may have run before
+                        // this tag existed (fresh start);
+                        // recorded Dallas state wins
+                        // (Dec 23 2026 re-diagnosis).
+                        if (ScriptState.IsGhostedRobot(robot))
+                            tag.Ghosted = true;
                     }
                 Item[] items =
                     Resources.FindObjectsOfTypeAll<Item>();
@@ -713,6 +719,7 @@ namespace GameMod
                         if (ScriptState.IsGhostedItem(item))
                             tag.Ghosted = true;
                     }
+                ScriptState.HealGhostedRobots("tag-scene");
             }
             catch (Exception ex)
             {
@@ -998,6 +1005,8 @@ namespace GameMod
                 // both restores are idempotent.
                 ScriptState.RestoreStateJson(
                     s_pending["script_state"] as JObject);
+                ScriptState.HealGhostedRobots(
+                    "complete-load");
                 LevelGoals.RestoreJson(
                     s_pending["goals"] as JObject);
                 Debug.Log(kTag + " D3State v2 restored " +
@@ -1232,6 +1241,11 @@ namespace GameMod
                     return;
                 D3EntityTag tag = robot.gameObject
                     .GetComponent<D3EntityTag>();
+                // Heal even when the save re-assert
+                // below early-returns: an awakened
+                // ghosted bot must re-inert at Start.
+                ScriptState.HealGhostedRobot(robot,
+                    "robot-start");
                 if (tag == null || tag.SaveApplied ||
                     string.IsNullOrEmpty(tag.Gname))
                     return;

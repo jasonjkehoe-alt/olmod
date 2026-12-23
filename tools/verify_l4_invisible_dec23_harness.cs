@@ -147,6 +147,46 @@ class Harness
             HasPatch(a,
                 "Robot_UpdateTargetInfo_GhostGate",
                 "Robot", "UpdateTargetInfo"));
+        // Entry reproduction: ghost-before-tag /
+        // awakened-ghost-on-load. Recorded Dallas
+        // object state must read ghosted even when
+        // the tag was created after the ghost op
+        // (Ghosted=false) -- deployed 68e11e89 has
+        // no such read and fails here.
+        MethodInfo osg = core == null ? null
+            : core.GetMethod("ObjectStateGhosted",
+                BindingFlags.Public |
+                BindingFlags.NonPublic |
+                BindingFlags.Static);
+        Check("ObjectStateGhosted present", osg != null);
+        if (osg != null)
+        {
+            Check("ghost:1 state ghosted",
+                (bool)osg.Invoke(null,
+                    new object[] { "ghost:1" }));
+            Check("hide state ghosted",
+                (bool)osg.Invoke(null,
+                    new object[] { "hide" }));
+            Check("cloak state not ghosted",
+                !(bool)osg.Invoke(null,
+                    new object[] { "cloak" }));
+            Check("ghost:0 state not ghosted",
+                !(bool)osg.Invoke(null,
+                    new object[] { "ghost:0" }));
+            Check("null state not ghosted",
+                !(bool)osg.Invoke(null,
+                    new object[] { null }));
+        }
+        Check("HealGhostedRobots present", ss != null &&
+            ss.GetMethod("HealGhostedRobots",
+                BindingFlags.Public |
+                BindingFlags.NonPublic |
+                BindingFlags.Static) != null);
+        Check("HealGhostedRobot present", ss != null &&
+            ss.GetMethod("HealGhostedRobot",
+                BindingFlags.Public |
+                BindingFlags.NonPublic |
+                BindingFlags.Static) != null);
         Console.WriteLine("fixed=" + (fails == 0));
         Console.WriteLine("FAILS: " + fails);
         return fails == 0 ? 0 : 1;
