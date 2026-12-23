@@ -462,6 +462,30 @@ namespace GameMod
         }
 
 
+        // Robot EVT_DESTROY decision (Dec 23 2026 L3
+        // flight: root 87 fired on a live ghosted
+        // SuperThief hp326 because the binding found NO
+        // ROBOT NEAR its placed pos -- save-load had
+        // restored him 9 m away -- and PollRoots read
+        // Bot==null as dead; root 49 then completed
+        // Reacquire + Final inventory before upload, so
+        // the kill gated nothing). D3 EVT_DESTROY fires
+        // only on actual death (level3.cpp script 87,
+        // is_dying gate): an unbound robot is UNKNOWN,
+        // never dead. A bound robot fires on dying /
+        // hp<=0, or on vanishing after being observed
+        // alive. Pure, verifier driven.
+        public static bool RobotDestroyFires(bool bound,
+            bool observedAlive, bool botGone, bool dying,
+            float hp)
+        {
+            if (!bound)
+                return false;
+            if (botGone)
+                return observedAlive;
+            return dying || hp <= 0f;
+        }
+
         private static bool IsDestroyedState(Store store,
             string key)
         {
@@ -1570,6 +1594,8 @@ namespace GameMod
             public string Name;
             public Vector3 Pos;
             public Robot Bot;
+            public string Gname;
+            public bool ObservedAlive;
             public bool Dead;
         }
         // Dallas position clipboard (Dec 22 2026 superthief
@@ -2579,6 +2605,8 @@ namespace GameMod
                     Name = a.RootName,
                     Pos = a.RootPos,
                     Bot = bot,
+                    Gname = a.TargetName == a.RootName
+                        ? a.TargetGname : null,
                 });
                 Debug.Log(kTag + " robot-destroy root " +
                     a.RootScript + " " + a.RootName +
@@ -2672,16 +2700,62 @@ namespace GameMod
                 {
                     if (bind.Dead)
                         continue;
-                    bool dead = bind.Bot == null;
-                    if (!dead)
+                    // Unbound is unknown, never dead
+                    // (Dec 23 false SuperThief destroy).
+                    // Rebind by D3 identity first (thief
+                    // tracking), then nearest unclaimed
+                    // robot within 12 m of the placed
+                    // pos (save-load displacement).
+                    if (bind.Bot == null
+                        && !bind.ObservedAlive)
+                    {
+                        Robot re = bind.Gname != null
+                            ? ThiefSteal.RobotForGname(
+                                bind.Gname)
+                            : null;
+                        if (re == null)
+                        {
+                            re = Nearest<Robot>(bind.Pos,
+                                12f);
+                            foreach (RobotBinding other
+                                     in s_robotBindings)
+                                if (other != bind
+                                    && other.Bot == re)
+                                    re = null;
+                        }
+                        if (re != null)
+                        {
+                            bind.Bot = re;
+                            Debug.Log(kTag
+                                + " robot-destroy root "
+                                + bind.Root + " " + bind.Name
+                                + " rebound (identity/"
+                                + "nearest) hp=" + re.m_hp);
+                        }
+                    }
+                    bool botGone = bind.Bot == null;
+                    bool dying = false;
+                    float hp = 1f;
+                    if (!botGone)
                     {
                         try
                         {
-                            dead = bind.Bot.m_dying ||
-                                bind.Bot.m_hp <= 0f;
+                            dying = bind.Bot.m_dying;
+                            hp = bind.Bot.m_hp;
+                            if (!dying && hp > 0f)
+                                bind.ObservedAlive = true;
                         }
-                        catch (Exception) { dead = true; }
+                        catch (Exception)
+                        {
+                            botGone = true;
+                        }
                     }
+                    bool dead = ScriptStateCore
+                        .RobotDestroyFires(
+                            bind.Bot != null
+                                || bind.ObservedAlive,
+                            bind.ObservedAlive, botGone,
+                            dying, hp);
                     if (!dead)
                         continue;
                     bind.Dead = true;

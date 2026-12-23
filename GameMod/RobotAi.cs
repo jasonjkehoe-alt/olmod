@@ -149,6 +149,17 @@ namespace GameMod
                 : kAwakenFloorM;
         }
 
+        // Latched D3 AI record for a robot (SuperThief
+        // mode driver reads circle/combat/accel from the
+        // same sidecar record RobotAi applied).
+        internal static bool TryGetAi(Robot robot,
+            out D3Sidecar.RobotAiRecord ai)
+        {
+            ai = null;
+            return robot != null && s_latched.TryGetValue(
+                robot.GetInstanceID(), out ai);
+        }
+
         private static D3Sidecar.RobotRecord RecordForGname(
             D3Sidecar.SidecarData data, string gname)
         {

@@ -123,6 +123,38 @@ namespace GameMod
     // recovery either way). Identity: BotWeapons
     // latch (Thiefbot/superthief gnames only).
     // Fail-open everywhere.
+    // SuperThief script consumer (Dec 23 2026, Jason L3
+    // flight: touched twice, stole weapons both times,
+    // never chased, no red laser sight, cartridge never
+    // felt taken). D3 truth (scripts/AIGame.cpp
+    // SuperThief L1736-2210): the generic's ai_type is
+    // AIT_AIS (5, script-driven) -- SetMode switches the
+    // AI type dynamically: WAIT -> INTRO (movie) ->
+    // RANGED (AIT_EVADER1) <-> MELEE (AIT_MELEE1) every
+    // 5-8 s / 3-6 s (rand()%150 > 20 to enter melee),
+    // forced RANGED below shields/15. DoInit attaches
+    // STEmitter at gunpoint 2 and arms Laser Level 1 -
+    // Red; at intro anim frame 234 laser_on creates the
+    // sight bolt (texture "Stlaser", emitter to raycast
+    // hit point along facing, updated every interval).
+    // The cartridge itself is NOT in DoSteal (weapons
+    // only): Dallas level3 script 91 ghosts the Final
+    // Cartridge at uncloak -- the script steals it.
+    // Ours had no mode consumer at all: EvaderDriver
+    // goal=False (ai_type 5), stock CLAWBOTB CLAW mode
+    // jittered in place, battery declined, no sight.
+    // This build drives the D3 modes: MELEE chases the
+    // player to bump/steal range, RANGED flies Evader
+    // move-relative at circle distance with CLAW illegal
+    // so the representable battery can fire, red sight
+    // beam from the head emitter while visible. Named
+    // earmarks: Stlaser.ogf / superthiefemitter.OOF are
+    // not in the poc bundle (verified Dec 23: 0 hits),
+    // so the beam is a red LineRenderer until a poc
+    // rebuild carries the real D3 texture -- Jason
+    // approval needed for that approximation to stay;
+    // stolen-weapon use + flares + Laser Level 5 table
+    // battery (converter proj recipe absent) unbuilt.
     // Superthief D3 skin preload (Dec 22 2026, GuideBot
     // reskin pattern): entity_enemy_Superthief is a real poc
     // prefab (superthief.OOF, 18 mesh submodels + fi_mat_
@@ -247,6 +279,12 @@ namespace GameMod
             public float SpewAt = -1f;
             public Vector3 LastPos;
             public bool HasLastPos;
+            // SuperThief mode consumer state.
+            public int Mode;
+            public float ModeUntil;
+            public float MaxHp;
+            public LineRenderer Laser;
+            public bool LaserOn;
             public readonly List<Stolen> Loot =
                 new List<Stolen>();
         }
@@ -296,7 +334,13 @@ namespace GameMod
                         + " (steal on bump, drop on death)");
                 }
                 if (isSuper)
+                {
                     GraftSuperSkin(robot);
+                    if (robot.GetComponent<SuperMotion>()
+                        == null)
+                        robot.gameObject
+                            .AddComponent<SuperMotion>();
+                }
                 EnsureTicker();
                 LoadClips();
             }
@@ -525,6 +569,100 @@ namespace GameMod
             if (r < 2.2f) r = 2.2f;
             if (r > 4.0f) r = 4.0f;
             return r;
+        }
+
+        // ---- SuperThief D3 mode cores (pure, verifier
+        // driven; AIGame.cpp SetMode/DoInterval) ----
+        internal const int kSuperWait = 0;
+        internal const int kSuperRanged = 1;
+        internal const int kSuperMelee = 2;
+
+        // Mode transition: WAIT holds until visible
+        // (intro uncloak), then RANGED. Expiry: MELEE ->
+        // RANGED; RANGED -> MELEE when rand()%150 > 20
+        // (rand01 > 20/150), else stays RANGED. Shields
+        // below max/15 force RANGED (f_very_hurt).
+        internal static int SuperModeStep(int mode,
+            bool visible, bool expired, float rand01,
+            float hpFrac)
+        {
+            if (!visible)
+                return kSuperWait;
+            if (mode == kSuperWait)
+                return kSuperRanged;
+            if (hpFrac < 1f / 15f)
+                return kSuperRanged;
+            if (!expired)
+                return mode;
+            if (mode == kSuperMelee)
+                return kSuperRanged;
+            return rand01 > 20f / 150f
+                ? kSuperMelee : kSuperRanged;
+        }
+
+        // D3 next_mode_time spans: RANGED 5 + rand*3 s,
+        // MELEE 3 + rand*3 s.
+        internal static float SuperModeDuration(int mode,
+            float rand01)
+        {
+            return mode == kSuperMelee
+                ? 3f + rand01 * 3f
+                : 5f + rand01 * 3f;
+        }
+
+        // Desired velocity for the active D3 mode.
+        // MELEE (AIT_MELEE1): chase the player to melee
+        // range at combat speed -- this is what brings
+        // him to steal (bump) range without the player
+        // closing the gap. RANGED (AIT_EVADER1
+        // MOVE_RELATIVE): outside circle distance toward
+        // the player, inside 0.7 x circle flee, between
+        // strafe in 2 s axis blocks.
+        internal static Vector3 SuperDesiredVelocity(
+            int mode, Vector3 pos, Vector3 player,
+            Vector3 right, Vector3 up, float circleM,
+            float combatSpeed, float fleeSpeed,
+            float time, int phase)
+        {
+            Vector3 to = player - pos;
+            float dist = to.magnitude;
+            if (dist < 0.01f)
+                return Vector3.zero;
+            Vector3 dir = to / dist;
+            if (mode == kSuperMelee)
+                return dir * combatSpeed;
+            if (mode != kSuperRanged)
+                return Vector3.zero;
+            if (dist > circleM)
+                return dir * combatSpeed;
+            if (dist < 0.7f * circleM)
+                return -dir * fleeSpeed;
+            int axis = EvaderDriver.StrafeAxis(time, phase);
+            Vector3 strafe = axis == 0 ? right
+                : axis == 1 ? -right
+                : axis == 2 ? up : -up;
+            return strafe.normalized * combatSpeed;
+        }
+
+        // AIMoveTowardsDir accel cap (EvaderDriver
+        // precedent): velocity toward goal velocity.
+        internal static Vector3 SteerVelocity(Vector3 vel,
+            Vector3 desired, float accel, float dt)
+        {
+            return Vector3.MoveTowards(vel, desired,
+                accel > 0f ? accel * dt : float.MaxValue);
+        }
+
+        // Sight bolt end: emitter origin + facing x hit
+        // distance, D3 ray length 2000 units x 0.20
+        // scale = 400 m cap.
+        internal static Vector3 LaserSightEnd(
+            Vector3 origin, Vector3 forward, float hitDist)
+        {
+            float d = hitDist;
+            if (d < 0f) d = 0f;
+            if (d > 400f) d = 400f;
+            return origin + forward.normalized * d;
         }
 
         private static float BumpRadius(Robot robot,
@@ -1347,6 +1485,160 @@ namespace GameMod
             }
         }
 
+        // SuperThief mode driver, called from the
+        // robot's FixedUpdate (SuperMotion). Ghosted /
+        // cloaked: WAIT, stock roam stands, sight off --
+        // D3 ghost is not in the world. Visible: D3 mode
+        // cycle owns velocity; stock combat modes that
+        // fight the goal velocity are illegal (Evader
+        // precedent), CLAW legal only in MELEE so the
+        // battery can fire in RANGED.
+        internal static void DriveSuper(Robot robot)
+        {
+            ThiefState state;
+            if (robot == null || !s_thieves.TryGetValue(
+                    robot.GetInstanceID(), out state)
+                || !state.Super)
+                return;
+            bool visible = IsVisible(robot)
+                && !robot.m_dying && robot.m_hp > 0f;
+            if (state.MaxHp <= 0f)
+                state.MaxHp = Math.Max(robot.m_hp, 1f);
+            int mode = SuperModeStep(state.Mode, visible,
+                Time.time >= state.ModeUntil,
+                UnityEngine.Random.value,
+                robot.m_hp / state.MaxHp);
+            if (mode != state.Mode)
+            {
+                state.Mode = mode;
+                state.ModeUntil = Time.time
+                    + SuperModeDuration(mode,
+                        UnityEngine.Random.value);
+                Debug.Log(kTag + " superthief mode -> "
+                    + (mode == kSuperMelee ? "MELEE (chase/steal)"
+                        : mode == kSuperRanged
+                            ? "RANGED (evader + fire)"
+                            : "WAIT (ghosted)")
+                    + " hp=" + robot.m_hp + "/"
+                    + state.MaxHp);
+            }
+            UpdateLaser(state, robot, visible);
+            if (!visible || mode == kSuperWait)
+                return;
+            robot.AI_legal_CIRCLE = false;
+            robot.AI_legal_ZIGZAG = false;
+            robot.AI_legal_CHARGER = false;
+            robot.AI_legal_GETBEHIND = false;
+            robot.AI_legal_ZOOM = false;
+            robot.AI_legal_BACKOFF = false;
+            robot.AI_legal_CLAW = mode == kSuperMelee;
+            Player player = GameManager.m_local_player;
+            if (player == null
+                || player.c_player_ship == null
+                || robot.c_rigidbody == null)
+                return;
+            float circleM = 6f, combat = 8f, flee = 8f;
+            float accel = 21.2f;
+            D3Sidecar.RobotAiRecord ai;
+            if (RobotAi.TryGetAi(robot, out ai) && ai != null)
+            {
+                int diff = D3Difficulty
+                    .CurrentDifficulty();
+                float? c = EvaderDriver.CircleDistM(ai);
+                if (c.HasValue)
+                    circleM = D3Difficulty.CircleDist(
+                        c.Value, diff);
+                if (ai.CombatSpeed.HasValue)
+                    combat = D3Difficulty.EvaderGoalSpeed(
+                        ai.CombatSpeed.Value, diff);
+                flee = ai.BackoffSpeed.HasValue
+                    ? D3Difficulty.EvaderGoalSpeed(
+                        Math.Abs(ai.BackoffSpeed.Value),
+                        diff)
+                    : combat;
+                float? a = EvaderDriver.AccelMps2(ai);
+                if (a.HasValue)
+                    accel = a.Value;
+            }
+            Vector3 desired = SuperDesiredVelocity(mode,
+                robot.transform.position,
+                player.c_player_ship.transform.position,
+                robot.transform.right, robot.transform.up,
+                circleM, combat, flee, Time.time,
+                Math.Abs(robot.GetInstanceID()) % 8);
+            Rigidbody rb = robot.c_rigidbody;
+            if (float.IsNaN(rb.velocity.x)
+                || float.IsNaN(desired.x))
+                return;
+            rb.velocity = SteerVelocity(rb.velocity,
+                desired, accel, Time.fixedDeltaTime);
+        }
+
+        // Red head laser sight (D3 STEmitter + Stlaser
+        // bolt; texture not in poc -- named earmark in
+        // the file header). Beam from above/forward of
+        // the hull centre along facing to the first hit.
+        private static void UpdateLaser(ThiefState state,
+            Robot robot, bool visible)
+        {
+            try
+            {
+                if (!visible)
+                {
+                    if (state.Laser != null)
+                        state.Laser.enabled = false;
+                    state.LaserOn = false;
+                    return;
+                }
+                if (state.Laser == null)
+                {
+                    GameObject go = new GameObject(
+                        "D3SuperThiefLaserSight");
+                    go.transform.SetParent(
+                        robot.transform, false);
+                    LineRenderer lr = go.AddComponent
+                        <LineRenderer>();
+                    lr.useWorldSpace = true;
+                    lr.positionCount = 2;
+                    lr.startWidth = 0.035f;
+                    lr.endWidth = 0.035f;
+                    Shader sh = Shader.Find(
+                        "Sprites/Default");
+                    if (sh == null)
+                        sh = Shader.Find("Unlit/Color");
+                    if (sh != null)
+                        lr.material = new Material(sh);
+                    lr.startColor = new Color(1f, 0f, 0f,
+                        0.9f);
+                    lr.endColor = new Color(1f, 0f, 0f,
+                        0.9f);
+                    state.Laser = lr;
+                    Debug.Log(kTag + " superthief laser "
+                        + "sight ON (red beam, Stlaser "
+                        + "texture earmark)");
+                }
+                Vector3 origin = robot.transform.position
+                    + robot.transform.up * 0.55f
+                    + robot.transform.forward * 0.6f;
+                Vector3 fwd = robot.transform.forward;
+                RaycastHit hit;
+                float dist = Physics.Raycast(origin, fwd,
+                    out hit, 400f,
+                    ~0, QueryTriggerInteraction.Ignore)
+                    ? hit.distance : 400f;
+                state.Laser.enabled = true;
+                state.Laser.SetPosition(0, origin);
+                state.Laser.SetPosition(1,
+                    LaserSightEnd(origin, fwd, dist));
+                state.LaserOn = true;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " laser sight failed "
+                    + "(fail open): " + ex.Message);
+            }
+        }
+
         // Dev console for flight proof: uConsole
         // "d3thief [status|steal|drop]".
         internal static void DevCommand()
@@ -1382,6 +1674,25 @@ namespace GameMod
             {
                 Debug.Log(kTag + " dev command failed: "
                     + ex.Message);
+            }
+        }
+    }
+
+    public class SuperMotion : MonoBehaviour
+    {
+        private void FixedUpdate()
+        {
+            try
+            {
+                ThiefSteal.DriveSuper(
+                    GetComponent<Robot>());
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(ThiefSteal.kTag
+                    + " super motion failed (fail open): "
+                    + ex.Message);
+                enabled = false;
             }
         }
     }
