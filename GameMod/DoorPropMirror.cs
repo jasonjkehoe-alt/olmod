@@ -594,6 +594,23 @@ namespace GameMod
         // a tracked door light must be re-hidden if either its enabled flag
         // was flipped back on (e.g. by RobotManager.SetDoorRenderers) OR
         // its intensity is non-zero.
+        // Hatch slab panel offset at fraction f (pure, harness-
+        // driven): PANI travel in model space, simultaneous.
+        internal static Vector3 SlabPanelOffset(float f, Vector3 travel)
+        {
+            if (f < 0f) f = 0f;
+            if (f > 1f) f = 1f;
+            return travel * f;
+        }
+
+        // Stock leaf colliders release only near full open, so a
+        // closing hatch blocks before the visual slab seals
+        // (pure, harness-driven; hysteresis in the motion).
+        internal static bool SlabLeafCollidersOff(float f)
+        {
+            return f >= 0.95f;
+        }
+
         internal static bool ShouldRehideLight(bool isEnabled, float intensity)
         {
             return isEnabled || intensity != 0f;
@@ -829,6 +846,27 @@ namespace GameMod
                     return false;
                 }
                 return SetupIrisDoor(door, doorRoot, label, doorPos, rec, iCarrier, iPanels);
+            }
+            // Hatch slab (Dec 22 2026): checked BEFORE the split
+            // dispatch -- a hatch Industrial 6 record is
+            // motion_kind split with only left/right leaf names,
+            // so FindPropSplit would fail it open. The slab
+            // fields (hatch_slab + slab_panels, converter-gated
+            // on door-plane orientation) are the dispatch key.
+            if (rec.HatchSlab && rec.SlabPanels != null &&
+                rec.SlabPanels.Count > 0)
+            {
+                Transform sCarrier;
+                List<Transform> sPanels;
+                string sRule;
+                if (!FindPropSlab(doorPos, rec, out sCarrier,
+                        out sPanels, out sRule))
+                {
+                    Debug.Log(kTag + " hatch slab prop NOT found at " + doorPos + " (" + label + " -- no " + rec.PropMirrorModel + " prop with panels '" + rec.SlabPanels[0].Name + "'...) -- stock door left visible: no hide, no mirror.");
+                    return false;
+                }
+                return SetupSlabDoor(door, doorRoot, label, doorPos,
+                    rec, sCarrier, sPanels, sRule);
             }
             if (rec.MotionKind == "split")
             {
@@ -1167,6 +1205,183 @@ namespace GameMod
             return true;
         }
 
+        // Find the hatch slab prop (carrier + named panels) by
+        // the contract: carrier at the door's own position
+        // (0.05 m tolerance), panels are direct children whose
+        // names match slab_panels exactly. Door-side candidates
+        // excluded. Any missing panel fails the whole lookup
+        // (fail-open: stock door stays visible).
+        private static bool FindPropSlab(Vector3 targetPos, D3Sidecar.DoorRecord rec, out Transform carrier, out List<Transform> panels, out string rule)
+        {
+            carrier = null;
+            panels = null;
+            rule = null;
+            Transform[] all;
+            try
+            {
+                all = UnityEngine.Object.FindObjectsOfType<Transform>();
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " hatch slab prop search failed (fail open): " + ex.Message);
+                return false;
+            }
+            if (all == null)
+                return false;
+            for (int i = 0; i < all.Length; i++)
+            {
+                Transform t = all[i];
+                if (t == null || t.childCount == 0)
+                    continue;
+                if (!IsWithinTolerance(t.position, targetPos))
+                    continue;
+                if (IsDoorSide(t))
+                    continue;
+                List<Transform> found = new List<Transform>();
+                bool ok = true;
+                for (int q = 0; q < rec.SlabPanels.Count; q++)
+                {
+                    Transform panel = null;
+                    for (int k = 0; k < t.childCount; k++)
+                    {
+                        Transform ch = t.GetChild(k);
+                        if (ch != null && string.Equals(ch.name,
+                                rec.SlabPanels[q].Name,
+                                StringComparison.Ordinal))
+                        {
+                            panel = ch;
+                            break;
+                        }
+                    }
+                    if (panel == null)
+                    {
+                        ok = false;
+                        break;
+                    }
+                    found.Add(panel);
+                }
+                if (!ok)
+                    continue;
+                carrier = t;
+                panels = found;
+                rule = "carrier '" + t.name + "' panels exact-name";
+                return true;
+            }
+            return false;
+        }
+
+        // Hide + mirror ONE hatch slab door. Same atomicity as
+        // slide/split. Differences: stock frame renderers stay
+        // visible (rim seal), stock leaf colliders are handed
+        // to the motion (released near full open so the ship
+        // path through the hatch is the D3 slab's, not the
+        // rolled stock leaves'), panels ride PANI travel in
+        // model space on the shared state-fraction clock.
+        internal static bool SetupSlabDoor(DoorBase door, GameObject doorRoot, string label, Vector3 doorPos, D3Sidecar.DoorRecord rec, Transform carrier, List<Transform> panels, string rule)
+        {
+            DoorAnimating doorAnim = door as DoorAnimating;
+            if (doorAnim == null)
+            {
+                Debug.Log(kTag + " " + label + " is not a DoorAnimating (cannot mirror its motion) -- stock door left visible.");
+                return false;
+            }
+            Animator anim = door.GetComponent<Animator>();
+            if (anim == null)
+            {
+                Debug.Log(kTag + " " + label + " has no Animator (stock door cannot animate) -- stock door left visible.");
+                return false;
+            }
+            float openSpeed = AnimatorSpeedFor(
+                kSplitOpenClipEffectiveS, rec.OpenS);
+            float closeSpeed = AnimatorSpeedFor(
+                kSplitCloseClipEffectiveS, rec.CloseS);
+            Renderer[] hidden = null;
+            Light[] lightsOff = null;
+            float oldSpeed = -1f;
+            HiddenDoorEntry entry = null;
+            bool entryCreated = false;
+            List<Collider> leafColliders = new List<Collider>();
+            try
+            {
+                hidden = HideDoorRenderers(doorRoot, true);
+                lightsOff = HideDoorLights(doorRoot, doorAnim);
+                entry = FindEntryFor(door);
+                if (entry == null)
+                {
+                    entry = new HiddenDoorEntry();
+                    entry.door = door;
+                    entryCreated = true;
+                }
+                if (hidden != null && hidden.Length > 0)
+                    entry.renderers = hidden;
+                if (lightsOff != null && lightsOff.Length > 0)
+                    entry.lights = lightsOff;
+                entry.label = label;
+                entry.rehideLogged = false;
+                if (entryCreated)
+                    s_hiddenDoors.Add(entry);
+                // Leaf colliders = colliders on the GOs whose
+                // renderers just hid (frame colliders stay).
+                if (hidden != null)
+                {
+                    for (int i = 0; i < hidden.Length; i++)
+                    {
+                        if (hidden[i] == null ||
+                            hidden[i].gameObject == null)
+                            continue;
+                        Collider[] cols = hidden[i].gameObject
+                            .GetComponents<Collider>();
+                        if (cols != null)
+                            leafColliders.AddRange(cols);
+                    }
+                }
+                oldSpeed = anim.speed;
+                anim.speed = openSpeed;
+                if (carrier.gameObject.GetComponent<SlabDoorPropMirrorMotion>() != null)
+                {
+                    Debug.Log(kTag + " hatch slab mirror already attached to the prop carrier; keeping the existing one.");
+                }
+                else
+                {
+                    SlabDoorPropMirrorMotion motion = carrier.gameObject.AddComponent<SlabDoorPropMirrorMotion>();
+                    List<Vector3> travels = new List<Vector3>();
+                    for (int q = 0; q < rec.SlabPanels.Count; q++)
+                        travels.Add(rec.SlabPanels[q].Travel);
+                    motion.Init(doorAnim, anim, panels, travels,
+                        leafColliders, rec.OpenS, rec.CloseS,
+                        openSpeed, closeSpeed);
+                }
+            }
+            catch (Exception ex)
+            {
+                if (hidden != null)
+                {
+                    for (int i = 0; i < hidden.Length; i++)
+                    {
+                        try { if (hidden[i] != null) hidden[i].enabled = true; } catch { }
+                    }
+                }
+                if (lightsOff != null)
+                {
+                    for (int i = 0; i < lightsOff.Length; i++)
+                    {
+                        try { if (lightsOff[i] != null) lightsOff[i].enabled = true; } catch { }
+                    }
+                }
+                if (entryCreated)
+                    RemoveEntryFor(door);
+                Debug.Log(kTag + " hatch slab setup failed (fail open, stock door restored): " + ex.Message);
+                return false;
+            }
+            string panelNote = "";
+            for (int q = 0; q < rec.SlabPanels.Count; q++)
+                panelNote += (q > 0 ? ", " : "") +
+                    rec.SlabPanels[q].Name + " travel " +
+                    rec.SlabPanels[q].Travel;
+            Debug.Log(kTag + " " + label + " " + doorPos + ": HATCH SLAB prop found (mine " + rec.MineIndex + " " + rec.PropMirrorModel + " via " + rule + "), " + hidden.Length + " stock leaf renderers hidden (frame + _automap kept), " + leafColliders.Count + " stock leaf colliders gated near full open, stock Animator speed " + oldSpeed + " -> " + openSpeed + " opening / " + closeSpeed + " closing (per-state, sidecar kinematics), panels " + panelNote + " (model space, simultaneous fraction), stay " + rec.StayS + " s, lights disabled " + (lightsOff != null ? lightsOff.Length : 0) + " (D3 doors carry no lights).");
+            return true;
+        }
+
         // Find the Covert 1 prop (carrier + four moving leaves) by
         // the contract: the carrier sits at exactly targetPos -- the
         // door's own position -- (0.05 m tolerance). Pass 1: top
@@ -1479,6 +1694,15 @@ namespace GameMod
         // not here; their count is logged by the caller.
         private static Renderer[] HideDoorRenderers(GameObject root)
         {
+            return HideDoorRenderers(root, false);
+        }
+
+        // keepFrameRenderers (hatch slab, Dec 22 2026): the real
+        // D3 slab (3.86 m) is narrower than the portal (4.27 m);
+        // keeping the stock frame ring seals the rim gap in the
+        // shaft wall. Leaf/panel renderers still hide.
+        private static Renderer[] HideDoorRenderers(GameObject root, bool keepFrameRenderers)
+        {
             MeshRenderer[] renderers = root.GetComponentsInChildren<MeshRenderer>(true);
             List<Renderer> hidden = new List<Renderer>();
             if (renderers != null)
@@ -1490,6 +1714,10 @@ namespace GameMod
                         continue;
                     if (r.gameObject != null &&
                         string.Equals(r.gameObject.name, DoorSkinFix.kAutomapObjectName, StringComparison.Ordinal))
+                        continue;
+                    if (keepFrameRenderers && r.gameObject != null &&
+                        r.gameObject.name != null &&
+                        r.gameObject.name.IndexOf("frame", StringComparison.OrdinalIgnoreCase) >= 0)
                         continue;
                     if (!r.enabled)
                         continue;
@@ -2053,4 +2281,134 @@ namespace GameMod
             }
         }
     }
+    // Hatch slab mirror motion (Dec 22 2026, Jason L3 room 44
+    // floor hatch): N named panels ride PANI travel in model
+    // space on the shared state-fraction clock; stock leaf
+    // colliders release near full open (hysteresis) so the
+    // ship path is governed by the D3 slab, and re-arm as it
+    // closes. Per-state Animator speed like the split mirror.
+    public class SlabDoorPropMirrorMotion : MonoBehaviour
+    {
+        private DoorAnimating m_door;
+        private Animator m_anim;
+        private List<Transform> m_panels;
+        private List<Vector3> m_closed;
+        private List<Vector3> m_travels;
+        private List<Collider> m_leafColliders;
+        private bool m_collidersOff;
+        private float m_lastFraction;
+        private bool m_init;
+        private int m_prevAnimState;
+        private float m_stateEnterTime;
+        private float m_fractionAtEntry;
+        private float m_openS;
+        private float m_closeS;
+        private float m_openSpeed;
+        private float m_closeSpeed;
+
+        public void Init(DoorAnimating door, Animator anim, List<Transform> panels, List<Vector3> travels, List<Collider> leafColliders, float openS, float closeS, float openSpeed, float closeSpeed)
+        {
+            if (door == null)
+                throw new ArgumentNullException("door");
+            if (anim == null)
+                throw new ArgumentNullException("anim");
+            if (panels == null || panels.Count == 0)
+                throw new ArgumentNullException("panels");
+            if (travels == null || travels.Count != panels.Count)
+                throw new ArgumentException("travels");
+            m_door = door;
+            m_anim = anim;
+            m_panels = panels;
+            m_travels = travels;
+            m_leafColliders = leafColliders;
+            m_openS = openS;
+            m_closeS = closeS;
+            m_openSpeed = openSpeed;
+            m_closeSpeed = closeSpeed;
+            m_closed = new List<Vector3>();
+            for (int i = 0; i < panels.Count; i++)
+                m_closed.Add(panels[i].localPosition);
+            m_prevAnimState = (int)door.m_anim_state;
+            m_stateEnterTime = Time.time;
+            m_fractionAtEntry = (m_prevAnimState == DoorPropMirror.kAnimOpen) ? 1f : 0f;
+            m_lastFraction = m_fractionAtEntry;
+            m_collidersOff = false;
+            m_init = true;
+        }
+
+        void Update()
+        {
+            if (!m_init)
+                return;
+            try
+            {
+                if (m_door == null || m_panels == null)
+                {
+                    enabled = false;
+                    return;
+                }
+                int animState = (int)m_door.m_anim_state;
+                if (animState != m_prevAnimState)
+                {
+                    m_stateEnterTime = Time.time;
+                    m_fractionAtEntry = m_lastFraction;
+                    m_prevAnimState = animState;
+                }
+                float elapsed = Time.time - m_stateEnterTime;
+                if (elapsed < 0f)
+                    elapsed = 0f;
+                if (animState != DoorPropMirror.kAnimClosed && m_anim != null)
+                {
+                    AnimatorStateInfo st = m_anim.GetCurrentAnimatorStateInfo(0);
+                    string motionName = null;
+                    if (st.IsName(DoorAnimating.ANIM_OPEN))
+                        motionName = DoorAnimating.ANIM_OPEN;
+                    else if (st.IsName(DoorAnimating.ANIM_CLOSE))
+                        motionName = DoorAnimating.ANIM_CLOSE;
+                    else if (st.IsName(DoorAnimating.ANIM_CLOSE_REV))
+                        motionName = DoorAnimating.ANIM_CLOSE_REV;
+                    else
+                    {
+                        AnimatorClipInfo[] clips = m_anim.GetCurrentAnimatorClipInfo(0);
+                        if (clips != null && clips.Length > 0 && clips[0].clip != null)
+                            motionName = clips[0].clip.name;
+                    }
+                    m_anim.speed = DoorPropMirror.SplitAnimatorSpeed(motionName, m_anim.speed, m_openSpeed, m_closeSpeed);
+                }
+                float f = DoorPropMirror.StateFraction(animState, elapsed, m_fractionAtEntry, m_openS, m_closeS);
+                m_lastFraction = f;
+                for (int i = 0; i < m_panels.Count; i++)
+                {
+                    if (m_panels[i] == null)
+                        continue;
+                    m_panels[i].localPosition = m_closed[i] +
+                        DoorPropMirror.SlabPanelOffset(f, m_travels[i]);
+                }
+                bool wantOff = DoorPropMirror.SlabLeafCollidersOff(f);
+                if (!wantOff && f < 0.9f)
+                    wantOff = false;
+                else if (m_collidersOff && f >= 0.9f)
+                    wantOff = true;
+                if (wantOff != m_collidersOff && m_leafColliders != null)
+                {
+                    for (int i = 0; i < m_leafColliders.Count; i++)
+                    {
+                        try
+                        {
+                            if (m_leafColliders[i] != null)
+                                m_leafColliders[i].enabled = !wantOff;
+                        }
+                        catch { }
+                    }
+                    m_collidersOff = wantOff;
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(DoorPropMirror.kTag + " hatch slab Update failed (fail open, prop frozen): " + ex.Message);
+                enabled = false;
+            }
+        }
+    }
+
 }

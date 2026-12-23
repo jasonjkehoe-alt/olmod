@@ -165,6 +165,14 @@ namespace GameMod
         // record belongs in circular_doors[], never here: smuggled
         // into doors[] it is malformed data and refuses whole,
         // exactly like a circular role inside pits[].
+        // One hatch-slab panel: prop child name + PANI travel
+        // in model space (metres, signed).
+        internal class SlabPanelRecord
+        {
+            public string Name;
+            public Vector3 Travel;
+        }
+
         internal class DoorRecord
         {
             public string Role; // door | static_prop_door
@@ -205,6 +213,15 @@ namespace GameMod
             public string LatchName; // may be null
             public List<IrisPanelRecord> IrisPanels; // iris only
             public DoorSoundsRecord Sounds; // Wave 2B, may be null
+            // Hatch slab mirror (Dec 22 2026, Jason L3 room 44
+            // floor hatch): kinematics.slab_panels [{name,
+            // travel:[x,y,z]}] + prop_mirror_model + per-door
+            // hatch_slab gate from the converter. Armed only
+            // when hatch_slab is true (door plane horizontal);
+            // vertical doors of the same type stay stock.
+            public List<SlabPanelRecord> SlabPanels;
+            public string PropMirrorModel; // may be null
+            public bool HatchSlab;
 
             // True iff DoorPropMirror can mirror this door: a
             // native door whose kinematics route is the stock door
@@ -232,7 +249,16 @@ namespace GameMod
                 get
                 {
                     if (Role != "door" || !HasKinematics ||
-                        Route != "stock" || OpenS <= 0f || CloseS <= 0f)
+                        OpenS <= 0f || CloseS <= 0f)
+                        return false;
+                    // Hatch slab: route is kinematics_only (the
+                    // type is not a stock-route skin door), so
+                    // the slab fields are the gate, not Route.
+                    if (HatchSlab && SlabPanels != null &&
+                        SlabPanels.Count > 0 &&
+                        !string.IsNullOrEmpty(PropMirrorModel))
+                        return true;
+                    if (Route != "stock")
                         return false;
                     if (MotionKind == "slide")
                         return !TravelIsSplit && TravelM > 0f &&
@@ -3568,6 +3594,95 @@ namespace GameMod
                             }
                             if (kinRefusal != null)
                                 break;
+                        }
+                        // Hatch slab fields (Dec 22 2026):
+                        // typed-or-absent; malformed degrades
+                        // this door to stock (fail-open), it
+                        // never refuses the sidecar.
+                        string propModel;
+                        if (!GetNullableString(kin,
+                                "prop_mirror_model", out propModel))
+                        {
+                            kinRefusal = "doors[" + i +
+                                "] kinematics.prop_mirror_model " +
+                                "is not typed-or-null";
+                            break;
+                        }
+                        door.PropMirrorModel = propModel;
+                        if (kin["hatch_slab"] != null &&
+                            kin["hatch_slab"].Type ==
+                                JTokenType.Boolean)
+                            door.HatchSlab =
+                                (bool)kin["hatch_slab"];
+                        JToken slabToken = kin["slab_panels"];
+                        if (slabToken != null &&
+                            slabToken.Type != JTokenType.Null)
+                        {
+                            JArray slabArr = slabToken as JArray;
+                            if (slabArr == null ||
+                                slabArr.Count == 0)
+                            {
+                                kinRefusal = "doors[" + i +
+                                    "] kinematics.slab_panels " +
+                                    "is not a non-empty array";
+                                break;
+                            }
+                            var panels =
+                                new List<SlabPanelRecord>();
+                            bool slabOk = true;
+                            for (int q = 0; q < slabArr.Count; q++)
+                            {
+                                JObject panel =
+                                    slabArr[q] as JObject;
+                                string panelName = panel != null
+                                    ? GetString(panel, "name")
+                                    : null;
+                                JArray travelArr = panel != null
+                                    ? panel["travel"] as JArray
+                                    : null;
+                                if (string.IsNullOrEmpty(panelName) ||
+                                    travelArr == null ||
+                                    travelArr.Count != 3)
+                                {
+                                    slabOk = false;
+                                    break;
+                                }
+                                float[] tv = new float[3];
+                                for (int a = 0; a < 3; a++)
+                                {
+                                    JToken t = travelArr[a];
+                                    if (t == null ||
+                                        (t.Type != JTokenType.Float &&
+                                         t.Type != JTokenType.Integer))
+                                    {
+                                        slabOk = false;
+                                        break;
+                                    }
+                                    tv[a] = (float)t;
+                                    if (float.IsNaN(tv[a]) ||
+                                        float.IsInfinity(tv[a]))
+                                    {
+                                        slabOk = false;
+                                        break;
+                                    }
+                                }
+                                if (!slabOk)
+                                    break;
+                                panels.Add(new SlabPanelRecord
+                                {
+                                    Name = panelName,
+                                    Travel = new Vector3(
+                                        tv[0], tv[1], tv[2]),
+                                });
+                            }
+                            if (!slabOk)
+                            {
+                                kinRefusal = "doors[" + i +
+                                    "] kinematics.slab_panels " +
+                                    "entry malformed";
+                                break;
+                            }
+                            door.SlabPanels = panels;
                         }
                     }
                     } while (false);
