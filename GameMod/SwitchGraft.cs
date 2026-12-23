@@ -56,9 +56,40 @@ namespace GameMod
     //    AmbSwitch sounds actually play.
     //
     // Fail-open per switch: missing model/texture/bundle =
-    // stock switch stands, logged. Cooling Control switches
-    // have no D3 model in the taxonomy (model null) and stay
-    // stock -- named earmark.
+    // stock switch stands, logged.
+    //
+    // Dec 22 evening flight (bundle 330ece86, L3): grafted
+    // 0 of 7 -- RadioDoorSwitch1/2 (lukeleverswitch) and
+    // RadioToggle1-4 (handleswitch) all stock again, hit
+    // dispatch + AmbSwitch3 sound working, lever anim
+    // no_carrier. Root cause measured: Preload found
+    // "0 switch texture(s), donor=False antliteDonor=True".
+    // The poc bundle manifest (container) does NOT list
+    // prop_tex_warning1/greycap/antlite000 or
+    // mat_prop_newswitch_0 as loadable assets -- they are
+    // dependency-only, reachable through prefabs/materials
+    // that reference them, so bundle.LoadAsset(name) can
+    // never return them (mat_prop_newswitch_moving_3 and
+    // prop_tex_funkyeffect5 ARE in the container, which is
+    // why antliteDonor=True and the lightning bolt texture
+    // loaded). Graft then required s_donor specifically and
+    // returned false despite the loaded antlite donor, and
+    // its Preload retry cleared the cache first. The
+    // verifier checked poc file contents on disk, never
+    // runtime LoadAsset reachability -- circular.
+    // Fix: harvest materials + their textures from every
+    // loadable prefab and container material in each bundle
+    // (and from scene renderers at Bind), merge caches
+    // instead of clearing on retry, and donor fallback
+    // chain ending at the stock carrier's own material, so
+    // a missing texture can never block the D3 geometry.
+    // Cooling controls: table.gam generic pages give real
+    // models (Cooling Control L6-1 = cool00.OOF, L6-2 =
+    // cool10.OOF); geometry added to SwitchGraftData and a
+    // gname fallback covers live sidecars whose taxonomy
+    // model is still null (converter taxonomy filled too,
+    // so reconverts carry the model directly). Stock-
+    // switch remainder after this: 0 of 94 across L1-L15.
     internal static class SwitchGraft
     {
         internal const string kTag = "[D3SwitchGraft]";
@@ -83,6 +114,8 @@ namespace GameMod
             s_materials = new Dictionary<string, Material>();
         private static readonly Dictionary<string, Mesh>
             s_meshes = new Dictionary<string, Mesh>();
+        private static readonly Dictionary<string, Material>
+            s_harvested = new Dictionary<string, Material>();
         private static Material s_donor;
         private static Material s_antliteDonor;
         private static GameObject s_driver;
@@ -106,58 +139,229 @@ namespace GameMod
             return ModelFor(modelName) != null;
         }
 
+        // Live sidecars predate the converter taxonomy fill
+        // for cooling controls (model null); table.gam
+        // generic pages name the real D3 models. Reconverts
+        // carry model directly and this fallback is unused.
+        internal static SwitchGraftData.Model ModelForRecord(
+            D3Sidecar.SwitchRecord rec)
+        {
+            if (rec == null)
+                return null;
+            SwitchGraftData.Model m = ModelFor(rec.Model);
+            if (m != null)
+                return m;
+            if (rec.Gname == "Cooling Control L6-1")
+                return ModelFor("cool00.OOF");
+            if (rec.Gname == "Cooling Control L6-2")
+                return ModelFor("cool10.OOF");
+            return null;
+        }
+
+        // Harvest one material + every texture it references.
+        // Dependency-only poc assets (switch textures,
+        // mat_prop_newswitch_0) are reachable only this way:
+        // they are not in the bundle container, so LoadAsset
+        // by name returns null for them (Dec 22 evening).
+        private static void HarvestMaterial(Material mat)
+        {
+            if (mat == null)
+                return;
+            string key = (mat.name ?? "").ToLowerInvariant();
+            if (key.Length > 0 && !s_harvested.ContainsKey(key))
+                s_harvested[key] = mat;
+            try
+            {
+                // Unity 2017.4 Material has no
+                // GetTexturePropertyNames; fixed slots
+                // (Console.cs precedent).
+                foreach (string prop in new[]
+                         { "_MainTex", "_EmissionMap",
+                           "_MetallicGlossMap", "_BumpMap",
+                           "_OcclusionMap", "_ParallaxMap",
+                           "_DetailAlbedoMap", "_DetailMask",
+                           "_DetailNormalMap", "_SpecGlossMap" })
+                {
+                    if (!mat.HasProperty(prop))
+                        continue;
+                    Texture tex = mat.GetTexture(prop);
+                    Texture2D tex2d = tex as Texture2D;
+                    if (tex2d != null && tex2d.name != null)
+                        s_textures[tex2d.name
+                            .ToLowerInvariant()] = tex2d;
+                }
+            }
+            catch (Exception) { }
+            Texture2D main = mat.mainTexture as Texture2D;
+            if (main != null && main.name != null)
+                s_textures[main.name.ToLowerInvariant()] = main;
+        }
+
+        private static void HarvestGameObject(GameObject go)
+        {
+            if (go == null)
+                return;
+            foreach (Renderer r in
+                     go.GetComponentsInChildren<Renderer>(true))
+            {
+                if (r == null)
+                    continue;
+                foreach (Material mat in r.sharedMaterials)
+                    HarvestMaterial(mat);
+            }
+        }
+
+        // Scene renderers at Bind: mine_31/32 carriers and
+        // prop clutter already carry the D3 prop materials
+        // and textures, whatever the bundle state.
+        internal static int HarvestScene()
+        {
+            int before = s_textures.Count;
+            try
+            {
+                foreach (Renderer r in UnityEngine.Object
+                         .FindObjectsOfType<Renderer>())
+                {
+                    if (r == null)
+                        continue;
+                    foreach (Material mat in r.sharedMaterials)
+                        HarvestMaterial(mat);
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " scene harvest failed" +
+                    " (fail open): " + ex.Message);
+            }
+            ResolveDonor();
+            return s_textures.Count - before;
+        }
+
+        private static void ResolveDonor()
+        {
+            if (s_donor == null)
+            {
+                Material m;
+                if (s_harvested.TryGetValue(
+                        "mat_prop_newswitch_0", out m))
+                    s_donor = m;
+                else if (s_antliteDonor != null)
+                    s_donor = s_antliteDonor;
+                else if (s_harvested.TryGetValue(
+                        "mat_prop_newswitch_moving_3", out m))
+                    s_donor = m;
+            }
+            if (s_antliteDonor == null)
+            {
+                Material m;
+                if (s_harvested.TryGetValue(
+                        "mat_prop_newswitch_moving_3", out m))
+                    s_antliteDonor = m;
+            }
+        }
+
         // PostLoadCleanup Prefix: poc bundle still loaded.
         // Cache every switch texture + donor materials so the
         // StartLevel graft (after bundle unload) finds them.
+        // MERGE, never clear: a retry after bundle unload
+        // must not destroy what the prefix harvested (the
+        // Dec 22 evening graft cleared its own cache).
         internal static void Preload()
         {
-            s_textures.Clear();
-            s_materials.Clear();
-            s_donor = null;
-            s_antliteDonor = null;
             var wanted = new HashSet<string>();
             foreach (SwitchGraftData.Model m in
                      SwitchGraftData.Models)
-                foreach (string t in m.Textures)
+                foreach (string tex in m.Textures)
                 {
-                    string key = t.ToLowerInvariant()
+                    string key = tex.ToLowerInvariant()
                         .Replace(' ', '_');
                     wanted.Add("prop_tex_" + key);
                     wanted.Add(key);
                 }
-            int found = 0;
+            int bundles = 0, prefabs = 0, mats = 0;
             foreach (AssetBundle bundle in
                      AssetBundle.GetAllLoadedAssetBundles())
             {
                 if (bundle == null)
                     continue;
+                bundles++;
                 foreach (string name in wanted)
                 {
                     if (s_textures.ContainsKey(name))
                         continue;
-                    Texture2D tex =
-                        bundle.LoadAsset<Texture2D>(name);
-                    if (tex != null)
+                    try
                     {
-                        s_textures[name] = tex;
-                        found++;
+                        Texture2D tex =
+                            bundle.LoadAsset<Texture2D>(name);
+                        if (tex != null)
+                            s_textures[name] = tex;
+                    }
+                    catch (Exception) { }
+                }
+                try
+                {
+                    if (s_donor == null)
+                        s_donor = bundle.LoadAsset<Material>(
+                            "mat_prop_newswitch_0");
+                    if (s_antliteDonor == null)
+                        s_antliteDonor =
+                            bundle.LoadAsset<Material>(
+                                "mat_prop_newswitch_moving_3");
+                }
+                catch (Exception) { }
+                // Harvest: container materials and every
+                // loadable prefab's renderer materials carry
+                // the dependency-only switch textures.
+                try
+                {
+                    foreach (Material mat in
+                             bundle.LoadAllAssets<Material>())
+                    {
+                        HarvestMaterial(mat);
+                        mats++;
                     }
                 }
-                if (s_donor == null)
-                    s_donor = bundle.LoadAsset<Material>(
-                        "mat_prop_newswitch_0");
-                if (s_antliteDonor == null)
-                    s_antliteDonor = bundle.LoadAsset<Material>(
-                        "mat_prop_newswitch_moving_3");
+                catch (Exception) { }
+                // Prefab harvest only on the poc bundle:
+                // its entity_mine_* prop prefabs carry the
+                // dependency-only prop materials/textures.
+                // Loading a prefab asset does not instantiate
+                // it. Counts logged above for flight cost.
+                try
+                {
+                    if (bundle.name != null &&
+                        bundle.name.ToLowerInvariant()
+                            .Contains("poc"))
+                        foreach (GameObject go in
+                                 bundle
+                                 .LoadAllAssets<GameObject>())
+                        {
+                            HarvestGameObject(go);
+                            prefabs++;
+                        }
+                }
+                catch (Exception) { }
             }
-            Debug.Log(kTag + " preloaded " + found +
-                " switch texture(s), donor=" +
-                (s_donor != null) + " antliteDonor=" +
-                (s_antliteDonor != null) +
+            ResolveDonor();
+            int wantedFound = 0;
+            foreach (string name in wanted)
+                if (name.StartsWith("prop_tex_") &&
+                    s_textures.ContainsKey(name))
+                    wantedFound++;
+            Debug.Log(kTag + " preloaded " + s_textures.Count +
+                " texture(s) (" + wantedFound +
+                " switch prop_tex), harvested " +
+                s_harvested.Count + " material(s) from " +
+                bundles + " bundle(s)/" + prefabs +
+                " prefab(s)/" + mats + " container mat(s)," +
+                " donor=" + (s_donor != null
+                    ? s_donor.name : "null") +
+                " antliteDonor=" + (s_antliteDonor != null) +
                 " in PostLoadCleanup prefix");
         }
 
-        private static Material MaterialFor(string texName)
+        private static Material MaterialFor(string texName,
+            Material carrierDonor = null)
         {
             string key = texName.ToLowerInvariant()
                 .Replace(' ', '_');
@@ -172,6 +376,10 @@ namespace GameMod
             Material donor = key == "antlite000" &&
                 s_antliteDonor != null
                 ? s_antliteDonor : s_donor;
+            if (donor == null)
+                donor = s_antliteDonor;
+            if (donor == null)
+                donor = carrierDonor;
             if (donor == null)
                 return null;
             mat = new Material(donor);
@@ -241,7 +449,7 @@ namespace GameMod
             var graftGnames = new HashSet<string>();
             foreach (D3Sidecar.SwitchRecord rec in data.Switches)
                 if (rec.Carrier == "stock" &&
-                    IsGraftable(rec.Model))
+                    ModelForRecord(rec) != null)
                     graftGnames.Add(rec.Gname);
             int marked = 0;
             foreach (D3Sidecar.ScriptStateActionRecord a in
@@ -300,6 +508,11 @@ namespace GameMod
                             new KeyValuePair<int, int>(i, j)));
                 }
             pairs.Sort((a, b) => a.Key.CompareTo(b.Key));
+            int sceneTex = HarvestScene();
+            if (sceneTex > 0)
+                Debug.Log(kTag + " scene harvest +" + sceneTex +
+                    " texture(s), donor=" + (s_donor != null
+                        ? s_donor.name : "null"));
             var usedRec = new HashSet<int>();
             var usedDest = new HashSet<int>();
             int grafted = 0, stockTotal = 0, bumpBound = 0;
@@ -323,7 +536,7 @@ namespace GameMod
                 if (rec.Carrier == "stock")
                 {
                     SwitchGraftData.Model model =
-                        ModelFor(rec.Model);
+                        ModelForRecord(rec);
                     if (model != null &&
                         Graft(bound, model))
                         grafted++;
@@ -353,14 +566,33 @@ namespace GameMod
         {
             try
             {
-                if (s_donor == null)
-                {
-                    // Preload miss: one live bundle scan.
-                    Preload();
-                    if (s_donor == null)
-                        return false;
-                }
                 Transform carrier = bound.Dest.transform;
+                if (s_donor == null && s_antliteDonor == null)
+                {
+                    // Preload miss: one live bundle scan +
+                    // scene harvest. A missing donor/texture
+                    // must never block the D3 geometry --
+                    // the carrier's own material is the last
+                    // fallback (Dec 22 evening: grafted 0/7
+                    // because s_donor alone was required).
+                    Preload();
+                    HarvestScene();
+                }
+                Material carrierDonor = null;
+                foreach (Renderer r in carrier
+                         .GetComponentsInChildren<Renderer>(true))
+                {
+                    if (r == null)
+                        continue;
+                    foreach (Material mat in r.sharedMaterials)
+                        if (mat != null)
+                        {
+                            carrierDonor = mat;
+                            break;
+                        }
+                    if (carrierDonor != null)
+                        break;
+                }
                 if (carrier.Find("D3SwitchGraft") != null)
                 {
                     bound.GraftRoot =
@@ -398,7 +630,8 @@ namespace GameMod
                             new Material[part.SubTex.Length];
                         for (int s = 0; s < part.SubTex.Length; s++)
                             mats[s] = MaterialFor(
-                                model.Textures[part.SubTex[s]]);
+                                model.Textures[part.SubTex[s]],
+                                carrierDonor);
                         mr.sharedMaterials = mats;
                     }
                     nodes[i] = node;
