@@ -18,6 +18,15 @@ namespace GameMod
     //   so it comes back to the player, relying on the stock WANDER_NEAR_PLAYER
     //   resume branch to pick guiding back up within 10 m of the player.
     //
+    //   Bot wedged WHILE RETURNING (GO_TO_PLAYER, Dec 22 L3 flight 3):
+    //   the return flip is one-shot -- a bot physically pinned at the
+    //   wedge never reaches the player, stock resume never fires, and
+    //   recovery used to decline in GO_TO_PLAYER forever (bot lost for
+    //   most of L3: key/lab/Super Thief flown alone). A stall trigger
+    //   in GO_TO_PLAYER with the player far away now escalates to
+    //   TELEPORT-TO-PLAYER (spawn spot in front of the player, submode
+    //   untouched so stock resume picks the saved goal back up).
+    //
     //   Player AHEAD of the bot (past the block) -> TELEPORT-FORWARD: move the
     //   bot to the spawn position in front of the player, force the segment
     //   update, and rebuild the path from the new segment so guiding resumes
@@ -132,7 +141,9 @@ namespace GameMod
         private const float kFreeStallDestDist = 1.0f;    // destination farther than this counts as unreached (same as the stuck-watch)
         private const float kFreeStallMove = 0.5f;        // the bot must not have moved this far from the window-open position
         private const float kFreeStallWindow = 12.0f;     // continuous still window before the sensor fires
-        private const float kForcefieldWaitRadius = 6.0f; // an active forcefield within this of the bot = a legitimate field wait, not a stall (measured to the field's closest point, not its pivot -- see ClosestFieldDistance)
+        private const float kForcefieldWaitRadius = 6.0f;
+        private const float kReturnTeleportMinPlayerDist = 6.0f; // wedged-return teleport only when the player is farther than this (near = already home, stock resume handles it)
+        // (forcefield radius: an active forcefield within this of the bot = a legitimate field wait, not a stall (measured to the field's closest point, not its pivot -- see ClosestFieldDistance)
         private static float s_freeStallSince = -1f;      // game time the current still window opened (-1 = none)
         private static Vector3 s_freeStallRefPos;         // bot position when the current still window opened
 
@@ -251,6 +262,15 @@ namespace GameMod
             // trigger is already consumed above, so this is paced
             // by the trigger, not per-frame.
             AIGuidebotSubmodeType submode = Robot.AI_guidebot_submode;
+            if (submode == AIGuidebotSubmodeType.GO_TO_PLAYER)
+            {
+                // Wedged while returning (Dec 22 L3 flight 3): the
+                // return flip already happened and the bot still
+                // cannot move, so declining here abandons it until
+                // stock deactivation/respawn. Escalate instead.
+                TeleportToPlayerIfWedged(__instance, gameTime);
+                return;
+            }
             if (!IsGoalSubmode(submode))
             {
                 Debug.Log("[GuidebotStuckReturn] recovery declined: submode " +
@@ -446,8 +466,13 @@ namespace GameMod
         {
             try
             {
-                // Only while guiding toward a goal (see IsGoalSubmode).
-                if (!IsGoalSubmode(Robot.AI_guidebot_submode))
+                // While guiding toward a goal, or while returning to
+                // the player (a wedged return must be able to fire
+                // the teleport-to-player escalation; the caller
+                // guards on player distance / motion / holding).
+                AIGuidebotSubmodeType sensorSubmode = Robot.AI_guidebot_submode;
+                if (!IsGoalSubmode(sensorSubmode) &&
+                    sensorSubmode != AIGuidebotSubmodeType.GO_TO_PLAYER)
                 {
                     ResetFreeSpaceWindow();
                     return false;
@@ -615,6 +640,93 @@ namespace GameMod
             }
             catch (Exception) { /* fall through to pivot */ }
             return Vector3.Distance(botPos, ff.transform.position);
+        }
+
+
+        // Wedged-return escalation (Dec 22 L3 flight 3): the bot is in
+        // GO_TO_PLAYER (return flip already fired, or Jason commanded
+        // escort/return) and a stall trigger says it still cannot move.
+        // Guards: player must exist and be far (near = stock resume
+        // territory), bot must not be moving (freed itself), holding/
+        // arrived suppression already ran in the caller, and the
+        // forcefield guard already ran in the free-space sensor.
+        // Submode is NOT changed: landing at the player lets the stock
+        // WANDER_NEAR_PLAYER resume pick the saved goal back up.
+        static void TeleportToPlayerIfWedged(Robot bot, float gameTime)
+        {
+            PlayerShip ship = GameManager.m_player_ship;
+            if (ship == null)
+            {
+                Debug.Log("[GuidebotStuckReturn] return-wedge escalation declined: no player ship");
+                return;
+            }
+            float distPlayer = Vector3.Distance(bot.transform.position, ship.transform.position);
+            if (distPlayer <= kReturnTeleportMinPlayerDist)
+            {
+                Debug.Log("[GuidebotStuckReturn] return-wedge escalation declined: player only " +
+                    distPlayer.ToString("F1", CultureInfo.InvariantCulture) +
+                    " m away (stock resume handles it)");
+                return;
+            }
+            if (s_rigidbodyField != null)
+            {
+                try
+                {
+                    Rigidbody rb = (Rigidbody)s_rigidbodyField.GetValue(bot);
+                    if (rb != null && rb.velocity.magnitude > 1.0f)
+                    {
+                        Debug.Log("[GuidebotStuckReturn] return-wedge escalation deferred: bot moving |v|=" +
+                            rb.velocity.magnitude.ToString("F2", CultureInfo.InvariantCulture) +
+                            " -- freed itself, not wedged");
+                        return;
+                    }
+                }
+                catch (Exception) { /* fail-open: proceed */ }
+            }
+            int playerSeg = ship.SegmentIndex;
+            Vector3 playerPos3 = ship.transform.position;
+            Vector3 playerFwd = ship.transform.forward;
+            Vector3 vector = playerPos3 + playerFwd * 2f;
+            int newSeg = GameManager.m_level_data.FindSegmentContainingWorldPosition(vector, playerSeg);
+            if (newSeg != -1)
+            {
+                int pathLength;
+                Pathfinding.FindConnectedDistance(playerSeg, newSeg, out pathLength);
+                if (pathLength < 1 || pathLength > 2)
+                {
+                    vector = playerPos3 + playerFwd * 0.1f;
+                    newSeg = GameManager.m_level_data.FindSegmentContainingWorldPosition(vector, playerSeg);
+                }
+            }
+            else
+            {
+                vector = playerPos3 + playerFwd * 0.1f;
+                newSeg = GameManager.m_level_data.FindSegmentContainingWorldPosition(vector, playerSeg);
+            }
+            if (newSeg == -1)
+            {
+                Debug.Log("[GuidebotStuckReturn] return-wedge teleport aborted: no containing segment at the spawn position.");
+                return;
+            }
+            int fromSeg = bot.SegmentIndex;
+            bot.transform.position = vector;
+            bot.transform.rotation = ship.transform.rotation;
+            if (s_rigidbodyField != null)
+            {
+                Rigidbody rb = (Rigidbody)s_rigidbodyField.GetValue(bot);
+                if (rb != null)
+                    rb.velocity = Vector3.zero;
+            }
+            MovingObject mo = bot.gameObject.GetMovingObject();
+            if (mo != null)
+                mo.UpdateCurrSegment();
+            ParticleManager.psm[0].StartParticle(66, vector, bot.transform.rotation, bot.transform);
+            SFXCueManager.PlayCue2D(SFXCue.guidebot_response_appear);
+            s_deactivateTimerField.SetValue(null, gameTime + 30f);
+            Debug.Log("[GuidebotStuckReturn] bot teleported to player (return wedged, seg " + fromSeg +
+                " -> " + newSeg + ", player was " +
+                distPlayer.ToString("F1", CultureInfo.InvariantCulture) +
+                " m away); stock resume picks the saved goal back up.");
         }
 
         // Teleport-forward: the bot is wedged and the player is AHEAD of it on
