@@ -246,6 +246,31 @@ namespace GameMod
                 "Bypass Connector",
                 new[] { "Bypass Connector" },
                 new[] { "bypassconnector" }),
+            // Dec 22 overnight grind5: last unknown_pickup
+            // identities (census all15: unknown 6 -> 0).
+            // These rode fallback_energy / heuristic
+            // carriers with a stock energy/cyclone grant
+            // and no mission flag or Dallas feed.
+            S("reconinterface", kGrantMission, 0,
+                "Recon Interface",
+                new[] { "Recon Interface" },
+                new[] { "reconinterface" }),
+            S("emitterlens", kGrantMission, 0,
+                "Emitter Lens",
+                new[] { "Emitter Lens" },
+                new[] { "emitterlens" }),
+            S("antivirusprogram", kGrantMission, 0,
+                "Anti-Virus Program",
+                new[] { "Anti-Virus Program" },
+                new[] { "antivirusprogram" }),
+            S("fuse", kGrantMission, 0,
+                "Fuse",
+                new[] { "Fuse" },
+                new[] { "fuse" }),
+            S("memoryplasma", kGrantMission, 0,
+                "Memory Plasma Blob",
+                new[] { "Memoryplasma" },
+                new[] { "memoryplasma" }),
             S("buddyextinguisher", kGrantBuddy, 0,
                 "GuideBot Fire Extinguisher",
                 new[] { "Buddyextinguisher" },
