@@ -40,7 +40,8 @@ namespace GameMod
         {
             if (s_invisible != null)
                 return s_invisible;
-            Shader shader = Shader.Find("Particles/Alpha Blended");
+            Shader shader = PocPreload.ShaderFor(
+                "Particles/Alpha Blended");
             if (shader == null)
                 return null;
             s_invisible = new Material(shader);

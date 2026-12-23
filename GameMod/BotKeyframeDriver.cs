@@ -92,15 +92,10 @@ namespace GameMod
             if (string.IsNullOrEmpty(clipName))
                 return null;
             AudioClip clip;
-            if (s_clips.TryGetValue(clipName, out clip))
+            if (s_clips.TryGetValue(clipName, out clip) &&
+                clip != null)
                 return clip;
-            foreach (AssetBundle bundle in
-                     AssetBundle.GetAllLoadedAssetBundles())
-            {
-                clip = bundle.LoadAsset<AudioClip>(clipName);
-                if (clip != null)
-                    break;
-            }
+            clip = PocPreload.Clip(clipName);
             s_clips[clipName] = clip;
             return clip;
         }

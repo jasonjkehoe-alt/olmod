@@ -49,6 +49,12 @@
 // guarded the same way. GuidebotDebugBeams (F6) and NavEdgeArrow /
 // NavRibbon (F5) are editing aids Jason uses in flight and stay in
 // Release, default off.
+using System;
+using System.Collections.Generic;
+using HarmonyLib;
+using Overload;
+using UnityEngine;
+
 namespace GameMod
 {
     internal static class LevelLifecycle
@@ -89,6 +95,13 @@ namespace GameMod
         internal const int PrioPostLoadPrefixSwitchGraft = 906;
         // Superthief skin prefab preload (Dec 22 2026).
         internal const int PrioPostLoadPrefixSuperThief = 905;
+        // PocPreload (Dec 22 2026 gate/poc audit): RoomAmbient,
+        // TerrainReverb, BotMelee and BotKeyframeDriver loaded
+        // clips lazily AFTER PostLoadCleanup unloaded poc --
+        // log-proven silent (29 ambient clips missing, 0/3
+        // terrain bands, melee clips not in bundle). Targeted
+        // sidecar-named preload + shader donors, bundle loaded.
+        internal const int PrioPostLoadPrefixPocPreload = 904;
         // PostLoadCleanup postfixes (act on activated scene).
         internal const int PrioPostLoadPostfixReflectionProbeFix = 560;
         internal const int PrioPostLoadPostfixDoorSkin = 550;
@@ -175,5 +188,177 @@ namespace GameMod
         internal const int PrioStartLevelProbeLiveLight = 270;
         internal const int PrioStartLevelProbeMaybeFire = 260;
         internal const int PrioStartLevelProbeMaybeFireFinalizer = 250;
+    }
+
+    // PocPreload -- targeted poc asset cache (Dec 22 2026).
+    // Loads ONLY sidecar-named clips/materials for the four
+    // post-unload consumers plus two shader-donor materials
+    // (Particles/Additive and Particles/Alpha Blended exist
+    // only inside poc; Shader.Find returns null in the shipped
+    // game -- 118-shader table verified). Fail-open: a missing
+    // asset logs once here and the consumer keeps its existing
+    // fail-open path. Cache survives StartLevel/ClearAll; it is
+    // refreshed every PostLoadCleanup prefix.
+    internal static class PocPreload
+    {
+        private const string kTag = "[PocPreload]";
+        private static readonly Dictionary<string, AudioClip>
+            s_clips = new Dictionary<string, AudioClip>(
+                StringComparer.OrdinalIgnoreCase);
+        private static readonly Dictionary<string, Material>
+            s_mats = new Dictionary<string, Material>(
+                StringComparer.OrdinalIgnoreCase);
+        private static readonly Dictionary<string, Shader>
+            s_shaders = new Dictionary<string, Shader>(
+                StringComparer.OrdinalIgnoreCase);
+
+        internal static AudioClip Clip(string name)
+        {
+            if (string.IsNullOrEmpty(name))
+                return null;
+            AudioClip clip;
+            if (s_clips.TryGetValue(name, out clip) &&
+                clip != null)
+                return clip;
+            foreach (AssetBundle bundle in
+                     AssetBundle.GetAllLoadedAssetBundles())
+            {
+                clip = bundle.LoadAsset<AudioClip>(name);
+                if (clip != null)
+                {
+                    s_clips[name] = clip;
+                    return clip;
+                }
+            }
+            return null;
+        }
+
+        internal static Material MaterialFor(string name)
+        {
+            if (string.IsNullOrEmpty(name))
+                return null;
+            Material mat;
+            if (s_mats.TryGetValue(name, out mat) && mat != null)
+                return mat;
+            foreach (AssetBundle bundle in
+                     AssetBundle.GetAllLoadedAssetBundles())
+            {
+                mat = bundle.LoadAsset<Material>(name);
+                if (mat != null)
+                {
+                    s_mats[name] = mat;
+                    if (mat.shader != null)
+                        s_shaders[mat.shader.name] = mat.shader;
+                    return mat;
+                }
+            }
+            return null;
+        }
+
+        // Shader by name via poc donor cache first (the only
+        // place Particles/* shaders exist), Shader.Find second.
+        internal static Shader ShaderFor(string name)
+        {
+            if (string.IsNullOrEmpty(name))
+                return null;
+            Shader shader;
+            if (s_shaders.TryGetValue(name, out shader) &&
+                shader != null)
+                return shader;
+            shader = Shader.Find(name);
+            if (shader != null)
+                s_shaders[name] = shader;
+            return shader;
+        }
+
+        internal static void Preload()
+        {
+            s_clips.Clear();
+            s_mats.Clear();
+            s_shaders.Clear();
+            var clipNames = new HashSet<string>(
+                StringComparer.OrdinalIgnoreCase);
+            var matNames = new HashSet<string>(
+                StringComparer.OrdinalIgnoreCase);
+            // Shader donors (container-verified Dec 22).
+            matNames.Add("mat_laser_red_1");
+            matNames.Add("mat_weaponfx_explosione_0");
+            D3Sidecar.SidecarData data = D3Sidecar.Get();
+            if (data != null)
+            {
+                foreach (var rec in data.RoomAmbient)
+                    foreach (var snd in rec.Sounds)
+                        if (!string.IsNullOrEmpty(snd.Clip))
+                            clipNames.Add(snd.Clip);
+                foreach (var rec in data.TerrainSounds)
+                    if (!string.IsNullOrEmpty(rec.Clip))
+                        clipNames.Add(rec.Clip);
+                foreach (var rec in data.BotWeapons)
+                {
+                    var melee = rec.Melee;
+                    if (melee == null)
+                        continue;
+                    foreach (var snd in melee.SwingSounds)
+                        if (snd != null &&
+                            !string.IsNullOrEmpty(snd.Clip))
+                            clipNames.Add(snd.Clip);
+                    foreach (var snd in melee.RecoilSounds)
+                        if (snd != null &&
+                            !string.IsNullOrEmpty(snd.Clip))
+                            clipNames.Add(snd.Clip);
+                    foreach (string hit in melee.HitSoundClips)
+                        if (!string.IsNullOrEmpty(hit))
+                            clipNames.Add(hit);
+                    if (melee.Burst != null)
+                    {
+                        if (melee.Burst.Sound != null &&
+                            !string.IsNullOrEmpty(
+                                melee.Burst.Sound.Clip))
+                            clipNames.Add(
+                                melee.Burst.Sound.Clip);
+                        string ring = BotMelee.RingMaterialName(
+                            melee.Burst.ExplodeImage);
+                        if (!string.IsNullOrEmpty(ring))
+                            matNames.Add(ring);
+                    }
+                }
+                foreach (var kf in data.Keyframes)
+                    foreach (var anim in kf.Anims)
+                        if (anim.SoundRec != null &&
+                            !string.IsNullOrEmpty(
+                                anim.SoundRec.Clip))
+                            clipNames.Add(anim.SoundRec.Clip);
+            }
+            int clipsOk = 0;
+            foreach (string name in clipNames)
+                if (Clip(name) != null)
+                    clipsOk++;
+            int matsOk = 0;
+            foreach (string name in matNames)
+                if (MaterialFor(name) != null)
+                    matsOk++;
+            Debug.Log(kTag + " preload clips=" + clipsOk + "/" +
+                clipNames.Count + " mats=" + matsOk + "/" +
+                matNames.Count + " shaders=" +
+                string.Join(",", new List<string>(
+                    s_shaders.Keys).ToArray()) +
+                " (PostLoadCleanup prefix, bundle loaded)");
+        }
+    }
+
+    [HarmonyPatch(typeof(UserLevelLoader), "PostLoadCleanup")]
+    [HarmonyPriority(
+        LevelLifecycle.PrioPostLoadPrefixPocPreload)]
+    public class UserLevelLoader_PostLoadCleanup_PocPreload
+    {
+        static void Prefix()
+        {
+            try { PocPreload.Preload(); }
+            catch (Exception ex)
+            {
+                Debug.Log("[PocPreload] preload failed " +
+                    "(fail open): " + ex.ToString());
+            }
+        }
     }
 }

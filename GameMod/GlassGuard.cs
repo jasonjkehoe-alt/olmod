@@ -316,7 +316,8 @@ namespace GameMod
         {
             if (m == null)
                 return false;
-            Shader sh = Shader.Find("Particles/Alpha Blended");
+            Shader sh = PocPreload.ShaderFor(
+                "Particles/Alpha Blended");
             if (sh == null)
                 return false;
             m.shader = sh;

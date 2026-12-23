@@ -207,14 +207,7 @@ namespace GameMod
                 return null;
             try
             {
-                foreach (AssetBundle bundle in
-                         AssetBundle.GetAllLoadedAssetBundles())
-                {
-                    AudioClip clip =
-                        bundle.LoadAsset<AudioClip>(name);
-                    if (clip != null)
-                        return clip;
-                }
+                return PocPreload.Clip(name);
             }
             catch (Exception ex)
             {

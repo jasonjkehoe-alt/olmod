@@ -272,15 +272,10 @@ namespace GameMod
             if (string.IsNullOrEmpty(clipName))
                 return null;
             AudioClip clip;
-            if (s_clips.TryGetValue(clipName, out clip))
+            if (s_clips.TryGetValue(clipName, out clip) &&
+                clip != null)
                 return clip;
-            foreach (AssetBundle bundle in
-                     AssetBundle.GetAllLoadedAssetBundles())
-            {
-                clip = bundle.LoadAsset<AudioClip>(clipName);
-                if (clip != null)
-                    break;
-            }
+            clip = PocPreload.Clip(clipName);
             s_clips[clipName] = clip;
             if (clip == null)
                 Debug.Log(kTag + " clip " + clipName +
@@ -293,15 +288,10 @@ namespace GameMod
             if (matName == null)
                 return null;
             Material mat;
-            if (s_ringMats.TryGetValue(matName, out mat))
+            if (s_ringMats.TryGetValue(matName, out mat) &&
+                mat != null)
                 return mat;
-            foreach (AssetBundle bundle in
-                     AssetBundle.GetAllLoadedAssetBundles())
-            {
-                mat = bundle.LoadAsset<Material>(matName);
-                if (mat != null)
-                    break;
-            }
+            mat = PocPreload.MaterialFor(matName);
             s_ringMats[matName] = mat;
             if (mat == null)
                 Debug.Log(kTag + " material " + matName +

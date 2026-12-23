@@ -3504,8 +3504,10 @@ namespace GameMod
             // alpha-blended (arc shape itself remains a
             // named approximation of D3 electrical; the
             // D3 IceCap119.ogf art is not staged in poc).
-            lr.material = new Material(
-                Shader.Find("Particles/Additive"));
+            Shader arcShader = PocPreload.ShaderFor(
+                    "Particles/Additive") ??
+                Shader.Find("Sprites/Default");
+            lr.material = new Material(arcShader);
             lr.useWorldSpace = true;
             lr.startColor = col;
             lr.endColor = col;

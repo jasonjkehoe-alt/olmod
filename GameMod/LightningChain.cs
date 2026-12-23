@@ -623,8 +623,8 @@ namespace GameMod
             var go = new GameObject("D3LightningBolt");
             var lr = go.AddComponent<LineRenderer>();
             Shader boltShader =
-                Shader.Find("Particles/Additive") ??
-                Shader.Find("Particles/Alpha Blended");
+                PocPreload.ShaderFor("Particles/Additive") ??
+                PocPreload.ShaderFor("Particles/Alpha Blended");
             if (boltShader == null)
             {
                 if (!s_boltFailLogged)
