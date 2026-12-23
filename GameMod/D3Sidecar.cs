@@ -123,12 +123,13 @@ namespace GameMod
         }
 
         // claws[] record (contract section 4). Deep-validated and
-        // exposed, but no consumer reads claw positions yet:
-        // DataClawMotion finds the claw carrier by runtime search
-        // (nearest moving_sm0 to the touched console) and never
-        // had claw position literals to migrate. The records are
-        // here so a malformed section refuses like any other, and
-        // so a future consumer does not re-parse the root.
+        // exposed; DataClawMotion consumes the positions (Dec 23,
+        // 2026): the touched console pairs with its nearest
+        // claws[] record and the carrier must sit on that record,
+        // because the moving_sm0 child name is shared by bot rigs
+        // and nearest-to-console search animated a live RAS1
+        // instead of the Right claw. A malformed section refuses
+        // like any other.
         internal class ClawRecord
         {
             public string Name; // D3 object name, may be null

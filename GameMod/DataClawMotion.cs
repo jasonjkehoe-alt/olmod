@@ -73,11 +73,20 @@ namespace GameMod
     // record sits within the claw search radius of that console: an
     // ordinary console with no claw near it stays inert, and the
     // Primary 22 s replay stays gated to the named primary_console
-    // role (audit A6, Dec 11). The claw carrier is then the nearest
-    // moving_sm0 to THAT console (24.71 m on L1; the other claws are
-    // ~100 m from any console) -- found by runtime search, as before;
-    // this file never had claw position literals. No hardcoded SEGMENT
-    // indices (they shift between builds).
+    // role (audit A6, Dec 11). The claw is then the sidecar claws[]
+    // record nearest THAT console (24.71 m on L1; the other claws are
+    // ~94-100 m from it), and the carrier is the moving_sm0 parent
+    // sitting on THAT record's position (2 m tolerance). Dec 23, 2026
+    // flight bug: the carrier used to be the nearest moving_sm0
+    // parent to the console, but moving_sm0 is the generic Tier 2
+    // child name shared by bot rigs -- a live RAS1 (gyro rig) 5.1 m
+    // from the Right console beat the true Right claw at 24.71 m, so
+    // the bot got the claw spin/pump and the Right claw never moved
+    // (Left/Primary had no nearer moving_sm0 carrier at touch and
+    // twirled). Position-matching the sidecar record (D3 truth)
+    // cannot pick a bot, a trapdoor, or another claw. No claw
+    // position literals, no hardcoded SEGMENT indices (they shift
+    // between builds).
     //
     // NOTE (shared prefab): entity_mine_21 is ONE prefab placed THREE
     // times by the .sp (Left room 0, Right room 89, Primary room 82).
@@ -105,9 +114,17 @@ namespace GameMod
         // Console positions come from the sidecar consoles[] records
         // (Phase 2b-2); the gate radius is generic tuning (class (a)).
         private const float kGateRadius = 5.0f;
-        // Primary claw is 24.71 m from the Primary console; the other two
-        // claws are ~100 m away from it. 30 m finds the Primary and no other.
+        // Each L1 claw record is 24.71 m from its console; the other
+        // two claws are ~94-100 m away from it. 30 m pairs a console
+        // with exactly its own claws[] record and no other.
         private const float kClawSearchRadius = 30.0f;
+        // The carrier must sit on the paired claws[] record's
+        // position (the .sp places the prop at the D3 position;
+        // Left/Primary flight log positions matched the records to
+        // the printed 0.1 m). Same 2 m tolerance as the console
+        // carrier search. A moving_sm0 carrier anywhere else -- a
+        // bot rig, another prop -- is never the claw.
+        private const float kCarrierTolerance = 2.0f;
         private static readonly HashSet<int> s_activated = new HashSet<int>();
 
         static void Prefix(TriggerBase __instance, Collider other, bool ___m_has_triggered)
@@ -140,8 +157,9 @@ namespace GameMod
             // replay). No bound sidecar (absent/refused -- the loader
             // already logged it loudly), no consoles[] record here, or
             // a generic console with no claw near it = feature off.
+            D3Sidecar.SidecarData data = D3Sidecar.Get();
             bool ambiguous;
-            int variant = VariantForConsole(D3Sidecar.Get(),
+            int variant = VariantForConsole(data,
                 consoleCarrier.position, out ambiguous);
             if (ambiguous)
             {
@@ -156,10 +174,41 @@ namespace GameMod
             string clawName = variant == 0 ? "Primary"
                 : (variant == 1 ? "Left"
                 : (variant == 2 ? "Right" : "Generic"));
-            Transform clawCarrier = FindClawCarrier(consoleCarrier.position);
+            // Pair the console with its claws[] record (nearest
+            // record within the search radius), then find the
+            // carrier ON that record. Never animate the nearest
+            // moving_sm0 to the console: that name is shared by
+            // bot rigs (Dec 23 Right-room RAS1, see header).
+            bool clawAmbiguous;
+            int clawIndex = SelectClawRecord(data,
+                consoleCarrier.position, out clawAmbiguous);
+            if (clawAmbiguous)
+            {
+                Debug.Log("[DataClawMotion] " + clawName +
+                    " console at " + consoleCarrier.position +
+                    " pairs with more than one claws[] record at " +
+                    "the same distance; not animating " +
+                    "(ambiguous data).");
+                return;
+            }
+            if (clawIndex < 0)
+            {
+                Debug.Log("[DataClawMotion] " + clawName +
+                    " console touched but no claws[] record within " +
+                    kClawSearchRadius + " m of " +
+                    consoleCarrier.position +
+                    "; not animating.");
+                return;
+            }
+            D3Sidecar.ClawRecord clawRecord = data.Claws[clawIndex];
+            Transform clawCarrier = FindClawCarrier(clawRecord.Pos);
             if (clawCarrier == null)
             {
-                Debug.Log("[DataClawMotion] " + clawName + " console touched but no claw carrier found within " + kClawSearchRadius + " m of " + consoleCarrier.position);
+                Debug.Log("[DataClawMotion] " + clawName +
+                    " console touched but no claw carrier within " +
+                    kCarrierTolerance + " m of claws[] record " +
+                    (clawRecord.Name ?? "<unnamed>") + " at " +
+                    clawRecord.Pos + "; not animating.");
                 return;
             }
             int id = clawCarrier.GetInstanceID();
@@ -170,7 +219,7 @@ namespace GameMod
                 return;
             motion.m_primary = (variant == 0);
             s_activated.Add(id);
-            Debug.Log("[DataClawMotion] " + clawName + " claw activated at " + clawCarrier.position);
+            Debug.Log("[DataClawMotion] " + clawName + " claw activated at " + clawCarrier.position + " (claws[] record " + (clawRecord.Name ?? "<unnamed>") + " at " + clawRecord.Pos + ")");
         }
 
         // Variant selection from sidecar data alone (no game state),
@@ -240,29 +289,88 @@ namespace GameMod
             return best;
         }
 
-        static Transform FindClawCarrier(Vector3 consolePos)
+        // Console -> claws[] record pairing from sidecar data
+        // alone (no game state), so the offline verifier can drive
+        // the exact shipped pairing: the nearest claws[] record to
+        // the touched console, within kClawSearchRadius. Returns
+        // the record index, or -1 when there is no bound sidecar
+        // or no record in radius. Two records at (near-)identical
+        // nearest distance also return -1 with ambiguous set --
+        // guessing which claw a console owns would animate the
+        // wrong room's claw.
+        internal static int SelectClawRecord(
+            D3Sidecar.SidecarData data, Vector3 consolePos,
+            out bool ambiguous)
         {
-            // The claw carriers are the parents of the distinctive
-            // moving_sm0 children (Tier 2 poc). The nearest one to the
-            // touched console is that room's claw (24.71 m); the other
-            // claws are ~100 m away. Runs once per console touch, so no
-            // cache is kept.
-            Transform[] all = Object.FindObjectsOfType<Transform>();
-            Transform best = null;
+            ambiguous = false;
+            if (data == null)
+                return -1;
+            int best = -1;
             float bestDist = kClawSearchRadius;
+            for (int i = 0; i < data.Claws.Count; i++)
+            {
+                float d = Vector3.Distance(consolePos,
+                    data.Claws[i].Pos);
+                if (d < bestDist - 0.01f)
+                {
+                    bestDist = d;
+                    best = i;
+                    ambiguous = false;
+                }
+                else if (best >= 0 && d <= bestDist + 0.01f)
+                {
+                    ambiguous = true;
+                }
+            }
+            return ambiguous ? -1 : best;
+        }
+
+        // Carrier choice from candidate positions alone (pure, so
+        // the offline verifier drives the exact shipped rule):
+        // the nearest candidate within kCarrierTolerance of the
+        // paired claws[] record position, else -1. Candidates are
+        // moving_sm0 parents; that child name is shared by bot
+        // rigs and other Tier 2 props, so proximity to the
+        // CONSOLE proves nothing -- only sitting on the record
+        // (the D3 claw position) identifies the claw carrier.
+        internal static int SelectCarrierIndex(
+            Vector3[] carrierPositions, Vector3 clawPos)
+        {
+            if (carrierPositions == null)
+                return -1;
+            int best = -1;
+            float bestDist = kCarrierTolerance;
+            for (int i = 0; i < carrierPositions.Length; i++)
+            {
+                float d = Vector3.Distance(clawPos,
+                    carrierPositions[i]);
+                if (d <= bestDist)
+                {
+                    bestDist = d;
+                    best = i;
+                }
+            }
+            return best;
+        }
+
+        static Transform FindClawCarrier(Vector3 clawPos)
+        {
+            // The claw carrier is the moving_sm0 parent sitting on
+            // the paired claws[] record position. Runs once per
+            // console touch, so no cache is kept.
+            Transform[] all = Object.FindObjectsOfType<Transform>();
+            List<Transform> carriers = new List<Transform>();
+            List<Vector3> positions = new List<Vector3>();
             foreach (Transform t in all)
             {
                 if (t == null || t.name != "moving_sm0" || t.parent == null)
                     continue;
-                Transform carrier = t.parent;
-                float d = Vector3.Distance(consolePos, carrier.position);
-                if (d < bestDist)
-                {
-                    bestDist = d;
-                    best = carrier;
-                }
+                carriers.Add(t.parent);
+                positions.Add(t.parent.position);
             }
-            return best;
+            int index = SelectCarrierIndex(positions.ToArray(),
+                clawPos);
+            return index < 0 ? null : carriers[index];
         }
     }
 
