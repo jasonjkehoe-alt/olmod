@@ -1,5 +1,20 @@
 # Countermeasure default bindings (Dec 22 2026, Jason 20:40 CT)
 
+> **SUPERSEDED Dec 22 21:45 CT -- KEYBOARD ONLY.** Jason:
+> "key shortcuts should be keyboard only." The controller
+> defaults below (DROP D-Pad Left, WHEEL Back/View) were
+> removed from the bundle branch before that build ever
+> deployed, so no pilot file carries them and no
+> migration/clearing is needed. Current defaults:
+> **DROP = tap V, WHEEL = hold F7** (F8 stays stock
+> QUICKSAVE), applied if unbound + conflict-free,
+> existing user bindings (incl. a pad binding set by
+> hand in Controls -> Additional Controls) preserved.
+> Log proof: `[D3Countermeasure] default bindings
+> entry=... keyboard-only wheel_kb=default:F7
+> drop_kb=default:V`. The 20:40 text below is kept as
+> the census record only; do not brief its pad keys.
+
 Branch `dec22-countermeasure-default-bindings-2026-12-22`
 off evening bundle `90ec296`, worktree
 `D:\dec22-cmbind-olmod-wt`. NOT deployed, NOT pushed

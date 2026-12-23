@@ -1,27 +1,30 @@
 #!/usr/bin/env python3
-"""Verifier: countermeasure DEFAULT bindings (Dec 22 2026,
-Jason 20:40 CT: shouldn't hunt bindings for Gunboy/chaff).
+"""Verifier: countermeasure DEFAULT bindings, KEYBOARD
+ONLY (Dec 22 2026: Jason 20:40 CT shouldn't hunt
+bindings; 21:45 CT "key shortcuts should be keyboard
+only").
 
-Defaults: DROP = D-Pad Left tap + V, WHEEL = Back/View
-hold + F7, applied only if unbound + conflict-free,
-existing user bindings preserved, deliberate joystick
-clear (-1,0,-1 sentinel) respected.
+Defaults: DROP = V tap, WHEEL = F7 hold, applied only
+if unbound + conflict-free, existing user bindings
+preserved. NO controller default is applied (the
+20:40 D-Pad Left / Back/View defaults were removed
+before that build ever deployed). F8 stays stock
+QUICKSAVE; no hardcoded F7/F8 fallback.
 
 Checks:
-1. Source: decision core, hooks (InitControl / pilot
-   Select / controller connected), candidate order
-   DROP-first, no hardcoded F7/F8 fallback in
-   D3Countermeasures (F8 = stock QUICKSAVE), menu rows.
-2. DLL strings in built DLL; BAD CONTROL base DLL
-   (90ec296 evening bundle, unbound) must FAIL them.
-3. Harness drives built DLL pure core (binding
-   resolution sims); bad base DLL must FAIL harness.
-4. Independent census sim: stock gamepad template
-   buttons used in gameplay (from Assembly-CSharp
-   SetGamepadDefaults IL) leave exactly D-Pad Left
-   (22) + Back/View (14) free among standard pad
-   buttons; stock keyboard defaults leave F7/V free
-   and F8 taken by QUICKSAVE.
+1. Source: keyboard core present; controller-default
+   machinery ABSENT (template constants, joy decision
+   core, SetButton, controller-connected hook);
+   hooks InitControl / pilot Select; menu rows.
+2. DLL strings in built DLL (keyboard-only present,
+   controller symbols absent); BAD CONTROL DLL must
+   FAIL: either the pre-removal staged bundle DLL
+   (controller defaults present) or the evening DLL
+   (no default-bindings core at all).
+3. Harness drives built DLL pure core (keyboard
+   resolution sims + joy-absence); bad DLL must FAIL.
+4. Independent census sim: stock keyboard defaults
+   leave F7/V free and F8 taken by QUICKSAVE.
 
 Usage:
   verify_countermeasure_default_bindings_2026_12_22.py
@@ -63,59 +66,41 @@ menus = read("GameMod/Menus.cs")
 # ---- 1. Source ----
 check("core: CountermeasureDefaultBindings present",
       "class CountermeasureDefaultBindings" in controls)
-check("core: template constants Back=14 DPadLeft=22",
-      "TemplateBackView = 14" in controls and
-      "TemplateDPadLeft = 22" in controls)
-check("core: DROP candidates DPadLeft then Back",
-      "new int[] { TemplateDPadLeft," in controls)
-check("core: WHEEL candidates Back then DPadLeft",
-      "new int[] { TemplateBackView," in controls)
 check("core: keyboard defaults F7 wheel / V drop",
       "KeyCode.F7" in controls and
       "KeyCode.V" in controls)
-check("core: clear sentinel respected",
-      "cleared-respected" in controls and
-      "ClassifyJoySlot" in controls)
+check("core: keyboard-only log marker",
+      '" keyboard-only"' in controls)
+for sym in ("TemplateBackView", "TemplateDPadLeft",
+            "ApplyJoyDefault", "DecideJoyTemplate",
+            "JoyCandidateFree", "ClassifyJoySlot",
+            "SetButton", "CountermeasureDefaults_Connected",
+            "OnControllerConnected"):
+    check("core: controller default absent: " + sym,
+          sym not in controls)
 check("core: preserve valid binding",
       "preserved:" in controls)
-check("core: conflict scans present",
-      "JoyCandidateFree" in controls and
-      "KeyboardCandidateFree" in controls)
-check("core: menu actions excluded from joy scan",
-      "a >= 45 && a <= 58" in controls)
+check("core: keyboard conflict scan present",
+      "KeyboardCandidateFree" in controls and
+      "DecideKeyboard" in controls)
 check("hooks: InitControl postfix",
       "CountermeasureDefaults_InitControl" in controls)
 check("hooks: PilotManager Select postfix",
       "CountermeasureDefaults_PilotSelect" in controls)
-check("hooks: OnControllerConnected postfix",
-      "CountermeasureDefaults_Connected" in controls)
 check("input: no hardcoded F7/F8 fallback",
       "Input.GetKey(KeyCode.F7)" not in cm and
       "Input.GetKeyDown(KeyCode.F8)" not in cm)
 check("input: poll IsPressed wheel / JustPressed drop",
       "Controls.IsPressed((CCInput)" in cm and
       "Controls.JustPressed((CCInput)" in cm)
+check("comments: keyboard-only in cm + menus",
+      "keyboard F7 hold only" in cm and
+      "KEYBOARD ONLY" in menus)
 check("menu: rows still in Additional Controls",
       menus.count('SelectAndDrawControlOption('
                   '"COUNTERMEASURE') == 2)
 
 # ---- 4. Independent census sim (stock IL numbers) ----
-# SetGamepadDefaults template buttons by action:
-# ROLL_L90=7 ROLL_R90=4 SWITCH_W=5 SWITCH_M=8
-# SLIDE_UP=10 SLIDE_DOWN=11 FIRE_M=12 FIRE_W=13
-# BOOST=17 FLARE=18 HEADLIGHT=19 HOLOGUIDE=20 MAP=21
-gameplay_used = {4, 5, 7, 8, 10, 11, 12, 13, 17, 18,
-                 19, 20, 21}
-# Standard pad template buttons that exist on an
-# Xbox-style pad: A4 B5 X7 Y8 LB10 LT11 RB12 RT13
-# Back14 Start15 LS17 RS18 DPad19-22. (6/9/16 are
-# extra-row/center buttons absent on standard pads;
-# 15 Start = PAUSE in menu defaults.)
-standard = {4, 5, 7, 8, 10, 11, 12, 13, 14, 15, 17,
-            18, 19, 20, 21, 22}
-free = standard - gameplay_used - {15}
-check("census: free gameplay pad buttons = {14,22}",
-      free == {14, 22}, "free=%s" % sorted(free))
 # SetKBMouseDefaults + ClearKBMouse KeyCodes (stock):
 stock_kc = {276, 275, 273, 274, 113, 101, 119, 115,
             97, 100, 32, 304, 323, 324, 103, 116, 501,
@@ -135,27 +120,33 @@ check("census: F7/V free vs D3 hardcoded",
       118 not in d3_hardcoded)
 
 # ---- 2/3. DLL strings + harness, bad control ----
-needles = [b"CountermeasureDefaultBindings",
+present = [b"CountermeasureDefaultBindings",
            "default bindings entry=".encode("utf-16-le"),
-           b"TemplateDPadLeft",
-           "cleared-respected".encode("utf-16-le")]
+           " keyboard-only".encode("utf-16-le")]
+absent = [b"TemplateDPadLeft", b"TemplateBackView",
+          b"ApplyJoyDefault", b"DecideJoyTemplate",
+          "cleared-respected".encode("utf-16-le")]
 
 
-def dll_strings(path):
+def dll_ok(path):
     data = pathlib.Path(path).read_bytes()
-    return [n in data for n in needles]
+    got_p = [n in data for n in present]
+    got_a = [n in data for n in absent]
+    return all(got_p) and not any(got_a), got_p, got_a
 
 
 if not args.dll or not args.bad_dll:
     check("dll args given", False,
           "--dll and --bad-dll required")
 else:
-    got = dll_strings(args.dll)
-    check("dll: default-bindings strings in built DLL",
-          all(got), str(got))
-    bad = dll_strings(args.bad_dll)
-    check("BAD control: base DLL lacks strings",
-          not any(bad), str(bad))
+    ok, gp, ga = dll_ok(args.dll)
+    check("dll: keyboard-only strings, no controller "
+          "symbols", ok, "present=%s absent_found=%s"
+          % (gp, ga))
+    ok_bad, gp, ga = dll_ok(args.bad_dll)
+    check("BAD control: bad DLL fails keyboard-only "
+          "strings", not ok_bad,
+          "present=%s absent_found=%s" % (gp, ga))
 
     csc = (r"C:\Windows\Microsoft.NET\Framework64"
            r"\v4.0.30319\csc.exe")
@@ -171,9 +162,8 @@ else:
         if r.returncode == 0:
             for path, label, want in (
                     (args.dll, "built", 0),
-                    (args.bad_dll, "BAD base", 1)):
-                stage = pathlib.Path(td) / \
-                    label.replace(" ", "_")
+                    (args.bad_dll, "BAD", 1)):
+                stage = pathlib.Path(td) / label
                 stage.mkdir()
                 staged = stage / "GameMod.dll"
                 staged.write_bytes(

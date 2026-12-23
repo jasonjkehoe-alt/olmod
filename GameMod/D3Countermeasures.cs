@@ -12,14 +12,15 @@ namespace GameMod
     // cannot type in-game).
     //
     // Hold COUNTERMEASURE_WHEEL (CCInputExt 67; DEFAULT
-    // Back/View button hold, keyboard F7 hold, rebindable
-    // in Controls -> Additional Controls): 5-sector wheel
+    // keyboard F7 hold only, no controller default --
+    // Jason Dec 22 21:45 CT; rebindable in Controls ->
+    // Additional Controls): 5-sector wheel
     // Gunboy / Chaff / Proximity
     // Mine / Seeker Mine / Bouncing Betty with counts,
     // greyed at 0, right-stick sector pick (stock WHEEL_*
     // axes, GuideBot wheel math generalised to 5), release
     // confirms. Tap COUNTERMEASURE_DROP (68; DEFAULT
-    // D-Pad Left tap, keyboard V tap): deploy the
+    // keyboard V tap only): deploy the
     // selected type at the player, count-1. Defaults are
     // applied if-unbound by CountermeasureDefaultBindings
     // (ControlsExt.cs); no hardcoded F7/F8 fallback (F8
