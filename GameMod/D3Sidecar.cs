@@ -203,6 +203,7 @@ namespace GameMod
             public string BottomLeafName;
             public string CenterLeafName; // nested center, may be null
             public string LatchName; // may be null
+            public List<IrisPanelRecord> IrisPanels; // iris only
             public DoorSoundsRecord Sounds; // Wave 2B, may be null
 
             // True iff DoorPropMirror can mirror this door: a
@@ -216,6 +217,16 @@ namespace GameMod
             // kinematics, missing leaf names -- is stock motion
             // with no prop mirroring, by data, not by position or
             // room number.
+            // One iris panel (Dec 22 2026 Covert H): PANI travel
+            // vector XOR RANI rotate_deg about local Z at pivot.
+            internal class IrisPanelRecord
+            {
+                public string Name;
+                public Vector3 Travel;
+                public bool HasTravel;
+                public float RotateDeg;
+            }
+
             public bool IsMirrorable
             {
                 get
@@ -226,6 +237,20 @@ namespace GameMod
                     if (MotionKind == "slide")
                         return !TravelIsSplit && TravelM > 0f &&
                             !string.IsNullOrEmpty(LeafName);
+                    if (MotionKind == "iris")
+                    {
+                        if (IrisPanels == null || IrisPanels.Count < 4)
+                            return false;
+                        for (int i = 0; i < IrisPanels.Count; i++)
+                        {
+                            IrisPanelRecord p = IrisPanels[i];
+                            if (p == null || string.IsNullOrEmpty(p.Name))
+                                return false;
+                            if (!p.HasTravel && p.RotateDeg == 0f)
+                                return false;
+                        }
+                        return true;
+                    }
                     if (MotionKind == "split")
                         return TravelIsSplit &&
                             TravelUp > 0f && TravelDown > 0f &&
@@ -3491,6 +3516,58 @@ namespace GameMod
                             door.RightLeafName = right;
                             door.BottomLeafName = bottom;
                             door.CenterLeafName = center;
+                        }
+                        JToken irisToken = kin["iris_panels"];
+                        if (irisToken != null &&
+                            irisToken.Type != JTokenType.Null)
+                        {
+                            JArray irisArr = irisToken as JArray;
+                            if (irisArr == null)
+                            {
+                                kinRefusal = "doors[" + i +
+                                    "] kinematics.iris_panels is not an array or null";
+                                break;
+                            }
+                            door.IrisPanels =
+                                new List<DoorRecord.IrisPanelRecord>();
+                            for (int pi = 0; pi < irisArr.Count; pi++)
+                            {
+                                JObject po = irisArr[pi] as JObject;
+                                string pname = po == null ? null :
+                                    GetString(po, "name");
+                                if (po == null ||
+                                    string.IsNullOrEmpty(pname))
+                                {
+                                    kinRefusal = "doors[" + i +
+                                        "] iris_panels[" + pi +
+                                        "] has no name";
+                                    break;
+                                }
+                                DoorRecord.IrisPanelRecord panel =
+                                    new DoorRecord.IrisPanelRecord();
+                                panel.Name = pname;
+                                JArray trav = po["travel"] as JArray;
+                                if (trav != null)
+                                {
+                                    if (trav.Count != 3)
+                                    {
+                                        kinRefusal = "doors[" + i +
+                                            "] iris_panels[" + pi +
+                                            "] travel is not vec3";
+                                        break;
+                                    }
+                                    panel.Travel = new Vector3(
+                                        (float)trav[0], (float)trav[1],
+                                        (float)trav[2]);
+                                    panel.HasTravel = true;
+                                }
+                                if (po["rotate_deg"] != null)
+                                    panel.RotateDeg =
+                                        (float)po["rotate_deg"];
+                                door.IrisPanels.Add(panel);
+                            }
+                            if (kinRefusal != null)
+                                break;
                         }
                     }
                     } while (false);

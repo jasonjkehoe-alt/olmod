@@ -746,6 +746,22 @@ namespace GameMod
             return clipSeconds / targetSeconds;
         }
 
+        // Iris panel pose at fraction f (Dec 22 2026 Covert H):
+        // outer panels translate travel*f in carrier local space;
+        // inner panels rotate rotateDeg*f about local Z at pivot.
+        internal static Vector3 IrisPanelOffset(float f, Vector3 travel)
+        {
+            float c = f < 0f ? 0f : (f > 1f ? 1f : f);
+            return travel * c;
+        }
+        internal static float IrisPanelAngle(float f, float rotateDeg)
+        {
+            float c = f < 0f ? 0f : (f > 1f ? 1f : f);
+            return rotateDeg * c;
+        }
+        // OM2 stock clip (table stock_open_s) for iris speed derive.
+        internal const float kIrisStockClipS = 0.967f;
+
         // ---- Runtime setup (called once per prop door, from the
         // door-skin Postfix after the skin loop) ----
 
@@ -803,6 +819,17 @@ namespace GameMod
             // the record's leaf names, so a prop that does not
             // match its record fails open instead of mirroring
             // the wrong leaves.
+            if (rec.MotionKind == "iris")
+            {
+                Transform iCarrier;
+                Transform[] iPanels;
+                if (!FindPropIris(doorPos, rec, out iCarrier, out iPanels))
+                {
+                    Debug.Log(kTag + " iris prop NOT found at " + doorPos + " (" + label + " -- no prop with " + rec.IrisPanels.Count + " panels) -- stock door left visible: no hide, no mirror.");
+                    return false;
+                }
+                return SetupIrisDoor(door, doorRoot, label, doorPos, rec, iCarrier, iPanels);
+            }
             if (rec.MotionKind == "split")
             {
                 Transform cCarrier;
@@ -1043,6 +1070,100 @@ namespace GameMod
 
             int trackedLights = (entry != null && entry.lights != null) ? entry.lights.Length : 0;
             Debug.Log(kTag + " " + label + " " + doorPos + ": prop found (mine " + rec.MineIndex + " " + (rec.D3Model ?? "split") + " leaves '" + top.name + "'/'" + left.name + "'/'" + right.name + "'/'" + bottom.name + "' via " + rule + "), " + hidden.Length + " renderers hidden (_automap kept), stock Animator speed " + oldSpeed + " -> " + openSpeed + " opening / " + closeSpeed + " closing (per-state: " + kSplitOpenClipEffectiveS + " s effective open clip @ " + openSpeed + "x -> " + rec.OpenS + " s open, " + kSplitCloseClipEffectiveS + " s effective close clip @ " + closeSpeed + "x -> " + rec.CloseS + " s close, sidecar kinematics), split +Y " + rec.TravelUp + " / -Y " + rec.TravelDown + " / -X " + rec.TravelLeft + " / +X " + rec.TravelRight + " m (simultaneous, same fraction), " + centerNote + ", stay " + rec.StayS + " s, trackedLights=" + trackedLights + " (disabled -- D3 doors carry no lights).");
+            return true;
+        }
+
+
+        // Find iris prop: carrier at doorPos (not door-side) whose
+        // direct children include every panel name in the record.
+        private static bool FindPropIris(Vector3 targetPos,
+            D3Sidecar.DoorRecord rec, out Transform carrier,
+            out Transform[] panels)
+        {
+            carrier = null; panels = null;
+            Transform[] all;
+            try { all = UnityEngine.Object.FindObjectsOfType<Transform>(); }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " iris prop search failed (fail open): " + ex.Message);
+                return false;
+            }
+            if (all == null) return false;
+            for (int i = 0; i < all.Length; i++)
+            {
+                Transform t = all[i];
+                if (t == null || !IsWithinTolerance(t.position, targetPos))
+                    continue;
+                if (IsDoorSide(t)) continue;
+                Transform[] found = new Transform[rec.IrisPanels.Count];
+                bool ok = true;
+                for (int pi = 0; pi < rec.IrisPanels.Count; pi++)
+                {
+                    found[pi] = FindChildByName(t, rec.IrisPanels[pi].Name);
+                    if (found[pi] == null) { ok = false; break; }
+                }
+                if (!ok) continue;
+                carrier = t; panels = found; return true;
+            }
+            return false;
+        }
+
+        // Hide + mirror ONE iris prop door (Dec 22 2026 Covert H).
+        // Same atomicity/per-state speed shape as split; OM2 clip
+        // 0.967 s stretched to D3 open/close.
+        internal static bool SetupIrisDoor(DoorBase door,
+            GameObject doorRoot, string label, Vector3 doorPos,
+            D3Sidecar.DoorRecord rec, Transform carrier,
+            Transform[] panels)
+        {
+            DoorAnimating doorAnim = door as DoorAnimating;
+            if (doorAnim == null) return false;
+            Animator anim = door.GetComponent<Animator>();
+            if (anim == null) return false;
+            float openSpeed = AnimatorSpeedFor(kIrisStockClipS, rec.OpenS);
+            float closeSpeed = AnimatorSpeedFor(kIrisStockClipS, rec.CloseS);
+            Renderer[] hidden = null; Light[] lightsOff = null;
+            float oldSpeed = -1f; HiddenDoorEntry entry = null;
+            bool entryCreated = false;
+            try
+            {
+                hidden = HideDoorRenderers(doorRoot);
+                lightsOff = HideDoorLights(doorRoot, doorAnim);
+                entry = FindEntryFor(door);
+                if (entry == null)
+                {
+                    entry = new HiddenDoorEntry(); entry.door = door;
+                    entryCreated = true;
+                }
+                if (hidden != null && hidden.Length > 0)
+                    entry.renderers = hidden;
+                if (lightsOff != null && lightsOff.Length > 0)
+                    entry.lights = lightsOff;
+                entry.label = label; entry.rehideLogged = false;
+                if (entryCreated) s_hiddenDoors.Add(entry);
+                oldSpeed = anim.speed; anim.speed = openSpeed;
+                if (carrier.gameObject.GetComponent<IrisDoorPropMirrorMotion>() == null)
+                {
+                    IrisDoorPropMirrorMotion motion =
+                        carrier.gameObject.AddComponent<IrisDoorPropMirrorMotion>();
+                    motion.Init(doorAnim, anim, panels, rec,
+                        openSpeed, closeSpeed);
+                }
+            }
+            catch (Exception ex)
+            {
+                if (hidden != null)
+                    for (int i = 0; i < hidden.Length; i++)
+                        try { if (hidden[i] != null) hidden[i].enabled = true; } catch { }
+                if (lightsOff != null && entryCreated)
+                    for (int i = 0; i < lightsOff.Length; i++)
+                        try { if (lightsOff[i] != null) lightsOff[i].enabled = true; } catch { }
+                if (entryCreated) RemoveEntryFor(door);
+                Debug.Log(kTag + " iris setup failed (fail open, stock door restored): " + ex.Message);
+                return false;
+            }
+            int trackedLights = (entry != null && entry.lights != null) ? entry.lights.Length : 0;
+            Debug.Log(kTag + " " + label + " " + doorPos + ": iris prop found (mine " + rec.MineIndex + " " + panels.Length + " panels), " + hidden.Length + " renderers hidden (_automap kept), stock Animator speed " + oldSpeed + " -> " + openSpeed + " opening / " + closeSpeed + " closing, stay " + rec.StayS + " s, trackedLights=" + trackedLights + " (disabled -- D3 doors carry no lights).");
             return true;
         }
 
@@ -1723,7 +1844,7 @@ namespace GameMod
         private float m_openSpeed;
         private float m_closeSpeed;
 
-        public void Init(DoorAnimating door, Animator anim, Transform top, Transform bottom, Transform left, Transform right, float openS, float closeS, float travelUpM, float travelDownM, float travelLeftM, float travelRightM, float openSpeed, float closeSpeed)
+        internal void Init(DoorAnimating door, Animator anim, Transform top, Transform bottom, Transform left, Transform right, float openS, float closeS, float travelUpM, float travelDownM, float travelLeftM, float travelRightM, float openSpeed, float closeSpeed)
         {
             if (door == null)
                 throw new ArgumentNullException("door");
@@ -1830,6 +1951,104 @@ namespace GameMod
             catch (Exception ex)
             {
                 Debug.Log(DoorPropMirror.kTag + " split Update failed (fail open, prop frozen): " + ex.Message);
+                enabled = false;
+            }
+        }
+    }
+
+    // Per-frame iris prop animator (Dec 22 2026 Covert H): outer
+    // panels PANI travel*f, inner panels RANI rotate*f about local
+    // Z at pivot, same state-driven fraction as slide/split.
+    public class IrisDoorPropMirrorMotion : MonoBehaviour
+    {
+        private DoorAnimating m_door;
+        private Animator m_anim;
+        private Transform[] m_panels;
+        private Vector3[] m_closedPos;
+        private Quaternion[] m_closedRot;
+        private Vector3[] m_travel;
+        private float[] m_rotateDeg;
+        private float m_openS, m_closeS, m_openSpeed, m_closeSpeed;
+        private float m_lastFraction;
+        private bool m_init;
+        private int m_prevAnimState;
+        private float m_stateEnterTime;
+        private float m_fractionAtEntry;
+
+        internal void Init(DoorAnimating door, Animator anim,
+            Transform[] panels, D3Sidecar.DoorRecord rec,
+            float openSpeed, float closeSpeed)
+        {
+            if (door == null) throw new ArgumentNullException("door");
+            if (panels == null) throw new ArgumentNullException("panels");
+            m_door = door; m_anim = anim; m_panels = panels;
+            m_openS = rec.OpenS; m_closeS = rec.CloseS;
+            m_openSpeed = openSpeed; m_closeSpeed = closeSpeed;
+            int n = panels.Length;
+            m_closedPos = new Vector3[n]; m_closedRot = new Quaternion[n];
+            m_travel = new Vector3[n]; m_rotateDeg = new float[n];
+            for (int i = 0; i < n; i++)
+            {
+                m_closedPos[i] = panels[i].localPosition;
+                m_closedRot[i] = panels[i].localRotation;
+                m_travel[i] = rec.IrisPanels[i].HasTravel
+                    ? rec.IrisPanels[i].Travel : Vector3.zero;
+                m_rotateDeg[i] = rec.IrisPanels[i].RotateDeg;
+            }
+            m_prevAnimState = (int)door.m_anim_state;
+            m_stateEnterTime = Time.time;
+            m_fractionAtEntry = (m_prevAnimState == DoorPropMirror.kAnimOpen) ? 1f : 0f;
+            m_lastFraction = m_fractionAtEntry;
+            m_init = true;
+        }
+
+        void Update()
+        {
+            if (!m_init) return;
+            try
+            {
+                if (m_door == null) { enabled = false; return; }
+                int animState = (int)m_door.m_anim_state;
+                if (animState != m_prevAnimState)
+                {
+                    m_stateEnterTime = Time.time;
+                    m_fractionAtEntry = m_lastFraction;
+                    m_prevAnimState = animState;
+                }
+                float elapsed = Time.time - m_stateEnterTime;
+                if (elapsed < 0f) elapsed = 0f;
+                if (animState != DoorPropMirror.kAnimClosed && m_anim != null)
+                {
+                    AnimatorStateInfo st = m_anim.GetCurrentAnimatorStateInfo(0);
+                    string motionName = null;
+                    if (st.IsName(DoorAnimating.ANIM_OPEN)) motionName = DoorAnimating.ANIM_OPEN;
+                    else if (st.IsName(DoorAnimating.ANIM_CLOSE)) motionName = DoorAnimating.ANIM_CLOSE;
+                    else if (st.IsName(DoorAnimating.ANIM_CLOSE_REV)) motionName = DoorAnimating.ANIM_CLOSE_REV;
+                    else
+                    {
+                        AnimatorClipInfo[] clips = m_anim.GetCurrentAnimatorClipInfo(0);
+                        if (clips != null && clips.Length > 0 && clips[0].clip != null)
+                            motionName = clips[0].clip.name;
+                    }
+                    m_anim.speed = DoorPropMirror.SplitAnimatorSpeed(motionName, m_anim.speed, m_openSpeed, m_closeSpeed);
+                }
+                float f = DoorPropMirror.StateFraction(animState, elapsed, m_fractionAtEntry, m_openS, m_closeS);
+                m_lastFraction = f;
+                for (int i = 0; i < m_panels.Length; i++)
+                {
+                    if (m_panels[i] == null) continue;
+                    m_panels[i].localPosition = m_closedPos[i] +
+                        DoorPropMirror.IrisPanelOffset(f, m_travel[i]);
+                    if (m_rotateDeg[i] != 0f)
+                        m_panels[i].localRotation = m_closedRot[i] *
+                            Quaternion.AngleAxis(
+                                DoorPropMirror.IrisPanelAngle(f, m_rotateDeg[i]),
+                                Vector3.forward);
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(DoorPropMirror.kTag + " iris Update failed (fail open, prop frozen): " + ex.Message);
                 enabled = false;
             }
         }
