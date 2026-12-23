@@ -160,6 +160,38 @@ namespace GameMod
             return "entity_enemy_" + robotType.ToString();
         }
 
+        // Save-load restore (D3SaveRobotIdentity): poc
+        // prefab by saved D3 name from the PostLoadCleanup
+        // snapshot (case-insensitive: saved names are
+        // lowercase, poc names capitalised).
+        internal static bool TryGetPrefab(string name,
+            out GameObject prefab)
+        {
+            prefab = null;
+            if (string.IsNullOrEmpty(name))
+                return false;
+            return s_prefabSnapshot.TryGetValue(name,
+                out prefab) && prefab != null;
+        }
+
+        // True when this robot already carries a grafted
+        // D3 body child (matcen spawn or save-load restore).
+        internal static bool HasGraft(Robot robot)
+        {
+            if (robot == null || robot.transform == null)
+                return false;
+            for (int i = 0; i < robot.transform.childCount;
+                 i++)
+            {
+                Transform child =
+                    robot.transform.GetChild(i);
+                if (child != null &&
+                    IsGraftChildName(child.name))
+                    return true;
+            }
+            return false;
+        }
+
         internal static bool IsFxName(string name)
         {
             return !string.IsNullOrEmpty(name) &&

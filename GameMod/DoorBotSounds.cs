@@ -651,6 +651,51 @@ namespace GameMod
             return true;
         }
 
+        // Save-load restore (D3SaveRobotIdentity): latch
+        // D3 bot sounds under the known gname; placed
+        // claims/distance gates do not apply to a
+        // respawned bot, eligibility still does.
+        internal static bool ForceLatchSaveLoad(Robot robot,
+            string gname)
+        {
+            if (robot == null || string.IsNullOrEmpty(gname))
+                return false;
+            int id = robot.GetInstanceID();
+            BotState existing;
+            if (s_bots.TryGetValue(id, out existing) &&
+                existing.Record != null &&
+                existing.Record.Gname == gname)
+                return true;
+            D3Sidecar.SidecarData data = D3Sidecar.Get();
+            if (data == null || !RobotEligible(robot))
+                return false;
+            foreach (D3Sidecar.RobotRecord rec in data.Robots)
+            {
+                if (rec.Gname != gname ||
+                    !RecordHasActiveSound(rec))
+                    continue;
+                int bestIndex = -1;
+                float bestDist = float.MaxValue;
+                for (int i = 0; i < rec.Instances.Count; i++)
+                {
+                    float d = Vector3.Distance(
+                        robot.transform.position,
+                        rec.Instances[i].Pos);
+                    if (d < bestDist)
+                    {
+                        bestDist = d;
+                        bestIndex = i;
+                    }
+                }
+                if (bestIndex >= 0)
+                    s_claimed.Add(gname + "#" + bestIndex);
+                s_rejected.Remove(id);
+                Latch(robot, rec, "save-load");
+                return true;
+            }
+            return false;
+        }
+
         private static void LatchLevelRobots()
         {
             try

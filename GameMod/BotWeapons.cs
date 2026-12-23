@@ -870,6 +870,76 @@ namespace GameMod
             return true;
         }
 
+        // Save-load restore (D3SaveRobotIdentity): latch a
+        // respawned robot under its known D3 gname. The
+        // placed-instance claim set is already full (the
+        // placed robots deserialize replaced claimed them)
+        // and the bot may have moved far from its instance,
+        // so neither TryLatch gate applies; eligibility
+        // (variant/super/alien/guidebot) still does, so a
+        // restored bot is driven exactly as a placed one.
+        internal static bool ForceLatchSaveLoad(Robot robot,
+            string gname)
+        {
+            if (robot == null || string.IsNullOrEmpty(gname))
+                return false;
+            int id = robot.GetInstanceID();
+            BotState existing;
+            if (s_bots.TryGetValue(id, out existing) &&
+                existing.Record != null &&
+                existing.Record.Gname == gname)
+                return true;
+            D3Sidecar.SidecarData data = D3Sidecar.Get();
+            if (data == null)
+                return false;
+            D3Sidecar.BotWeaponsRecord record = null;
+            foreach (D3Sidecar.BotWeaponsRecord rec in
+                     data.BotWeapons)
+            {
+                if (rec.ConsumerActive && rec.Gname == gname)
+                {
+                    record = rec;
+                    break;
+                }
+            }
+            if (record == null ||
+                !RobotEligible(robot, record))
+                return false;
+            BotState state = MakeState(record, Time.time);
+            if (state == null)
+                return false;
+            // Claim the nearest instance (stealing the claim
+            // from the destroyed placed robot) so later
+            // matcen/container latching stays consistent.
+            int bestIndex = -1;
+            float bestDist = float.MaxValue;
+            for (int i = 0; i < record.Instances.Count; i++)
+            {
+                float d = Vector3.Distance(
+                    robot.transform.position,
+                    record.Instances[i].Pos);
+                if (d < bestDist)
+                {
+                    bestDist = d;
+                    bestIndex = i;
+                }
+            }
+            if (bestIndex >= 0)
+                s_claimed.Add(gname + "#" + bestIndex);
+            s_rejected.Remove(id);
+            s_bots[id] = state;
+            Debug.Log(kTag + " latched " + gname +
+                " (save-load) type=" + robot.robot_type +
+                " batteries=" + state.Batteries.Count +
+                (record.Unarmed
+                    ? " UNARMED (stock fire suppressed)"
+                    : ""));
+            BotKeyframeDriver.OnLatched(robot, gname);
+            ThiefSteal.OnLatched(robot, gname);
+            BotMelee.OnLatched(robot, gname);
+            return true;
+        }
+
         // Level-load scan: latch every placed robot sitting on a
         // sidecar instance before anyone moves. Greedy by distance
         // so a close pair (L1 Orbots 2.2 m apart) claims correctly.

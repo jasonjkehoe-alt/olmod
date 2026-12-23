@@ -248,6 +248,11 @@ namespace GameMod
                 id["counters"] = new JArray(
                     D3PickupCoverage
                         .CampaignSnapshotCounters());
+                // Robot identity (D3SaveRobotIdentity):
+                // gname is not in stock Game.Robots, so
+                // embed it; older DLLs ignore the field.
+                id["robots"] =
+                    D3SaveRobotIdentity.SnapshotJson();
                 root[kRootKey] = id;
                 Debug.Log(kTag + " embedded identity level=" +
                     id["level"] + " quad=" + quad +
