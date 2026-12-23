@@ -165,6 +165,44 @@ namespace GameMod
             return best;
         }
 
+        // Save-load restore (D3SaveRobotIdentity): D3
+        // starting HP under the known gname, saved current
+        // HP preserved exactly (never healed, never
+        // re-scaled by stock super/variant rules).
+        internal static bool ForceRestoreSaveLoad(
+            Robot robot, string gname, float savedHp)
+        {
+            if (robot == null || robot.m_is_guide_bot ||
+                string.IsNullOrEmpty(gname))
+                return false;
+            D3Sidecar.SidecarData data = D3Sidecar.Get();
+            if (data == null)
+                return false;
+            D3Sidecar.RobotRecord rec =
+                RecordForGname(data, gname);
+            if (rec == null || rec.Hp <= 0)
+            {
+                if (savedHp > 0f)
+                    robot.m_hp = savedHp;
+                return false;
+            }
+            robot.m_hp_starting = rec.Hp;
+            if (savedHp > 0f)
+                robot.m_hp = savedHp;
+            s_latched[robot.GetInstanceID()] = rec.Hp;
+            if (data.LevelTag != s_latchedLevelTag)
+            {
+                s_latched.Clear();
+                s_latchedLevelTag = data.LevelTag;
+            }
+            Debug.Log(kTag + " " + gname + " HP " +
+                robot.m_hp + "/" + robot.m_hp_starting +
+                " via SaveLoad at " +
+                robot.transform.position + " type=" +
+                robot.robot_type);
+            return true;
+        }
+
         private static void LevelScan(string via, bool exact)
         {
             D3Sidecar.SidecarData data = D3Sidecar.Get();

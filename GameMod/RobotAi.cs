@@ -300,6 +300,35 @@ namespace GameMod
             return best;
         }
 
+        // Save-load restore (D3SaveRobotIdentity): apply
+        // D3 AI under the known gname; the respawned bot
+        // may sit far from its placed instance, so the
+        // 6 m nearest-instance match does not apply.
+        internal static bool ForceApplySaveLoad(Robot robot,
+            string gname)
+        {
+            if (robot == null || robot.m_is_guide_bot ||
+                string.IsNullOrEmpty(gname))
+                return false;
+            D3Sidecar.SidecarData data = D3Sidecar.Get();
+            if (data == null)
+                return false;
+            foreach (D3Sidecar.RobotRecord rec in data.Robots)
+            {
+                if (rec.Gname == gname && rec.Ai != null)
+                {
+                    if (data.LevelTag != s_latchedLevelTag)
+                    {
+                        s_latched.Clear();
+                        s_latchedLevelTag = data.LevelTag;
+                    }
+                    Apply(robot, rec.Ai, gname, "SaveLoad");
+                    return true;
+                }
+            }
+            return false;
+        }
+
         private static void LevelScan(string via)
         {
             D3Sidecar.SidecarData data = D3Sidecar.Get();
