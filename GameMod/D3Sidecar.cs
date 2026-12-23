@@ -1266,6 +1266,11 @@ namespace GameMod
             public List<string> Routes = new List<string>();
             public float RadiusM; // trigger_proximity face radius
             public int RequiredCount; // distinct positions to fire
+            // Dallas guard flag indices (Dec 22 2026 save-state
+            // v2): proximity observation defers to ScriptState
+            // until every guard flag is true (L3 G8 flag9).
+            // Absent on older sidecars = empty (no deferral).
+            public List<int> GuardFlags = new List<int>();
             public bool Enable; // enable_events only
             public bool On; // spewer events only
         }
@@ -6933,6 +6938,17 @@ namespace GameMod
                 bool enable;
                 if (GetBool(entry, "enable", out enable))
                     ev.Enable = enable;
+                JArray guardFlags =
+                    entry["guard_flags"] as JArray;
+                if (guardFlags != null)
+                    foreach (JToken gf in guardFlags)
+                    {
+                        int flagIdx;
+                        if (int.TryParse(gf.ToString(),
+                                out flagIdx) &&
+                            flagIdx >= 0 && flagIdx < 1024)
+                            ev.GuardFlags.Add(flagIdx);
+                    }
                 bool on;
                 if (GetBool(entry, "on", out on))
                     ev.On = on;

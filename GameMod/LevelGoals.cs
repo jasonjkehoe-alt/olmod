@@ -1,4 +1,5 @@
 using HarmonyLib;
+using Newtonsoft.Json.Linq;
 using Overload;
 using System;
 using System.Collections.Generic;
@@ -138,6 +139,8 @@ namespace GameMod
         {
             public readonly List<GoalState> Goals =
                 new List<GoalState>();
+            public readonly List<int> CompletionOrder =
+                new List<int>();
 
             public GoalState ByIndex(int index)
             {
@@ -179,13 +182,20 @@ namespace GameMod
             public bool FireEvent(int index, string positionKey)
             {
                 GoalState g = ByIndex(index);
-                if (g == null || g.Completed || !g.ConsumerActive)
+                // Save-state v2: a disabled goal never
+                // completes by observation (Dec 22 L3 G8
+                // completed disabled on proximity). Dallas
+                // aGoalCompleted uses ForceComplete.
+                if (g == null || g.Completed ||
+                    !g.ConsumerActive || !g.Enabled)
                     return false;
                 g.EventPositionsFired.Add(positionKey);
                 if (g.EventPositionsFired.Count <
                         g.RequiredEventCount)
                     return false;
                 g.Completed = true;
+                if (!CompletionOrder.Contains(g.Index))
+                    CompletionOrder.Add(g.Index);
                 return true;
             }
 
@@ -194,13 +204,16 @@ namespace GameMod
             public bool FireItem(int index, int item)
             {
                 GoalState g = ByIndex(index);
-                if (g == null || g.Completed || !g.ConsumerActive)
+                if (g == null || g.Completed ||
+                    !g.ConsumerActive || !g.Enabled)
                     return false;
                 g.ItemsDone.Add(item);
                 if (g.ItemCount <= 0 ||
                     g.ItemsDone.Count < g.ItemCount)
                     return false;
                 g.Completed = true;
+                if (!CompletionOrder.Contains(g.Index))
+                    CompletionOrder.Add(g.Index);
                 return true;
             }
 
@@ -213,6 +226,8 @@ namespace GameMod
                     return false;
                 g.Completed = true;
                 g.Enabled = true;
+                if (!CompletionOrder.Contains(g.Index))
+                    CompletionOrder.Add(g.Index);
                 return true;
             }
 
@@ -388,13 +403,31 @@ namespace GameMod
                     (goal.Description != null
                         ? " -- " + goal.Description : ""));
             }
-            // Level-start Dallas events complete immediately.
-            foreach (D3Sidecar.GoalRecord goal in s_goals)
-                foreach (D3Sidecar.GoalEventRecord ev in
-                        goal.CompletionEvents)
-                    if (ev.Routes.Contains("level_start"))
-                        CompleteByEvent(goal, ev, "level_start");
-            RestoreFiredEvents();
+            bool v2Restore =
+                D3SaveState.HasPendingRestore(data.LevelTag);
+            if (v2Restore)
+            {
+                // Exact tracker restore; no level-start
+                // replay, no fired-event re-derivation.
+                RestoreJson(D3SaveState
+                    .PendingSection("goals"));
+                Debug.Log("[LevelGoals] D3State v2 " +
+                    "restore: exact goal state, " +
+                    s_tracker.CompletedCount + "/" +
+                    s_tracker.Goals.Count + " completed.");
+            }
+            else
+            {
+                // Level-start Dallas events complete
+                // immediately.
+                foreach (D3Sidecar.GoalRecord goal in s_goals)
+                    foreach (D3Sidecar.GoalEventRecord ev in
+                            goal.CompletionEvents)
+                        if (ev.Routes.Contains("level_start"))
+                            CompleteByEvent(goal, ev,
+                                "level_start");
+                RestoreFiredEvents();
+            }
             s_driver = new GameObject("LevelGoalsDriver");
             s_driver.AddComponent<LevelGoalsDriver>();
             AnnounceCurrent(true);
@@ -525,6 +558,21 @@ namespace GameMod
                 {
                     if (!ev.HasPos ||
                         !ev.Routes.Contains(routeKind))
+                        continue;
+                    // Disabled / Dallas guard-flag gate
+                    // (save-state v2): proximity never
+                    // completes a disabled goal, and a
+                    // guard-flag event defers to
+                    // ScriptState until flags pass.
+                    GoalTracker.GoalState gst =
+                        s_tracker.ByIndex(goal.Index);
+                    if (gst == null ||
+                        !D3SaveStateCore.GoalObserveAllowed(
+                            gst.Enabled, gst.Completed,
+                            ev.GuardFlags == null
+                                ? null
+                                : ev.GuardFlags.ToArray(),
+                            GuardFlagValues(ev)))
                         continue;
                     float reach = routeKind ==
                         "trigger_proximity" && ev.RadiusM > 0f
@@ -741,6 +789,115 @@ namespace GameMod
         // Save/load restore: completion/enable events whose
         // trigger already fired or whose switch already
         // activated apply immediately (RoomFog pattern).
+
+        private static bool[] GuardFlagValues(
+            D3Sidecar.GoalEventRecord ev)
+        {
+            if (ev.GuardFlags == null ||
+                ev.GuardFlags.Count == 0)
+                return new bool[0];
+            bool[] values = new bool[ev.GuardFlags.Count];
+            for (int i = 0; i < ev.GuardFlags.Count; i++)
+                values[i] = ScriptState.GetFlagExternal(
+                    ev.GuardFlags[i]);
+            return values;
+        }
+
+        // Save-state v2 exact tracker snapshot/restore.
+        internal static JObject SnapshotJson()
+        {
+            var o = new JObject();
+            try
+            {
+                var items = new JArray();
+                if (s_tracker != null)
+                    foreach (GoalTracker.GoalState g in
+                             s_tracker.Goals)
+                    {
+                        var e = new JObject();
+                        e["index"] = g.Index;
+                        e["enabled"] = g.Enabled;
+                        e["completed"] = g.Completed;
+                        var done = new JArray();
+                        foreach (int i in g.ItemsDone)
+                            done.Add(i);
+                        e["items_done"] = done;
+                        var fired = new JArray();
+                        foreach (string s in
+                                 g.EventPositionsFired)
+                            fired.Add(s);
+                        e["events_fired"] = fired;
+                        items.Add(e);
+                    }
+                o["items"] = items;
+                var order = new JArray();
+                if (s_tracker != null)
+                    foreach (int i in
+                             s_tracker.CompletionOrder)
+                        order.Add(i);
+                o["completion_order"] = order;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[LevelGoals] snapshot failed: " +
+                    ex.Message);
+            }
+            return o;
+        }
+
+        internal static void RestoreJson(JObject o)
+        {
+            try
+            {
+                if (o == null || s_tracker == null)
+                    return;
+                JArray items = o["items"] as JArray;
+                if (items != null)
+                    foreach (JToken t in items)
+                    {
+                        JObject e = t as JObject;
+                        if (e == null) continue;
+                        GoalTracker.GoalState g =
+                            s_tracker.ByIndex(
+                                e["index"].Value<int>());
+                        if (g == null) continue;
+                        g.Enabled =
+                            e["enabled"].Value<bool>();
+                        g.Completed =
+                            e["completed"].Value<bool>();
+                        g.ItemsDone.Clear();
+                        JArray done =
+                            e["items_done"] as JArray;
+                        if (done != null)
+                            foreach (JToken d in done)
+                                g.ItemsDone.Add(
+                                    d.Value<int>());
+                        g.EventPositionsFired.Clear();
+                        JArray fired =
+                            e["events_fired"] as JArray;
+                        if (fired != null)
+                            foreach (JToken f in fired)
+                                g.EventPositionsFired.Add(
+                                    f.ToString());
+                    }
+                s_tracker.CompletionOrder.Clear();
+                JArray order =
+                    o["completion_order"] as JArray;
+                if (order != null)
+                    foreach (JToken t in order)
+                        s_tracker.CompletionOrder.Add(
+                            t.Value<int>());
+                StateRevision++;
+                s_announcedIndex = -2;
+                AnnounceCurrent(true);
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[LevelGoals] D3State restore " +
+                    "failed (fail open): " + ex.Message);
+            }
+        }
+
         private static void RestoreFiredEvents()
         {
             try

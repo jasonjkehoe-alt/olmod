@@ -89,6 +89,10 @@ namespace GameMod
             public int Type;         // EnemyType value, -1 ?
             public float Hp;
             public float[] Pos;      // xyz
+            // Save-state v2 ObjectMapping identity.
+            public int InstId;
+            public string CustomName;
+            public bool Ghosted;
         }
 
         private static List<SavedRobot> s_pending;
@@ -245,6 +249,51 @@ namespace GameMod
                         catch (Exception) { }
                     }
                 }
+                // Save-state v2 robots: inst_id exact
+                // identity enriches stock entries.
+                JObject state = root["D3State"] as JObject;
+                JArray stateRobots = state == null
+                    ? null : state["robots"] as JArray;
+                if (stateRobots != null)
+                {
+                    var v2 = new List<SavedRobot>();
+                    foreach (JToken tok in stateRobots)
+                    {
+                        try
+                        {
+                            SavedRobot sr =
+                                ParseEmbedded(tok as JObject);
+                            if (sr != null)
+                                v2.Add(sr);
+                        }
+                        catch (Exception) { }
+                    }
+                    if (list.Count == 0)
+                    {
+                        list.AddRange(v2);
+                    }
+                    else
+                    {
+                        int[] assign2 = MatchGreedy(
+                            TypesOf(v2), PosOf(v2),
+                            TypesOf(list), PosOf(list), 5f);
+                        for (int i = 0; i < v2.Count; i++)
+                        {
+                            int j = assign2[i];
+                            if (j < 0) continue;
+                            list[j].InstId = v2[i].InstId;
+                            list[j].CustomName =
+                                v2[i].CustomName;
+                            list[j].Ghosted = v2[i].Ghosted;
+                            if (!string.IsNullOrEmpty(
+                                    v2[i].Gname))
+                                list[j].Gname = v2[i].Gname;
+                            if (!string.IsNullOrEmpty(
+                                    v2[i].Name))
+                                list[j].Name = v2[i].Name;
+                        }
+                    }
+                }
                 // Embedded gnames (future saves).
                 JObject id = root["D3Identity"] as JObject;
                 JArray idRobots = id == null
@@ -342,7 +391,8 @@ namespace GameMod
         {
             if (e == null)
                 return null;
-            string name = (string)e["name"];
+            string name = (string)e["name"] ??
+                (string)e["prefab"];
             if (PrefabNameFromSavedName(name) == null)
                 return null;
             JArray p = e["pos"] as JArray;
@@ -354,10 +404,19 @@ namespace GameMod
             catch (Exception) { }
             try { hp = e["hp"].Value<float>(); }
             catch (Exception) { }
+            int instId = 0;
+            bool ghosted = false;
+            try { instId = e["inst_id"].Value<int>(); }
+            catch (Exception) { }
+            try { ghosted = e["ghosted"].Value<bool>(); }
+            catch (Exception) { }
             return new SavedRobot {
                 Name = name,
                 Gname = (string)e["gname"],
                 Type = type, Hp = hp,
+                InstId = instId,
+                CustomName = (string)e["custom_name"],
+                Ghosted = ghosted,
                 Pos = new float[] {
                     p[0].Value<float>(), p[1].Value<float>(),
                     p[2].Value<float>() } };
@@ -375,8 +434,12 @@ namespace GameMod
             var arr = new JArray();
             try
             {
-                Robot[] robots =
-                    UnityEngine.Object.FindObjectsOfType<Robot>();
+                // Active AND chunked-out (save-state v2:
+                // stock serialize uses FindObjectsOfTypeAll;
+                // active-only dropped the chunked-out L3
+                // dronea from slot 7 identity).
+                Robot[] robots = Resources
+                    .FindObjectsOfTypeAll<Robot>();
                 if (robots == null)
                     return arr;
                 foreach (Robot robot in robots)
@@ -384,6 +447,9 @@ namespace GameMod
                     try
                     {
                         if (robot == null ||
+                            robot.gameObject == null ||
+                            robot.gameObject.scene.name ==
+                                null ||
                             robot.m_is_guide_bot ||
                             robot.transform == null)
                             continue;
@@ -395,8 +461,21 @@ namespace GameMod
                         Vector3 p = robot.transform.position;
                         var e = new JObject();
                         e["name"] = prefab;
-                        string gname =
-                            BotWeapons.D3NameFor(robot);
+                        e["inst_id"] = robot.gameObject
+                            .GetInstanceID();
+                        D3EntityTag tag = robot.gameObject
+                            .GetComponent<D3EntityTag>();
+                        string gname = tag != null &&
+                            !string.IsNullOrEmpty(tag.Gname)
+                            ? tag.Gname
+                            : BotWeapons.D3NameFor(robot);
+                        if (tag != null &&
+                            !string.IsNullOrEmpty(
+                                tag.CustomName))
+                            e["custom_name"] =
+                                tag.CustomName;
+                        e["ghosted"] =
+                            tag != null && tag.Ghosted;
                         if (!string.IsNullOrEmpty(gname))
                             e["gname"] = gname;
                         e["type"] = (int)robot.robot_type;
@@ -541,13 +620,15 @@ namespace GameMod
             D3Sidecar.SidecarData data)
         {
             Robot[] live =
-                UnityEngine.Object.FindObjectsOfType<Robot>();
+                Resources.FindObjectsOfTypeAll<Robot>();
             if (live == null || live.Length == 0)
                 return;
             var liveList = new List<Robot>();
             foreach (Robot r in live)
             {
-                if (r != null && !r.m_is_guide_bot &&
+                if (r != null && r.gameObject != null &&
+                    r.gameObject.scene.name != null &&
+                    !r.m_is_guide_bot &&
                     r.transform != null)
                     liveList.Add(r);
             }
@@ -563,6 +644,34 @@ namespace GameMod
             }
             int[] assign = MatchGreedy(savedTypes, savedPos,
                 liveTypes, livePos, kMatchMaxDistM);
+            // ObjectMapping exact identity wins over greedy
+            // (save-state v2): saved inst_id -> respawned
+            // GameObject, zero distance guessing.
+            if (SaveLoad.ObjectMapping != null)
+            {
+                var claimed = new HashSet<int>();
+                for (int s = 0; s < s_pending.Count; s++)
+                {
+                    if (s_pending[s].InstId == 0)
+                        continue;
+                    GameObject go;
+                    if (!SaveLoad.ObjectMapping.TryGetValue(
+                            s_pending[s].InstId, out go) ||
+                        go == null)
+                        continue;
+                    Robot exact = go.GetComponent<Robot>();
+                    if (exact == null) continue;
+                    int idx = liveList.IndexOf(exact);
+                    if (idx < 0 || claimed.Contains(idx))
+                        continue;
+                    // Release any greedy claim on idx.
+                    for (int s2 = 0; s2 < assign.Length; s2++)
+                        if (s2 != s && assign[s2] == idx)
+                            assign[s2] = -1;
+                    assign[s] = idx;
+                    claimed.Add(idx);
+                }
+            }
             // Gname inference for entries without one:
             // greedy nearest unclaimed same-type instance.
             Dictionary<int, string> gnames =

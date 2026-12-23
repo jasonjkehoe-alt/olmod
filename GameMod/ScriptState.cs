@@ -1,4 +1,5 @@
 using HarmonyLib;
+using Newtonsoft.Json.Linq;
 using Overload;
 using System;
 using System.Collections.Generic;
@@ -1073,6 +1074,20 @@ namespace GameMod
         }
 
         // Save/load round-trip: line format, invariant floats.
+        // Dallas names contain spaces ("Final Cartridge");
+        // store-text keys encode them (save-state v2).
+        private static string Enc(string s)
+        {
+            return (s ?? "").Replace("%", "%25")
+                .Replace(" ", "%20");
+        }
+
+        private static string Dec(string s)
+        {
+            return (s ?? "").Replace("%20", " ")
+                .Replace("%25", "%");
+        }
+
         public static string Serialize(Store store)
         {
             var sb = new StringBuilder();
@@ -1088,29 +1103,58 @@ namespace GameMod
                 sb.Append("secret 1\n");
             foreach (KeyValuePair<string, string> kv in
                      store.ObjectStates)
-                sb.Append("obj ").Append(kv.Key).Append(' ')
-                  .Append(kv.Value).Append('\n');
+                sb.Append("obj ").Append(Enc(kv.Key))
+                  .Append(' ').Append(kv.Value).Append('\n');
             foreach (KeyValuePair<string, bool> kv in
                      store.DoorLocked)
-                sb.Append("door ").Append(kv.Key).Append(' ')
+                sb.Append("door ").Append(Enc(kv.Key))
+                  .Append(' ')
                   .Append(kv.Value ? '1' : '0').Append('\n');
             foreach (string item in store.Inventory)
                 sb.Append("inv ").Append(item).Append('\n');
             foreach (KeyValuePair<int, string> kv in
                      store.SavedHandles)
                 sb.Append("saved ").Append(kv.Key).Append(' ')
-                  .Append(kv.Value).Append('\n');
+                  .Append(Enc(kv.Value)).Append('\n');
             foreach (KeyValuePair<int, int> kv in store.ScriptFires)
                 sb.Append("fires ").Append(kv.Key).Append(' ')
                   .Append(kv.Value).Append('\n');
             foreach (KeyValuePair<string, float> kv in
                      store.Shields)
-                sb.Append("shield ").Append(kv.Key).Append(' ')
+                sb.Append("shield ").Append(Enc(kv.Key))
+                  .Append(' ')
                   .Append(kv.Value.ToString("R",
                       System.Globalization.CultureInfo
                           .InvariantCulture)).Append('\n');
             foreach (string pos in store.DestroyedPos)
                 sb.Append("destroyedpos ").Append(pos)
+                  .Append('\n');
+            // Save-state v2 (Dec 22 2026): full store.
+            foreach (KeyValuePair<string, float> kv in
+                     store.AnimFrames)
+                sb.Append("anim ").Append(kv.Key).Append(' ')
+                  .Append(kv.Value.ToString("R",
+                      System.Globalization.CultureInfo
+                          .InvariantCulture)).Append('\n');
+            foreach (string g in store.AiGoals)
+                sb.Append("aigoal ").Append(g).Append('\n');
+            foreach (KeyValuePair<int, float> kv in
+                     store.ArmedTimers)
+                sb.Append("timer ").Append(kv.Key).Append(' ')
+                  .Append(kv.Value.ToString("R",
+                      System.Globalization.CultureInfo
+                          .InvariantCulture)).Append('\n');
+            foreach (string g in store.GoalsCompleted)
+                sb.Append("goalcompleted ").Append(g)
+                  .Append('\n');
+            if (store.EndLevelFired)
+                sb.Append("endlevel 1\n");
+            sb.Append("music ").Append(store.MusicRegion)
+              .Append('\n');
+            foreach (KeyValuePair<string, string> kv in
+                     store.ObjectSounds)
+                sb.Append("objsound ").Append(Enc(kv.Key))
+                  .Append(' ').Append(Enc(kv.Value))
                   .Append('\n');
             return sb.ToString();
         }
@@ -1166,11 +1210,11 @@ namespace GameMod
                         break;
                     case "obj":
                         if (parts.Length == 3)
-                            store.ObjectStates[parts[1]] = parts[2];
+                            store.ObjectStates[Dec(parts[1])] = parts[2];
                         break;
                     case "door":
                         if (parts.Length == 3)
-                            store.DoorLocked[parts[1]] =
+                            store.DoorLocked[Dec(parts[1])] =
                                 parts[2] == "1";
                         break;
                     case "inv":
@@ -1180,7 +1224,7 @@ namespace GameMod
                     case "saved":
                         if (parts.Length == 3 &&
                             int.TryParse(parts[1], out idx))
-                            store.SavedHandles[idx] = parts[2];
+                            store.SavedHandles[idx] = Dec(parts[2]);
                         break;
                     case "fires":
                         int n;
@@ -1197,11 +1241,55 @@ namespace GameMod
                                     .Float,
                                 System.Globalization.CultureInfo
                                     .InvariantCulture, out sv))
-                            store.Shields[parts[1]] = sv;
+                            store.Shields[Dec(parts[1])] = sv;
                         break;
                     case "destroyedpos":
                         if (parts.Length == 2)
                             store.DestroyedPos.Add(parts[1]);
+                        break;
+                    case "anim":
+                        float av;
+                        if (parts.Length == 3 &&
+                            float.TryParse(parts[2],
+                                System.Globalization
+                                    .NumberStyles.Float,
+                                System.Globalization
+                                    .CultureInfo
+                                    .InvariantCulture, out av))
+                            store.AnimFrames[parts[1]] = av;
+                        break;
+                    case "aigoal":
+                        store.AiGoals.Add(
+                            line.Trim().Substring(7));
+                        break;
+                    case "timer":
+                        float tv;
+                        if (parts.Length == 3 &&
+                            int.TryParse(parts[1], out idx) &&
+                            float.TryParse(parts[2],
+                                System.Globalization
+                                    .NumberStyles.Float,
+                                System.Globalization
+                                    .CultureInfo
+                                    .InvariantCulture, out tv))
+                            store.ArmedTimers[idx] = tv;
+                        break;
+                    case "goalcompleted":
+                        store.GoalsCompleted.Add(
+                            line.Trim().Substring(14));
+                        break;
+                    case "endlevel":
+                        store.EndLevelFired = parts[1] == "1";
+                        break;
+                    case "music":
+                        int mv;
+                        if (int.TryParse(parts[1], out mv))
+                            store.MusicRegion = mv;
+                        break;
+                    case "objsound":
+                        if (parts.Length == 3)
+                            store.ObjectSounds[Dec(parts[1])] =
+                                Dec(parts[2]);
                         break;
                 }
             }
@@ -1470,6 +1558,13 @@ namespace GameMod
             SwitchGraft.MarkPlayAnimPhysical(data);
             s_store = new ScriptStateCore.Store();
             s_startTime = Time.time;
+            // Save-state v2: a pending D3State restore owns
+            // script state exactly -- no DF_LOCKED re-lock,
+            // no EVT_LEVELSTART re-fire, no fired-root
+            // re-derivation (Dec 22 Antigravity report:
+            // script 0/3 re-fired on every save load).
+            bool v2Restore =
+                D3SaveState.HasPendingRestore(data.LevelTag);
             int active = 0;
             var roots = new HashSet<int>();
             foreach (D3Sidecar.ScriptStateActionRecord a in s_actions)
@@ -1492,6 +1587,8 @@ namespace GameMod
             // restore-fires (named limitation).
             foreach (D3Sidecar.DoorRecord door in data.Doors)
             {
+                if (v2Restore)
+                    break;
                 if (!door.InitialLocked ||
                     !(door.Lock == null || door.Lock == "NONE"))
                     continue;
@@ -1522,9 +1619,12 @@ namespace GameMod
                 Debug.Log(kTag + " door at " + door.Pos +
                     " initial LOCKED (DF_LOCKED).");
             }
-            // Level-start roots fire now.
+            // Level-start roots fire now (never on a v2
+            // save-load restore).
             foreach (int root in roots)
             {
+                if (v2Restore)
+                    break;
                 bool levelStart = false;
                 foreach (D3Sidecar.ScriptStateActionRecord a in
                          s_actions)
@@ -1534,10 +1634,24 @@ namespace GameMod
                 if (levelStart)
                     FireRoot(root, false);
             }
-            // Save/load restore: roots whose trigger/switch the
-            // loaded level already shows fired catch up now.
-            RestoreFiredRoots();
+            if (v2Restore)
+            {
+                RestoreStateJson(D3SaveState
+                    .PendingSection("script_state"));
+                Debug.Log(kTag + " D3State v2 restore: " +
+                    "EVT_LEVELSTART suppressed, exact " +
+                    "Dallas store restored.");
+            }
+            else
+            {
+                // Save/load restore: roots whose
+                // trigger/switch the loaded level already
+                // shows fired catch up now.
+                RestoreFiredRoots();
+            }
             BindRobotDestroyRoots();
+            if (v2Restore)
+                ApplyDeadRobotRoots();
             ApplyDue();
             s_driver = new GameObject("ScriptStateDriver");
             s_driver.AddComponent<ScriptStateDriver>();
@@ -1810,6 +1924,326 @@ namespace GameMod
             {
                 Debug.Log(kTag + " Dallas restore failed " +
                     "(fail open): " + ex.Message);
+            }
+        }
+
+
+        // ---- Save-state v2 (Dec 22 2026) ----
+
+        internal static void MarkGhostedItem(Item item)
+        {
+            if (item != null)
+                s_ghostedItems.Add(item.GetInstanceID());
+        }
+
+        internal static void SetVisibleExternal(
+            GameObject go, bool visible)
+        {
+            if (go != null)
+                SetVisible(go, visible);
+        }
+
+        // Dallas custom name whose target sits at pos
+        // (placed match for D3EntityTag tagging).
+        internal static string CustomNameAt(Vector3 pos,
+            string targetType)
+        {
+            string best = null;
+            float bestDist = 1.5f;
+            foreach (D3Sidecar.ScriptStateActionRecord a in
+                     s_actions)
+            {
+                if (a.TargetName == null || !a.HasTargetPos)
+                    continue;
+                if (targetType != null &&
+                    a.TargetType != null &&
+                    a.TargetType != targetType)
+                    continue;
+                float d = Vector3.Distance(pos, a.TargetPos);
+                if (d <= bestDist)
+                {
+                    bestDist = d;
+                    best = a.TargetName;
+                }
+            }
+            return best;
+        }
+
+        private static List<int> s_deadRobotRoots =
+            new List<int>();
+
+        private static void ApplyDeadRobotRoots()
+        {
+            foreach (RobotBinding bind in s_robotBindings)
+                if (s_deadRobotRoots.Contains(bind.Root))
+                {
+                    bind.Dead = true;
+                    s_firedRoots.Add(bind.Root);
+                }
+        }
+
+        internal static JObject SnapshotStateJson()
+        {
+            var o = new JObject();
+            try
+            {
+                if (s_store == null)
+                    return o;
+                o["store_text"] =
+                    ScriptStateCore.Serialize(s_store);
+                // Timers/pendings as remaining seconds so
+                // the absolute Now() epoch never leaks.
+                var timers = new JArray();
+                foreach (KeyValuePair<int, float> kv in
+                         s_store.ArmedTimers)
+                {
+                    var e = new JObject();
+                    e["id"] = kv.Key;
+                    e["remaining_s"] =
+                        Math.Max(0f, kv.Value - Now());
+                    timers.Add(e);
+                }
+                o["armed_timers"] = timers;
+                var pend = new JArray();
+                foreach (ScriptStateCore.Pending p in
+                         s_store.PendingList)
+                {
+                    if (p.Action == null) continue;
+                    var e = new JObject();
+                    e["root"] = p.Action.RootScript;
+                    e["script"] = p.Action.Script;
+                    e["op"] = p.Action.Op;
+                    e["target"] = p.Action.TargetName;
+                    e["at_s"] = p.Action.AtS;
+                    e["remaining_s"] =
+                        Math.Max(0f, p.Due - Now());
+                    pend.Add(e);
+                }
+                o["pending_actions"] = pend;
+                o["fired_roots"] = new JArray(
+                    new List<int>(s_firedRoots).ToArray());
+                var dead = new JArray();
+                foreach (RobotBinding bind in s_robotBindings)
+                    if (bind.Dead)
+                        dead.Add(bind.Root);
+                o["dead_robot_roots"] = dead;
+                if (s_hasClipboardPos)
+                    o["clipboard_pos"] = new JArray(
+                        s_clipboardPos.x, s_clipboardPos.y,
+                        s_clipboardPos.z);
+                // Human-readable mirrors (report schema).
+                var inv = new JArray();
+                foreach (string s in s_store.Inventory)
+                    inv.Add(s);
+                o["inventory"] = inv;
+                var flags = new JObject();
+                foreach (KeyValuePair<int, bool> kv in
+                         s_store.Flags)
+                    flags[kv.Key.ToString()] = kv.Value;
+                o["flags"] = flags;
+                var objStates = new JObject();
+                foreach (KeyValuePair<string, string> kv in
+                         s_store.ObjectStates)
+                    objStates[kv.Key] = kv.Value;
+                o["obj_states"] = objStates;
+                var doorLocked = new JObject();
+                foreach (KeyValuePair<string, bool> kv in
+                         s_store.DoorLocked)
+                    doorLocked[kv.Key] = kv.Value;
+                o["door_locked"] = doorLocked;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " snapshot state failed: " +
+                    ex.Message);
+            }
+            return o;
+        }
+
+        internal static void RestoreStateJson(JObject o)
+        {
+            try
+            {
+                if (o == null || s_store == null)
+                    return;
+                string text = o["store_text"] == null
+                    ? null : o["store_text"].ToString();
+                if (!string.IsNullOrEmpty(text))
+                {
+                    ScriptStateCore.Store restored =
+                        ScriptStateCore.Restore(text);
+                    // Preserve live player-pos wiring.
+                    restored.PlayerPos = s_store.PlayerPos;
+                    restored.HasPlayerPos =
+                        s_store.HasPlayerPos;
+                    restored.PlayerOnTerrain =
+                        s_store.PlayerOnTerrain;
+                    s_store = restored;
+                }
+                s_store.ArmedTimers.Clear();
+                JArray timers = o["armed_timers"] as JArray;
+                if (timers != null)
+                    foreach (JToken t in timers)
+                    {
+                        JObject e = t as JObject;
+                        if (e == null) continue;
+                        int id = e["id"].Value<int>();
+                        float rem =
+                            e["remaining_s"].Value<float>();
+                        s_store.ArmedTimers[id] =
+                            Now() + Math.Max(0f, rem);
+                    }
+                s_store.PendingList.Clear();
+                s_store.GuardCache.Clear();
+                JArray pend =
+                    o["pending_actions"] as JArray;
+                int pendRestored = 0;
+                if (pend != null)
+                    foreach (JToken t in pend)
+                    {
+                        JObject e = t as JObject;
+                        if (e == null) continue;
+                        int root = e["root"].Value<int>();
+                        int script = e["script"].Value<int>();
+                        string op = e["op"] == null
+                            ? null : e["op"].ToString();
+                        string target = e["target"] == null
+                            ? null : e["target"].ToString();
+                        float rem =
+                            e["remaining_s"].Value<float>();
+                        foreach (D3Sidecar
+                                 .ScriptStateActionRecord a
+                                 in s_actions)
+                        {
+                            if (a.RootScript != root ||
+                                a.Script != script ||
+                                a.Op != op ||
+                                a.TargetName != target)
+                                continue;
+                            s_store.PendingList.Add(
+                                new ScriptStateCore.Pending
+                                {
+                                    Action = a,
+                                    Due = Now() +
+                                        Math.Max(0f, rem),
+                                    Seq = s_store.NextSeq++,
+                                    Batch =
+                                        s_store.NextBatch++,
+                                });
+                            pendRestored++;
+                            break;
+                        }
+                    }
+                JArray fired = o["fired_roots"] as JArray;
+                if (fired != null)
+                    foreach (JToken t in fired)
+                        s_firedRoots.Add(t.Value<int>());
+                s_deadRobotRoots = new List<int>();
+                JArray dead =
+                    o["dead_robot_roots"] as JArray;
+                if (dead != null)
+                    foreach (JToken t in dead)
+                        s_deadRobotRoots.Add(t.Value<int>());
+                ApplyDeadRobotRoots();
+                JArray clip = o["clipboard_pos"] as JArray;
+                if (clip != null && clip.Count >= 3)
+                {
+                    s_clipboardPos = new Vector3(
+                        clip[0].Value<float>(),
+                        clip[1].Value<float>(),
+                        clip[2].Value<float>());
+                    s_hasClipboardPos = true;
+                }
+                // Physical re-apply: ghost/cloak object
+                // states + door locks land idempotently.
+                ReapplyPhysicalStates();
+                Debug.Log(kTag + " D3State script restore: " +
+                    "inventory=" + s_store.Inventory.Count +
+                    " flags=" + s_store.Flags.Count +
+                    " firedRoots=" + s_firedRoots.Count +
+                    " timers=" +
+                    s_store.ArmedTimers.Count +
+                    " pending=" + pendRestored +
+                    " deadRoots=" +
+                    s_deadRobotRoots.Count + ".");
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " D3State script restore " +
+                    "failed (fail open): " + ex.Message);
+            }
+        }
+
+        private static void ReapplyPhysicalStates()
+        {
+            foreach (KeyValuePair<string, string> kv in
+                     s_store.ObjectStates)
+            {
+                bool hide = kv.Value != null &&
+                    (kv.Value.StartsWith("ghost:1") ||
+                     kv.Value.StartsWith("cloak") ||
+                     kv.Value.StartsWith("hide"));
+                if (!hide) continue;
+                foreach (D3Sidecar.ScriptStateActionRecord a
+                         in s_actions)
+                {
+                    if (a.TargetName != kv.Key ||
+                        (a.Op != "ghost" && a.Op != "cloak" &&
+                         a.Op != "hide"))
+                        continue;
+                    // Apply as ghost-on regardless of the
+                    // recorded action's own value.
+                    var probe = new D3Sidecar
+                        .ScriptStateActionRecord
+                    {
+                        Op = "ghost",
+                        Value = 1f,
+                        TargetName = a.TargetName,
+                        TargetType = a.TargetType,
+                        TargetGname = a.TargetGname,
+                        TargetPos = a.TargetPos,
+                        HasTargetPos = a.HasTargetPos,
+                        Script = a.Script,
+                    };
+                    if (!ApplyPhysical(probe,
+                            Vector3.zero, false))
+                        s_retries.Add(new Retry
+                        {
+                            Action = probe,
+                            Deadline = Now() + kRetrySeconds,
+                        });
+                    break;
+                }
+            }
+            foreach (KeyValuePair<string, bool> kv in
+                     s_store.DoorLocked)
+            {
+                foreach (D3Sidecar.ScriptStateActionRecord a
+                         in s_actions)
+                {
+                    if (a.Op != "door_lock" ||
+                        a.TargetName != kv.Key)
+                        continue;
+                    var probe = new D3Sidecar
+                        .ScriptStateActionRecord
+                    {
+                        Op = "door_lock",
+                        Value = kv.Value ? 1f : 0f,
+                        TargetName = a.TargetName,
+                        TargetType = a.TargetType,
+                        TargetPos = a.TargetPos,
+                        HasTargetPos = a.HasTargetPos,
+                        Script = a.Script,
+                    };
+                    if (!ApplyPhysical(probe,
+                            Vector3.zero, false))
+                        s_retries.Add(new Retry
+                        {
+                            Action = probe,
+                            Deadline = Now() + kRetrySeconds,
+                        });
+                    break;
+                }
             }
         }
 
@@ -2418,8 +2852,38 @@ namespace GameMod
             return best;
         }
 
+        private static Item TaggedItem(
+            D3Sidecar.ScriptStateActionRecord a)
+        {
+            if (a.TargetName == null)
+                return null;
+            foreach (Item tagged in Resources
+                     .FindObjectsOfTypeAll<Item>())
+            {
+                if (tagged == null ||
+                    tagged.gameObject == null ||
+                    tagged.gameObject.scene.name == null)
+                    continue;
+                D3EntityTag tag = tagged.gameObject
+                    .GetComponent<D3EntityTag>();
+                if (tag != null &&
+                    tag.CustomName == a.TargetName)
+                    return tagged;
+            }
+            return null;
+        }
+
         private static void SetVisible(GameObject go, bool visible)
         {
+            D3EntityTag entityTag = go == null
+                ? null
+                : go.GetComponent<D3EntityTag>();
+            if (entityTag != null)
+            {
+                entityTag.Ghosted = !visible;
+                if (visible)
+                    entityTag.Cloaked = false;
+            }
             foreach (Renderer r in
                      go.GetComponentsInChildren<Renderer>(true))
                 // D3StockHidden_* = carrier body under a D3
@@ -2477,6 +2941,23 @@ namespace GameMod
             D3Sidecar.ScriptStateActionRecord a,
             Vector3 effPos, bool hasEffPos)
         {
+            // D3EntityTag identity first (save-state v2):
+            // exact Dallas custom name, any distance,
+            // active or chunked-out.
+            if (a.TargetName != null)
+                foreach (Robot tagged in Resources
+                         .FindObjectsOfTypeAll<Robot>())
+                {
+                    if (tagged == null ||
+                        tagged.gameObject == null ||
+                        tagged.gameObject.scene.name == null)
+                        continue;
+                    D3EntityTag tag = tagged.gameObject
+                        .GetComponent<D3EntityTag>();
+                    if (tag != null &&
+                        tag.CustomName == a.TargetName)
+                        return tagged;
+                }
             Robot robot = a.TargetGname != null
                 ? ThiefSteal.RobotForGname(a.TargetGname)
                 : null;
@@ -2546,7 +3027,8 @@ namespace GameMod
                         }
                         Item item = a.TargetType == "ITEM" ||
                                 a.TargetType == null
-                            ? Nearest<Item>(effPos,
+                            ? TaggedItem(a) ??
+                              Nearest<Item>(effPos,
                                 kTargetRadius)
                             : null;
                         if (item != null)

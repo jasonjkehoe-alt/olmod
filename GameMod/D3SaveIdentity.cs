@@ -452,10 +452,14 @@ namespace GameMod
                     // Dallas state first (fired roots +
                     // flags), then mission ids: restored
                     // inventory arms EVT_USE exactly as
-                    // an in-session grant does.
-                    ScriptState.RestorePersisted(
-                        id.DallasInventory, id.DallasFlags,
-                        id.DallasFiredRoots);
+                    // an in-session grant does. Save-state
+                    // v2 exact restore supersedes this
+                    // partial restore when present.
+                    if (!D3SaveState.HasPendingRestore(tag))
+                        ScriptState.RestorePersisted(
+                            id.DallasInventory,
+                            id.DallasFlags,
+                            id.DallasFiredRoots);
                     string mission = D3PickupCoverage
                         .MissionRestore(id.Mission);
                     if (!string.IsNullOrEmpty(mission))
