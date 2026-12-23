@@ -239,10 +239,52 @@ namespace GameMod
             return capped;
         }
 
+        // Super Laser replaces Laser (Dec 22 2026, Jason
+        // flight: cycle went Laser -> ... -> Super Laser,
+        // weaker gun still in the rotation). D3 truth
+        // (Descent3-src weapon.cpp): Laser (0) and Super
+        // Laser (5) share primary slot 0 (index % 5) and
+        // the quad flag; AddWeaponToPlayer keeps both
+        // weapon_flags, and the raw SwitchPlayerWeapon
+        // list includes both unless the pilot marks Laser
+        // WPNSEL_SKIP in the autoselect config. Jason's
+        // call: Super takes Laser's place in the cycle.
+        // owned[0] stays true internally (always-owned
+        // fallback, derive/carry/thief truth unchanged);
+        // only selection skips it while Super is owned.
+        // The other slot pairs (Vauss/MassDriver,
+        // Microwave/Napalm, Plasma/EMD, Fusion/Omega) are
+        // distinct guns, not upgrades -- both cycle.
+        internal static bool CycleVisible(bool[] owned, int idx)
+        {
+            return idx != 0 || owned == null
+                || owned.Length <= 5 || !owned[5];
+        }
+
+        // Fallback identity for dry-switch / thief-stole-
+        // selected: Super when owned, else Laser. If the
+        // thief took Super itself, owned[5] is already
+        // false and Laser is the fallback again.
+        internal static int FallbackIdentity(bool[] owned)
+        {
+            return owned != null && owned.Length > 5
+                && owned[5] ? 5 : 0;
+        }
+
+        // A restored/derived selection of Laser while Super
+        // is owned promotes to Super (legacy save/carry).
+        internal static int PromoteSelected(bool[] owned,
+            int selected)
+        {
+            return selected == 0
+                ? FallbackIdentity(owned) : selected;
+        }
+
         // Identity cycle: next owned identity that can fire,
         // walking D3 index order (shared carrier toggles
         // naturally). Returns current when nothing else can
-        // fire. Laser (0) is always owned by the caller.
+        // fire. Laser (0) is always owned by the caller but
+        // is skipped while Super Laser (5) is owned.
         internal static int CycleNext(bool[] owned, bool[] canFire,
             int current, bool prev)
         {
@@ -250,7 +292,8 @@ namespace GameMod
             {
                 int idx = ((current + (prev ? -step : step)) % 10
                     + 10) % 10;
-                if (owned[idx] && canFire[idx])
+                if (owned[idx] && canFire[idx]
+                    && CycleVisible(owned, idx))
                     return idx;
             }
             return current;
@@ -956,7 +999,8 @@ namespace GameMod
                 Math.Max(s_gunboyCount, gunboy));
             if (selected >= 0 && selected < 10 &&
                 s_owned[selected])
-                s_selected = selected;
+                s_selected = PromoteSelected(s_owned,
+                    selected);
             ApplyCarrierState("campaign carry");
             s_enforceUntil = Time.time + kEnforceSeconds;
             Debug.Log(kTag + " campaign carry restored: " +
@@ -1346,6 +1390,7 @@ namespace GameMod
             }
             if (!s_owned[s_selected])
                 s_selected = 0;
+            s_selected = PromoteSelected(s_owned, s_selected);
         }
 
         private static bool ItemPresentAt(
@@ -1883,7 +1928,8 @@ namespace GameMod
             if (index == 5)
                 s_superLaser = false;
             if (s_selected == index)
-                SelectIdentity(0, "thief stole selected");
+                SelectIdentity(FallbackIdentity(s_owned),
+                    "thief stole selected");
             Debug.Log(kTag + " thief stole primary " + index
                 + " ammo=" + ammoTaken);
             return true;
@@ -1945,7 +1991,9 @@ namespace GameMod
         internal static int SuperGrantSelect(bool wasOwned,
             int selected)
         {
-            return wasOwned ? selected : 5;
+            // Already-owned grant keeps the selection,
+            // except the weaker Laser promotes to Super.
+            return wasOwned && selected != 0 ? selected : 5;
         }
 
         // Super Laser pickup grant (Dec 20 2026 fix):
@@ -2525,7 +2573,8 @@ namespace GameMod
                 StopLoop();
                 Debug.Log(kTag + " Vauss dry (ammo " + s_ammo[1] +
                     "); selecting Laser");
-                SelectIdentity(0, "vauss dry");
+                SelectIdentity(FallbackIdentity(s_owned),
+                    "vauss dry");
                 return true;
             }
             s_ammo[1] -= cost;
@@ -2576,7 +2625,8 @@ namespace GameMod
                 StopLoop();
                 Debug.Log(kTag + " Napalm dry (ammo " + s_ammo[7] +
                     "); selecting Laser");
-                SelectIdentity(0, "napalm dry");
+                SelectIdentity(FallbackIdentity(s_owned),
+                    "napalm dry");
                 return true;
             }
             s_ammo[7] -= cost;
@@ -3056,7 +3106,8 @@ namespace GameMod
                 ship.m_refire_time = 0.5f;
                 Debug.Log(kTag + " MassDriver dry (ammo " +
                     s_ammo[6] + "); selecting Laser");
-                SelectIdentity(0, "massdriver dry");
+                SelectIdentity(FallbackIdentity(s_owned),
+                    "massdriver dry");
                 return;
             }
             s_ammo[6] -= cost;
