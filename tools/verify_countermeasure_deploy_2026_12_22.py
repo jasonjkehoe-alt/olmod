@@ -85,9 +85,14 @@ check("input: poll IsPressed wheel / JustPressed drop",
       "CCInputExt.COUNTERMEASURE_WHEEL" in cm and
       "Controls.JustPressed((CCInput)" in cm and
       "CCInputExt.COUNTERMEASURE_DROP" in cm)
-check("input: F7 hold / F8 tap fallback",
-      "Input.GetKey(KeyCode.F7)" in cm and
-      "Input.GetKeyDown(KeyCode.F8)" in cm)
+# Dec 22 20:40 CT default-bindings slice: F7/F8
+# hardcoded fallback removed (F8 = stock QUICKSAVE);
+# defaults are real bindings (wheel Back/View+F7,
+# drop D-Pad Left+V) in ControlsExt.cs, verified by
+# verify_countermeasure_default_bindings_2026_12_22.py.
+check("input: no F7/F8 hardcoded fallback",
+      "Input.GetKey(KeyCode.F7)" not in cm and
+      "Input.GetKeyDown(KeyCode.F8)" not in cm)
 
 # ---- Source: wheel ----
 for label in ["Gunboy", "Chaff", "Proximity Mine",

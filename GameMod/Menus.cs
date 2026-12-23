@@ -2552,8 +2552,10 @@ namespace GameMod {
             uie.SelectAndDrawControlOption("TOGGLE LOADOUT PRIMARY", position, (int)CCInputExt.TOGGLE_LOADOUT_PRIMARY, joystick);
             position.y += 48f;
             // D3 countermeasures (Dec 22 2026): hold wheel to
-            // pick, tap drop to deploy. Unbound until Jason
-            // binds two free buttons here.
+            // pick, tap drop to deploy. Defaults if unbound:
+            // wheel Back/View + F7, drop D-Pad Left + V
+            // (CountermeasureDefaultBindings, ControlsExt.cs);
+            // rebindable here.
             uie.SelectAndDrawControlOption("COUNTERMEASURE WHEEL", position, (int)CCInputExt.COUNTERMEASURE_WHEEL, joystick);
             position.y += 48f;
             uie.SelectAndDrawControlOption("COUNTERMEASURE DROP", position, (int)CCInputExt.COUNTERMEASURE_DROP, joystick);
