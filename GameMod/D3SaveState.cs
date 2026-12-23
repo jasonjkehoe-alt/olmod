@@ -1399,10 +1399,10 @@ namespace GameMod
     }
 
     // Native modal with the exact mismatch on REFUSE_LOUD.
-    [HarmonyPatch(typeof(UIManager), "DrawSaveLoadError")]
+    [HarmonyPatch(typeof(UIElement), "DrawSaveLoadError")]
     internal static class D3SaveState_DrawSaveLoadError
     {
-        private static bool Prefix(bool save)
+        private static bool Prefix(UIElement __instance, bool save)
         {
             try
             {
@@ -1410,7 +1410,7 @@ namespace GameMod
                     string.IsNullOrEmpty(
                         D3SaveState.RefusalMessage))
                     return true;
-                MethodInfo m = typeof(UIManager).GetMethod(
+                MethodInfo m = typeof(UIElement).GetMethod(
                     "DrawMessage",
                     BindingFlags.NonPublic |
                     BindingFlags.Static |
@@ -1423,7 +1423,7 @@ namespace GameMod
                     args[1] = D3SaveState.RefusalMessage;
                 for (int i = 2; i < ps.Length; i++)
                     args[i] = ps[i].DefaultValue;
-                m.Invoke(null, args);
+                m.Invoke(__instance, args);
                 return false;
             }
             catch (Exception)
