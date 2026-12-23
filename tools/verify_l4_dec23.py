@@ -186,7 +186,7 @@ def main():
                   "IsTrivialGuard", "movie_end root"):
         check("ScriptState contains %s" % token,
               token in ss)
-    rc, diff = git(args.repo, "diff", args.base)
+    rc, diff = git(args.repo, "diff", args.base, "--", "GameMod")
     added = "\n".join(
         l for l in diff.splitlines()
         if l.startswith("+") and not l.startswith("+++"))

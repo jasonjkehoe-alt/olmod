@@ -134,7 +134,7 @@ def main():
     for tok in ("SuperModeStep","SuperDesiredVelocity","LaserSightEnd","DriveSuper","D3SuperThiefLaserSight"):
         check("ThiefSteal contains %s"%tok,tok in ts)
     check("ScriptState RobotDestroyFires + rebind", "RobotDestroyFires" in ss and "rebound" in ss)
-    rc,diff=git(args.repo,"diff",args.base)
+    rc,diff=git(args.repo,"diff",args.base,"--","GameMod")
     added="\n".join(l for l in diff.splitlines() if l.startswith("+") and not l.startswith("+++"))
     for lit in ("d3_sp_level03","519.4","740.7","Final Cartridge"):
         check("no added code literal %s"%lit,('"%s"'%lit) not in added)
