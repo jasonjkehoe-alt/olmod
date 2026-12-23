@@ -87,6 +87,8 @@ namespace GameMod
         // latched; preload+cache while bundle still loaded).
         internal const int PrioPostLoadPrefixGuideBotReskin = 907;
         internal const int PrioPostLoadPrefixSwitchGraft = 906;
+        // Superthief skin prefab preload (Dec 22 2026).
+        internal const int PrioPostLoadPrefixSuperThief = 905;
         // PostLoadCleanup postfixes (act on activated scene).
         internal const int PrioPostLoadPostfixReflectionProbeFix = 560;
         internal const int PrioPostLoadPostfixDoorSkin = 550;

@@ -746,10 +746,18 @@ namespace GameMod
                 if (proj == ProjPrefab.none ||
                     !Enum.IsDefined(typeof(ProjPrefab), proj))
                 {
+                    // Dec 22 2026 superthief: one unrepresentable
+                    // battery (Laser Level 5, no Overload recipe)
+                    // must not drop the whole record -- the
+                    // representable homing battery, steal, skin
+                    // and keyframes still drive. Named earmark:
+                    // that battery stays silent until a recipe
+                    // exists (converter side).
                     Debug.Log(kTag + " unknown proj '" + bat.Proj +
                         "' for " + record.Gname + " " + bat.Weapon +
-                        " -- record not driven");
-                    return null;
+                        " -- battery skipped (named earmark), " +
+                        "record still driven");
+                    continue;
                 }
                 List<ProjPrefab> stepProjs = null;
                 if (bat.Steps != null)
@@ -792,13 +800,37 @@ namespace GameMod
             return state;
         }
 
+        // Thief identities latch even when the converter marked
+        // the record consumer-inactive (Dec 22 2026 L3 flight:
+        // superthief consumer_active=false because its Laser
+        // Level 5 battery has no recipe, so NOTHING latched --
+        // no steal tracking, no keyframes, no D3 skin; the
+        // ghosted stock CLAWBOTB roamed audible + invisible).
+        // Steal/skin/keyframes are identity mechanics, not
+        // weapon recipes. Pure, verifier-driven.
+        internal static bool RecordLatchable(string gname,
+            bool consumerActive)
+        {
+            return consumerActive || gname == "Thiefbot" ||
+                gname == "superthief";
+        }
+
         private static bool RobotEligible(Robot robot,
             D3Sidecar.BotWeaponsRecord record)
         {
             bool typeMatches = record.EnemyType == null ||
                 robot.robot_type.ToString() == record.EnemyType;
-            return GateDecision(true, record.ConsumerActive, typeMatches,
-                robot.m_variant, robot.m_super, robot.m_alien,
+            bool thief = record.Gname == "Thiefbot" ||
+                record.Gname == "superthief";
+            return GateDecision(true,
+                RecordLatchable(record.Gname,
+                    record.ConsumerActive),
+                typeMatches,
+                robot.m_variant,
+                // A thief identity proven by sidecar instance
+                // position is not a stock super variant.
+                thief ? false : robot.m_super,
+                robot.m_alien,
                 robot.m_is_guide_bot);
         }
 
@@ -819,7 +851,8 @@ namespace GameMod
             float bestDist = float.MaxValue;
             foreach (D3Sidecar.BotWeaponsRecord record in data.BotWeapons)
             {
-                if (!record.ConsumerActive)
+                if (!RecordLatchable(record.Gname,
+                        record.ConsumerActive))
                     continue;
                 if (record.EnemyType != null &&
                     robot.robot_type.ToString() != record.EnemyType)
@@ -864,8 +897,12 @@ namespace GameMod
                 state.Batteries.Count
                 + (bestRecord.Unarmed ? " UNARMED (stock fire "
                    + "suppressed)" : ""));
-            BotKeyframeDriver.OnLatched(robot, bestRecord.Gname);
+            // Thief first: the superthief skin graft renames
+            // the stock moving_sm hierarchy so the keyframe
+            // driver binds the real superthief rig (22 tracks),
+            // not the ClawbotB/thiefbot carrier (16).
             ThiefSteal.OnLatched(robot, bestRecord.Gname);
+            BotKeyframeDriver.OnLatched(robot, bestRecord.Gname);
             BotMelee.OnLatched(robot, bestRecord.Gname);
             return true;
         }
@@ -890,7 +927,8 @@ namespace GameMod
                     foreach (D3Sidecar.BotWeaponsRecord record in
                              data.BotWeapons)
                     {
-                        if (!record.ConsumerActive)
+                        if (!RecordLatchable(record.Gname,
+                                record.ConsumerActive))
                             continue;
                         if (record.EnemyType != null &&
                             robot.robot_type.ToString() != record.EnemyType)
@@ -967,7 +1005,8 @@ namespace GameMod
                     foreach (D3Sidecar.BotWeaponsRecord record in
                              data.BotWeapons)
                     {
-                        if (!record.ConsumerActive)
+                        if (!RecordLatchable(record.Gname,
+                                record.ConsumerActive))
                             continue;
                         foreach (D3Sidecar.BotWeaponBatteryRecord bat
                                  in record.Batteries)

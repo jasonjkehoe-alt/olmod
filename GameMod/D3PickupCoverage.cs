@@ -1053,6 +1053,14 @@ namespace GameMod
                 case kGrantMission:
                     s_mission.Add(spec.Id);
                     extra = "mission inventory flag set";
+                    // Dec 22 2026 L3 superthief intro: feed the
+                    // Dallas inventory so EVT_USE root 48 can
+                    // fire (flag 9 -> DataTransferSwitch root
+                    // 60 -> intro timers). The grant bypassed
+                    // script 28's inv_add, so the chain died.
+                    if (spec.Id == "datacartridge")
+                        ScriptState.AddInventoryExternal(
+                            "Original Cartridge");
                     break;
                 case kGrantBuddy:
                     s_buddy.Add(spec.Id);

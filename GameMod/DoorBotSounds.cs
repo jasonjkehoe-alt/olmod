@@ -1270,8 +1270,12 @@ namespace GameMod
                             AttachAmbient(state);
                         if (state.Ambient != null)
                         {
+                            // Ghosted/cloaked bot is not in
+                            // the world: no ambient (Dec 22
+                            // 2026 invisible superthief).
                             bool want = alive && hasPlayer &&
-                                playerDist <= ambient.MaxDistM;
+                                playerDist <= ambient.MaxDistM &&
+                                ThiefSteal.IsVisible(robot);
                             bool sourceActive =
                                 state.Ambient.isActiveAndEnabled;
                             int decision = AmbientDecision(want,
@@ -1310,7 +1314,8 @@ namespace GameMod
                         bool visible = false;
                         try
                         {
-                            visible = robot.TargetVisible();
+                            visible = robot.TargetVisible() &&
+                                ThiefSteal.IsVisible(robot);
                         }
                         catch
                         {
