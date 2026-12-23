@@ -6056,11 +6056,50 @@ namespace GameMod
                 s_activeLegName = matched.Name;
                 s_activeLegNextIndex = -1;
             }
-            if (!EvalSidecarLegPure(matched, fromSeg, toSeg, botPos,
-                ref s_activeLegNextIndex, out dest))
-                return false;
-            dest = ClampSidecarLegDestinationY(dest, fromSeg, toSeg,
-                botPos);
+            // Dec 22 L3 flight 2 -- Y-clamp collapse deadlock.
+            // EvalSidecarLegPure's reach test uses the RAW waypoint:
+            // a non-monotonic waypoint far above the leg volume
+            // (raw distance >> reach) is never "reached", but the
+            // Y-clamp below can collapse its destination onto the
+            // bot itself when the bot is already at the waypoint's
+            // XZ at leg-centre height. The leg then frame-final
+            // re-asserts a self-destination forever: no drive, and
+            // every stall sensor gated on dest > 1 m away stays
+            // blind (L3 r81_n0_n1_rev 3087->3088: waypoint
+            // (191.2, 33.6, 137.6), leg Y -12.2..19.7, clamp dest
+            // (191.2, 3.8, 137.6) == bot, frozen ~17k dest lines
+            // until stock deactivated the bot). Universal rule:
+            // a waypoint whose CLAMPED destination is within reach
+            // is reached in clamped space -- advance past it and
+            // re-evaluate; if every remaining waypoint collapses,
+            // hand back to stock instead of self-aiming. Legs the
+            // clamp does not touch (incl. L1 hand legs) are
+            // byte-for-byte the old path.
+            float legReach = (matched.ReachM > 0f)
+                ? matched.ReachM : kWaypointReach;
+            for (int guard = 0; guard <= matched.Waypoints.Count; guard++)
+            {
+                if (!EvalSidecarLegPure(matched, fromSeg, toSeg, botPos,
+                    ref s_activeLegNextIndex, out dest))
+                    return false;
+                Vector3 rawDest = dest;
+                dest = ClampSidecarLegDestinationY(dest, fromSeg, toSeg,
+                    botPos);
+                bool collapsed = Mathf.Abs(dest.y - rawDest.y) > 0.01f &&
+                    Vector3.Distance(botPos, dest) < legReach;
+                if (!collapsed)
+                    break;
+                if (matched.Mode != "non_monotonic")
+                    return false; // no sticky index to advance: stock owns it
+                Debug.Log("[GuidebotSteering] sidecar-leg waypoint " +
+                    s_activeLegNextIndex + " of " + matched.Name +
+                    " reached in Y-clamped space (raw dest " +
+                    rawDest.ToString() + ", clamped " + dest.ToString() +
+                    " at bot) -- advancing");
+                s_activeLegNextIndex++;
+                if (guard == matched.Waypoints.Count)
+                    return false;
+            }
             legName = matched.Name;
             wantReassert = matched.Reassert;
             return true;

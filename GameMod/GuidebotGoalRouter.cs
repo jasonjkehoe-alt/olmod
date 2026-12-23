@@ -1075,7 +1075,17 @@ namespace GameMod
                 {
                     s_nextTargetRefreshTime = now + kMovingTargetRefreshSeconds;
                     D3Sidecar.GoalRecord rec = LevelGoals.GetRecordByIndex(s_activeGoalIndex);
+                    // Dec 22 L3 flight 2: the destroyed-item switch
+                    // is only meaningful for destroy goals (the same
+                    // gate ResolveLiveTargetPos uses). A multi-item
+                    // dallas goal (L3 Acquire the Data Cartridge:
+                    // thief + cartridge) has no robot/destroyable
+                    // at the target pos, so IsLiveTargetDeadAt read
+                    // "destroyed" every refresh -- 54 re-activations
+                    // + scene scans in one flight tail.
                     if (rec != null && rec.Items != null && rec.Items.Count > 1 &&
+                        (rec.CompMode == "destroy" ||
+                         rec.CompMode == "player_weapon") &&
                         IsLiveTargetDeadAt(s_activeTargetPos))
                     {
                         Debug.Log(kTag + " current target item destroyed; switching to next live item");
