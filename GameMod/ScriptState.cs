@@ -1245,6 +1245,13 @@ namespace GameMod
             public Robot Bot;
             public bool Dead;
         }
+        // Dallas position clipboard (Dec 22 2026 superthief
+        // intro): aStoreObjectInPositionClipboard records the
+        // target's placed pos; aMoveObjectToPositionClipboard
+        // teleports its target there. Was recorded-only, so
+        // the intro thief never arrived at the upload nodes.
+        private static Vector3 s_clipboardPos;
+        private static bool s_hasClipboardPos;
         private static List<RobotBinding> s_robotBindings =
             new List<RobotBinding>();
 
@@ -1425,6 +1432,25 @@ namespace GameMod
                 value + ".");
         }
 
+        // Inventory feed from pickup grants (Dec 22 2026 L3:
+        // the data cartridge is granted by D3PickupCoverage,
+        // bypassing Dallas script 28's inv_add, so EVT_USE
+        // root 48 never saw it in inventory, flag 9 never
+        // set, DataTransferSwitch root 60 guard-held, and
+        // the SuperThief intro never fired). Feeding the
+        // Dallas object name lets the auto-use guard run.
+        internal static void AddInventoryExternal(string name)
+        {
+            if (s_store == null || name == null)
+                return;
+            if (!s_store.Inventory.Contains(name))
+            {
+                s_store.Inventory.Add(name);
+                Debug.Log(kTag + " external inventory += " +
+                    name + ".");
+            }
+        }
+
         // EVT_MATCEN_CREATE roots (slice 2): fire on the
         // matching matcen spawn (nearest root_pos within 6 m,
         // the MatcenD3Consumer match tolerance; roots with no
@@ -1551,7 +1577,9 @@ namespace GameMod
                             " action(s) scheduled.");
                 }
                 if ((a.PhysicalActive ||
-                     ScriptStateCore.IsDoorOp(a)) &&
+                     ScriptStateCore.IsDoorOp(a) ||
+                     a.Op == "clipboard_store" ||
+                     a.Op == "clipboard_move") &&
                     !ApplyPhysical(a, pending.EventPos,
                         pending.HasEventPos))
                 {
@@ -2003,7 +2031,11 @@ namespace GameMod
         {
             foreach (Renderer r in
                      go.GetComponentsInChildren<Renderer>(true))
-                if (r != null)
+                // D3StockHidden_* = carrier body under a D3
+                // skin graft (superthief): unghost must not
+                // resurrect it alongside the real model.
+                if (r != null && !r.gameObject.name.StartsWith(
+                        ThiefSteal.kStockHiddenPrefix))
                     r.enabled = visible;
             foreach (Collider c in
                      go.GetComponentsInChildren<Collider>(true))
@@ -2036,13 +2068,32 @@ namespace GameMod
                             (a.Op == "ghost" && a.Value == 0f);
                         if (!hasEffPos)
                             return true;
-                        Robot robot = Nearest<Robot>(effPos,
-                            kTargetRadius);
+                        // Identity bind first (Dec 22 2026): a
+                        // ghosted thief roams, so nearest-at-
+                        // placed-pos misses and the intro
+                        // unghost silently gave up -- Jason's
+                        // invisible superthief. The tracked
+                        // instance is the target wherever it is.
+                        Robot robot = a.TargetGname != null
+                            ? ThiefSteal.RobotForGname(
+                                a.TargetGname)
+                            : null;
+                        if (robot == null)
+                            robot = Nearest<Robot>(effPos,
+                                kTargetRadius);
                         if (robot != null)
                         {
                             SetVisible(robot.gameObject, visible);
                             if (visible)
                                 robot.RevealRobot();
+                            Debug.Log(kTag + " " + a.Op + " " +
+                                a.TargetName + " visible=" +
+                                visible + " at " +
+                                robot.transform.position +
+                                " (script " + a.Script + ").");
+                            if (a.Op == "uncloak" &&
+                                a.TargetGname == "superthief")
+                                ThiefSteal.AnnounceIntro(robot);
                             return true;
                         }
                         Item item = Nearest<Item>(effPos,
@@ -2064,6 +2115,66 @@ namespace GameMod
                         if (prop != null)
                         {
                             SetVisible(prop.gameObject, visible);
+                            return true;
+                        }
+                        return false;
+                    }
+                    case "clipboard_store":
+                    {
+                        if (a.HasTargetPos)
+                        {
+                            s_clipboardPos = a.TargetPos;
+                            s_hasClipboardPos = true;
+                            Debug.Log(kTag +
+                                " clipboard_store " +
+                                a.TargetName + " pos=" +
+                                s_clipboardPos + " (script " +
+                                a.Script + ").");
+                        }
+                        return true;
+                    }
+                    case "clipboard_move":
+                    {
+                        if (!s_hasClipboardPos)
+                        {
+                            Debug.Log(kTag +
+                                " clipboard_move " +
+                                a.TargetName +
+                                " skipped: clipboard empty " +
+                                "(script " + a.Script + ").");
+                            return true;
+                        }
+                        Robot robot = a.TargetGname != null
+                            ? ThiefSteal.RobotForGname(
+                                a.TargetGname)
+                            : null;
+                        if (robot == null && hasEffPos)
+                            robot = Nearest<Robot>(effPos,
+                                kTargetRadius);
+                        if (robot != null)
+                        {
+                            robot.transform.position =
+                                s_clipboardPos;
+                            Debug.Log(kTag +
+                                " clipboard_move " +
+                                a.TargetName + " -> " +
+                                s_clipboardPos + " (script " +
+                                a.Script + ").");
+                            return true;
+                        }
+                        Item item = hasEffPos
+                            ? Nearest<Item>(effPos,
+                                kTargetRadius)
+                            : null;
+                        if (item != null)
+                        {
+                            item.transform.position =
+                                s_clipboardPos;
+                            Debug.Log(kTag +
+                                " clipboard_move item " +
+                                a.TargetName + " -> " +
+                                s_clipboardPos + " (script " +
+                                a.Script + ").");
                             return true;
                         }
                         return false;

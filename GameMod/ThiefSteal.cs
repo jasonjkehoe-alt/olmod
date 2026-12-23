@@ -123,6 +123,31 @@ namespace GameMod
     // recovery either way). Identity: BotWeapons
     // latch (Thiefbot/superthief gnames only).
     // Fail-open everywhere.
+    // Superthief D3 skin preload (Dec 22 2026, GuideBot
+    // reskin pattern): entity_enemy_Superthief is a real poc
+    // prefab (superthief.OOF, 18 mesh submodels + fi_mat_
+    // superthief_* materials) but the .sp spawns the bot as
+    // CLAWBOTB, so without this graft it wears the thiefbot
+    // body -- and in Jason's Dec 22 L3 flight it wore nothing
+    // at all (Dallas ghost never lifted, see ScriptState).
+    // Cache the prefab while the poc bundle is still loaded
+    // in PostLoadCleanup; the graft runs at latch.
+    [HarmonyPatch(typeof(UserLevelLoader), "PostLoadCleanup")]
+    [HarmonyPriority(
+        LevelLifecycle.PrioPostLoadPrefixSuperThief)]
+    public class UserLevelLoader_PostLoadCleanup_SuperThief
+    {
+        static void Prefix()
+        {
+            try { ThiefSteal.PreloadSkin(); }
+            catch (Exception ex)
+            {
+                Debug.Log("[D3Thief] PostLoadCleanup skin " +
+                    "preload failed (fail open): " + ex.Message);
+            }
+        }
+    }
+
     internal static class ThiefSteal
     {
         internal const string kTag = "[D3Thief]";
@@ -240,6 +265,11 @@ namespace GameMod
         private static readonly Dictionary<string, AudioClip>
             s_clips = new Dictionary<string, AudioClip>();
         private static GameObject s_ticker;
+        private static GameObject s_skinPrefab;
+        private static AudioClip s_introClip;
+        internal const string kSkinChild = "D3SuperThiefVisual";
+        internal const string kStockHiddenPrefix =
+            "D3StockHidden_";
         private static bool s_automapStolen;
         private static bool[] s_automapSnapshot;
         private static bool s_headlightStolen;
@@ -265,6 +295,8 @@ namespace GameMod
                     Debug.Log(kTag + " tracking " + gname
                         + " (steal on bump, drop on death)");
                 }
+                if (isSuper)
+                    GraftSuperSkin(robot);
                 EnsureTicker();
                 LoadClips();
             }
@@ -464,9 +496,14 @@ namespace GameMod
                 }
                 float dist = Vector3.Distance(
                     robot.transform.position, playerPos);
+                // Ghosted/cloaked thieves do not steal (Dec 22
+                // 2026: the Dallas-ghosted superthief roamed
+                // invisible + audible; D3 ghost = not in the
+                // world until the intro unghosts it).
                 if (dist <= BumpRadius(robot,
                         player.c_player_ship)
-                    && Time.time >= state.RearmAt)
+                    && Time.time >= state.RearmAt
+                    && IsVisible(robot))
                 {
                     state.RearmAt = Time.time + 1.5f;
                     Bump(state);
@@ -1081,6 +1118,214 @@ namespace GameMod
                 Debug.Log(kTag + " SpawnDrop failed: "
                     + ex.Message);
                 return false;
+            }
+        }
+
+        // Visible = any non-stock-hidden renderer enabled.
+        // Pure core verifier-driven via the name rule.
+        internal static bool RendererCountsVisible(
+            string goName, bool enabled)
+        {
+            return enabled && (goName == null ||
+                !goName.StartsWith(kStockHiddenPrefix));
+        }
+
+        internal static bool IsVisible(Robot robot)
+        {
+            if (robot == null)
+                return false;
+            foreach (Renderer r in robot
+                         .GetComponentsInChildren<Renderer>(
+                             true))
+                if (r != null && RendererCountsVisible(
+                        r.gameObject.name, r.enabled))
+                    return true;
+            return false;
+        }
+
+        // ScriptState ghost/cloak binding: the tracked thief
+        // instance itself, wherever it has roamed -- never a
+        // nearest-robot guess at its placed position.
+        internal static Robot RobotForGname(string gname)
+        {
+            foreach (KeyValuePair<int, ThiefState> kv
+                     in s_thieves)
+            {
+                ThiefState st = kv.Value;
+                if (st.Robot == null)
+                    continue;
+                if ((gname == "superthief" && st.Super) ||
+                    (gname == "Thiefbot" && !st.Super))
+                    return st.Robot;
+            }
+            return null;
+        }
+
+        internal static void PreloadSkin()
+        {
+            s_skinPrefab = null;
+            s_introClip = null;
+            foreach (AssetBundle bundle in
+                     AssetBundle.GetAllLoadedAssetBundles())
+            {
+                if (bundle == null)
+                    continue;
+                if (s_skinPrefab == null)
+                    s_skinPrefab = bundle.LoadAsset<GameObject>(
+                        "entity_enemy_Superthief");
+                if (s_introClip == null)
+                    s_introClip = bundle.LoadAsset<AudioClip>(
+                        "RbtSuperThiefIntroB");
+                if (s_skinPrefab != null &&
+                    s_introClip != null)
+                    break;
+            }
+            Debug.Log(kTag + " superthief skin preload: prefab="
+                + (s_skinPrefab != null)
+                + " introClip=" + (s_introClip != null)
+                + " (PostLoadCleanup prefix, bundle loaded)");
+        }
+
+        // Real D3 superthief body over the CLAWBOTB carrier.
+        // Stock renderers hidden + renamed (ScriptState
+        // SetVisible skips D3StockHidden_* so unghost never
+        // resurrects the thiefbot body); stock moving_sm*
+        // renamed so BotKeyframeDriver binds the graft rig.
+        // Ghost state is preserved: graft renderers copy the
+        // carrier's pre-graft visibility.
+        private static void GraftSuperSkin(Robot robot)
+        {
+            try
+            {
+                if (robot == null ||
+                    robot.transform.Find(kSkinChild) != null)
+                    return;
+                GameObject prefab = s_skinPrefab;
+                if (prefab == null)
+                {
+                    foreach (AssetBundle bundle in AssetBundle
+                                 .GetAllLoadedAssetBundles())
+                    {
+                        if (bundle == null)
+                            continue;
+                        prefab = bundle.LoadAsset<GameObject>(
+                            "entity_enemy_Superthief");
+                        if (prefab != null)
+                            break;
+                    }
+                }
+                if (prefab == null)
+                {
+                    Debug.Log(kTag + " superthief skin: poc " +
+                        "entity_enemy_Superthief missing; " +
+                        "carrier body stands (fail open)");
+                    return;
+                }
+                bool wasVisible = IsVisible(robot);
+                GameObject graft = UnityEngine.Object
+                    .Instantiate(prefab, robot.transform,
+                        false);
+                graft.name = kSkinChild;
+                graft.transform.localPosition = Vector3.zero;
+                graft.transform.localRotation =
+                    Quaternion.identity;
+                graft.transform.localScale = Vector3.one;
+                // Visual only: no second robot/rigidbody/
+                // colliders/lights inside the carrier.
+                foreach (MonoBehaviour mb in graft
+                             .GetComponentsInChildren<
+                                 MonoBehaviour>(true))
+                    if (mb != null)
+                        UnityEngine.Object.Destroy(mb);
+                foreach (Rigidbody rb in graft
+                             .GetComponentsInChildren<
+                                 Rigidbody>(true))
+                    if (rb != null)
+                        UnityEngine.Object.Destroy(rb);
+                foreach (Collider c in graft
+                             .GetComponentsInChildren<
+                                 Collider>(true))
+                    if (c != null)
+                        UnityEngine.Object.Destroy(c);
+                foreach (Light l in graft
+                             .GetComponentsInChildren<
+                                 Light>(true))
+                    if (l != null)
+                        l.enabled = false;
+                int graftRenderers = 0;
+                foreach (Renderer r in graft
+                             .GetComponentsInChildren<
+                                 Renderer>(true))
+                {
+                    if (r == null)
+                        continue;
+                    r.enabled = wasVisible;
+                    graftRenderers++;
+                }
+                int hidden = 0;
+                foreach (Transform t in robot
+                             .GetComponentsInChildren<
+                                 Transform>(true))
+                {
+                    if (t == null ||
+                        t.IsChildOf(graft.transform) ||
+                        t == robot.transform)
+                        continue;
+                    if (t.name.StartsWith("moving_sm"))
+                        t.name = kStockHiddenPrefix + t.name;
+                }
+                foreach (Renderer r in robot
+                             .GetComponentsInChildren<
+                                 Renderer>(true))
+                {
+                    if (r == null ||
+                        r.transform.IsChildOf(
+                            graft.transform))
+                        continue;
+                    r.enabled = false;
+                    if (!r.gameObject.name.StartsWith(
+                            kStockHiddenPrefix))
+                        r.gameObject.name =
+                            kStockHiddenPrefix +
+                            r.gameObject.name;
+                    hidden++;
+                }
+                Debug.Log(kTag + " superthief skin grafted: " +
+                    "entity_enemy_Superthief renderers=" +
+                    graftRenderers + " stockHidden=" + hidden +
+                    " visible=" + wasVisible +
+                    " (ghost state preserved)");
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " superthief skin graft " +
+                    "failed (fail open): " + ex.Message);
+            }
+        }
+
+        // Intro reveal (Dallas script 91 uncloak): the D3
+        // AIN movie/camera cut has no Overload equivalent --
+        // named substitute, not a silent skip: intro clip +
+        // HUD line at the moment the Super Thief appears and
+        // the Final Cartridge ghosts (stolen).
+        internal static void AnnounceIntro(Robot robot)
+        {
+            try
+            {
+                if (robot != null && s_introClip != null)
+                    AudioSource.PlayClipAtPoint(s_introClip,
+                        robot.transform.position);
+                Hud("The Super Thief stole the data " +
+                    "cartridge!");
+                Debug.Log(kTag + " superthief intro reveal " +
+                    "(uncloak): HUD + RbtSuperThiefIntroB; " +
+                    "camera-cut/AIN movie = named earmark, " +
+                    "no Overload equivalent");
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " intro announce failed " +
+                    "(fail open): " + ex.Message);
             }
         }
 
