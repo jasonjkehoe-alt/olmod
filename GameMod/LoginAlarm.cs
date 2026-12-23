@@ -360,6 +360,12 @@ namespace GameMod
                     return null;
                 }
                 AudioClip clip = www.GetAudioClip(threeD, false);
+                // Dec22 comms-audio: same interleaved-mono
+                // rate correction as ScriptSounds (VOX voice
+                // chipmunk); mono siren passes through.
+                if (clip != null)
+                    clip = ScriptSounds.CorrectClip(clip,
+                        Path.GetFileNameWithoutExtension(path));
                 if (clip == null)
                     Debug.Log("[LoginAlarm] audio: GetAudioClip returned null for " + path);
                 return clip;
