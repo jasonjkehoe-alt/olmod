@@ -614,6 +614,31 @@ namespace GameMod
                 player.m_unlock_boost = true;
             Debug.Log(kTag + " afterburner granted.");
         }
+
+        // Dev grant (Dec 22 2026, Jason): uConsole
+        // "d3boost" grants the afterburner in an active
+        // D3 sidecar level (the d3gun quad pattern). The
+        // grant rides the collected flag, so a save made
+        // after it carries identity via D3SaveIdentity.
+        internal static void DevGrantCommand()
+        {
+            try
+            {
+                if (!s_active)
+                {
+                    Debug.Log(kTag + " d3boost: not an"
+                        + " active D3 afterburner level.");
+                    return;
+                }
+                OnCollected(GameManager.m_local_player);
+                Debug.Log(kTag + " dev grant afterburner");
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " d3boost failed: "
+                    + ex.Message);
+            }
+        }
     }
 
     public class AfterburnerPickupDriver : MonoBehaviour

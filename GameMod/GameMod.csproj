@@ -233,6 +233,7 @@
     <Compile Include="BotWeapons.cs" />
     <Compile Include="PickupReach.cs" />
     <Compile Include="CampaignCarry.cs" />
+    <Compile Include="D3SaveIdentity.cs" />
     <Compile Include="D3UpgradeScreen.cs" />
     <Compile Include="PlayerWeapons.cs" />
     <Compile Include="NapalmStream.cs" />
