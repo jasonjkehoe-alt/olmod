@@ -11,14 +11,19 @@ namespace GameMod
     // WHEEL TO PICK, BUTTON TO DROP; controller player,
     // cannot type in-game).
     //
-    // Hold COUNTERMEASURE_WHEEL (CCInputExt 67, bind in
-    // Controls -> Additional Controls; keyboard fallback
-    // hold F7): 5-sector wheel Gunboy / Chaff / Proximity
+    // Hold COUNTERMEASURE_WHEEL (CCInputExt 67; DEFAULT
+    // Back/View button hold, keyboard F7 hold, rebindable
+    // in Controls -> Additional Controls): 5-sector wheel
+    // Gunboy / Chaff / Proximity
     // Mine / Seeker Mine / Bouncing Betty with counts,
     // greyed at 0, right-stick sector pick (stock WHEEL_*
     // axes, GuideBot wheel math generalised to 5), release
-    // confirms. Tap COUNTERMEASURE_DROP (68; fallback F8):
-    // deploy the selected type at the player, count-1.
+    // confirms. Tap COUNTERMEASURE_DROP (68; DEFAULT
+    // D-Pad Left tap, keyboard V tap): deploy the
+    // selected type at the player, count-1. Defaults are
+    // applied if-unbound by CountermeasureDefaultBindings
+    // (ControlsExt.cs); no hardcoded F7/F8 fallback (F8
+    // is stock QUICKSAVE).
     // Selection auto-advances when the selected type hits
     // 0 and another type has stock. Dev grant: d3cm.
     //
@@ -453,9 +458,8 @@ namespace GameMod
 
             // Wheel hold/release.
             bool wheelHeld = gate &&
-                (Controls.IsPressed((CCInput)
-                    CCInputExt.COUNTERMEASURE_WHEEL) ||
-                 Input.GetKey(KeyCode.F7));
+                Controls.IsPressed((CCInput)
+                    CCInputExt.COUNTERMEASURE_WHEEL);
             if (wheelHeld && !s_wheelOpen)
             {
                 s_wheelOpen = true;
@@ -503,9 +507,8 @@ namespace GameMod
 
             // Drop tap (not while the wheel is up).
             if (gate && !s_wheelOpen &&
-                (Controls.JustPressed((CCInput)
-                    CCInputExt.COUNTERMEASURE_DROP) ||
-                 Input.GetKeyDown(KeyCode.F8)))
+                Controls.JustPressed((CCInput)
+                    CCInputExt.COUNTERMEASURE_DROP))
                 DeploySelected(player, ship);
 
             // Deployed objects tick even if the input gate
