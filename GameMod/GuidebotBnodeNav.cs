@@ -1,4 +1,4 @@
-using Overload;
+﻿using Overload;
 using System;
 using System.Collections.Generic;
 using UnityEngine;
@@ -270,6 +270,69 @@ namespace GameMod
             return rev.ToArray();
         }
 
+        // Undirected node components (Dec 23 2026 L4 city):
+        // D3 BNode graphs contain enclosed basins with no
+        // exit edge (L4 car roads, rooms 224-227: cars
+        // spawn/despawn there, the GuideBot must never be
+        // stranded in one). Component id per node over
+        // directed edges treated undirected + clear bridges.
+        public static int[] Components(int n,
+            int[] edgeFrom, int[] edgeTo,
+            int[] bridgeFrom, int[] bridgeTo,
+            bool[] bridgeClear)
+        {
+            int[] comp = new int[n];
+            for (int i = 0; i < n; i++)
+                comp[i] = -1;
+            List<int>[] adj = new List<int>[n];
+            for (int i = 0; i < n; i++)
+                adj[i] = new List<int>();
+            int m = edgeFrom != null ? edgeFrom.Length : 0;
+            for (int e = 0; e < m; e++)
+            {
+                int a = edgeFrom[e], b = edgeTo[e];
+                if (a < 0 || b < 0 || a >= n || b >= n || a == b)
+                    continue;
+                adj[a].Add(b);
+                adj[b].Add(a);
+            }
+            int bm = bridgeFrom != null ? bridgeFrom.Length : 0;
+            for (int e = 0; e < bm; e++)
+            {
+                if (bridgeClear == null ||
+                    e >= bridgeClear.Length || !bridgeClear[e])
+                    continue;
+                int a = bridgeFrom[e], b = bridgeTo[e];
+                if (a < 0 || b < 0 || a >= n || b >= n || a == b)
+                    continue;
+                adj[a].Add(b);
+                adj[b].Add(a);
+            }
+            int next = 0;
+            var stack = new List<int>();
+            for (int i = 0; i < n; i++)
+            {
+                if (comp[i] >= 0)
+                    continue;
+                comp[i] = next;
+                stack.Clear();
+                stack.Add(i);
+                while (stack.Count > 0)
+                {
+                    int u = stack[stack.Count - 1];
+                    stack.RemoveAt(stack.Count - 1);
+                    foreach (int v in adj[u])
+                        if (comp[v] < 0)
+                        {
+                            comp[v] = next;
+                            stack.Add(v);
+                        }
+                }
+                next++;
+            }
+            return comp;
+        }
+
         static bool IsBlacklisted(int a, int b,
             int[] bf, int[] bt)
         {
@@ -504,6 +567,9 @@ namespace GameMod
         private static int[] s_bridgeTo;
         private static bool[] s_bridgeClear;
         private static string[] s_nodeKeys; // index -> "room:index"
+        private static int[] s_nodeComp; // basin component per node
+        private static GuidebotBnodes.BNodeGraph s_compGraph;
+        private static bool s_rescueGuard;
 
         internal static bool IsNoRoute { get { return s_noRoute; } }
         internal static bool IsEscalated { get { return s_escalated; } }
@@ -985,6 +1051,218 @@ namespace GameMod
                 }
             }
 
+            // Probe-offset entry join (Dec 23 2026 L4 goal 1,
+            // Jason flight): bot grazing city clutter had
+            // ZERO sphere-clear entry anchors among the 32
+            // nearest nodes (main-component node 6.4 m away),
+            // and the +5 m lift was blocked too -- 22
+            // NO_ROUTE lines, parked beside Jason. D3 local
+            // join steps aside first: try offset probes
+            // (26 dirs x 4/8/12 m), each sphere-clear from
+            // the bot, plan from the probe, prefix the route
+            // with the probe waypoint. Never through a wall.
+            Vector3 probePrefix = Vector3.zero;
+            bool hasProbe = false;
+            if (plan == null && !hasLift)
+            {
+                foreach (float probeDist in
+                         new float[] { 4f, 8f, 12f })
+                {
+                    if (plan != null)
+                        break;
+                    foreach (Vector3 dir in ProbeDirs26())
+                    {
+                        Vector3 probe = botPos +
+                            dir * probeDist;
+                        if (!IsClear(botPos, probe, 0.55f))
+                            continue;
+                        bool[] probeEntry = ClearNearest(
+                            graph, probe, 0.55f, 16);
+                        bool anyEntry = false;
+                        foreach (bool c in probeEntry)
+                            if (c) { anyEntry = true; break; }
+                        if (!anyEntry)
+                            continue;
+                        plan = GuidebotBnodeNavCore.Plan(
+                            nodeXyz, nodeRooms,
+                            ef.ToArray(), et.ToArray(),
+                            new float[] { probe.x, probe.y,
+                                probe.z },
+                            new float[] { target.x, target.y,
+                                target.z },
+                            false, probeEntry, goalClear,
+                            blocked1, blocked2,
+                            s_bridgeFrom, s_bridgeTo,
+                            s_bridgeClear,
+                            bf.ToArray(), bt.ToArray());
+                        if (plan != null)
+                        {
+                            probePrefix = probe;
+                            hasProbe = true;
+                            Debug.Log(kTag +
+                                " probe-offset join via " +
+                                probe + " (" +
+                                probeDist.ToString("F0") +
+                                " m) after direct+lift " +
+                                "NO_ROUTE");
+                            break;
+                        }
+                    }
+                }
+            }
+
+            // Component-aware basin handling (Dec 23 2026
+            // L4): entry anchors only in a component that
+            // cannot reach the goal component = enclosed
+            // basin (car roads). Leading to the objective:
+            // rescue-teleport to the nearest goal-component
+            // node and replan (the wedge backstop teleports
+            // INTO the basin beside the player, which is how
+            // Jason's bot got stranded). Returning to a
+            // player inside a basin: partial route to the
+            // bot-component node nearest the player and wait
+            // at the basin edge -- never teleport in.
+            if (plan == null && !s_rescueGuard)
+            {
+                int[] comp = EnsureComponents(graph,
+                    ef.ToArray(), et.ToArray());
+                int goalComp = -1;
+                float goalBest = float.MaxValue;
+                for (int i = 0; i < n; i++)
+                {
+                    float d = Vector3.Distance(target,
+                        graph.Nodes[s_nodeKeys[i]]);
+                    if (goalClear[i] && d < goalBest)
+                    {
+                        goalBest = d;
+                        goalComp = comp[i];
+                    }
+                }
+                if (goalComp < 0)
+                {
+                    goalBest = float.MaxValue;
+                    for (int i = 0; i < n; i++)
+                    {
+                        float d = Vector3.Distance(target,
+                            graph.Nodes[s_nodeKeys[i]]);
+                        if (d < goalBest)
+                        {
+                            goalBest = d;
+                            goalComp = comp[i];
+                        }
+                    }
+                }
+                bool entryInGoal = false;
+                bool anyEntry2 = false;
+                int entryComp = -1;
+                for (int i = 0; i < n; i++)
+                    if (entryClear[i])
+                    {
+                        anyEntry2 = true;
+                        entryComp = comp[i];
+                        if (comp[i] == goalComp)
+                            entryInGoal = true;
+                    }
+                if (anyEntry2 && !entryInGoal && goalComp >= 0)
+                {
+                    if (GuidebotGoalRouter
+                            .IsReturningToPlayer)
+                    {
+                        int edgeNode = -1;
+                        float edgeBest = float.MaxValue;
+                        for (int i = 0; i < n; i++)
+                        {
+                            if (comp[i] != entryComp)
+                                continue;
+                            float d = Vector3.Distance(
+                                target,
+                                graph.Nodes[s_nodeKeys[i]]);
+                            if (d < edgeBest)
+                            {
+                                edgeBest = d;
+                                edgeNode = i;
+                            }
+                        }
+                        if (edgeNode >= 0)
+                        {
+                            Vector3 edgePos =
+                                graph.Nodes[s_nodeKeys[edgeNode]];
+                            bool[] edgeGoal = new bool[n];
+                            edgeGoal[edgeNode] = true;
+                            plan = GuidebotBnodeNavCore.Plan(
+                                nodeXyz, nodeRooms,
+                                ef.ToArray(), et.ToArray(),
+                                new float[] { botPos.x,
+                                    botPos.y, botPos.z },
+                                new float[] { edgePos.x,
+                                    edgePos.y, edgePos.z },
+                                false, entryClear, edgeGoal,
+                                blocked1, blocked2,
+                                s_bridgeFrom, s_bridgeTo,
+                                s_bridgeClear,
+                                bf.ToArray(), bt.ToArray());
+                            if (plan != null)
+                            {
+                                target = edgePos;
+                                Debug.Log(kTag +
+                                    " PARTIAL basin-edge " +
+                                    "route: player in " +
+                                    "enclosed component " +
+                                    goalComp + ", waiting " +
+                                    "at " +
+                                    s_nodeKeys[edgeNode] +
+                                    " " + edgePos);
+                            }
+                        }
+                    }
+                    else
+                    {
+                        int rescueNode = -1;
+                        float rescueBest = float.MaxValue;
+                        for (int i = 0; i < n; i++)
+                        {
+                            if (comp[i] != goalComp)
+                                continue;
+                            float d = Vector3.Distance(
+                                botPos,
+                                graph.Nodes[s_nodeKeys[i]]);
+                            if (d < rescueBest)
+                            {
+                                rescueBest = d;
+                                rescueNode = i;
+                            }
+                        }
+                        if (rescueNode >= 0 &&
+                            RescueTeleport(bot,
+                                graph.Nodes[
+                                    s_nodeKeys[rescueNode]]))
+                        {
+                            Debug.Log(kTag +
+                                " RESCUE bot stranded in " +
+                                "enclosed component " +
+                                entryComp + "; teleported " +
+                                "to goal-component node " +
+                                s_nodeKeys[rescueNode] +
+                                " (" +
+                                rescueBest.ToString("F0") +
+                                " m)");
+                            s_rescueGuard = true;
+                            try
+                            {
+                                Plan(bot,
+                                    bot.transform.position,
+                                    target, phase, now);
+                            }
+                            finally
+                            {
+                                s_rescueGuard = false;
+                            }
+                            return;
+                        }
+                    }
+                }
+            }
+
             s_plannedTarget = target;
             s_plannedPhase = phase;
             if (plan == null)
@@ -1025,6 +1303,13 @@ namespace GameMod
                 s_routeRooms.Add(-1);
                 s_routeNodeIdx.Add(-1);
             }
+            if (hasProbe)
+            {
+                s_route.Add(probePrefix);
+                s_routeKeys.Add("probe");
+                s_routeRooms.Add(-1);
+                s_routeNodeIdx.Add(-1);
+            }
             float routeLen = 0f;
             Vector3 prevPt = botPos;
             for (int i = 1; i < plan.Length; i++)
@@ -1058,6 +1343,12 @@ namespace GameMod
         static bool[] ClearNearest(GuidebotBnodes.BNodeGraph graph,
             Vector3 from, float radius)
         {
+            return ClearNearest(graph, from, radius, 32);
+        }
+
+        static bool[] ClearNearest(GuidebotBnodes.BNodeGraph graph,
+            Vector3 from, float radius, int takeMax)
+        {
             int n = s_nodeKeys.Length;
             bool[] clear = new bool[n];
             List<KeyValuePair<float, int>> cand =
@@ -1073,7 +1364,7 @@ namespace GameMod
             {
                 return a.Key.CompareTo(b.Key);
             });
-            int take = Math.Min(32, cand.Count);
+            int take = Math.Min(takeMax, cand.Count);
             for (int k = 0; k < take; k++)
             {
                 int i = cand[k].Value;
@@ -1099,6 +1390,88 @@ namespace GameMod
                     return true;
             }
             return false;
+        }
+
+        static Vector3[] ProbeDirs26()
+        {
+            var dirs = new List<Vector3>();
+            for (int x = -1; x <= 1; x++)
+                for (int y = -1; y <= 1; y++)
+                    for (int z = -1; z <= 1; z++)
+                    {
+                        if (x == 0 && y == 0 && z == 0)
+                            continue;
+                        dirs.Add(new Vector3(x, y, z)
+                            .normalized);
+                    }
+            return dirs.ToArray();
+        }
+
+        static int[] EnsureComponents(
+            GuidebotBnodes.BNodeGraph graph,
+            int[] edgeFrom, int[] edgeTo)
+        {
+            if (s_compGraph == graph && s_nodeComp != null &&
+                s_nodeComp.Length == s_nodeKeys.Length)
+                return s_nodeComp;
+            s_nodeComp = GuidebotBnodeNavCore.Components(
+                s_nodeKeys.Length, edgeFrom, edgeTo,
+                s_bridgeFrom, s_bridgeTo, s_bridgeClear);
+            s_compGraph = graph;
+            var sizes = new Dictionary<int, int>();
+            foreach (int c in s_nodeComp)
+            {
+                int v;
+                sizes.TryGetValue(c, out v);
+                sizes[c] = v + 1;
+            }
+            Debug.Log(kTag + " components: " + sizes.Count +
+                " basin(s) over " + s_nodeKeys.Length +
+                " nodes");
+            return s_nodeComp;
+        }
+
+        // Basin rescue teleport, StuckReturn pattern:
+        // validate containing segment, move, zero velocity,
+        // force segment update, appear cue. Never respawn.
+        static bool RescueTeleport(Robot bot, Vector3 pos)
+        {
+            try
+            {
+                int seg = GameManager.m_level_data
+                    .FindSegmentContainingWorldPosition(pos, -1);
+                if (seg == -1)
+                {
+                    Debug.Log(kTag + " rescue aborted: no " +
+                        "containing segment at " + pos);
+                    return false;
+                }
+                bot.transform.position = pos;
+                Rigidbody rb =
+                    bot.gameObject.GetComponent<Rigidbody>();
+                if (rb != null)
+                    rb.velocity = Vector3.zero;
+                MovingObject mo =
+                    bot.gameObject.GetMovingObject();
+                if (mo != null)
+                    mo.UpdateCurrSegment();
+                try
+                {
+                    ParticleManager.psm[0].StartParticle(66,
+                        pos, bot.transform.rotation,
+                        bot.transform);
+                    SFXCueManager.PlayCue2D(
+                        SFXCue.guidebot_response_appear);
+                }
+                catch (Exception) { }
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " rescue failed: " +
+                    ex.Message);
+                return false;
+            }
         }
 
         // Load-time <2 m inter-room portal bridges, sphere-clear

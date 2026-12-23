@@ -1,4 +1,4 @@
-using HarmonyLib;
+﻿using HarmonyLib;
 using Newtonsoft.Json.Linq;
 using Overload;
 using System;
@@ -220,6 +220,19 @@ namespace GameMod
             public HashSet<string> GoalsCompleted =
                 new HashSet<string>();
             public bool EndLevelFired;
+            // Cinematic/movie-end chain (Dec 23 2026 L4):
+            // movie_end roots already scheduled by a
+            // cinematic (once per root per level) and the
+            // pending due times, serialized so a save
+            // during the Dallas cinematic duration does
+            // not kill the chain (L4 upload -> script 32
+            // -> mercenary intro gate).
+            public HashSet<int> MovieEndsScheduled =
+                new HashSet<int>();
+            public Dictionary<int, float> MovieEndPending =
+                new Dictionary<int, float>();
+            public List<string> HudMessages =
+                new List<string>();
         }
 
         public static string TargetKey(
@@ -603,6 +616,136 @@ namespace GameMod
             return scheduled;
         }
 
+        // Cinematic -> EVT_AIN_MOVIE_END chain (Dec 23
+        // 2026 L4 upload soft-lock): Dallas aCinematicSimple
+        // /aCinematicIntro plays a movie on a target object;
+        // when it ends, the EVT_AIN_MOVIE_END script attached
+        // to that same object fires (converter route
+        // "movie_end", root_name == cinematic target name:
+        // L4 UploadMiddle -> script 32, L2 shuttle chain,
+        // L13 objectives chain). Overload plays no
+        // cinematic, so the duration is the timer: schedule
+        // the matching movie_end roots at now+duration, once
+        // per root per level. ScriptFires counts at schedule
+        // time so ScriptActionCtr guards in later scripts
+        // (L4 mercenary intro ctr_032) read the completed
+        // execution when they run after the due time.
+        public static List<int> ScheduleMovieEnds(Store store,
+            List<D3Sidecar.ScriptStateActionRecord> actions,
+            string targetName, float now, float duration)
+        {
+            var roots = new List<int>();
+            if (store == null || actions == null ||
+                string.IsNullOrEmpty(targetName))
+                return roots;
+            if (duration < 0f)
+                duration = 0f;
+            foreach (D3Sidecar.ScriptStateActionRecord a in
+                     actions)
+            {
+                if (a.Route != "movie_end" ||
+                    (!a.ConsumerActive && !IsDoorOp(a)) ||
+                    a.RootName != targetName ||
+                    store.MovieEndsScheduled.Contains(
+                        a.RootScript) ||
+                    roots.Contains(a.RootScript))
+                    continue;
+                roots.Add(a.RootScript);
+            }
+            foreach (int root in roots)
+                ScheduleMovieEndRoot(store, actions, root,
+                    now + duration, true);
+            return roots;
+        }
+
+        public static int ScheduleMovieEndRoot(Store store,
+            List<D3Sidecar.ScriptStateActionRecord> actions,
+            int rootScript, float due, bool countFire)
+        {
+            int batch = store.NextBatch++;
+            int scheduled = 0;
+            foreach (D3Sidecar.ScriptStateActionRecord a in
+                     actions)
+            {
+                if (a.RootScript != rootScript ||
+                    a.Route != "movie_end" ||
+                    (!a.ConsumerActive && !IsDoorOp(a)))
+                    continue;
+                store.PendingList.Add(new Pending
+                {
+                    Action = a,
+                    Due = due,
+                    Seq = store.NextSeq++,
+                    Batch = batch,
+                    EventPos = store.CurrentEventPos,
+                    HasEventPos = store.HasCurrentEventPos,
+                });
+                scheduled++;
+            }
+            if (scheduled > 0)
+            {
+                store.MovieEndsScheduled.Add(rootScript);
+                store.MovieEndPending[rootScript] = due;
+                if (countFire)
+                {
+                    int fires;
+                    store.ScriptFires.TryGetValue(rootScript,
+                        out fires);
+                    store.ScriptFires[rootScript] = fires + 1;
+                }
+            }
+            return scheduled;
+        }
+
+        // Dallas HUD format vararg (Dec 23 2026): %d/%i/%f/%s
+        // filled from the carried var/ctr/const; an
+        // unevaluable expr leaves the placeholder and the
+        // caller logs it -- never a guessed number.
+        public static string FormatHudMessage(Store store,
+            D3Sidecar.ScriptStateActionRecord a)
+        {
+            string text = a.MessageText ?? a.MessageName ?? "";
+            if (a.FormatArgKind == null)
+                return text;
+            float v;
+            bool have = false;
+            if (a.FormatArgKind == "var")
+            {
+                have = store.Vars.TryGetValue(
+                    a.FormatArgIndex, out v);
+                if (!have) v = 0f;
+                have = true;
+            }
+            else if (a.FormatArgKind == "ctr")
+            {
+                int n;
+                store.ScriptFires.TryGetValue(
+                    a.FormatArgIndex, out n);
+                v = n;
+                have = true;
+            }
+            else if (a.FormatArgKind == "const" &&
+                     a.HasFormatArgValue)
+            {
+                v = a.FormatArgValue;
+                have = true;
+            }
+            else
+            {
+                v = 0f;
+            }
+            if (!have)
+                return text;
+            string num = ((int)Math.Round(v)).ToString(
+                System.Globalization.CultureInfo
+                    .InvariantCulture);
+            string flt = v.ToString("0.0",
+                System.Globalization.CultureInfo
+                    .InvariantCulture);
+            return text.Replace("%d", num).Replace("%i", num)
+                .Replace("%f", flt).Replace("%s", num);
+        }
+
         // Guard conditions alone (Dec 15 2026 universal
         // animation): face-swap stages carry Dallas guards
         // evaluated against the same store (records var5/6>7).
@@ -689,6 +832,14 @@ namespace GameMod
             return !any;
         }
 
+        public static bool IsTrivialGuard(string guardText)
+        {
+            if (string.IsNullOrEmpty(guardText))
+                return true;
+            string g = guardText.Trim();
+            return g == "1" || g == "(1)" || g == "true";
+        }
+
         // EVT_USE auto-use pre-check (Dec 23 2026 L3
         // cartridge soft-lock, Jason flight): Dallas
         // place/use scripts are if/else -- a guarded
@@ -712,6 +863,41 @@ namespace GameMod
             int rootScript)
         {
             bool anyGuarded = false;
+            // Marker-branch rule (Dec 23 2026 L4): with
+            // else-branch negation carried, the keep-item
+            // else guard (distance >= holder radius)
+            // passes far from the holder -- firing on it
+            // would consume the root exactly like the
+            // pre-negation bug. Dallas EVT_USE is a
+            // deliberate player action; the auto-use poll
+            // approximation must fire only when the
+            // place/use branch itself passes. That branch
+            // is identified by its marker ops
+            // (goal_complete / flag_set / clipboard):
+            // when a use root has guarded marker actions,
+            // one marker guard must pass.
+            bool anyMarker = false;
+            foreach (D3Sidecar.ScriptStateActionRecord a in
+                     actions)
+            {
+                if (a.RootScript != rootScript ||
+                    a.Script != rootScript ||
+                    a.Route == "timer")
+                    continue;
+                if ((a.Op == "goal_complete" ||
+                     a.Op == "flag_set" ||
+                     a.Op == "clipboard_store" ||
+                     a.Op == "clipboard_move") &&
+                    ((a.GuardConditions != null &&
+                      a.GuardConditions.Count > 0) ||
+                     !IsTrivialGuard(a.GuardText)))
+                    anyMarker = true;
+            }
+            // A marker branch that is inactive/unevaluable
+            // still holds the root: never fall through to
+            // the else branch.
+            if (anyMarker)
+                anyGuarded = true;
             store.RawCounters = true;
             try
             {
@@ -723,11 +909,29 @@ namespace GameMod
                         a.Route == "timer" ||
                         (!a.ConsumerActive && !IsDoorOp(a)))
                         continue;
-                    if (a.GuardConditions == null ||
-                        a.GuardConditions.Count == 0)
+                    if (anyMarker &&
+                        a.Op != "goal_complete" &&
+                        a.Op != "flag_set" &&
+                        a.Op != "clipboard_store" &&
+                        a.Op != "clipboard_move")
+                        continue;
+                    bool hasConds = a.GuardConditions != null &&
+                        a.GuardConditions.Count > 0;
+                    // Defense in depth (Dec 23 2026 L4): a
+                    // non-trivial guard the converter could
+                    // not evaluate (empty conditions, e.g.
+                    // distance to a marker object it had not
+                    // resolved) is still a GUARDED branch.
+                    // Treating it as unconditional let the
+                    // keep-item else consume the L4 upload
+                    // root at acquire, exactly the L3
+                    // soft-lock shape one layer down.
+                    bool unsupportedGuarded = !hasConds &&
+                        !IsTrivialGuard(a.GuardText);
+                    if (!hasConds && !unsupportedGuarded)
                         continue;
                     anyGuarded = true;
-                    if (GuardPasses(store, a))
+                    if (hasConds && GuardPasses(store, a))
                         return true;
                 }
             }
@@ -761,12 +965,20 @@ namespace GameMod
                 if (a.RootScript != rootScript ||
                     a.Script != rootScript ||
                     a.RootEvent != "EVT_USE" ||
-                    a.Route == "timer" || !a.ConsumerActive)
+                    a.Route == "timer")
                     continue;
                 if (rootName == null)
                     rootName = a.RootName;
-                if (a.GuardConditions == null ||
-                    a.GuardConditions.Count == 0)
+                // Markers count even when the sidecar
+                // classified them inactive (Dec 23 2026
+                // L4: goal_complete guard unevaluable in
+                // the live sidecar, so the consumed root
+                // could never heal). A marker is guarded
+                // by conditions OR non-trivial guard text.
+                bool guarded = (a.GuardConditions != null &&
+                    a.GuardConditions.Count > 0) ||
+                    !IsTrivialGuard(a.GuardText);
+                if (!guarded)
                     continue;
                 if (a.Op == "flag_set" && a.Value != 0f)
                 {
@@ -907,6 +1119,11 @@ namespace GameMod
                 // call, never from a root firing; matcen roots
                 // schedule only from the spawn hook.
                 if (a.Route == "timer")
+                    continue;
+                // Movie-end handlers schedule only when a
+                // cinematic finishes (ScheduleMovieEnds),
+                // never from a root observation.
+                if (a.Route == "movie_end")
                     continue;
                 if (a.Route == "matcen_create" && !allowMatcen)
                     continue;
@@ -1142,6 +1359,27 @@ namespace GameMod
                         " delay=" + a.Value +
                         (first ? "" : " (already fired)");
                 }
+                case "hud_message":
+                case "hud_message_i":
+                case "hud_message_obj":
+                case "hud_message_obj_f":
+                case "hud_message_f":
+                case "hud_message_colored":
+                case "hud_message_colored_obj":
+                {
+                    string msg = FormatHudMessage(store, a);
+                    store.HudMessages.Add(msg);
+                    return "hud \"" + msg + "\"";
+                }
+                case "cinematic":
+                    // Duration rides Value; the Unity layer
+                    // schedules matching movie_end roots.
+                    // No cinematic plays (named gap); the
+                    // Dallas chain timing is preserved.
+                    return "cinematic " + key + " " +
+                        (a.HasValue ? a.Value : 5f) +
+                        "s (no movie plays; movie_end chain " +
+                        "scheduled)";
                 case "music_region":
                 case "music_region_all":
                     store.MusicRegion = a.Index;
@@ -1247,6 +1485,16 @@ namespace GameMod
                 sb.Append("endlevel 1\n");
             sb.Append("music ").Append(store.MusicRegion)
               .Append('\n');
+            foreach (int root in store.MovieEndsScheduled)
+                sb.Append("movieenddone ").Append(root)
+                  .Append('\n');
+            foreach (KeyValuePair<int, float> kv in
+                     store.MovieEndPending)
+                sb.Append("movieend ").Append(kv.Key)
+                  .Append(' ')
+                  .Append(kv.Value.ToString("R",
+                      System.Globalization.CultureInfo
+                          .InvariantCulture)).Append('\n');
             foreach (KeyValuePair<string, string> kv in
                      store.ObjectSounds)
                 sb.Append("objsound ").Append(Enc(kv.Key))
@@ -1381,6 +1629,22 @@ namespace GameMod
                         int mv;
                         if (int.TryParse(parts[1], out mv))
                             store.MusicRegion = mv;
+                        break;
+                    case "movieenddone":
+                        if (int.TryParse(parts[1], out idx))
+                            store.MovieEndsScheduled.Add(idx);
+                        break;
+                    case "movieend":
+                        float md;
+                        if (parts.Length == 3 &&
+                            int.TryParse(parts[1], out idx) &&
+                            float.TryParse(parts[2],
+                                System.Globalization
+                                    .NumberStyles.Float,
+                                System.Globalization
+                                    .CultureInfo
+                                    .InvariantCulture, out md))
+                            store.MovieEndPending[idx] = md;
                         break;
                     case "objsound":
                         if (parts.Length == 3)
@@ -1734,6 +1998,25 @@ namespace GameMod
             {
                 RestoreStateJson(D3SaveState
                     .PendingSection("script_state"));
+                // Save during a Dallas cinematic: re-arm
+                // its movie_end chain at the saved due
+                // time (past due fires immediately).
+                if (s_store != null)
+                    foreach (KeyValuePair<int, float> kv in
+                             new Dictionary<int, float>(
+                                 s_store.MovieEndPending))
+                    {
+                        int mn = ScriptStateCore
+                            .ScheduleMovieEndRoot(s_store,
+                                s_actions, kv.Key,
+                                Math.Max(Now(), kv.Value),
+                                false);
+                        if (mn > 0)
+                            Debug.Log(kTag +
+                                " movie_end root " + kv.Key +
+                                " re-armed from save (" + mn +
+                                " action(s)).");
+                    }
                 Debug.Log(kTag + " D3State v2 restore: " +
                     "EVT_LEVELSTART suppressed, exact " +
                     "Dallas store restored.");
@@ -2459,6 +2742,23 @@ namespace GameMod
                 }
                 Debug.Log(kTag + " script " + a.Script + " " +
                     effect + ".");
+                if (a.Route == "movie_end")
+                    s_store.MovieEndPending.Remove(a.RootScript);
+                if (a.Op == "cinematic")
+                {
+                    float dur = a.HasValue && a.Value > 0f
+                        ? a.Value : 5f;
+                    List<int> movieRoots = ScriptStateCore
+                        .ScheduleMovieEnds(s_store, s_actions,
+                            a.TargetName, Now(), dur);
+                    if (movieRoots.Count > 0)
+                        Debug.Log(kTag + " cinematic " +
+                            a.TargetName + " ends in " + dur +
+                            "s; movie_end root(s) " +
+                            string.Join(",", movieRoots.ConvertAll(
+                                delegate(int r) { return r.ToString(); }).ToArray()) +
+                            " scheduled.");
+                }
                 if (a.Op == "level_timer" ||
                     a.Op == "object_timer")
                 {
@@ -3587,6 +3887,34 @@ namespace GameMod
                                       "stands, frame state kept)"));
                         return true;
                     }
+                    case "hud_message":
+                    case "hud_message_i":
+                    case "hud_message_obj":
+                    case "hud_message_obj_f":
+                    case "hud_message_f":
+                    case "hud_message_colored":
+                    case "hud_message_colored_obj":
+                    {
+                        string msg = ScriptStateCore
+                            .FormatHudMessage(
+                                s_store ??
+                                new ScriptStateCore.Store(), a);
+                        try
+                        {
+                            GameplayManager.AddHUDMessage(
+                                msg, -1, true);
+                        }
+                        catch (Exception) { }
+                        Debug.Log(kTag + " hud script " +
+                            a.Script + " \"" + msg + "\".");
+                        return true;
+                    }
+                    case "cinematic":
+                        // No movie plays in Overload (named
+                        // gap); ApplyDue already scheduled
+                        // the movie_end chain on the Dallas
+                        // duration.
+                        return true;
                     case "play_object_sound":
                     case "play_2d_sound":
                     case "play_2d_obj_sound":

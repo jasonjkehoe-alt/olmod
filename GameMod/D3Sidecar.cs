@@ -1,4 +1,4 @@
-using Newtonsoft.Json.Linq;
+﻿using Newtonsoft.Json.Linq;
 using Overload;
 using System;
 using System.Collections.Generic;
@@ -1748,6 +1748,17 @@ namespace GameMod
             public float RootRadius;
             public string GoalName;
             public string MessageName;
+            // Script HUD (Dec 23 2026 L4): Dallas HUD message
+            // text/color/format vararg carried by the
+            // converter hud family. MessageName above is the
+            // .msg key; MessageText is the resolved body.
+            public string MessageText;
+            public int[] ColorRgb;
+            public string FormatArgKind; // var|ctr|const|expr
+            public int FormatArgIndex = -1;
+            public float FormatArgValue;
+            public bool HasFormatArgValue;
+            public string FormatArgExpr;
         }
 
         // Universal GuideBot legs, crossings & nav records (Dec 21 2026).
@@ -7883,6 +7894,10 @@ namespace GameMod
                 "volume_object_sound",
                 "music_region", "music_region_all",
                 "goal_complete", "goal_enable", "end_level",
+                "hud_message", "hud_message_i",
+                "hud_message_obj", "hud_message_obj_f",
+                "hud_message_f", "hud_message_colored",
+                "hud_message_colored_obj", "cinematic",
             };
         private static readonly HashSet<string> kPhysicalOps =
             new HashSet<string>
@@ -7904,6 +7919,10 @@ namespace GameMod
                 "play_streaming_obj_sound", "stop_object_sound",
                 "volume_object_sound",
                 "goal_complete", "goal_enable", "end_level",
+                "hud_message", "hud_message_i",
+                "hud_message_obj", "hud_message_obj_f",
+                "hud_message_f", "hud_message_colored",
+                "hud_message_colored_obj", "cinematic",
             };
         private static readonly HashSet<string> kTargetlessOps =
             new HashSet<string>
@@ -7916,6 +7935,10 @@ namespace GameMod
                 "play_2d_sound", "play_streaming_sound",
                 "music_region", "music_region_all",
                 "goal_complete", "goal_enable", "end_level",
+                "hud_message", "hud_message_i",
+                "hud_message_obj", "hud_message_obj_f",
+                "hud_message_f", "hud_message_colored",
+                "hud_message_colored_obj", "cinematic",
             };
 
 
@@ -8151,6 +8174,40 @@ namespace GameMod
                     if (GetNullableString(extra, "message_name",
                             out messageName))
                         action.MessageName = messageName;
+                    string messageText, formatKind, formatExpr;
+                    if (GetNullableString(extra, "message_text",
+                            out messageText))
+                        action.MessageText = messageText;
+                    if (GetNullableString(extra,
+                            "format_arg_kind", out formatKind))
+                        action.FormatArgKind = formatKind;
+                    if (GetNullableString(extra,
+                            "format_arg_expr", out formatExpr))
+                        action.FormatArgExpr = formatExpr;
+                    int formatIndex;
+                    if (GetNullableInt(extra,
+                            "format_arg_index", out formatIndex))
+                        action.FormatArgIndex = formatIndex;
+                    float formatValue;
+                    if (GetFloat(extra, "format_arg_value",
+                            out formatValue))
+                    {
+                        action.FormatArgValue = formatValue;
+                        action.HasFormatArgValue = true;
+                    }
+                    JArray color = extra["color_rgb"] as JArray;
+                    if (color != null && color.Count == 3)
+                    {
+                        action.ColorRgb = new int[3];
+                        for (int ci = 0; ci < 3; ci++)
+                        {
+                            int cv;
+                            action.ColorRgb[ci] =
+                                int.TryParse(
+                                    color[ci].ToString(),
+                                    out cv) ? cv : 0;
+                        }
+                    }
                     float soundMin, soundMax;
                     if (GetFloat(extra, "sound_min_dist_m",
                             out soundMin))
@@ -8261,6 +8318,13 @@ namespace GameMod
                 if ((op == "goal_complete" ||
                      op == "goal_enable") &&
                     string.IsNullOrEmpty(action.GoalName))
+                    derivableActive = false;
+                // Script HUD (Dec 23 2026): converter marks a
+                // hud action inactive when the .msg text did
+                // not resolve; mirror that exactly.
+                if (family == "hud" &&
+                    (string.IsNullOrEmpty(action.MessageName) ||
+                     string.IsNullOrEmpty(action.MessageText)))
                     derivableActive = false;
                 // timer_id -1 is a real D3 object timer (the
                 // object's own EVT_TIMER, e.g. Octa switch
