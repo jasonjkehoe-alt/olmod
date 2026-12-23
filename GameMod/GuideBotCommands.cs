@@ -363,6 +363,7 @@ namespace GameMod
                         .ClearCrossingsTableCache();
                     GuidebotGoalRouter.Deactivate(
                         "F6 legs A/B -> " + next);
+                    GuidebotBnodeNav.Clear("F6 legs A/B");
                     Debug.Log("[GuideBotCommands] F6 legs A/B -> " +
                         next + " (legs=" + sc.GuidebotLegs.Count +
                         ", crossings source=" +
@@ -489,7 +490,7 @@ namespace GameMod
                     .ResolveAnchorSegment(pos, seg) == seg;
             bool ok = GuidebotGoalRouter.ActivateTarget(bot, pos, seg,
                 outdoor, title + (label != null ? " (" + label + ")" : ""),
-                -1, -1, GuidebotGoalRouter.TargetKind.Command);
+                -1, -1, GuidebotGoalRouter.TargetKind.Command, true);
             if (!ok)
                 Hud(title.ToUpperInvariant() + " UNREACHABLE");
         }
@@ -502,7 +503,7 @@ namespace GameMod
                 case 1:
                     if (GuidebotGoalRouter.ShouldHandleFindObjective())
                     {
-                        if (!GuidebotGoalRouter.ActivateCurrentGoal(bot))
+                        if (!GuidebotGoalRouter.ActivateCurrentGoal(bot, true))
                             Hud("OBJECTIVE UNREACHABLE / NONE ACTIVE");
                         break;
                     }
@@ -534,7 +535,7 @@ namespace GameMod
                             Robot_DoPathfindMovement_GuidebotSteering
                                 .IsTerrainCube(ship.SegmentIndex),
                         "Return to Ship", -1, -1,
-                        GuidebotGoalRouter.TargetKind.Player);
+                        GuidebotGoalRouter.TargetKind.Player, true);
                     if (!ok)
                     {
                         // Fallback that still acts: stock submode.

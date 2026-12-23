@@ -2416,6 +2416,7 @@ namespace GameMod
                     // recovery / wedge / no-progress statics.
                     ClearBNodeChain();
                     ClearRunState();
+                    GuidebotBnodeNav.Clear("start level");
                     // Eagerly bind crossings table & log emitted/accepted/applied
                     // summary for universal GuideBot telemetry (Dec 21 2026).
                     CrossingsTable tbl = GetTable();
@@ -2458,6 +2459,20 @@ namespace GameMod
                 s_sidecarLegLastDestValid = false;
                 SetDestination(__instance, GuidebotGoalRouter.HoldAimTarget,
                     GuidebotGoalRouter.IsArrived ? "goal-arrived-hold" : "wait-for-player-hold");
+                return;
+            }
+
+            // Unified BNode nav single owner (Dec 22): while the
+            // goal router owns travel on a D3 nav level, this is
+            // the ONLY destination writer -- Autopilot, legs,
+            // doorways, ridges and recoveries below never run.
+            Vector3 bnodeNavDest;
+            if (GuidebotBnodeNav.TryDestination(__instance,
+                    out bnodeNavDest))
+            {
+                s_ridgeLastDestValid = false;
+                s_sidecarLegLastDestValid = false;
+                SetDestination(__instance, bnodeNavDest, "bnode-nav");
                 return;
             }
 
@@ -7759,6 +7774,21 @@ namespace GameMod
         {
             if (__instance == null || !__instance.m_is_guide_bot)
                 return true;
+            // Dec 22 BNode nav: stock cube BFS is not run while
+            // the unified navigator owns travel. A failed
+            // cross-terrain BFS zeroed Global_path_length and
+            // early-returned every rescue for 8 minutes.
+            if (GuidebotBnodeNav.OwnsTravel())
+            {
+                __result = true;
+                s_createPathSkipped = true;
+                if (LevelSessionCore.ShouldLog(
+                        "guidebot-bnode-nav-skip-bfs", Time.time, 30f))
+                    Debug.Log("[GuidebotBnodeNav] stock " +
+                        "CreatePathToSegment skipped (unified " +
+                        "navigator owns travel)");
+                return false;
+            }
             // Dec 22 L2 hang guard: never feed a terrain-cube goal
             // segment into stock CreatePathToSegment/BFS while the
             // router's outdoor leg owns travel. The Autopilot
@@ -8350,6 +8380,13 @@ namespace GameMod
                     Robot_DoPathfindMovement_GuidebotSteering.SetDestination(__instance,
                         GuidebotGoalRouter.HoldAimTarget,
                         GuidebotGoalRouter.IsArrived ? "goal-arrived-hold" : "wait-for-player-hold");
+                    return;
+                }
+                // BNode nav frame-final re-assert (Dec 22): one
+                // writer, after stock DoPathFollowPreDefined.
+                if (GuidebotBnodeNav.Reassert(__instance))
+                {
+                    Robot_DoPathfindMovement_GuidebotSteering.LogDestination(__instance);
                     return;
                 }
                 Robot_DoPathfindMovement_GuidebotSteering.ResyncPathIndex(__instance);

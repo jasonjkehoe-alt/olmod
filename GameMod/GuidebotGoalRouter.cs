@@ -319,6 +319,9 @@ namespace GameMod
         {
             None = 0, Indoor = 1, StagingExit = 2,
             OutdoorEntry = 3, OutdoorPoint = 4,
+            // Dec 22 BNode nav: unified indoor+outdoor graph owns
+            // travel (GuidebotBnodeNav); no cube BFS / funnel.
+            BnodeNav = 5,
         }
         private static TargetKind s_targetKind = TargetKind.Goal;
         private static RouteMode s_routeMode = RouteMode.None;
@@ -389,6 +392,7 @@ namespace GameMod
             s_lastDoorRev = ScriptState.DoorRevision;
             s_nextTargetRefreshTime = 0f;
             AppliedRouteCount = 0;
+            GuidebotBnodeNav.Clear("level reset");
             GuidebotBnodes.ClearCache();
         }
 
@@ -406,6 +410,7 @@ namespace GameMod
             s_appliedRouteSeg = -1;
             s_routeMode = RouteMode.None;
             s_forceReplan = false;
+            GuidebotBnodeNav.Clear("router deactivate");
         }
 
         // True when GuidebotGoalRouter owns Find Objective on this level.
@@ -802,7 +807,8 @@ namespace GameMod
             }
         }
 
-        internal static bool ActivateCurrentGoal(Robot bot)
+        internal static bool ActivateCurrentGoal(Robot bot,
+            bool forceUserCommand = false)
         {
             try
             {
@@ -853,7 +859,7 @@ namespace GameMod
                 int targetSeg = ResolveSegmentForWorldPos(livePos, res.TargetSeg, res.IsOutdoor);
                 return ActivateTarget(bot, livePos, targetSeg,
                     res.IsOutdoor, res.Title, res.GoalIndex,
-                    res.ItemIndex, TargetKind.Goal);
+                    res.ItemIndex, TargetKind.Goal, forceUserCommand);
             }
             catch (Exception ex)
             {
@@ -871,7 +877,8 @@ namespace GameMod
         // tick. NO_ROUTE is honest: HUD + wander fallback.
         internal static bool ActivateTarget(Robot bot, Vector3 targetPos,
             int targetSeg, bool targetOutdoor, string title,
-            int goalIndex, int itemIndex, TargetKind kind)
+            int goalIndex, int itemIndex, TargetKind kind,
+            bool forceUserCommand = false)
         {
             try
             {
@@ -889,7 +896,13 @@ namespace GameMod
                 // FindNextGuidebotObjective calls + F4 presses each
                 // rebuilt the path and reset phase/index, so the
                 // bot never got going). Refresh timers only.
-                if (s_active && s_targetKind == kind &&
+                // Explicit player commands (wheel sector 0, F4,
+                // Shift+1..8) bypass the dedup and force a fresh
+                // BNode plan -- Dec 22 log L26211: wheel Find
+                // Objective on the wedged bot was swallowed here.
+                // Only automatic stock polls hit the dedup.
+                if (!forceUserCommand && s_active &&
+                    s_targetKind == kind &&
                     s_activeGoalIndex == goalIndex &&
                     s_phase != FollowPhase.Arrived &&
                     Vector3.Distance(s_activeTargetPos, targetPos) < 1.0f)
@@ -897,11 +910,46 @@ namespace GameMod
                     RefreshDeactivateTimer();
                     return true;
                 }
+                if (forceUserCommand)
+                    GuidebotBnodeNav.ForceReplan("user command");
                 int routeSeg;
                 RouteMode mode;
                 int botAnchor;
-                bool routeOk = PlanRoute(bot, targetPos, targetSeg,
-                    targetOutdoor, out routeSeg, out mode, out botAnchor);
+                // Unified BNode nav eligibility: router-owned D3
+                // level with a nav graph, not F6 hand mode. When
+                // eligible it plans multi-hop (terrain -> tunnel
+                // -> terrain -> mine) in one Dijkstra; the legacy
+                // PlanRoute tiers below remain only for levels
+                // without nav data / L1 canonical / hand mode.
+                bool bnodeEligible = false;
+                try
+                {
+                    D3Sidecar.SidecarData scNav = D3Sidecar.Get();
+                    bnodeEligible = ShouldHandleFindObjective() &&
+                        GuidebotBnodes.GetGraph() != null &&
+                        !(scNav != null &&
+                          scNav.GuidebotLegsAbAvailable &&
+                          scNav.GuidebotLegsMode == "hand");
+                }
+                catch (Exception) { }
+                bool routeOk;
+                if (bnodeEligible)
+                {
+                    mode = RouteMode.BnodeNav;
+                    botAnchor = bot.SegmentIndex;
+                    routeSeg = Robot_DoPathfindMovement_GuidebotSteering
+                        .ResolveAnchorSegment(targetPos, targetSeg);
+                    if (routeSeg < 0)
+                        routeSeg = targetSeg >= 0 ? targetSeg
+                            : (botAnchor >= 0 ? botAnchor : 0);
+                    routeOk = true;
+                }
+                else
+                {
+                    routeOk = PlanRoute(bot, targetPos, targetSeg,
+                        targetOutdoor, out routeSeg, out mode,
+                        out botAnchor);
+                }
                 if (routeOk && (mode == RouteMode.Indoor ||
                         mode == RouteMode.StagingExit))
                 {
@@ -1003,7 +1051,11 @@ namespace GameMod
                 }
 
                 float now = (float)GameplayManager.m_game_time;
-                RefreshDeactivateTimer();
+                // Honest timer: do not refresh indefinitely on a
+                // wedged bot (stock GO_TO_EXIT also refreshes;
+                // the 12 s teleport backstop is the real rescue).
+                if (GuidebotBnodeNav.IsProgressingOrHolding())
+                    RefreshDeactivateTimer();
 
                 // 1. Dynamic state-revision replanning (goal completed/enabled,
                 //    forcefield dropped/pass picked up, iris/door unlocked).
@@ -1019,7 +1071,7 @@ namespace GameMod
                         LevelGoals.StateRevision + " ff=" + ForcefieldGates.StateRevision +
                         " circ=" + CircularDoorPatch.StateRevision + " door=" +
                         ScriptState.DoorRevision + ") -- re-resolving objective");
-                    bool ok = ActivateCurrentGoal(bot);
+                    bool ok = ActivateCurrentGoal(bot, true);
                     if (ok && prevGoal != s_activeGoalIndex)
                         PlayCue(SFXCue.guidebot_objective_found);
                     return;
@@ -1089,7 +1141,7 @@ namespace GameMod
                         IsLiveTargetDeadAt(s_activeTargetPos))
                     {
                         Debug.Log(kTag + " current target item destroyed; switching to next live item");
-                        ActivateCurrentGoal(bot);
+                        ActivateCurrentGoal(bot, true);
                         return;
                     }
                     if (rec != null && s_activeItemIndex >= 0 &&
@@ -1184,11 +1236,21 @@ namespace GameMod
                     Robot.GuidebotStatusString = "COMING BACK TO YOU";
                     if (GuideBotCommands.ChatterEnabled)
                         Hud("I AM COMING BACK TO GET YOU.");
-                    float retDist;
-                    try { bot.CreatePathToPlayer(9999f, out retDist, true); }
-                    catch (Exception ex)
+                    if (s_routeMode == RouteMode.BnodeNav)
                     {
-                        Debug.Log(kTag + " CreatePathToPlayer failed: " + ex.Message);
+                        // Navigator replans to the player on the
+                        // unified graph; no cube BFS to fail and
+                        // zero Global_path_length.
+                        GuidebotBnodeNav.ForceReplan("returning");
+                    }
+                    else
+                    {
+                        float retDist;
+                        try { bot.CreatePathToPlayer(9999f, out retDist, true); }
+                        catch (Exception ex)
+                        {
+                            Debug.Log(kTag + " CreatePathToPlayer failed: " + ex.Message);
+                        }
                     }
                     break;
                 case FollowPhase.Leading:
@@ -1200,6 +1262,11 @@ namespace GameMod
                         PlayCue(SFXCue.guidebot_command_follow);
                         if (GuideBotCommands.ChatterEnabled)
                             Hud("COME ON!");
+                    }
+                    if (s_routeMode == RouteMode.BnodeNav)
+                    {
+                        GuidebotBnodeNav.ForceReplan("resume leading");
+                        break;
                     }
                     int rs; RouteMode rm; int ba;
                     PlanRoute(bot, s_activeTargetPos,

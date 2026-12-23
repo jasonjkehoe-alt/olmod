@@ -184,6 +184,7 @@
     <Compile Include="GuidebotAutoExit.cs" />
     <Compile Include="GuidebotSteering.cs" />
     <Compile Include="GuidebotBnodes.cs" />
+    <Compile Include="GuidebotBnodeNav.cs" />
     <Compile Include="GuidebotGoalRouter.cs" />
     <Compile Include="GuidebotDebugBeams.cs" />
     <Compile Include="GuideBotCommands.cs" />

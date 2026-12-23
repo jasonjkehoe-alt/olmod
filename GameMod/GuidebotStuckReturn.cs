@@ -198,15 +198,24 @@ namespace GameMod
                 }
                 return;
             }
-            if (__instance.Global_path_length <= 0 || __instance.Global_path == null)
+            // Dec 22: Global_path_length==0 must NOT kill the
+            // rescue sensor. Failed cross-terrain cube BFS zeroes
+            // it, and this early return (plus stock
+            // DoPathFollowPreDefined's) disabled every recovery
+            // for the 8-minute L3 corner pin. While the goal
+            // router / BNode navigator owns travel, the 12 s
+            // free-space sensor runs path-independently.
+            bool pathValid = __instance.Global_path != null &&
+                __instance.Global_path_length > 0;
+            if (!pathValid && !GuidebotGoalRouter.IsActive)
                 return;
 
-            int idx = __instance.Global_path_index;
+            int idx = pathValid ? __instance.Global_path_index : -1;
 
             // No onward route: the bot is at (or past) the final segment, so
             // there is nothing to be wedged against. (The stock code clamps the
             // index back to length-1 below; do not read Global_path[idx] here.)
-            if (idx >= __instance.Global_path_length)
+            if (pathValid && idx >= __instance.Global_path_length)
                 return;
 
             // Path progress ends the stuck episode: entering a new path segment
@@ -234,7 +243,10 @@ namespace GameMod
             // A stock stuck-reset is about to fire this call: the counter is over
             // 50 and the original method zeroes it below. One observation per firing.
             int count = (int)s_collidedStayCountField.GetValue(__instance);
-            if (count > 50)
+            // Stock reset firings only count on a valid path:
+            // with Global_path_length==0 stock never zeroes the
+            // counter, so >50 would fire every frame.
+            if (pathValid && count > 50)
                 s_resetFirings++;
 
             float gameTime = (float)GameplayManager.m_game_time;
@@ -262,7 +274,10 @@ namespace GameMod
             // trigger is already consumed above, so this is paced
             // by the trigger, not per-frame.
             AIGuidebotSubmodeType submode = Robot.AI_guidebot_submode;
-            if (submode == AIGuidebotSubmodeType.GO_TO_PLAYER)
+            if (submode == AIGuidebotSubmodeType.GO_TO_PLAYER ||
+                GuidebotGoalRouter.IsReturningToPlayer ||
+                GuidebotBnodeNav.IsEscalated ||
+                GuidebotBnodeNav.IsNoRoute)
             {
                 // Wedged while returning (Dec 22 L3 flight 3): the
                 // return flip already happened and the bot still
@@ -321,7 +336,7 @@ namespace GameMod
             }
             int playerSeg = ship.SegmentIndex;
             int playerPos = -1;
-            for (int i = 0; i < __instance.Global_path_length; i++)
+            for (int i = 0; pathValid && i < __instance.Global_path_length; i++)
             {
                 if (__instance.Global_path[i] == playerSeg) { playerPos = i; break; }
             }
@@ -329,7 +344,7 @@ namespace GameMod
             // pointless (the player is here); log and stay put.
             // If the player moves off-route, the next trigger
             // takes the return fallback below.
-            if (playerPos == idx)
+            if (pathValid && playerPos == idx)
             {
                 Debug.Log("[GuidebotStuckReturn] recovery declined: player in bot's own route segment (seg " +
                     playerSeg + ", idx " + idx + ")");
@@ -472,7 +487,8 @@ namespace GameMod
                 // guards on player distance / motion / holding).
                 AIGuidebotSubmodeType sensorSubmode = Robot.AI_guidebot_submode;
                 if (!IsGoalSubmode(sensorSubmode) &&
-                    sensorSubmode != AIGuidebotSubmodeType.GO_TO_PLAYER)
+                    sensorSubmode != AIGuidebotSubmodeType.GO_TO_PLAYER &&
+                    !GuidebotGoalRouter.IsActive)
                 {
                     ResetFreeSpaceWindow();
                     return false;
@@ -494,7 +510,9 @@ namespace GameMod
                 // window's stillness test is the 0.5 m net-displacement
                 // check below. Velocity is read above for the fire log
                 // line only.
-                bool still = Vector3.Distance(dest, botPos) > kFreeStallDestDist;
+                bool still = Vector3.Distance(dest, botPos) > kFreeStallDestDist ||
+                    GuidebotBnodeNav.IsNoRoute ||
+                    GuidebotBnodeNav.IsEscalated;
                 if (!still)
                 {
                     ResetFreeSpaceWindow();
@@ -723,6 +741,7 @@ namespace GameMod
             ParticleManager.psm[0].StartParticle(66, vector, bot.transform.rotation, bot.transform);
             SFXCueManager.PlayCue2D(SFXCue.guidebot_response_appear);
             s_deactivateTimerField.SetValue(null, gameTime + 30f);
+            GuidebotBnodeNav.ForceReplan("teleport to player");
             Debug.Log("[GuidebotStuckReturn] bot teleported to player (return wedged, seg " + fromSeg +
                 " -> " + newSeg + ", player was " +
                 distPlayer.ToString("F1", CultureInfo.InvariantCulture) +
@@ -840,6 +859,7 @@ namespace GameMod
             // transition.)
             s_deactivateTimerField.SetValue(null, gameTime + 30f);
 
+            GuidebotBnodeNav.ForceReplan("teleport forward");
             Debug.Log("[GuidebotStuckReturn] bot teleported forward (goal " + submode + ", seg " + fromSeg + " -> " + newSeg + ", player idx " + playerPos + " > bot idx " + botIndex + ", teleport " + s_teleports + "); resuming guide.");
             return true;
         }
