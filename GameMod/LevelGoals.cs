@@ -564,6 +564,16 @@ namespace GameMod
                     // completes a disabled goal, and a
                     // guard-flag event defers to
                     // ScriptState until flags pass.
+                    // Dallas script completes this goal
+                    // itself (aGoalCompleted): proximity
+                    // observation must not pre-empt the
+                    // script's guard/flag (Dec 23 2026 L3
+                    // Place goal completed at the
+                    // cartridge spawn, flag never set,
+                    // upload switch held forever).
+                    if (ScriptState.ScriptCompletesGoal(
+                            ev.Script, goal.Title))
+                        continue;
                     GoalTracker.GoalState gst =
                         s_tracker.ByIndex(goal.Index);
                     if (gst == null ||

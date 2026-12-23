@@ -689,6 +689,102 @@ namespace GameMod
             return !any;
         }
 
+        // EVT_USE auto-use pre-check (Dec 23 2026 L3
+        // cartridge soft-lock, Jason flight): Dallas
+        // place/use scripts are if/else -- a guarded
+        // place branch (near holder / in room / flag
+        // clear) plus an UNCONDITIONAL else branch that
+        // re-adds the item to inventory (keep it). The
+        // any-action RootGuardPasses always passed on
+        // the else branch, so the auto-use poll fired
+        // and consumed the root the moment the item was
+        // acquired, far from the holder: place actions
+        // guard-skipped, flag never set, root never
+        // re-fired at the holder, upload switch guard
+        // held forever. Census: same mixed shape in
+        // L3/L4/L6/L9/L14 EVT_USE roots. Rule: when a
+        // use root has guarded actions, one GUARDED
+        // action must pass; unconditional else actions
+        // never trigger the firing. All-unconditional
+        // use roots (keep-item scripts) still fire.
+        public static bool RootGuardPassesUse(Store store,
+            List<D3Sidecar.ScriptStateActionRecord> actions,
+            int rootScript)
+        {
+            bool anyGuarded = false;
+            store.RawCounters = true;
+            try
+            {
+                foreach (D3Sidecar.ScriptStateActionRecord a in
+                         actions)
+                {
+                    if (a.RootScript != rootScript ||
+                        a.Script != rootScript ||
+                        a.Route == "timer" ||
+                        (!a.ConsumerActive && !IsDoorOp(a)))
+                        continue;
+                    if (a.GuardConditions == null ||
+                        a.GuardConditions.Count == 0)
+                        continue;
+                    anyGuarded = true;
+                    if (GuardPasses(store, a))
+                        return true;
+                }
+            }
+            finally
+            {
+                store.RawCounters = false;
+            }
+            return !anyGuarded;
+        }
+
+        // Heal-on-load decision (Dec 23 2026): a use
+        // root already consumed (fired) while its item
+        // is still in Dallas inventory and a guarded
+        // place marker never landed -- flag_set still
+        // false, or goal_complete never recorded by
+        // script Apply (proximity completion in
+        // LevelGoals does not record here) -- is the
+        // soft-locked state Jason saved in. Un-firing
+        // it lets the auto-use poll place for real at
+        // the holder. A legitimately placed item has
+        // its markers set, so this never re-arms it.
+        public static bool UseRootHealNeeded(Store store,
+            List<D3Sidecar.ScriptStateActionRecord> actions,
+            int rootScript)
+        {
+            string rootName = null;
+            bool markerMissing = false;
+            foreach (D3Sidecar.ScriptStateActionRecord a in
+                     actions)
+            {
+                if (a.RootScript != rootScript ||
+                    a.Script != rootScript ||
+                    a.RootEvent != "EVT_USE" ||
+                    a.Route == "timer" || !a.ConsumerActive)
+                    continue;
+                if (rootName == null)
+                    rootName = a.RootName;
+                if (a.GuardConditions == null ||
+                    a.GuardConditions.Count == 0)
+                    continue;
+                if (a.Op == "flag_set" && a.Value != 0f)
+                {
+                    bool v;
+                    if (!store.Flags.TryGetValue(a.Index,
+                            out v) || !v)
+                        markerMissing = true;
+                }
+                else if (a.Op == "goal_complete" &&
+                         a.Value != 0f && a.GoalName != null &&
+                         !store.GoalsCompleted.Contains(
+                             a.GoalName))
+                    markerMissing = true;
+            }
+            return markerMissing && rootName != null &&
+                store.Inventory.Contains(rootName);
+        }
+
         // Switch-hit root selection (Dec 22 2026, L3 RadioDoor
         // flight): a Dallas EVT_COLLIDE root on a SWITCH object
         // is observed by the switch carrier hit itself. Stock
@@ -1919,6 +2015,7 @@ namespace GameMod
                     (inventory == null ? 0
                         : inventory.Length) + ".");
                 RestoreDallasInventory(inventory);
+                HealSoftLockedUseRoots();
             }
             catch (Exception ex)
             {
@@ -2157,6 +2254,7 @@ namespace GameMod
                 // Physical re-apply: ghost/cloak object
                 // states + door locks land idempotently.
                 ReapplyPhysicalStates();
+                HealSoftLockedUseRoots();
                 Debug.Log(kTag + " D3State script restore: " +
                     "inventory=" + s_store.Inventory.Count +
                     " flags=" + s_store.Flags.Count +
@@ -2499,6 +2597,60 @@ namespace GameMod
                     " fired; " + n + " action(s) scheduled.");
         }
 
+        // Heal-on-load / in-session (Dec 23 2026 L3
+        // cartridge soft-lock): un-fire a consumed
+        // EVT_USE root whose guarded place markers
+        // never landed and whose item is still in
+        // inventory, so flying to the holder places
+        // for real. Runs on save restore and every
+        // poll; a correctly placed item never matches
+        // (markers set), so this is idempotent.
+        private static void HealSoftLockedUseRoots()
+        {
+            if (s_store == null || s_firedRoots.Count == 0)
+                return;
+            var heal = new List<int>();
+            foreach (int root in s_firedRoots)
+                if (ScriptStateCore.UseRootHealNeeded(
+                        s_store, s_actions, root))
+                    heal.Add(root);
+            foreach (int root in heal)
+            {
+                s_firedRoots.Remove(root);
+                int fires;
+                if (s_store.ScriptFires.TryGetValue(root,
+                        out fires) && fires > 0)
+                    s_store.ScriptFires[root] = fires - 1;
+                Debug.Log(kTag + " HEAL soft-locked use " +
+                    "root " + root + " un-fired (place " +
+                    "markers missing, item still in " +
+                    "inventory); fly to the holder to " +
+                    "place.");
+            }
+        }
+
+        // Does this Dallas script complete the named
+        // goal itself (aGoalCompleted)? LevelGoals
+        // proximity must not pre-empt it (Dec 23 2026:
+        // Place goal completed by proximity at the
+        // cartridge spawn while the place script's
+        // flag never set).
+        internal static bool ScriptCompletesGoal(
+            int script, string goalTitle)
+        {
+            if (goalTitle == null)
+                return false;
+            foreach (D3Sidecar.ScriptStateActionRecord a in
+                     s_actions)
+                if (a.Script == script &&
+                    a.Op == "goal_complete" &&
+                    a.GoalName != null &&
+                    string.Equals(a.GoalName, goalTitle,
+                        StringComparison.OrdinalIgnoreCase))
+                    return true;
+            return false;
+        }
+
         // Polled root observation (Dec 21 2026 L3 completion):
         // EVT_INTERVAL, trigger proximity, ITEM/ENEMY/DOOR
         // collide proximity, EVT_USE inventory, robot death.
@@ -2543,7 +2695,9 @@ namespace GameMod
                         ".");
                     FireRoot(bind.Root, false);
                 }
+                HealSoftLockedUseRoots();
                 var roots = new HashSet<int>();
+                var useRoots = new HashSet<int>();
                 var intervalRoots = new HashSet<int>();
                 foreach (D3Sidecar.ScriptStateActionRecord a in
                          s_actions)
@@ -2565,8 +2719,11 @@ namespace GameMod
                         // Auto-use approximation: Overload has
                         // no D3 inventory-use action; the Dallas
                         // guard (near the upload nodes) is the
-                        // trigger.
-                        roots.Add(a.RootScript);
+                        // trigger. Guarded-branch pre-check
+                        // only (Dec 23 2026): the unconditional
+                        // keep-item else branch must not fire
+                        // and consume the root at acquire time.
+                        useRoots.Add(a.RootScript);
                         continue;
                     }
                     if (!a.HasRootPos)
@@ -2587,6 +2744,10 @@ namespace GameMod
                 foreach (int root in roots)
                     if (ScriptStateCore.RootGuardPasses(s_store,
                             s_actions, root))
+                        FireRoot(root, false);
+                foreach (int root in useRoots)
+                    if (ScriptStateCore.RootGuardPassesUse(
+                            s_store, s_actions, root))
                         FireRoot(root, false);
                 foreach (int root in intervalRoots)
                     if (ScriptStateCore.RootGuardPasses(s_store,
