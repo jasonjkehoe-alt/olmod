@@ -82,6 +82,42 @@ namespace GameMod
     // frame; RobotDamage push firewall already stands)
     // -- named open, recovery is containment, not a
     // claim the NaN is gone.
+    //
+    // Dec 23 2026 L2 crash (07:51 CT, UnityPlayer AV in
+    // Camera.RaycastTry via SendMouseEvents, same site as
+    // Dec 16): the guard never fired after the pause
+    // menu -- SwitchToMenu ended the LevelSession
+    // (gen=2, log line 91725) and resume never re-began
+    // it, so Scan() returned at the InGameplay gate for
+    // the rest of L2. First Infinity/NaN collider line
+    // 94085 (detached moving_sm10) after resume, 71,812
+    // such lines total, hunter item colliders poisoned
+    // at the tower door, player root NaN at frame 277997
+    // (line 388515) with zero PLAYER restore lines, then
+    // the AV. Fixes, all general:
+    //   - LevelSession: pause no longer ends the session
+    //     + GAMEPLAY self-heal re-begin (see there).
+    //   - Full transform check everywhere: position AND
+    //     rotation (finite, sane norm) AND scale (finite;
+    //     negative/zero BoxCollider scale disables the
+    //     collider, visual kept). The old localPosition-
+    //     only moving_sm check passed scale/rotation
+    //     poison straight into the collider matrix.
+    //   - moving_sm cache refreshes (2 s) so matcen /
+    //     death-debris carriers spawned after StartLevel
+    //     join the scan; 1 s all-collider sweep disables
+    //     any enabled collider whose world matrix is
+    //     non-finite (door slab, item, debris, ship
+    //     child -- carrier-agnostic), re-enables on
+    //     recovery, logs each instance once.
+    //   - Player/robot/item repair restores rotation and
+    //     scale too, not just position; player children
+    //     (camera/mesh collider) checked and restored to
+    //     last-good local; player log throttled 1/s.
+    //   - Driver runs first (execution order -32000) and
+    //     re-checks player/robots in LateUpdate, so a
+    //     NaN created by physics is cleaned before the
+    //     next frame's mouse raycast / render.
     internal static class ItemNanGuard
     {
         private const string kTag = "[D3ItemNanGuard]";
@@ -155,6 +191,27 @@ namespace GameMod
             s_lastGood = new Dictionary<int, Vector3>();
         private static readonly Dictionary<int, Vector3>
             s_lastGoodLocal = new Dictionary<int, Vector3>();
+        private static readonly Dictionary<int, Quaternion>
+            s_lastGoodRot =
+                new Dictionary<int, Quaternion>();
+        private static readonly Dictionary<int, Vector3>
+            s_lastGoodScale =
+                new Dictionary<int, Vector3>();
+        private static readonly Dictionary<int, Quaternion>
+            s_lastGoodLocalRot =
+                new Dictionary<int, Quaternion>();
+        private static readonly Dictionary<int, Vector3>
+            s_lastGoodLocalScale =
+                new Dictionary<int, Vector3>();
+        private static readonly HashSet<int> s_knownMoving =
+            new HashSet<int>();
+        private static readonly HashSet<int>
+            s_sweepDisabled = new HashSet<int>();
+        private static readonly HashSet<int> s_sweepSeen =
+            new HashSet<int>();
+        private static float s_nextSweep;
+        private static float s_nextRefresh;
+        private static float s_refreshLogNext;
         private static readonly List<Transform> s_movingSm =
             new List<Transform>();
         private static readonly List<Robot> s_robots =
@@ -167,7 +224,13 @@ namespace GameMod
         private static GameObject s_driver;
         private static float s_nextRobotRefresh;
         private static Vector3 s_playerLastGood;
+        private static Quaternion s_playerLastGoodRot =
+            Quaternion.identity;
+        private static Vector3 s_playerLastGoodScale =
+            Vector3.one;
         private static bool s_playerHasGood;
+        private static float s_playerLogNext;
+        private static int s_playerSuppressed;
         // Probe-visible counters (D3FpsProbe).
         internal static int s_nanItems;
         internal static int s_nanMoving;
@@ -178,6 +241,61 @@ namespace GameMod
             return !(float.IsNaN(v.x) || float.IsInfinity(v.x)
                 || float.IsNaN(v.y) || float.IsInfinity(v.y)
                 || float.IsNaN(v.z) || float.IsInfinity(v.z));
+        }
+
+        // Pure (offline-verifier driven): rotation is usable
+        // only finite with a sane norm -- a zero or scaled
+        // quaternion poisons the collider matrix exactly
+        // like a NaN position.
+        internal static bool FiniteQuat(Quaternion q)
+        {
+            if (float.IsNaN(q.x) || float.IsInfinity(q.x) ||
+                float.IsNaN(q.y) || float.IsInfinity(q.y) ||
+                float.IsNaN(q.z) || float.IsInfinity(q.z) ||
+                float.IsNaN(q.w) || float.IsInfinity(q.w))
+                return false;
+            float n = q.x * q.x + q.y * q.y +
+                q.z * q.z + q.w * q.w;
+            return n > 0.5f && n < 2f;
+        }
+
+        // Pure: scale class. 0 ok (finite, all > 0),
+        // 1 non-finite, 2 finite but negative/zero axis
+        // (mirrored/degenerate: visual may be intended,
+        // BoxCollider geometry is not -- Unity forces the
+        // size positive and warns; disable the collider).
+        internal static int ScaleClass(Vector3 v)
+        {
+            if (!Finite(v))
+                return 1;
+            if (v.x <= 0f || v.y <= 0f || v.z <= 0f)
+                return 2;
+            return 0;
+        }
+
+        // Pure: transform verdict. 0 ok, 1 park/restore
+        // (non-finite pos/rot/scale), 2 colliders-off only
+        // (negative/zero scale, transform itself finite).
+        internal static int DecideTransform(bool badPos,
+            bool badRot, int scaleClass)
+        {
+            if (badPos || badRot || scaleClass == 1)
+                return 1;
+            if (scaleClass == 2)
+                return 2;
+            return 0;
+        }
+
+        // Pure: player restore verdict. 0 none,
+        // 1 restore last-good pos/rot/scale + zero vel,
+        // 2 no last-good: zero vel + identity rot/scale.
+        internal static int DecidePlayerRestore(bool badPos,
+            bool badRot, bool badScale, bool badVel,
+            bool hasGood)
+        {
+            if (!badPos && !badRot && !badScale && !badVel)
+                return 0;
+            return hasGood ? 1 : 2;
         }
 
         // Pure decision (offline-verifier driven): what to
@@ -293,16 +411,124 @@ namespace GameMod
         internal static void CacheMovingSm()
         {
             s_movingSm.Clear();
+            s_knownMoving.Clear();
             foreach (Transform t in
                      UnityEngine.Object
                          .FindObjectsOfType<Transform>())
             {
                 if (t != null &&
                     t.name.StartsWith("moving_sm"))
+                {
                     s_movingSm.Add(t);
+                    s_knownMoving.Add(t.GetInstanceID());
+                }
             }
             Debug.Log(kTag + " cached " + s_movingSm.Count +
                 " moving_sm transform(s) for NaN scan");
+        }
+
+        // Carriers spawned after StartLevel (matcen bots,
+        // death debris clones) were never scanned -- the
+        // Dec 23 poisoned moving_sm10 was a detached root
+        // the StartLevel cache did not own. Merge new
+        // moving_sm transforms in periodically.
+        private static void RefreshMovingSm()
+        {
+            int added = 0;
+            foreach (Transform t in
+                     UnityEngine.Object
+                         .FindObjectsOfType<Transform>())
+            {
+                if (t == null ||
+                    !t.name.StartsWith("moving_sm"))
+                    continue;
+                if (s_knownMoving.Add(t.GetInstanceID()))
+                {
+                    s_movingSm.Add(t);
+                    added++;
+                }
+            }
+            if (added > 0 && Time.time >= s_refreshLogNext)
+            {
+                s_refreshLogNext = Time.time + 30f;
+                Debug.Log(kTag + " cache refresh: +" + added +
+                    " new moving_sm transform(s), now " +
+                    s_movingSm.Count +
+                    " (spawned carriers join NaN scan)");
+            }
+        }
+
+        private static string HierarchyPath(Transform t)
+        {
+            string path = t.name;
+            Transform p = t.parent;
+            int depth = 0;
+            while (p != null && depth < 6)
+            {
+                path = p.name + "/" + path;
+                p = p.parent;
+                depth++;
+            }
+            return path;
+        }
+
+        // Carrier-agnostic collider firewall (1 s): any
+        // ENABLED collider whose world transform matrix is
+        // non-finite -- or a BoxCollider on negative/zero
+        // lossy scale or bad size -- is disabled before it
+        // can spam the log (71,812 lines Dec 23) or push
+        // NaN into a physics contact. Re-enabled when the
+        // transform reads clean again. Each instance logs
+        // once. Door slabs, items, debris, ship children:
+        // no carrier type is exempt.
+        private static void SweepColliders()
+        {
+            Collider[] all = UnityEngine.Object
+                .FindObjectsOfType<Collider>();
+            if (all == null)
+                return;
+            foreach (Collider c in all)
+            {
+                if (c == null || c.transform == null)
+                    continue;
+                int id = c.GetInstanceID();
+                Transform t = c.transform;
+                bool bad = !Finite(t.position) ||
+                    !FiniteQuat(t.rotation) ||
+                    ScaleClass(t.lossyScale) == 1;
+                if (!bad && c is BoxCollider)
+                {
+                    BoxCollider bc = (BoxCollider)c;
+                    bad = ScaleClass(t.lossyScale) == 2 ||
+                        ScaleClass(bc.size) != 0;
+                }
+                if (!bad)
+                {
+                    if (s_sweepDisabled.Remove(id) &&
+                        !c.enabled)
+                    {
+                        c.enabled = true;
+                        Debug.Log(kTag +
+                            " sweep re-enabled recovered" +
+                            " collider " + HierarchyPath(t));
+                    }
+                    continue;
+                }
+                if (!c.enabled)
+                    continue;
+                c.enabled = false;
+                s_sweepDisabled.Add(id);
+                s_neutralized++;
+                if (s_sweepSeen.Add(id))
+                    Debug.Log(kTag +
+                        " sweep DISABLED poisoned collider" +
+                        " " + HierarchyPath(t) +
+                        " pos=" + t.position +
+                        " lossyScale=" + t.lossyScale +
+                        " (non-finite matrix or negative" +
+                        " box scale; re-enabled on" +
+                        " recovery)");
+            }
         }
 
         private static void RefreshRobots()
@@ -317,37 +543,138 @@ namespace GameMod
 
         // Player firewall: the crash stack was the camera
         // mouse raycast with a NaN ship collider. Restore
-        // last-good and zero velocity the same frame.
+        // last-good pos/rot/scale and zero velocity the
+        // same frame; children (camera controller, mesh
+        // collider) restored to last-good local so a
+        // poisoned child cannot keep the matrix NaN under
+        // a clean root. Log throttled 1/s with a
+        // suppressed count (the old code logged and
+        // counted every frame).
         private static void ScanPlayer()
         {
             PlayerShip ship = GameManager.m_player_ship;
             if (ship == null || ship.transform == null)
                 return;
-            Vector3 pos = ship.transform.position;
+            Transform t = ship.transform;
+            Vector3 pos = t.position;
+            Quaternion rot = t.rotation;
+            Vector3 scale = t.localScale;
             Rigidbody rb = ship.c_rigidbody;
             bool badVel = rb != null &&
                 (!Finite(rb.velocity) ||
                  !Finite(rb.angularVelocity));
-            if (Finite(pos) && !badVel)
+            bool badPos = !Finite(pos);
+            bool badRot = !FiniteQuat(rot);
+            bool badScale = ScaleClass(scale) != 0;
+            int action = DecidePlayerRestore(badPos, badRot,
+                badScale, badVel, s_playerHasGood);
+            if (action == 0)
             {
                 s_playerLastGood = pos;
+                s_playerLastGoodRot = rot;
+                s_playerLastGoodScale = scale;
                 s_playerHasGood = true;
-                return;
             }
-            if (s_playerHasGood)
-                ship.transform.position = s_playerLastGood;
-            if (rb != null)
+            else
             {
-                rb.velocity = Vector3.zero;
-                rb.angularVelocity = Vector3.zero;
+                if (action == 1)
+                {
+                    t.position = s_playerLastGood;
+                    t.rotation = s_playerLastGoodRot;
+                    t.localScale = s_playerLastGoodScale;
+                }
+                else
+                {
+                    if (!badPos)
+                        s_playerLastGood = pos;
+                    t.rotation = Quaternion.identity;
+                    t.localScale = Vector3.one;
+                }
+                if (rb != null)
+                {
+                    rb.velocity = Vector3.zero;
+                    rb.angularVelocity = Vector3.zero;
+                }
+                if (Time.time >= s_playerLogNext)
+                {
+                    s_playerLogNext = Time.time + 1f;
+                    s_neutralized++;
+                    Debug.Log(kTag +
+                        " PLAYER ship non-finite pos=" + pos +
+                        " badRot=" + badRot +
+                        " badScale=" + badScale +
+                        " badVel=" + badVel +
+                        "; restored last-good " +
+                        (s_playerHasGood
+                            ? s_playerLastGood.ToString()
+                            : "none") +
+                        ", velocity zeroed" +
+                        (s_playerSuppressed > 0
+                            ? " (+" + s_playerSuppressed +
+                              " suppressed)"
+                            : ""));
+                    s_playerSuppressed = 0;
+                }
+                else
+                    s_playerSuppressed++;
             }
-            s_neutralized++;
-            Debug.Log(kTag + " PLAYER ship non-finite pos=" +
-                pos + " badVel=" + badVel +
-                "; restored last-good " +
-                (s_playerHasGood
-                    ? s_playerLastGood.ToString()
-                    : "none") + ", velocity zeroed");
+            // Children: local transform poison under a
+            // clean root (the _cam_controller /
+            // _ship_mesh_collider path in the crash log).
+            foreach (Transform child in
+                     ship.GetComponentsInChildren<Transform>(
+                         true))
+            {
+                if (child == null || child == t)
+                    continue;
+                int cid = child.GetInstanceID();
+                Vector3 lp = child.localPosition;
+                Quaternion lr = child.localRotation;
+                Vector3 ls = child.localScale;
+                int verdict = DecideTransform(!Finite(lp),
+                    !FiniteQuat(lr), ScaleClass(ls));
+                if (verdict == 0)
+                {
+                    s_lastGoodLocal[cid] = lp;
+                    s_lastGoodLocalRot[cid] = lr;
+                    s_lastGoodLocalScale[cid] = ls;
+                    continue;
+                }
+                if (verdict == 2)
+                {
+                    // Mirrored/degenerate child scale:
+                    // colliders off, visual kept.
+                    DisableCollidersTracked(cid,
+                        child.gameObject);
+                    continue;
+                }
+                Vector3 glp;
+                Quaternion glr;
+                Vector3 gls;
+                child.localPosition =
+                    s_lastGoodLocal.TryGetValue(cid, out glp)
+                        ? glp : Vector3.zero;
+                child.localRotation =
+                    s_lastGoodLocalRot.TryGetValue(cid,
+                        out glr)
+                        ? glr : Quaternion.identity;
+                child.localScale =
+                    s_lastGoodLocalScale.TryGetValue(cid,
+                        out gls)
+                        ? gls : Vector3.one;
+                DisableCollidersTracked(cid,
+                    child.gameObject);
+                if (s_seen.Add(cid))
+                {
+                    s_neutralized++;
+                    Debug.Log(kTag +
+                        " PLAYER child poisoned " +
+                        HierarchyPath(child) +
+                        " localPos=" + lp +
+                        "; restored last-good local," +
+                        " colliders off");
+                }
+            }
         }
 
         private static void NeutralizeRobot(Robot robot,
@@ -410,7 +737,9 @@ namespace GameMod
                 Vector3 good;
                 bool hasGood = s_lastGood.TryGetValue(
                     id, out good);
-                bool finite = Finite(pos) && !badVel;
+                bool finite = Finite(pos) && !badVel &&
+                    FiniteQuat(t.rotation) &&
+                    ScaleClass(t.localScale) == 0;
                 int action = DecideRecovery(finite, hasGood,
                     quarantined,
                     hasRec ? rec.Strikes : 0,
@@ -422,6 +751,8 @@ namespace GameMod
                     if (!quarantined)
                     {
                         s_lastGood[id] = pos;
+                        s_lastGoodRot[id] = t.rotation;
+                        s_lastGoodScale[id] = t.localScale;
                         RestoreColliders(id,
                             "robot type=" + robot.robot_type);
                         continue;
@@ -490,6 +821,15 @@ namespace GameMod
                         RetryDelayS(rec.Strikes);
                     rec.QuarantinePos = good;
                     t.position = good;
+                    Quaternion groot;
+                    Vector3 gscale;
+                    t.rotation = s_lastGoodRot.TryGetValue(
+                        id, out groot)
+                        ? groot : Quaternion.identity;
+                    t.localScale =
+                        s_lastGoodScale.TryGetValue(id,
+                            out gscale)
+                            ? gscale : Vector3.one;
                     if (rb != null)
                     {
                         rb.velocity = Vector3.zero;
@@ -516,6 +856,14 @@ namespace GameMod
                 {
                     rec.FiniteStreak = 0;
                     t.position = rec.QuarantinePos;
+                    Quaternion qrot;
+                    Vector3 qscale;
+                    if (s_lastGoodRot.TryGetValue(id,
+                            out qrot))
+                        t.rotation = qrot;
+                    if (s_lastGoodScale.TryGetValue(id,
+                            out qscale))
+                        t.localScale = qscale;
                     if (rb != null)
                     {
                         rb.velocity = Vector3.zero;
@@ -525,12 +873,33 @@ namespace GameMod
             }
         }
 
+        // Player/robots only, for LateUpdate: clean a
+        // physics-created NaN before render / next frame
+        // mouse raycast without re-running the full scan.
+        internal static void ScanActors()
+        {
+            if (!LevelSession.InGameplay())
+                return;
+            ScanPlayer();
+            ScanRobots();
+        }
+
         internal static void Scan()
         {
             if (!LevelSession.InGameplay())
                 return;
             ScanPlayer();
             ScanRobots();
+            if (Time.time >= s_nextSweep)
+            {
+                s_nextSweep = Time.time + 1f;
+                SweepColliders();
+            }
+            if (Time.time >= s_nextRefresh)
+            {
+                s_nextRefresh = Time.time + 2f;
+                RefreshMovingSm();
+            }
             s_nanItems = 0;
             s_nanMoving = 0;
             if (Item.m_ItemList != null)
@@ -544,12 +913,18 @@ namespace GameMod
                     Vector3 pos = t.position;
                     Vector3 scale = t.localScale;
                     bool badPos = !Finite(pos);
-                    bool badScale = !Finite(scale) ||
-                        scale.x == 0f || scale.y == 0f ||
-                        scale.z == 0f;
+                    bool badRot = !FiniteQuat(t.rotation);
+                    bool badScale = ScaleClass(scale) != 0 ||
+                        ScaleClass(t.lossyScale) == 1;
                     int id = item.GetInstanceID();
-                    if (!badPos)
+                    if (!badPos && !badRot && !badScale)
+                    {
                         s_lastGood[id] = pos;
+                        s_lastGoodRot[id] = t.rotation;
+                        s_lastGoodScale[id] = scale;
+                    }
+                    else if (badRot || badScale)
+                        badPos = true;
                     Verdict verdict = Decide(badPos, badScale);
                     if (verdict == Verdict.Ok)
                         continue;
@@ -575,6 +950,17 @@ namespace GameMod
                                 badPos, bound != null) == 1)
                         {
                             t.position = bound.PlacedPos;
+                            Quaternion irot;
+                            Vector3 iscale;
+                            t.rotation =
+                                s_lastGoodRot.TryGetValue(
+                                    id, out irot)
+                                    ? irot
+                                    : Quaternion.identity;
+                            t.localScale =
+                                s_lastGoodScale.TryGetValue(
+                                    id, out iscale)
+                                    ? iscale : Vector3.one;
                             ZeroVelocity(item.gameObject);
                             Rigidbody brb = item.gameObject
                                 .GetComponent<Rigidbody>();
@@ -607,6 +993,16 @@ namespace GameMod
                                 ? good
                                 : new Vector3(0f, -10000f,
                                     0f);
+                        Quaternion nrot;
+                        Vector3 nscale;
+                        t.rotation =
+                            s_lastGoodRot.TryGetValue(id,
+                                out nrot)
+                                ? nrot : Quaternion.identity;
+                        t.localScale =
+                            s_lastGoodScale.TryGetValue(id,
+                                out nscale)
+                                ? nscale : Vector3.one;
                         NeutralizeItem(item);
                         continue;
                     }
@@ -619,12 +1015,16 @@ namespace GameMod
                         t.localScale = Vector3.one;
                 }
             }
-            // moving_sm* keyframe submodels: localPosition
-            // is the cheap per-frame check; a NaN parent bot
-            // root is caught by ScanRobots, a NaN pose or
-            // detached debris part (parent=null, local ==
-            // world) is caught here. Park at last-good
-            // local, colliders off, hierarchy stays active.
+            // moving_sm* keyframe submodels: local pos/rot/
+            // scale is the cheap per-frame check (world
+            // matrix poison under a carrier parent is the
+            // collider sweep's job). Non-finite -> park at
+            // last-good local pos/rot/scale, colliders off,
+            // re-pinned every scan so an animation driver
+            // cannot re-poison the matrix. Negative/zero
+            // scale alone -> BoxColliders off, visual and
+            // animation kept, colliders restored when the
+            // scale reads positive again.
             for (int i = s_movingSm.Count - 1; i >= 0; i--)
             {
                 Transform t = s_movingSm[i];
@@ -634,44 +1034,76 @@ namespace GameMod
                     continue;
                 }
                 Vector3 local = t.localPosition;
+                Quaternion lrot = t.localRotation;
+                Vector3 lscale = t.localScale;
                 int id = t.GetInstanceID();
-                if (Finite(local))
+                int verdict = DecideTransform(
+                    !Finite(local), !FiniteQuat(lrot),
+                    ScaleClass(lscale));
+                if (verdict == 0)
                 {
                     if (!s_parked.Contains(id))
                     {
                         s_lastGoodLocal[id] = local;
+                        s_lastGoodLocalRot[id] = lrot;
+                        s_lastGoodLocalScale[id] = lscale;
                         RestoreColliders(id, t.name);
                     }
                     continue;
                 }
-                if (s_parked.Contains(id))
+                if (verdict == 2 && !s_parked.Contains(id))
                 {
-                    Vector3 pl;
-                    t.localPosition =
-                        s_lastGoodLocal.TryGetValue(id,
-                            out pl) ? pl
-                            : new Vector3(0f, -10000f, 0f);
+                    DisableCollidersTracked(id,
+                        t.gameObject);
+                    if (s_seen.Add(id))
+                    {
+                        s_neutralized++;
+                        Debug.Log(kTag + " " + t.name +
+                            " negative/zero localScale=" +
+                            lscale + " parent=" +
+                            (t.parent == null
+                                ? "null" : t.parent.name) +
+                            "; BoxColliders off, visual" +
+                            " kept");
+                    }
                     continue;
                 }
-                s_parked.Add(id);
-                s_nanMoving++;
+                bool firstPark = s_parked.Add(id);
+                if (firstPark)
+                    s_nanMoving++;
                 Vector3 goodLocal;
+                Quaternion goodRot;
+                Vector3 goodScale;
                 t.localPosition =
                     s_lastGoodLocal.TryGetValue(id,
                         out goodLocal)
                         ? goodLocal
                         : new Vector3(0f, -10000f, 0f);
-                ZeroVelocity(t.gameObject);
-                DisableCollidersTracked(id, t.gameObject);
-                if (s_seen.Add(id))
+                t.localRotation =
+                    s_lastGoodLocalRot.TryGetValue(id,
+                        out goodRot)
+                        ? goodRot : Quaternion.identity;
+                t.localScale =
+                    s_lastGoodLocalScale.TryGetValue(id,
+                        out goodScale)
+                        ? goodScale : Vector3.one;
+                if (firstPark)
                 {
-                    s_neutralized++;
-                    Debug.Log(kTag + " bad " + t.name +
-                        " localPos=" + local +
-                        " parent=" + (t.parent == null
-                            ? "null" : t.parent.name) +
-                        "; parked last-good local, " +
-                        "colliders off");
+                    ZeroVelocity(t.gameObject);
+                    DisableCollidersTracked(id,
+                        t.gameObject);
+                    if (s_seen.Add(id))
+                    {
+                        s_neutralized++;
+                        Debug.Log(kTag + " bad " + t.name +
+                            " localPos=" + local +
+                            " localScale=" + lscale +
+                            " parent=" + (t.parent == null
+                                ? "null" : t.parent.name) +
+                            "; parked last-good local" +
+                            " pos/rot/scale, colliders" +
+                            " off");
+                    }
                 }
             }
         }
@@ -689,9 +1121,18 @@ namespace GameMod
                 s_disabled.Clear();
                 s_lastGood.Clear();
                 s_lastGoodLocal.Clear();
+                s_lastGoodRot.Clear();
+                s_lastGoodScale.Clear();
+                s_lastGoodLocalRot.Clear();
+                s_lastGoodLocalScale.Clear();
+                s_sweepDisabled.Clear();
+                s_sweepSeen.Clear();
                 s_neutralized = 0;
                 s_playerHasGood = false;
+                s_playerSuppressed = 0;
                 s_nextRobotRefresh = 0f;
+                s_nextSweep = 0f;
+                s_nextRefresh = 0f;
                 if (s_driver == null)
                 {
                     s_driver = new GameObject("D3ItemNanGuardDriver");
@@ -705,11 +1146,12 @@ namespace GameMod
         }
     }
 
+    // Run before every other script's Update/FixedUpdate
+    // (default order was undefined: stock scripts could
+    // consume a NaN transform before the guard scanned).
+    [DefaultExecutionOrder(-32000)]
     public class ItemNanGuardDriver : MonoBehaviour
     {
-        // Every frame, before physics/mouse events consume
-        // a NaN transform. The scan is position checks only
-        // on the happy path.
         private void Update()
         {
             ItemNanGuard.Scan();
@@ -718,6 +1160,15 @@ namespace GameMod
         private void FixedUpdate()
         {
             ItemNanGuard.Scan();
+        }
+
+        // Physics can create the NaN after FixedUpdate;
+        // clean player/robots before render and the next
+        // frame's SendMouseEvents raycast (the Dec 23 AV
+        // site).
+        private void LateUpdate()
+        {
+            ItemNanGuard.ScanActors();
         }
     }
 }

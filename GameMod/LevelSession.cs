@@ -151,6 +151,21 @@ namespace GameMod
             return s_active && inGameplayState;
         }
 
+        // Self-heal decision (pure, Dec 23 2026 L2 crash):
+        // GAMEPLAY state with no active session means an
+        // exit hook fired without a matching Begin -- the
+        // pause menu's SwitchToMenu ended gen=2 mid-L2
+        // (log line 91725) and resume never re-began, so
+        // every InGameplay ticker (incl. the NaN guard)
+        // stayed dead for the rest of the level while
+        // poisoned colliders accumulated to a native AV.
+        // Gameplay state is the ground truth: re-begin.
+        public static bool ShouldSelfHeal(
+            bool active, bool inGameplayState)
+        {
+            return !active && inGameplayState;
+        }
+
         // Log throttle: first call for a key logs; repeats
         // inside the interval are counted, not printed; the
         // next allowed line carries the suppressed count via
@@ -205,9 +220,25 @@ namespace GameMod
         {
             try
             {
-                return LevelSessionCore.ShouldTick(
-                    GameManager.m_game_state ==
-                    GameManager.GameState.GAMEPLAY);
+                bool gameplay = GameManager.m_game_state ==
+                    GameManager.GameState.GAMEPLAY;
+                if (gameplay &&
+                    LevelSessionCore.ShouldSelfHeal(
+                        LevelSessionCore.Active, gameplay) &&
+                    GameManager.m_player_ship != null)
+                {
+                    // Loud, once per generation (Begin makes
+                    // Active true, so this cannot repeat
+                    // until the next End).
+                    Begin("gameplay-self-heal");
+                    Debug.Log(kTag + " SELF-HEAL: GAMEPLAY" +
+                        " with inactive session; re-began" +
+                        " gen=" +
+                        LevelSessionCore.Generation +
+                        " (an exit hook fired without a" +
+                        " matching Begin; tickers revived)");
+                }
+                return LevelSessionCore.ShouldTick(gameplay);
             }
             catch (Exception)
             {
@@ -308,30 +339,23 @@ namespace GameMod
         }
 
         // ---- Exit hooks ----
-        // Quit-to-menu (pause menu / level end), loading the
-        // next level, and scene unload all end the session.
-        // SwitchToMenu exists on both managers (verified
-        // against the shipped Assembly-CSharp); core End
-        // makes overlapping hooks harmless.
-
-        [HarmonyPatch(typeof(GameplayManager),
-            "SwitchToMenu")]
-        internal static class GameplaySwitchToMenuPrefix
-        {
-            private static void Prefix()
-            {
-                End("GameplayManager.SwitchToMenu");
-            }
-        }
-
-        [HarmonyPatch(typeof(GameManager), "SwitchToMenu")]
-        internal static class GameSwitchToMenuPrefix
-        {
-            private static void Prefix()
-            {
-                End("GameManager.SwitchToMenu");
-            }
-        }
+        // Loading the next level / reloading ends the
+        // session; the next PostLoadCleanup/StartLevel
+        // begins a fresh generation. Menu idle work is
+        // already zero via the GAMEPLAY state gate, and
+        // consumer cleanup runs at the next load's End.
+        //
+        // SwitchToMenu deliberately does NOT end the
+        // session (Dec 23 2026 L2 crash): the PAUSE menu
+        // calls it with the level still loaded, resume
+        // fires no StartLevel, and ending there killed
+        // every InGameplay ticker -- NaN guard included --
+        // plus SessionReset-destroyed drivers for the rest
+        // of the level (log: end gen=2 line 91725, first
+        // Infinity/NaN collider line 94085 after resume,
+        // player NaN line 388515, Camera.RaycastTry AV).
+        // InGameplay self-heal above is the belt to this
+        // brace if any other path ends a live session.
 
         [HarmonyPatch(typeof(GameplayManager), "LoadLevel")]
         internal static class LoadLevelPrefix
