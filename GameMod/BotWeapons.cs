@@ -2185,6 +2185,15 @@ namespace GameMod
                 {
                     if (!IsD3Level())
                         return true;
+                    // Dallas-ghosted robot is not in the
+                    // world: no stock or battery fire
+                    // (Dec 23 2026 invisible plaza
+                    // mercenary Vauss fire). Before latch
+                    // so unlatched ghosted bots are gated
+                    // too. Cloaked bots still fire.
+                    if (ScriptState.IsGhostedRobot(
+                            __instance))
+                        return false;
                     int id = __instance.GetInstanceID();
                     BotState state;
                     if (!s_bots.TryGetValue(id, out state))

@@ -321,6 +321,9 @@ namespace GameMod
                 {
                     if (__instance == null)
                         return true;
+                    if (ScriptState.IsGhostedRobot(
+                            __instance))
+                        return false;
                     EvaderMotion motion = __instance
                         .GetComponent<EvaderMotion>();
                     return motion == null ||
@@ -476,6 +479,11 @@ namespace GameMod
                 m_robot.m_hp <= 0f ||
                 m_robot.AI_robot_no_move ||
                 m_robot.m_is_guide_bot)
+                return false;
+            // Dallas-ghosted: inert, no goal/dodge
+            // steering (Dec 23 2026 ghosted mercenaries
+            // drove at the player invisibly).
+            if (ScriptState.IsGhostedRobot(m_robot))
                 return false;
             if (m_robot.AI_mode == AIModeType.ASLEEP ||
                 m_robot.AI_mode == AIModeType.DYING)

@@ -1266,7 +1266,8 @@ namespace GameMod
                 catch (Exception) { }
                 if (tag.Ghosted || tag.Cloaked)
                     ScriptState.SetVisibleExternal(
-                        robot.gameObject, false);
+                        robot.gameObject, false,
+                        tag.Cloaked && !tag.Ghosted);
                 Debug.Log(kTag + " robot Start re-assert " +
                     tag.Gname + " weapons=" + weapons +
                     " ai=" + ai + " hp=" + hp +

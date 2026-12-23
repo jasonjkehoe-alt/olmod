@@ -127,6 +127,50 @@ namespace GameMod
         }
     }
 
+    // Dallas-ghosted robot inert gates (Dec 23 2026
+    // L4 plaza flight): ghosting only turned renderers
+    // + colliders off, so stock awaken-by-distance put
+    // script-ghosted mercenaries into APPROACH and they
+    // shot the player invisibly before their scripted
+    // intro. set_AI_mode is the awaken funnel: a
+    // ghosted robot may only be ASLEEP (or DYING).
+    // UpdateTargetInfo is target acquisition: blocked
+    // so it never acquires/sees the player while
+    // ghosted. Cloaked robots pass both (in-world).
+    // MaybeFire (BotWeapons) and evader steering carry
+    // the same IsGhostedRobot read. Unghost clears the
+    // tag first, then RevealRobot wakes it normally.
+    [HarmonyPatch(typeof(Robot), "set_AI_mode")]
+    public class Robot_set_AI_mode_GhostGate
+    {
+        static void Prefix(Robot __instance,
+            ref AIModeType mode)
+        {
+            try
+            {
+                if (mode != AIModeType.ASLEEP &&
+                    mode != AIModeType.DYING &&
+                    ScriptState.IsGhostedRobot(__instance))
+                    mode = AIModeType.ASLEEP;
+            }
+            catch (Exception) { }
+        }
+    }
+
+    [HarmonyPatch(typeof(Robot), "UpdateTargetInfo")]
+    public class Robot_UpdateTargetInfo_GhostGate
+    {
+        static bool Prefix(Robot __instance)
+        {
+            try
+            {
+                return !ScriptState.IsGhostedRobot(
+                    __instance);
+            }
+            catch (Exception) { return true; }
+        }
+    }
+
     // Pure script-state core: store + guards + scheduling +
     // apply + serialize. No Unity types beyond the sidecar
     // record shapes.
@@ -1679,6 +1723,36 @@ namespace GameMod
             }
             return store;
         }
+
+        // Dallas ghost = not in the world (Dec 23 2026
+        // L4 flight: script-ghosted mercenaries at the
+        // plaza kept stock AI + evader steering + Vauss
+        // fire while renderers/colliders were off --
+        // gunfire from empty air, player killed before
+        // the scripted intro unghosted them). A ghosted
+        // robot is inert: no awaken, no move, no fire.
+        // Cloak is different: a cloaked robot is in the
+        // world and fights (endlevel cloak flight);
+        // cloak alone never blocks combat. Pure.
+        public static bool GhostBlocksCombat(bool ghosted,
+            bool cloaked)
+        {
+            return ghosted;
+        }
+
+        // Tag state for a visibility op. Ghost/hide and
+        // cloak are distinct states; conflating cloak
+        // into Ghosted (the old SetVisible) would make
+        // a cloaked-but-live robot inert under the gate
+        // above and corrupt save state. Pure.
+        public static void VisibilityTagState(string op,
+            float value, out bool ghosted, out bool cloaked)
+        {
+            ghosted = op == "hide" ||
+                (op == "ghost" && value != 0f);
+            cloaked = op == "cloak";
+        }
+
     }
 
     // Pure decision core for the Dec 22 2026 cartridge/
@@ -1845,6 +1919,23 @@ namespace GameMod
             return item != null &&
                 s_ghostedItems.Contains(
                     item.GetInstanceID());
+        }
+
+        // Dallas-ghosted robot gate (Dec 23 2026): the
+        // single read every combat consumer uses --
+        // stock awaken/mode, target info, MaybeFire,
+        // evader steering. Tag-keyed so save-load
+        // restore (tag.Ghosted re-applied) keeps the
+        // gate without re-running the Dallas script.
+        internal static bool IsGhostedRobot(Robot robot)
+        {
+            if (robot == null || robot.gameObject == null)
+                return false;
+            D3EntityTag tag = robot.gameObject
+                .GetComponent<D3EntityTag>();
+            return tag != null &&
+                ScriptStateCore.GhostBlocksCombat(
+                    tag.Ghosted, tag.Cloaked);
         }
         private static List<Retry> s_retries = new List<Retry>();
         internal static int DoorRevision;
@@ -2343,10 +2434,12 @@ namespace GameMod
         }
 
         internal static void SetVisibleExternal(
-            GameObject go, bool visible)
+            GameObject go, bool visible,
+            bool cloakedOnly = false)
         {
             if (go != null)
-                SetVisible(go, visible);
+                SetVisible(go, visible, !visible &&
+                    !cloakedOnly, cloakedOnly);
         }
 
         // Dallas custom name whose target sits at pos
@@ -2598,12 +2691,17 @@ namespace GameMod
                         (a.Op != "ghost" && a.Op != "cloak" &&
                          a.Op != "hide"))
                         continue;
-                    // Apply as ghost-on regardless of the
-                    // recorded action's own value.
+                    // Re-apply the recorded state kind:
+                    // cloak stays cloak (live, fights),
+                    // ghost/hide stay ghost (inert).
+                    // Forcing cloak to ghost made a
+                    // cloaked robot inert after load.
+                    bool cloakState = kv.Value != null &&
+                        kv.Value.StartsWith("cloak");
                     var probe = new D3Sidecar
                         .ScriptStateActionRecord
                     {
-                        Op = "ghost",
+                        Op = cloakState ? "cloak" : "ghost",
                         Value = 1f,
                         TargetName = a.TargetName,
                         TargetType = a.TargetType,
@@ -3408,16 +3506,44 @@ namespace GameMod
             return null;
         }
 
-        private static void SetVisible(GameObject go, bool visible)
+        private static void SetVisible(GameObject go,
+            bool visible, bool ghosted = true,
+            bool cloaked = false)
         {
             D3EntityTag entityTag = go == null
                 ? null
                 : go.GetComponent<D3EntityTag>();
             if (entityTag != null)
             {
-                entityTag.Ghosted = !visible;
-                if (visible)
-                    entityTag.Cloaked = false;
+                // Ghost and cloak are distinct (Dec 23
+                // 2026): ghosted = not in the world,
+                // inert; cloaked = in the world, fights.
+                entityTag.Ghosted = !visible && ghosted;
+                entityTag.Cloaked = !visible && cloaked;
+            }
+            // Park a ghosted robot inert on the spot:
+            // asleep + no velocity. The persistent gates
+            // (set_AI_mode / UpdateTargetInfo /
+            // MaybeFire / evader) keep it there until a
+            // Dallas unghost; without them stock awaken
+            // re-enters APPROACH by distance alone --
+            // the invisible plaza mercenaries.
+            if (!visible && ghosted && go != null)
+            {
+                Robot parked = go.GetComponent<Robot>();
+                if (parked != null &&
+                    !parked.m_is_guide_bot)
+                {
+                    try
+                    {
+                        parked.AI_mode =
+                            AIModeType.ASLEEP;
+                        if (parked.c_rigidbody != null)
+                            parked.c_rigidbody.velocity =
+                                Vector3.zero;
+                    }
+                    catch (Exception) { }
+                }
             }
             foreach (Renderer r in
                      go.GetComponentsInChildren<Renderer>(true))
@@ -3531,6 +3657,10 @@ namespace GameMod
                     {
                         bool visible = a.Op == "uncloak" ||
                             (a.Op == "ghost" && a.Value == 0f);
+                        bool tagGhosted, tagCloaked;
+                        ScriptStateCore.VisibilityTagState(
+                            a.Op, a.Value, out tagGhosted,
+                            out tagCloaked);
                         if (!hasEffPos)
                             return true;
                         // Identity bind first (BoundRobot): a
@@ -3545,12 +3675,15 @@ namespace GameMod
                         if (robot != null &&
                             a.TargetType == "ENEMY")
                         {
-                            SetVisible(robot.gameObject, visible);
+                            SetVisible(robot.gameObject, visible,
+                                tagGhosted, tagCloaked);
                             if (visible)
                                 robot.RevealRobot();
                             Debug.Log(kTag + " " + a.Op + " " +
                                 a.TargetName + " visible=" +
-                                visible + " at " +
+                                visible + " ghosted=" +
+                                tagGhosted + " cloaked=" +
+                                tagCloaked + " at " +
                                 robot.transform.position + " " +
                                 VisibilityCounts(
                                     robot.gameObject) +
@@ -3568,8 +3701,9 @@ namespace GameMod
                             : null;
                         if (item != null)
                         {
-                            SetVisible(item.gameObject, visible);
-                            if (visible)
+                            SetVisible(item.gameObject, visible,
+                                tagGhosted, tagCloaked);
+                            if (visible || !tagGhosted)
                                 s_ghostedItems.Remove(
                                     item.GetInstanceID());
                             else
@@ -3595,7 +3729,8 @@ namespace GameMod
                             effPos, kTargetRadius);
                         if (prop != null)
                         {
-                            SetVisible(prop.gameObject, visible);
+                            SetVisible(prop.gameObject, visible,
+                                tagGhosted, tagCloaked);
                             return true;
                         }
                         return false;
