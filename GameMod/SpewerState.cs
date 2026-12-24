@@ -139,6 +139,38 @@ namespace GameMod
         private static Material s_matSteamWhite;
         private static Material s_matSteamBlack;
         private static Material s_matFire;
+        private static Material s_matPocParticle;
+        private static string s_lastFireMat;
+        private static Vector3 s_lastFireAxis;
+
+        // Dec 24 2026 flight fix: spawned fire axis is the
+        // D3 fvec, never hardcoded up (L7 down / L8/L12
+        // sideways are authored D3 data) and never identity
+        // +Z (the sideways bug: cone emits along local +Z,
+        // fresh GameObject rotation is identity). Missing
+        // fvec aims up + loud earmark at spawn, not sideways.
+        internal static Vector3 FireAxisFor(
+            D3Sidecar.SpewerRecord rec)
+        {
+            if (rec != null && rec.HasFvec &&
+                rec.Fvec.sqrMagnitude > 0.25f)
+                return rec.Fvec.normalized;
+            return Vector3.up;
+        }
+        // Dressed like our mine_3 jets (poc census Dec 24:
+        // cone 8 deg / radius 0.5, orange gradient, size
+        // curve 1.0->1.3->0.9, mat_poc_particle). Dallas
+        // rate/size/speed/life stay. Earmark: D3 explosion
+        // frame animation (redfire_0.._5) needs a poc sheet;
+        // poc rebuild unsafe, soft-particle layer is Jason's
+        // "add to ours" look, not explosion fidelity.
+        internal const float kFireConeAngle = 8f;
+        internal const float kFireConeRadius = 0.5f;
+        internal const float kFireGravity = -0.35f;
+        internal static string FireMaterialPreference()
+        {
+            return "mat_poc_particle";
+        }
 
         internal static void LoadSteamMaterials()
         {
@@ -155,6 +187,10 @@ namespace GameMod
                     s_matSteamBlack =
                         bundle.LoadAsset<Material>(
                             "mat_steam_black");
+                if (s_matPocParticle == null)
+                    s_matPocParticle =
+                        bundle.LoadAsset<Material>(
+                            "mat_poc_particle");
                 // Dec 24 2026 fire spewers: real flame
                 // material if poc carries it.
                 if (s_matFire == null)
@@ -289,10 +325,13 @@ namespace GameMod
                             " effect " + rec.EffectType +
                             " initial " +
                             (state.On ? "ON" : "OFF") +
-                            " mat=" + (s_matFire != null
-                                ? s_matFire.name
-                                : "steam-white fallback " +
-                                  "(earmark)"));
+                            " axis=" + s_lastFireAxis +
+                            " mat=" + (s_lastFireMat ??
+                                "steam-white fallback " +
+                                "(earmark)") +
+                            (rec.HasFvec ? "" :
+                                " NO FVEC in sidecar; " +
+                                "aimed up (earmark)"));
                     }
                 }
                 else
@@ -329,6 +368,12 @@ namespace GameMod
             var go = new GameObject(
                 "D3FireSpewer_" + (rec.ObjectName ?? "?"));
             go.transform.position = rec.Pos;
+            Vector3 axis = FireAxisFor(rec);
+            s_lastFireAxis = axis;
+            Vector3 upHint = Mathf.Abs(axis.y) > 0.99f
+                ? Vector3.forward : Vector3.up;
+            go.transform.rotation =
+                Quaternion.LookRotation(axis, upHint);
             ParticleSystem ps =
                 go.AddComponent<ParticleSystem>();
             var main = ps.main;
@@ -365,18 +410,44 @@ namespace GameMod
             // torch blobs (physics_flags 65536).
             main.gravityModifier =
                 (rec.PhysicsFlags & kPfGravity) != 0
-                    ? 0.66f : -0.15f;
+                    ? 0.66f : kFireGravity;
             main.startColor =
                 new ParticleSystem.MinMaxGradient(
-                    new Color(1.0f, 0.55f, 0.15f, 0.85f));
+                    new Color(1.0f, 0.35f, 0.05f, 0.85f),
+                    new Color(1.0f, 0.85f, 0.15f, 0.90f));
             var shape = ps.shape;
             shape.shapeType =
                 ParticleSystemShapeType.Cone;
-            shape.angle = 18f;
-            shape.radius = 0.25f;
+            shape.angle = kFireConeAngle;
+            shape.radius = kFireConeRadius;
+            // mine_3 size curve + alpha fade (the fade is
+            // the one deliberate deviation: additive layer
+            // life 2-4 s at 2-7/s would pop without it).
+            var sizeLife = ps.sizeOverLifetime;
+            sizeLife.enabled = true;
+            sizeLife.size = new ParticleSystem
+                .MinMaxCurve(1f, new AnimationCurve(
+                    new Keyframe(0f, 1.0f),
+                    new Keyframe(0.5f, 1.3f),
+                    new Keyframe(1f, 0.9f)));
+            var colorLife = ps.colorOverLifetime;
+            colorLife.enabled = true;
+            var grad = new Gradient();
+            grad.SetKeys(
+                new[] { new GradientColorKey(
+                            Color.white, 0f),
+                        new GradientColorKey(
+                            Color.white, 1f) },
+                new[] { new GradientAlphaKey(1f, 0f),
+                        new GradientAlphaKey(1f, 0.7f),
+                        new GradientAlphaKey(0f, 1f) });
+            colorLife.color = new ParticleSystem
+                .MinMaxGradient(grad);
             ParticleSystemRenderer renderer =
                 ps.GetComponent<ParticleSystemRenderer>();
-            Material mat = s_matFire ?? s_matSteamWhite;
+            Material mat = s_matPocParticle ?? s_matFire ??
+                s_matSteamWhite;
+            s_lastFireMat = mat != null ? mat.name : null;
             if (renderer != null && mat != null)
                 renderer.material = mat;
             return ps;

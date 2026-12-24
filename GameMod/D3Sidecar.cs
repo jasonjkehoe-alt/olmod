@@ -1289,6 +1289,13 @@ namespace GameMod
             public string Gname; // may be null
             public Vector3 Pos;
             public bool HasPos;
+            // Dec 24 2026 flight fix (L1 fire sideways):
+            // D3 emission normal = orient fvec (rotation
+            // row 2, sidecar rotation[8..10]); gunpoint -1
+            // spews along fvec, gunpoint >= 0 along the
+            // gunpoint normal (centre-pos earmark there).
+            public Vector3 Fvec;
+            public bool HasFvec;
             public int EffectType; // -1 unknown
             public bool InitialOn;
             public bool SteamCarrier;
@@ -8740,6 +8747,30 @@ namespace GameMod
                 {
                     spewer.Pos = pos;
                     spewer.HasPos = true;
+                }
+                // Fire aim (Dec 24 2026): rotation is the
+                // 3x3 orient matrix rows r/u/f; fvec is
+                // row 2. Additive/fail-open: old sidecars
+                // without rotation load untuned-aim (the
+                // spawn logs the earmark, never sideways).
+                JArray rot = rec["rotation"] as JArray;
+                if (rot != null && rot.Count >= 11)
+                {
+                    try
+                    {
+                        var fvec = new Vector3(
+                            (float)rot[8], (float)rot[9],
+                            (float)rot[10]);
+                        if (fvec.sqrMagnitude > 0.25f &&
+                            !float.IsNaN(fvec.x) &&
+                            !float.IsNaN(fvec.y) &&
+                            !float.IsNaN(fvec.z))
+                        {
+                            spewer.Fvec = fvec.normalized;
+                            spewer.HasFvec = true;
+                        }
+                    }
+                    catch (Exception) { }
                 }
                 string eventRefusal;
                 if (!ParseGoalEvents(rec, "events",
