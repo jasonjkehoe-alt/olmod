@@ -130,6 +130,7 @@ namespace GameMod
             // Dallas aGoalFailed (Dec 24 2026 L5 reactors):
             // keep-alive goal failed; never completes after.
             public bool Failed;
+            public bool FailOnly;
             public int ItemCount;
             public readonly HashSet<int> ItemsDone =
                 new HashSet<int>();
@@ -158,11 +159,15 @@ namespace GameMod
             // 0 primaries in file order; then secondaries.
             public GoalState Current()
             {
+                // Fail-only defend goals (Dec 24 L5 reactors)
+                // never pin HUD current while a completable
+                // goal exists; they are the fallback only.
                 GoalState best = null;
                 foreach (GoalState g in Goals)
                 {
                     if (!g.Enabled || g.Completed || g.Failed ||
-                        g.Secondary || g.Priority <= 0)
+                        g.Secondary || g.Priority <= 0 ||
+                        g.FailOnly)
                         continue;
                     if (best == null || g.Priority < best.Priority)
                         best = g;
@@ -171,7 +176,11 @@ namespace GameMod
                     return best;
                 foreach (GoalState g in Goals)
                     if (g.Enabled && !g.Completed && !g.Failed &&
-                        !g.Secondary)
+                        !g.Secondary && !g.FailOnly)
+                        return g;
+                foreach (GoalState g in Goals)
+                    if (g.Enabled && !g.Completed && !g.Failed &&
+                        !g.FailOnly)
                         return g;
                 foreach (GoalState g in Goals)
                     if (g.Enabled && !g.Completed && !g.Failed)
@@ -311,7 +320,10 @@ namespace GameMod
             foreach (D3Sidecar.GoalRecord rec in s_goals)
             {
                 GoalTracker.GoalState st = s_tracker.ByIndex(rec.Index);
-                if (st == null || !st.Enabled || st.Completed)
+                if (st == null || !st.Enabled || st.Completed ||
+                    st.Failed || rec.FailOnly)
+                    // Fail-only defend goal: GuideBot does
+                    // not fetch-route to it (Dec 24 L5).
                     continue;
                 if (rec.Secondary)
                     secondaries.Add(rec);
@@ -370,6 +382,22 @@ namespace GameMod
             return false;
         }
 
+        // Pure (verifier): does this completion event
+        // complete at level start?
+        internal static bool LevelStartCompletes(
+            D3Sidecar.GoalEventRecord ev)
+        {
+            if (ev == null ||
+                !ev.Routes.Contains("level_start"))
+                return false;
+            if (ev.AtS > 0f)
+                return false;
+            if (!string.IsNullOrEmpty(ev.GuardText) &&
+                ev.GuardText.Contains("event_data"))
+                return false;
+            return true;
+        }
+
         internal static void StartLevel()
         {
             StateRevision++;
@@ -405,6 +433,7 @@ namespace GameMod
                     Secondary = goal.Secondary,
                     Enabled = goal.Enabled,
                     ConsumerActive = goal.ConsumerActive,
+                    FailOnly = goal.FailOnly,
                     ItemCount = goal.Items.Count,
                     RequiredEventCount = required,
                 });
@@ -413,7 +442,10 @@ namespace GameMod
                     (goal.Secondary ? " secondary" : "") +
                     (goal.Enabled ? " enabled" : " disabled") +
                     " mode " + (goal.CompMode ?? "none") +
-                    (goal.ConsumerActive ? " active" : " census") +
+                    (goal.ConsumerActive
+                        ? (goal.FailOnly
+                            ? " active fail-only" : " active")
+                        : " census") +
                     ": " + goal.Title +
                     (goal.Description != null
                         ? " -- " + goal.Description : ""));
@@ -434,13 +466,24 @@ namespace GameMod
             else
             {
                 // Level-start Dallas events complete
-                // immediately.
+                // immediately ONLY when truly level-start:
+                // at_s>0 or an event_data timer guard means
+                // a timer handler (Dec 24 L5 goal 6 at
+                // 720 s completed at t=0; L13/L14 second).
                 foreach (D3Sidecar.GoalRecord goal in s_goals)
                     foreach (D3Sidecar.GoalEventRecord ev in
                             goal.CompletionEvents)
-                        if (ev.Routes.Contains("level_start"))
+                        if (LevelStartCompletes(ev))
                             CompleteByEvent(goal, ev,
                                 "level_start");
+                        else if (ev.Routes.Contains(
+                                     "level_start"))
+                            Debug.Log("[LevelGoals] goal " +
+                                goal.Index + " level_start " +
+                                "route gated (at_s=" + ev.AtS +
+                                " guard=" + ev.GuardText +
+                                "); timer handler owns it: " +
+                                goal.Title);
                 RestoreFiredEvents();
             }
             s_driver = new GameObject("LevelGoalsDriver");

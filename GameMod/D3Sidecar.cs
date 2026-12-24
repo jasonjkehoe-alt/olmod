@@ -1274,6 +1274,13 @@ namespace GameMod
             public List<int> GuardFlags = new List<int>();
             public bool Enable; // enable_events only
             public bool On; // spewer events only
+            // Dec 24 2026 L5: timer-chain delay + Dallas
+            // guard text. A level_start route with at_s>0
+            // or an event_data guard is a timer handler,
+            // not a level-start completion.
+            public float AtS;
+            public string GuardText;
+            public bool Fail; // fail_events only
         }
 
         // spewers[] records (Wave 2C/3, Dec 14): Dallas
@@ -1391,6 +1398,11 @@ namespace GameMod
             public bool Enabled;
             public string CompMode; // dallas|enter|destroy|player_weapon|player|activate|null
             public bool ConsumerActive;
+            // Dec 24 2026: fail-only keep-alive goal
+            // (aGoalFailed bound, no completion route).
+            public bool FailOnly;
+            public List<GoalEventRecord> FailEvents =
+                new List<GoalEventRecord>();
             public bool RescueChainRoute;
             public bool LightningChainRoute;
             public List<GoalItemRecord> Items =
@@ -7020,6 +7032,13 @@ namespace GameMod
                 bool on;
                 if (GetBool(entry, "on", out on))
                     ev.On = on;
+                float atS;
+                if (GetFloat(entry, "at_s", out atS))
+                    ev.AtS = atS;
+                ev.GuardText = GetString(entry, "guard");
+                bool failEv;
+                if (GetBool(entry, "fail", out failEv))
+                    ev.Fail = failEv;
                 float radiusM;
                 if (GetNonNegativeFloat(entry, "radius_m",
                         out radiusM))
@@ -7822,11 +7841,16 @@ namespace GameMod
                 if (!ParseGoalEvents(rec, "completion_events",
                         goal.CompletionEvents, out eventRefusal) ||
                     !ParseGoalEvents(rec, "enable_events",
-                        goal.EnableEvents, out eventRefusal))
+                        goal.EnableEvents, out eventRefusal) ||
+                    !ParseGoalEvents(rec, "fail_events",
+                        goal.FailEvents, out eventRefusal))
                 {
                     refusal = "goals[" + i + "] " + eventRefusal;
                     return false;
                 }
+                bool failOnlyFlag;
+                goal.FailOnly = GetBool(rec, "fail_only",
+                    out failOnlyFlag) && failOnlyFlag;
                 bool rescueRoute = false;
                 if (rec["rescue_chain_route"] != null &&
                     !GetBool(rec, "rescue_chain_route",
@@ -7898,9 +7922,11 @@ namespace GameMod
                         foreach (GoalItemRecord item in goal.Items)
                             if (!item.HasPos)
                                 itemRoute = false;
+                    bool failRoute = goal.FailOnly &&
+                        goal.FailEvents.Count > 0;
                     if (!dallasRoute && !itemRoute &&
                         !rescueRoute && !lightningRoute &&
-                        !scriptStateRoute)
+                        !scriptStateRoute && !failRoute)
                     {
                         refusal = "goals[" + i +
                             "] consumer_active without a completion " +
@@ -7993,6 +8019,9 @@ namespace GameMod
                 "clipboard_store", "clipboard_move",
                 "door_set_pos", "matcen_enable",
                 "matcen_state",
+                // Dec 24 flight fix: matcen-spawned bot
+                // objective driver (route-gated below).
+                "ai_set_target",
             };
         private static readonly HashSet<string> kTargetlessOps =
             new HashSet<string>
@@ -8562,6 +8591,18 @@ namespace GameMod
                      op == "invulnerable" ||
                      op == "vulnerable") &&
                     targetType != "ENEMY" && targetType != "ITEM")
+                    derivablePhysical = false;
+                // Physical honesty mirror (Dec 24 L5):
+                // follow_path physical only saved-handle
+                // vehicle / event_object robot; ai_set_target
+                // only matcen_create spawned-bot identity.
+                if ((op == "ai_follow_path" ||
+                     op == "ai_follow_path_simple") &&
+                    action.TargetKind != "saved_handle" &&
+                    action.TargetKind != "event_object")
+                    derivablePhysical = false;
+                if (op == "ai_set_target" &&
+                    route != "matcen_create")
                     derivablePhysical = false;
                 if (physical != derivablePhysical)
                 {

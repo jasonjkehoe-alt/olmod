@@ -2543,6 +2543,7 @@ namespace GameMod
             s_retries = new List<Retry>();
             s_pollTimer = 0f;
             s_ghostedItems.Clear();
+            s_robotObjectives.Clear();
             foreach (SparkEmitter em in s_sparks.Values)
                 if (em.Go != null)
                     UnityEngine.Object.Destroy(em.Go);
@@ -3281,6 +3282,20 @@ namespace GameMod
 
         private static void ReapplyPhysicalStates()
         {
+            // Dec 24 L5: matcen toggles reapply on
+            // save-load (robot + vehicle consumers).
+            foreach (KeyValuePair<string, bool> kv in
+                     s_store.MatcenStates)
+            {
+                D3Vehicles.SetMatcenActive(kv.Key, kv.Value);
+                MatcenD3Consumer.SetScriptState(kv.Key,
+                    Vector3.zero, false, kv.Value);
+            }
+            foreach (KeyValuePair<string, bool> kv in
+                     s_store.MatcenEnabled)
+                D3Vehicles.SetMatcenEnabled(kv.Key,
+                    kv.Value);
+            MatcenD3Consumer.ReapplyRecordedStates();
             foreach (KeyValuePair<string, string> kv in
                      s_store.ObjectStates)
             {
@@ -3619,6 +3634,101 @@ namespace GameMod
         }
 
         // Poll fired-state transitions for trigger/object roots.
+        // Spawned-bot objective driver (Dec 24 L5 Layer 3
+        // cheap general): Dallas matcen_create handlers
+        // assign ai_follow_path_simple (event_object) and
+        // ai_set_target to the just-spawned bot. We move
+        // it along the path to the target position and
+        // hold there. Reactor entity/shields/damage are
+        // NOT faked (named class); arrival only.
+        private class RobotObjective
+        {
+            public Robot Robot;
+            public List<Vector3> Nodes;
+            public int Index;
+            public Vector3 TargetPos;
+            public bool HasTarget;
+            public string TargetName;
+            public bool ArrivedLogged;
+        }
+        private static readonly List<RobotObjective>
+            s_robotObjectives = new List<RobotObjective>();
+        private static RobotObjective ObjectiveFor(Robot r)
+        {
+            foreach (RobotObjective o in s_robotObjectives)
+                if (o.Robot == r)
+                    return o;
+            var created = new RobotObjective { Robot = r };
+            s_robotObjectives.Add(created);
+            return created;
+        }
+        private static void TickRobotObjectives()
+        {
+            for (int i = s_robotObjectives.Count - 1;
+                 i >= 0; i--)
+            {
+                RobotObjective o = s_robotObjectives[i];
+                if (o.Robot == null ||
+                    o.Robot.m_hitpoints <= 0f)
+                {
+                    s_robotObjectives.RemoveAt(i);
+                    continue;
+                }
+                try
+                {
+                    Vector3 dest;
+                    bool haveDest = false;
+                    float arriveR = 1.5f;
+                    if (o.Nodes != null &&
+                        o.Index < o.Nodes.Count)
+                    {
+                        dest = o.Nodes[o.Index];
+                        haveDest = true;
+                    }
+                    else if (o.HasTarget)
+                    {
+                        dest = o.TargetPos;
+                        haveDest = true;
+                        arriveR = 6f;
+                    }
+                    else
+                        continue;
+                    Vector3 pos =
+                        o.Robot.transform.position;
+                    Vector3 delta = dest - pos;
+                    float dist = delta.magnitude;
+                    if (dist <= arriveR)
+                    {
+                        if (o.Nodes != null &&
+                            o.Index < o.Nodes.Count)
+                            o.Index++;
+                        else if (!o.ArrivedLogged)
+                        {
+                            o.ArrivedLogged = true;
+                            Debug.Log(kTag +
+                                " spawned bot arrived at " +
+                                "objective " +
+                                (o.TargetName ?? "?") +
+                                " (reactor damage not " +
+                                "faked; named class).");
+                        }
+                        continue;
+                    }
+                    float step = Math.Min(dist,
+                        8f * Time.deltaTime);
+                    o.Robot.transform.position = pos +
+                        delta / dist * step;
+                    o.Robot.transform.rotation =
+                        Quaternion.LookRotation(
+                            delta / dist);
+                }
+                catch (Exception)
+                {
+                    s_robotObjectives.RemoveAt(i);
+                }
+            }
+        }
+
         internal static void TickDriver()
         {
             if (s_store == null)
@@ -3639,6 +3749,7 @@ namespace GameMod
                 return;
             ObserveFired(false);
             TickSparks();
+            TickRobotObjectives();
             LightningChain.TickGeneralBolts();
             s_pollTimer += 0.1f;
             if (s_pollTimer >= 0.25f)
@@ -4860,6 +4971,62 @@ namespace GameMod
                         if (a.TargetKind == "saved_handle")
                             return D3Vehicles.FollowPath(
                                 a.TargetSlot, a.PathName, gid);
+                        if (a.TargetKind == "event_object" &&
+                            pending != null &&
+                            pending.EventRobot != null)
+                        {
+                            List<Vector3> nodes =
+                                D3Vehicles.PathNodes(
+                                    a.PathName);
+                            if (nodes == null ||
+                                nodes.Count == 0)
+                            {
+                                Debug.Log(kTag + " " + a.Op +
+                                    " path " + a.PathName +
+                                    " not emitted; recorded.");
+                                return true;
+                            }
+                            RobotObjective obj =
+                                ObjectiveFor(
+                                    pending.EventRobot);
+                            obj.Nodes = nodes;
+                            obj.Index = 0;
+                            obj.ArrivedLogged = false;
+                            Debug.Log(kTag + " " + a.Op +
+                                " spawned bot -> path " +
+                                a.PathName + " (" +
+                                nodes.Count + " nodes).");
+                            return true;
+                        }
+                        Debug.Log(kTag + " " + a.Op + " " +
+                            a.TargetName + " kind " +
+                            a.TargetKind +
+                            " no identity; recorded only.");
+                        return true;
+                    }
+                    case "ai_set_target":
+                    {
+                        if (pending != null &&
+                            pending.EventRobot != null &&
+                            a.HasTargetPos)
+                        {
+                            RobotObjective obj =
+                                ObjectiveFor(
+                                    pending.EventRobot);
+                            obj.TargetPos = a.TargetPos;
+                            obj.HasTarget = true;
+                            obj.TargetName = a.TargetName;
+                            obj.ArrivedLogged = false;
+                            Debug.Log(kTag +
+                                " ai_set_target spawned " +
+                                "bot -> " + a.TargetName +
+                                " " + a.TargetPos + ".");
+                            return true;
+                        }
+                        Debug.Log(kTag +
+                            " ai_set_target " + a.TargetName +
+                            " no spawned-bot identity; " +
+                            "recorded only.");
                         return true;
                     }
                     case "ai_goto_object":

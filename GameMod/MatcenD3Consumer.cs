@@ -116,6 +116,49 @@ namespace GameMod
             public RobotMatcen Matcen;
             public D3Sidecar.MatcenRecord Record;
             public bool CapLogged;
+            // Dec 24 L5: script-controlled production.
+            public bool ScriptControlled;
+            public float NextScriptSpawnAt;
+            public float LastSpawnAt = -1f;
+        }
+        // Recorded script state by levelTag|name: Dallas
+        // level_start toggles fire (ScriptState prio 822)
+        // before binding (816); recording + reapply on
+        // bind + retry-unbound fixes the dropped ON
+        // (23 toggles campaign-wide).
+        private static readonly Dictionary<string, bool>
+            s_recorded = new Dictionary<string, bool>();
+        private static string RecordKey(string name)
+        {
+            string tag = null;
+            try
+            {
+                D3Sidecar.SidecarData d = D3Sidecar.Get();
+                if (d != null) tag = d.LevelTag;
+            }
+            catch (Exception) { }
+            return (tag ?? "?") + "|" + (name ?? "?");
+        }
+        // Pure (verifier): retry only when the name is an
+        // emitted robot matcen not yet bound. Vehicle /
+        // unemitted / unknown names count done (no wedge).
+        internal static bool ShouldRetryUnbound(string name,
+            bool isEmittedRecord, bool isVehicleMatcen)
+        {
+            return name != null && isEmittedRecord &&
+                   !isVehicleMatcen;
+        }
+        internal static bool IsEmittedMatcenName(string name)
+        {
+            try
+            {
+                D3Sidecar.SidecarData d = D3Sidecar.Get();
+                if (d == null || name == null) return false;
+                foreach (D3Sidecar.MatcenRecord r in d.Matcens)
+                    if (r.Name == name) return true;
+            }
+            catch (Exception) { }
+            return false;
         }
 
         private static readonly List<Bound> s_bounds =
@@ -185,15 +228,17 @@ namespace GameMod
             return best;
         }
 
-        // Dallas aMatcenSetState / aMatcenSetEnableState
-        // (Dec 24 2026): toggle the bound RobotMatcen by
-        // Dallas name (sidecar record) or create-point pos.
-        // Unbound (vehicle/unemitted matcen) logs and counts
-        // done -- no spawner exists to toggle, retrying
-        // forever would wedge the script queue.
+        // Dallas aMatcenSetState / aMatcenSetEnableState:
+        // toggle bound RobotMatcen by name/pos. Dec 24
+        // flight fix: emitted-but-unbound returns FALSE
+        // (ScriptState retry queue reapplies after bind)
+        // and the state is recorded for bind/save-load
+        // reapply. Vehicle/unemitted counts done.
         internal static bool SetScriptState(string name,
             Vector3 pos, bool hasPos, bool on)
         {
+            if (name != null)
+                s_recorded[RecordKey(name)] = on;
             Bound best = null;
             float bestDist = float.MaxValue;
             foreach (Bound b in s_bounds)
@@ -220,13 +265,25 @@ namespace GameMod
                  (best.Record == null ||
                   best.Record.Name != name)))
             {
+                bool retry = ShouldRetryUnbound(name,
+                    IsEmittedMatcenName(name),
+                    D3Vehicles.IsVehicleMatcen(name));
                 Debug.Log(kTag + " script matcen " + name +
                     " -> " + (on ? "ON" : "OFF") +
-                    ": no bound RobotMatcen (vehicle/" +
-                    "unemitted); recorded only.");
-                return true;
+                    (retry
+                        ? ": emitted but unbound; recorded, " +
+                          "retry after bind."
+                        : ": no bound RobotMatcen (vehicle/" +
+                          "unemitted); recorded only."));
+                return !retry;
             }
             best.Matcen.m_matcen_activated = on;
+            best.ScriptControlled = true;
+            if (on && best.NextScriptSpawnAt <= 0f)
+                best.NextScriptSpawnAt = Time.time +
+                    best.Record.PreprodTime +
+                    Math.Max(0.5f,
+                        best.Matcen.m_matcen_spawn_wait);
             Debug.Log(kTag + " script matcen " +
                 (best.Record != null ? best.Record.Name : name) +
                 " -> " + (on ? "ON" : "OFF") + ".");
@@ -244,6 +301,19 @@ namespace GameMod
         internal static void StartLevel()
         {
             s_bounds.Clear();
+            try
+            {
+                D3Sidecar.SidecarData cur = D3Sidecar.Get();
+                string prefix = (cur != null
+                    ? cur.LevelTag : "?") + "|";
+                var stale = new List<string>();
+                foreach (string k in s_recorded.Keys)
+                    if (!k.StartsWith(prefix))
+                        stale.Add(k);
+                foreach (string k in stale)
+                    s_recorded.Remove(k);
+            }
+            catch (Exception) { }
             if (GameplayManager.IsMultiplayer)
                 return;
             if (GameplayManager.Level == null ||
@@ -302,11 +372,30 @@ namespace GameMod
                     if (perTypeCap > 0 &&
                         (oldAlive <= 0f || perTypeCap < oldAlive))
                         m.m_matcen_max_robots_alive = perTypeCap;
-                    s_bounds.Add(new Bound
+                    var bound = new Bound
                     {
                         Matcen = m,
                         Record = rec,
-                    });
+                    };
+                    bool recordedOn;
+                    if (rec.Name != null &&
+                        s_recorded.TryGetValue(
+                            RecordKey(rec.Name),
+                            out recordedOn))
+                    {
+                        m.m_matcen_activated = recordedOn;
+                        bound.ScriptControlled = true;
+                        bound.NextScriptSpawnAt = Time.time +
+                            rec.PreprodTime +
+                            Math.Max(0.5f,
+                                m.m_matcen_spawn_wait);
+                        Debug.Log(kTag + " reapplied " +
+                            "recorded script state " +
+                            rec.Name + " -> " +
+                            (recordedOn ? "ON" : "OFF") +
+                            " on bind.");
+                    }
+                    s_bounds.Add(bound);
                     Debug.Log(kTag + " bound " +
                         (rec.Name ?? "?") + " max_prod=" +
                         rec.MaxProd + " perTypeCap=" +
@@ -345,6 +434,28 @@ namespace GameMod
             }
         }
 
+        // Save-load reapply (ScriptState restore calls
+        // this via its recorded matcen states too).
+        internal static void ReapplyRecordedStates()
+        {
+            foreach (Bound b in s_bounds)
+            {
+                bool on;
+                if (b.Record != null &&
+                    b.Record.Name != null &&
+                    s_recorded.TryGetValue(
+                        RecordKey(b.Record.Name), out on))
+                {
+                    b.Matcen.m_matcen_activated = on;
+                    b.ScriptControlled = true;
+                    Debug.Log(kTag + " reapplied recorded " +
+                        "script state " + b.Record.Name +
+                        " -> " + (on ? "ON" : "OFF") +
+                        " (save-load).");
+                }
+            }
+        }
+
         internal static void Tick()
         {
             PlayerShip ship = GameManager.m_player_ship;
@@ -352,6 +463,61 @@ namespace GameMod
                 return;
             Vector3 playerPos = ship.transform.position;
             MatcenProduction.Tick(playerPos);
+            // Script-controlled production gate override
+            // (Dec 24 L5 Layer 2): stock 50 m gate means
+            // defending a reactor never triggers its
+            // attackers (matcens 67-360 m from reactors).
+            // Dallas design produces independent of player
+            // proximity: own tick calls SpawnRobot when
+            // beyond the stock gate, respecting spawn_wait,
+            // alive cap and max_prod. Within 50 m stock
+            // owns production (no double spawn).
+            foreach (Bound b in s_bounds)
+            {
+                try
+                {
+                    if (!b.ScriptControlled ||
+                        b.Matcen == null ||
+                        !b.Matcen.m_matcen_activated)
+                        continue;
+                    float distP = Vector3.Distance(
+                        playerPos, b.Record.Pos);
+                    if (distP < kStockGateM)
+                        continue;
+                    float wait = Math.Max(0.5f,
+                        b.Matcen.m_matcen_spawn_wait);
+                    if (b.NextScriptSpawnAt <= 0f)
+                        b.NextScriptSpawnAt = Time.time +
+                            b.Record.PreprodTime + wait;
+                    if (Time.time < b.NextScriptSpawnAt)
+                        continue;
+                    if (TotalCapReached(
+                            TotalSpawns(b.Matcen),
+                            b.Record.MaxProd))
+                        continue;
+                    int alive = AliveCount(b.Matcen);
+                    float cap =
+                        b.Matcen.m_matcen_max_robots_alive;
+                    if (cap > 0f && alive >= cap)
+                    {
+                        b.NextScriptSpawnAt =
+                            Time.time + 1f;
+                        continue;
+                    }
+                    Debug.Log(kTag + " script-controlled " +
+                        "production " + b.Record.Name +
+                        " player " + distP.ToString("F0") +
+                        "m beyond stock gate; spawning.");
+                    b.Matcen.SpawnRobot();
+                    b.NextScriptSpawnAt = Time.time + wait;
+                }
+                catch (Exception ex)
+                {
+                    Debug.Log(kTag + " script production " +
+                        "failed (fail open): " + ex.Message);
+                    b.NextScriptSpawnAt = Time.time + 5f;
+                }
+            }
             foreach (Bound b in s_bounds)
             {
                 try
@@ -453,6 +619,13 @@ namespace GameMod
                     Bound b = BoundFor(__instance);
                     if (b == null)
                         return;
+                    b.LastSpawnAt = Time.time;
+                    float waitS = Math.Max(0.5f,
+                        __instance.m_matcen_spawn_wait);
+                    if (b.NextScriptSpawnAt <
+                        Time.time + waitS)
+                        b.NextScriptSpawnAt =
+                            Time.time + waitS;
                     Debug.Log(kTag + " " +
                         (b.Record.Name ?? "?") + " spawned #" +
                         TotalSpawns(__instance) +
