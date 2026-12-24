@@ -2244,6 +2244,11 @@ namespace GameMod
 
         internal static void StartLevel()
         {
+            // New level instance: its first end-level
+            // action may start the stock exit sequence
+            // (Dec 23 2026 level-skip latch; reset before
+            // any root fires below).
+            LevelSessionCore.ResetExit();
             DoorRevision++;
             ScriptSounds.Reset();
             s_store = null;
@@ -3214,6 +3219,20 @@ namespace GameMod
         internal static void TickDriver()
         {
             if (s_store == null)
+                return;
+            // Session gate (Dec 23 2026 level skip): the
+            // old level's pendings/retries/polls must not
+            // apply during debrief, briefing, menu or
+            // loading -- the session stays active until
+            // LoadLevel, so an ungated driver applied a
+            // duplicated end-level copy against the next
+            // level's identity during its briefing and
+            // advanced past it. Dallas scripts are
+            // gameplay state; pause/briefing freeze them
+            // (Time.time already freezes at timeScale 0).
+            // StartLevel's own ApplyDue and external root
+            // firing are direct calls, not gated here.
+            if (!LevelSession.InGameplay())
                 return;
             ObserveFired(false);
             TickSparks();
@@ -4366,7 +4385,24 @@ namespace GameMod
                         // Stock exit sequence once; the D3
                         // cinematic ship path/delay is the
                         // named gap. First end wins (L1 stock
-                        // grate exit coexists).
+                        // grate exit coexists) -- enforced
+                        // here, not just recorded in the
+                        // store (Dec 23 2026: an end-level
+                        // subroutine inlined into two
+                        // destroy roots applied twice; the
+                        // store said "(already fired)" and
+                        // this layer re-entered the stock
+                        // exit anyway, skipping a level).
+                        if (!LevelSessionCore.TryBeginExit())
+                        {
+                            Debug.Log(kTag + " end_level " +
+                                (a.MessageName ?? "") +
+                                " already fired this level;" +
+                                " stock exit sequence NOT" +
+                                " re-entered" +
+                                " (double-advance guard).");
+                            return true;
+                        }
                         Debug.Log(kTag + " end_level " +
                             (a.MessageName ?? "") +
                             " -- stock exit sequence.");

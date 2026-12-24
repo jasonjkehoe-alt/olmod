@@ -1073,9 +1073,27 @@ namespace GameMod
                         s_phase = Phase.Ending;
                         LevelGoals.CompleteExternal(
                             s_spec.GoalExit);
-                        Debug.Log(kTag + " exit trigger; " +
-                            "starting stock exit sequence.");
-                        GameplayManager.ExitSequenceStart();
+                        // Same one-exit latch as the Dallas
+                        // end-level consumer: whichever
+                        // path ends the level first wins,
+                        // a second must not re-enter the
+                        // stock exit (double-advance).
+                        if (LevelSessionCore.TryBeginExit())
+                        {
+                            Debug.Log(kTag +
+                                " exit trigger; starting" +
+                                " stock exit sequence.");
+                            GameplayManager
+                                .ExitSequenceStart();
+                        }
+                        else
+                        {
+                            Debug.Log(kTag +
+                                " exit trigger; stock exit" +
+                                " already started this" +
+                                " level, not re-entered" +
+                                " (double-advance guard).");
+                        }
                     }
                     break;
             }

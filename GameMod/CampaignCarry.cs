@@ -428,6 +428,21 @@ namespace GameMod
     {
         static void Prefix()
         {
+            // Double-advance gate (LevelSession, priority
+            // 900) already ran: on a refused repeat the
+            // stock original is skipped but this prefix
+            // still runs. Snapshotting then would retag
+            // the carry to the pending level and restore
+            // (tag != current) would drop it. First
+            // advance snapshots; repeats do nothing.
+            if (LevelSessionCore.LastAdvanceRefused)
+            {
+                Debug.Log("[CampaignCarry] snapshot" +
+                    " skipped: AdvanceLevel refused" +
+                    " (double-advance guard); carry" +
+                    " snapshot stands.");
+                return;
+            }
             CampaignCarry.Snapshot("AdvanceLevel");
         }
     }

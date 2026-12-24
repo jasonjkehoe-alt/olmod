@@ -74,12 +74,84 @@ namespace GameMod
             s_suppressed = new Dictionary<string, int>();
         private static int s_bindTotal;
         private static int s_endTotal;
+        // Campaign-transition latches (Dec 23 2026 level
+        // skip): one stock exit sequence and one
+        // AdvanceLevel per level instance. A Dallas
+        // end-level subroutine inlined into two destroy
+        // roots scheduled two copies; the second copy
+        // applied during the next level's briefing
+        // (script driver ungated, session still active)
+        // and re-entered the stock exit, advancing the
+        // campaign a second time past an unplayed level.
+        // First exit / first advance wins; repeats are
+        // refused loudly by the callers. Reset at the
+        // next level instance (Begin fresh generation /
+        // StartLevel / new game), never by End alone:
+        // LoadLevel ends the old session while the
+        // transition is still in flight.
+        private static bool s_exitStarted;
+        private static bool s_advanceStarted;
+        // Set by every TryAdvance call: Harmony still
+        // runs the other AdvanceLevel prefixes when the
+        // gate refuses the stock original, so the carry
+        // snapshot prefix reads this to avoid
+        // overwriting its snapshot tag with the pending
+        // level (restore requires tag != current level;
+        // an overwritten tag would lose the carry).
+        private static bool s_lastAdvanceRefused;
 
         public static int Generation { get { return s_generation; } }
         public static bool Active { get { return s_active; } }
         public static int BoundCount { get { return s_bound.Count; } }
         public static int BindTotal { get { return s_bindTotal; } }
         public static int EndTotal { get { return s_endTotal; } }
+        public static bool ExitStarted
+        { get { return s_exitStarted; } }
+        public static bool AdvanceStarted
+        { get { return s_advanceStarted; } }
+        public static bool LastAdvanceRefused
+        { get { return s_lastAdvanceRefused; } }
+
+        // True exactly once per level instance: the caller
+        // may start the stock exit sequence. A repeat
+        // end-level action (duplicated subroutine copy,
+        // second exit path, rescue fallback racing a
+        // script exit) gets false and must not re-enter.
+        public static bool TryBeginExit()
+        {
+            if (s_exitStarted)
+                return false;
+            s_exitStarted = true;
+            return true;
+        }
+
+        public static void ResetExit()
+        {
+            s_exitStarted = false;
+        }
+
+        // True exactly once per transition: the caller may
+        // run stock AdvanceLevel (pending next level set
+        // once). A second call before the next level
+        // starts would overwrite the pending level and
+        // skip it; the hook refuses it.
+        public static bool TryAdvance()
+        {
+            if (s_advanceStarted)
+            {
+                s_lastAdvanceRefused = true;
+                return false;
+            }
+            s_advanceStarted = true;
+            s_lastAdvanceRefused = false;
+            return true;
+        }
+
+        public static void ResetAdvance()
+        {
+            s_advanceStarted = false;
+            s_lastAdvanceRefused = false;
+        }
 
         // Begin a level session. Idempotent while active:
         // PostLoadCleanup then StartLevel for the SAME load
@@ -94,6 +166,14 @@ namespace GameMod
             s_bound.Clear();
             s_lastLog.Clear();
             s_suppressed.Clear();
+            // Fresh generation = a new level instance is
+            // loading; its exit/advance latches start
+            // clear. Idempotent Begin (same load) above
+            // returns before this, so a latch set between
+            // PostLoadCleanup and StartLevel stands.
+            s_exitStarted = false;
+            s_advanceStarted = false;
+            s_lastAdvanceRefused = false;
             return true;
         }
 
@@ -209,6 +289,9 @@ namespace GameMod
             s_suppressed.Clear();
             s_bindTotal = 0;
             s_endTotal = 0;
+            s_exitStarted = false;
+            s_advanceStarted = false;
+            s_lastAdvanceRefused = false;
         }
     }
 
@@ -335,6 +418,14 @@ namespace GameMod
             private static void Prefix()
             {
                 Begin("StartLevel");
+                // A level instance is starting (fresh,
+                // save-load, restart, jump): the next
+                // AdvanceLevel out of it is legitimate
+                // even if the session never ended between
+                // instances. Exit latch resets in
+                // ScriptState.StartLevel, before any root
+                // fires.
+                LevelSessionCore.ResetAdvance();
             }
         }
 
@@ -373,6 +464,96 @@ namespace GameMod
             private static void Prefix()
             {
                 End("ReloadLevel");
+            }
+        }
+
+        // Campaign advance gate (Dec 23 2026 level skip):
+        // stock AdvanceLevel sets the pending next level;
+        // a second call before that level starts
+        // overwrites it and the pending level is never
+        // played. First call wins, repeats are refused
+        // (stock original skipped) and logged loudly --
+        // a sidecar bind failure or a duplicated
+        // end-level script must never exit/advance the
+        // level a second time. Priority above the carry
+        // snapshot / points-zero prefixes so a refused
+        // repeat does no transition work at all.
+        // Latch resets: next StartLevel / fresh Begin /
+        // SwitchToMenu (briefing abandoned to menu, then
+        // campaign continued) / CreateNewGame.
+        [HarmonyPatch(typeof(GameplayManager),
+            "AdvanceLevel")]
+        [HarmonyPriority(900)]
+        internal static class AdvanceLevelGate
+        {
+            private static bool Prefix()
+            {
+                try
+                {
+                    if (!LevelSessionCore.TryAdvance())
+                    {
+                        Debug.Log(kTag +
+                            " AdvanceLevel REFUSED:" +
+                            " a campaign advance is" +
+                            " already in flight and the" +
+                            " next level has not started;" +
+                            " refusing to skip it" +
+                            " (double-advance guard).");
+                        return false;
+                    }
+                    // Transition in flight: the old
+                    // level's sidecar watcher must not
+                    // fail-closed against the pending
+                    // level during its briefing (geometry
+                    // still the old level's, bind
+                    // deferred by design). StartLevel
+                    // re-arms it for the new level.
+                    D3Rebind.SessionReset();
+                }
+                catch (Exception ex)
+                {
+                    // Fail open: a broken gate must never
+                    // strand the campaign.
+                    Debug.Log(kTag +
+                        " AdvanceLevel gate failed" +
+                        " (fail open): " + ex.Message);
+                }
+                return true;
+            }
+        }
+
+        // Briefing/results abandoned to the menu: a later
+        // campaign continue may legitimately call
+        // AdvanceLevel again. Pause-menu SwitchToMenu
+        // before any advance resets an already-clear
+        // latch (no-op); the session itself is NOT ended
+        // here (Dec 23 L2 crash lesson above).
+        [HarmonyPatch(typeof(GameplayManager),
+            "SwitchToMenu")]
+        internal static class SwitchToMenuAdvanceReset
+        {
+            private static void Prefix()
+            {
+                try
+                {
+                    LevelSessionCore.ResetAdvance();
+                }
+                catch (Exception) { }
+            }
+        }
+
+        [HarmonyPatch(typeof(GameplayManager),
+            "CreateNewGame")]
+        internal static class CreateNewGameLatchReset
+        {
+            private static void Prefix()
+            {
+                try
+                {
+                    LevelSessionCore.ResetAdvance();
+                    LevelSessionCore.ResetExit();
+                }
+                catch (Exception) { }
             }
         }
     }

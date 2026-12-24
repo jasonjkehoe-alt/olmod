@@ -2351,6 +2351,17 @@ namespace GameMod
         // when bound.
         internal static string LastRefusal;
 
+        // True while the current level's bind is deferred
+        // (geometry not ready / stale geometry during a
+        // transition), as opposed to refused. Deferred is
+        // transient by design and must never be treated
+        // as a bind failure (Dec 23 2026 briefing
+        // fail-closed flood).
+        internal static bool IsDeferred
+        {
+            get { return s_deferKey != null; }
+        }
+
         // Force a fresh bind attempt (D3Rebind entry prime,
         // Dec 20 2026): drop the cached result -- data,
         // refusal, or transient-defer log gate -- and re-read

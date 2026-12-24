@@ -60,6 +60,11 @@ namespace GameMod
         private const string kTag = "[D3Bind]";
         private const float kWatchSeconds = 15f;
         private const float kTickSeconds = 0.5f;
+        // Deferred (geometry settling) extends the watch
+        // in kWatchSeconds steps up to this cap, then
+        // fails closed once. Briefing deferral is normal
+        // and must never fail-close or flood.
+        private const float kMaxDeferredWatchSeconds = 120f;
 
         private static GameObject s_driver;
         private static float s_watchUntil;
@@ -69,6 +74,18 @@ namespace GameMod
         private static bool s_reasserted;
         private static bool s_failClosedShown;
         private static bool s_saveDeserializeSeen;
+        // Watcher lifecycle (Dec 23 2026 briefing flood):
+        // armed only by an entry hook for the level now
+        // loading/started, disarmed on bound / not-a-
+        // candidate / fail-closed-shown / session reset.
+        // Before this, the watcher armed at one level's
+        // StartLevel ticked forever; during the next
+        // level's briefing (bind deferred, watch long
+        // expired) it fail-closed every 0.5 s because
+        // the expired-reset cleared the shown latch in
+        // the same tick that set it.
+        private static bool s_armed;
+        private static float s_armedAt;
 
         // Pure entry decision (offline-verifier driven):
         //   2 = bound, re-assert consumers (late bind / save)
@@ -90,6 +107,35 @@ namespace GameMod
                         saveDeserializeSeen) ? 2 : 1;
             }
             return watchExpired ? -2 : -1;
+        }
+
+        // Pure watcher lifecycle (offline-verifier
+        // driven): given a Decide() result, what Tick
+        // does with the watcher.
+        //   0 = keep watching
+        //   1 = disarm (bound / not candidate / re-assert
+        //       done / fail-closed shown once)
+        //   2 = extend watch (deferred geometry still
+        //       settling, under the cap)
+        //   3 = fail closed once, then disarm (deferred
+        //       past the cap: geometry never settled in
+        //       a started level)
+        // A deferred bind with an expired watch is NOT
+        // a failure while under the cap: during a
+        // briefing the loaded geometry is still the
+        // previous level's by design.
+        internal static int TickAction(int decision,
+            bool watchExpired, bool deferred,
+            float armedSeconds)
+        {
+            if (decision == 2 || decision == 1 ||
+                decision == 0 || decision == -2)
+                return 1;
+            // decision == -1: candidate, unbound.
+            if (watchExpired && deferred)
+                return armedSeconds >
+                    kMaxDeferredWatchSeconds ? 3 : 2;
+            return 0;
         }
 
         private static bool IsCandidate()
@@ -164,6 +210,10 @@ namespace GameMod
             s_entry = entry;
             if (consumersMissedBind)
                 s_consumersMissedBind = true;
+            s_armed = true;
+            s_armedAt = Time.time;
+            s_reasserted = false;
+            s_failClosedShown = false;
             s_watchUntil = Time.time + kWatchSeconds;
             s_nextTick = Time.time + kTickSeconds;
             if (s_driver == null)
@@ -184,6 +234,14 @@ namespace GameMod
             s_failClosedShown = false;
             s_saveDeserializeSeen = false;
             s_watchUntil = 0f;
+            s_armed = false;
+        }
+
+        private static void Disarm()
+        {
+            s_armed = false;
+            s_consumersMissedBind = false;
+            s_saveDeserializeSeen = false;
         }
 
         internal static void OnSaveDeserialize()
@@ -197,24 +255,40 @@ namespace GameMod
 
         internal static void Tick()
         {
-            if (Time.time < s_nextTick)
+            // Disarmed watcher does zero work: no Get(),
+            // no fail-closed against a pending level
+            // during its briefing, no flood. Entry hooks
+            // (StartLevel / CompleteGameLoad) re-arm.
+            if (!s_armed || Time.time < s_nextTick)
                 return;
             s_nextTick = Time.time + kTickSeconds;
             bool candidate = IsCandidate();
             D3Sidecar.SidecarData data = candidate
                 ? D3Sidecar.Get() : null;
             bool expired = Time.time >= s_watchUntil;
+            bool deferred = data == null &&
+                D3Sidecar.IsDeferred;
+            // Deferred geometry is transient, not a bind
+            // failure: it does not count as watch expiry
+            // for the fail-closed decision (TickAction
+            // extends the watch, capped).
             int decision = Decide(candidate, data != null,
                 s_consumersMissedBind, s_saveDeserializeSeen,
-                s_reasserted, expired);
+                s_reasserted, expired && !deferred);
+            int action = TickAction(decision, expired,
+                deferred, Time.time - s_armedAt);
             if (decision == 2)
             {
                 s_reasserted = true;
                 LogBind(s_entry + "+reassert", data);
                 ReassertConsumers();
             }
-            else if (decision == -2 && !s_failClosedShown)
+            else if ((decision == -2 || action == 3) &&
+                     !s_failClosedShown)
             {
+                // Fail closed ONCE per entry, then disarm
+                // below. This warns; it never exits or
+                // advances the level.
                 s_failClosedShown = true;
                 string msg = "D3 SIDECAR NOT BOUND (" +
                     LevelName() + "): stock content is NOT " +
@@ -228,15 +302,15 @@ namespace GameMod
                 }
                 catch (Exception) { }
             }
-            if ((decision == 1 || decision == -2 ||
-                 decision == 0) && expired)
+            if (action == 2)
             {
-                // Watch over: reset per-entry state so the next
-                // entry (restart/jump/death) starts clean.
-                s_consumersMissedBind = false;
-                s_reasserted = false;
-                s_failClosedShown = false;
-                s_saveDeserializeSeen = false;
+                // Geometry still settling (briefing /
+                // load): extend, stay armed, stay quiet.
+                s_watchUntil = Time.time + kWatchSeconds;
+            }
+            else if (action == 1 || action == 3)
+            {
+                Disarm();
             }
         }
 
