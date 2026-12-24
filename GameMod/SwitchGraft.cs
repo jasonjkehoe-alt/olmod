@@ -269,6 +269,15 @@ namespace GameMod
         internal static void Preload()
         {
             var wanted = new HashSet<string>();
+            // Dec 24 2026 L4 comb: door/vehicle graft
+            // textures ride the same poc harvest.
+            foreach (string tex in D3Graft.AllTextures())
+            {
+                string key = tex.ToLowerInvariant()
+                    .Replace(' ', '_');
+                wanted.Add("prop_tex_" + key);
+                wanted.Add(key);
+            }
             foreach (SwitchGraftData.Model m in
                      SwitchGraftData.Models)
                 foreach (string tex in m.Textures)
@@ -360,7 +369,7 @@ namespace GameMod
                 " in PostLoadCleanup prefix");
         }
 
-        private static Material MaterialFor(string texName,
+        internal static Material MaterialFor(string texName,
             Material carrierDonor = null)
         {
             string key = texName.ToLowerInvariant()

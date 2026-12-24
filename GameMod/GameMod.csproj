@@ -194,6 +194,10 @@
     <Compile Include="SwitchGraft.cs" />
     <Compile Include="SwitchGraftData.cs" />
     <Compile Include="CircularDoor.cs" />
+    <Compile Include="D3Graft.cs" />
+    <Compile Include="DoorGraftData.cs" />
+    <Compile Include="VehicleGraftData.cs" />
+    <Compile Include="D3Vehicles.cs" />
     <Compile Include="CombinedProbe.cs" />
     <Compile Include="SkyProbe.cs" />
     <Compile Include="ScreenProbe.cs" />

@@ -64,6 +64,25 @@ namespace GameMod
             float d = ReferenceDepth / depthD3;
             return d > 1f ? 1f : d;
         }
+
+        // Dec 24 2026 black fog (L4: 16 rooms colour
+        // (0,0,0) depth 700, carrier alpha 0.055 x density
+        // 0.571 = invisible). Dark colours need alpha to
+        // read as fog at all; bright L1 control unchanged.
+        // Tuning earmark: flight verdict required.
+        public static float AlphaFor(float r, float g,
+            float b, float baseAlpha, float density)
+        {
+            float lum = 0.2126f * r + 0.7152f * g +
+                0.0722f * b;
+            if (lum >= 0.25f)
+                return baseAlpha;
+            float dark = 1f - lum / 0.25f;
+            float target = 0.35f * density;
+            float alpha = baseAlpha +
+                dark * (target - baseAlpha);
+            return alpha > baseAlpha ? alpha : baseAlpha;
+        }
     }
 
     public static class StaticFog
@@ -211,7 +230,9 @@ namespace GameMod
                 (int)Math.Round(carrier.BaseCap * density));
             main.startColor =
                 new ParticleSystem.MinMaxGradient(new Color(
-                    rec.R, rec.G, rec.B, carrier.BaseAlpha));
+                    rec.R, rec.G, rec.B,
+                    StaticFogMath.AlphaFor(rec.R, rec.G,
+                        rec.B, carrier.BaseAlpha, density)));
         }
 
         internal static void Tick(float dt)

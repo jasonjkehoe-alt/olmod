@@ -1,4 +1,4 @@
-﻿using Newtonsoft.Json.Linq;
+using Newtonsoft.Json.Linq;
 using Overload;
 using System;
 using System.Collections.Generic;
@@ -1292,6 +1292,7 @@ namespace GameMod
             public int EffectType; // -1 unknown
             public bool InitialOn;
             public bool SteamCarrier;
+            public bool Fire; // Dec 24 2026 flame spewer
             public bool ConsumerActive;
             // Dallas aTurnOnSpew tuning (Dec 20 steam vents):
             // additive sidecar fields, all-or-nothing. HasTuning
@@ -1778,6 +1779,9 @@ namespace GameMod
             public float FxSlideS;
             public float FxTimesDrawn;
             public float FxAutotile;
+            // Dec 24 2026: raw Dallas numeric args (gid/
+            // flags for ai goals), null entries = NaN.
+            public float[] Numbers;
         }
 
         // Universal GuideBot legs, crossings & nav records (Dec 21 2026).
@@ -7929,6 +7933,7 @@ namespace GameMod
                 "hud_message_f", "hud_message_colored",
                 "hud_message_colored_obj", "cinematic",
                 "spark", "lightning", "lightning_gunpoints",
+                "matcen_enable", "matcen_state",
             };
         private static readonly HashSet<string> kPhysicalOps =
             new HashSet<string>
@@ -7955,6 +7960,12 @@ namespace GameMod
                 "hud_message_f", "hud_message_colored",
                 "hud_message_colored_obj", "cinematic",
                 "spark", "lightning",
+                // Dec 24 2026 L4 comb physical ops
+                "delete", "ai_follow_path",
+                "ai_follow_path_simple", "ai_goto_object",
+                "clipboard_store", "clipboard_move",
+                "door_set_pos", "matcen_enable",
+                "matcen_state",
             };
         private static readonly HashSet<string> kTargetlessOps =
             new HashSet<string>
@@ -7971,6 +7982,7 @@ namespace GameMod
                 "hud_message_obj", "hud_message_obj_f",
                 "hud_message_f", "hud_message_colored",
                 "hud_message_colored_obj", "cinematic",
+                "matcen_enable", "matcen_state",
             };
 
 
@@ -8056,6 +8068,18 @@ namespace GameMod
                     TargetKind = "none",
                     TargetSlot = -1,
                 };
+                var numbersArr = rec["numbers"] as JArray;
+                if (numbersArr != null)
+                {
+                    action.Numbers =
+                        new float[numbersArr.Count];
+                    for (int ni = 0; ni < numbersArr.Count; ni++)
+                        action.Numbers[ni] =
+                            numbersArr[ni].Type ==
+                                JTokenType.Null
+                            ? float.NaN
+                            : (float)numbersArr[ni];
+                }
                 float value;
                 if (GetFloat(rec, "value", out value))
                 {
@@ -8667,7 +8691,11 @@ namespace GameMod
                     foreach (string route in ev.Routes)
                         if (route != "none")
                             hasRoute = true;
-                bool derivable = steam && spewer.HasPos &&
+                bool fireFlag;
+                spewer.Fire = GetBool(rec, "fire",
+                    out fireFlag) && fireFlag;
+                bool derivable = (steam || spewer.Fire) &&
+                    spewer.HasPos &&
                     (initialOn || hasRoute);
                 if (active != derivable)
                 {

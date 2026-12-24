@@ -1,4 +1,4 @@
-﻿using HarmonyLib;
+using HarmonyLib;
 using Newtonsoft.Json.Linq;
 using Overload;
 using System;
@@ -289,6 +289,16 @@ namespace GameMod
                 new List<string>();
             public HashSet<string> GoalsEnabled =
                 new HashSet<string>();
+            // Dec 24 2026 L4 trains: Dallas difficulty
+            // (0 Trainee..4 Insane; default 1 Rookie, Unity
+            // layer probes Overload difficulty by
+            // reflection), current AI goal_uid for
+            // EVT_AIN_GOALCOMPLETE guards, matcen enable
+            // state, clipboard position.
+            public int Difficulty = 1;
+            public int GoalUid = -1;
+            public Dictionary<string, bool> MatcenEnabled =
+                new Dictionary<string, bool>();
         }
 
         public static string TargetKey(
@@ -532,6 +542,14 @@ namespace GameMod
                         (store.GoalsCompleted.Contains(c.Name) ||
                          LevelGoals.IsCompletedExternal(c.Name))
                         ? 1f : 0f;
+                }
+                else if (c.Kind == "difficulty")
+                {
+                    lhs = store.Difficulty;
+                }
+                else if (c.Kind == "goal_uid")
+                {
+                    lhs = store.GoalUid;
                 }
                 else if (c.Kind == "random_chance")
                 {
@@ -1484,7 +1502,14 @@ namespace GameMod
                 }
                 case "clipboard_store":
                     store.SavedHandles[-1] = key;
-                    return "clipboard = " + key + " (recorded)";
+                    return "clipboard = " + key;
+                case "matcen_enable":
+                case "matcen_state":
+                    if (a.MatcenName != null)
+                        store.MatcenEnabled[a.MatcenName] =
+                            a.Value != 0f;
+                    return a.Op + " " + a.MatcenName + "=" +
+                        (a.Value != 0f);
                 case "save_handle":
                     store.SavedHandles[a.Index] = key;
                     return "saved_handle[" + a.Index + "]=" + key;
@@ -3105,6 +3130,55 @@ namespace GameMod
             ApplyDue();
         }
 
+        // EVT_AIN_GOALCOMPLETE (Dec 24 2026 L4 trains/cars):
+        // vehicle goal reached; fire goal_complete roots
+        // with goal_uid set for guards (delete train/car).
+        internal static void OnGoalComplete(int gid,
+            D3Vehicles.Vehicle vehicle)
+        {
+            if (s_store == null) return;
+            s_store.GoalUid = gid;
+            if (vehicle != null && vehicle.Root != null)
+            {
+                s_store.CurrentEventPos =
+                    vehicle.Root.transform.position;
+                s_store.HasCurrentEventPos = true;
+            }
+            var roots = new HashSet<int>();
+            foreach (D3Sidecar.ScriptStateActionRecord a in
+                     s_actions)
+                if (a.ConsumerActive &&
+                    a.Route == "goal_complete")
+                    roots.Add(a.RootScript);
+            try
+            {
+                foreach (int root in roots)
+                {
+                    UpdatePlayerPos();
+                    int n = ScriptStateCore.ScheduleRoot(
+                        s_store, s_actions, root, Now(), false,
+                        true);
+                    if (n > 0)
+                        Debug.Log(kTag + " goal-complete root " +
+                            root + " gid " + gid + " fired; " +
+                            n + " action(s) scheduled.");
+                }
+                ApplyDue();
+                // Delete op target is event_object: if no
+                // delete action consumed it, vehicle stands
+                // (Dallas delete is the consumer).
+                if (vehicle != null && !vehicle.Deleted)
+                    Debug.Log(kTag + " goal-complete vehicle " +
+                        vehicle.ProdName +
+                        " not deleted by script (stands).");
+            }
+            finally
+            {
+                s_store.GoalUid = -1;
+                s_store.HasCurrentEventPos = false;
+            }
+        }
+
         private static void FireRoot(int root, bool catchUp)
         {
             if (s_store == null || s_firedRoots.Contains(root))
@@ -3200,7 +3274,16 @@ namespace GameMod
                 if ((a.PhysicalActive ||
                      ScriptStateCore.IsDoorOp(a) ||
                      a.Op == "clipboard_store" ||
-                     a.Op == "clipboard_move") &&
+                     a.Op == "clipboard_move" ||
+                     a.Op == "ghost" ||
+                     a.Op == "save_handle" ||
+                     a.Op == "ai_follow_path_simple" ||
+                     a.Op == "ai_follow_path" ||
+                     a.Op == "ai_goto_object" ||
+                     a.Op == "delete" ||
+                     a.Op == "matcen_enable" ||
+                     a.Op == "matcen_state" ||
+                     a.Op == "door_set_pos") &&
                     !ApplyPhysical(a, pending.EventPos,
                         pending.HasEventPos))
                 {
@@ -4076,6 +4159,14 @@ namespace GameMod
                         ScriptStateCore.VisibilityTagState(
                             a.Op, a.Value, out tagGhosted,
                             out tagCloaked);
+                        // Dec 24 2026 vehicles/templates.
+                        if (D3Vehicles.SetGhost(a.TargetName,
+                                a.TargetKind == "saved_handle"
+                                    ? a.TargetSlot : -1,
+                                effPos, hasEffPos,
+                                a.Op == "ghost" &&
+                                    a.Value != 0f))
+                            return true;
                         if (!hasEffPos)
                             return true;
                         // Identity bind first (BoundRobot): a
@@ -4152,6 +4243,19 @@ namespace GameMod
                     }
                     case "clipboard_store":
                     {
+                        Vector3 vehPos;
+                        if (D3Vehicles.ClipboardStore(
+                                a.TargetName, a.TargetPos,
+                                out vehPos))
+                        {
+                            s_clipboardPos = vehPos;
+                            s_hasClipboardPos = true;
+                            Debug.Log(kTag +
+                                " clipboard_store template " +
+                                a.TargetName + " pos=" +
+                                vehPos + ".");
+                            return true;
+                        }
                         if (a.HasTargetPos)
                         {
                             // Live position, not placed
@@ -4207,6 +4311,10 @@ namespace GameMod
                                 "(script " + a.Script + ").");
                             return true;
                         }
+                        if (a.TargetKind == "saved_handle" &&
+                            D3Vehicles.ClipboardMove(
+                                a.TargetSlot, s_clipboardPos))
+                            return true;
                         Robot robot = a.TargetType == "ENEMY"
                             ? BoundRobot(a, effPos, hasEffPos)
                             : null;
@@ -4240,6 +4348,84 @@ namespace GameMod
                             return true;
                         }
                         return false;
+                    }
+                    case "save_handle":
+                    {
+                        if (a.TargetKind == "event_object")
+                            D3Vehicles.BindSavedSlot(a.Index,
+                                eventPos, hasEventPos);
+                        return true;
+                    }
+                    case "ai_follow_path_simple":
+                    case "ai_follow_path":
+                    {
+                        int gid = a.Numbers != null &&
+                            a.Numbers.Length > 3
+                            ? (int)a.Numbers[3] : -1;
+                        if (a.TargetKind == "saved_handle")
+                            return D3Vehicles.FollowPath(
+                                a.TargetSlot, a.PathName, gid);
+                        return true;
+                    }
+                    case "ai_goto_object":
+                    {
+                        int gid = a.Numbers != null &&
+                            a.Numbers.Length > 4
+                            ? (int)a.Numbers[4] : -1;
+                        if (a.TargetKind == "object" &&
+                            a.HasTargetPos && hasEventPos)
+                            return D3Vehicles.GotoObject(
+                                eventPos, a.TargetPos, gid);
+                        return true;
+                    }
+                    case "delete":
+                    {
+                        // Event-object delete (goal-complete
+                        // train/car). Saved-handle delete too.
+                        D3Vehicles.Vehicle veh = null;
+                        if (a.TargetKind == "saved_handle")
+                            veh = D3Vehicles.BySlot(
+                                a.TargetSlot);
+                        else if (hasEventPos)
+                            veh = D3Vehicles.NearestVehicle(
+                                eventPos, 10f);
+                        if (veh != null)
+                            return D3Vehicles.DeleteVehicle(veh);
+                        Debug.Log(kTag + " delete " +
+                            a.TargetName +
+                            " no vehicle bound (recorded).");
+                        return true;
+                    }
+                    case "matcen_enable":
+                    case "matcen_state":
+                    {
+                        if (a.MatcenName != null)
+                            D3Vehicles.SetMatcenEnabled(
+                                a.MatcenName, a.Value != 0f);
+                        return true;
+                    }
+                    case "door_set_pos":
+                    {
+                        if (!a.HasTargetPos) return true;
+                        CircularDoorController circ =
+                            Nearest<CircularDoorController>(
+                                a.TargetPos, kTargetRadius);
+                        if (circ != null)
+                        {
+                            circ.SetPositionF(a.Value);
+                            return true;
+                        }
+                        DoorBase door = Nearest<DoorBase>(
+                            a.TargetPos, kTargetRadius);
+                        if (door == null)
+                        {
+                            Debug.Log(kTag + " door_set_pos " +
+                                a.TargetName + " at " +
+                                a.TargetPos +
+                                ": NO scene door bound.");
+                            return false;
+                        }
+                        return true;
                     }
                     case "set_shields":
                     case "invulnerable":

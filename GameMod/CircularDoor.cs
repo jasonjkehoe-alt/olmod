@@ -99,7 +99,9 @@ namespace GameMod
         internal const float kThickness = 0.25f;     // disc thickness (m)
         private const float kCoverageMargin = 1.02f; // disc diameter = opening * 1.02 (covers the octagon's vertices; the rim hides in the jamb)
         private const float kMinDiameter = 1.0f;     // sanity range for the converter's diameter (m)
-        private const float kMaxDiameter = 20.0f;
+        // Dec 24 2026: L10 Datavault 27.36 m was rejected
+        // here; vault-class doors are real D3 doors.
+        private const float kMaxDiameter = 40.0f;
         internal const float kOpenClearance = 0.2f;   // disc bottom edge clears the opening top by this much (m)
 
         // Dynamic GuideBot pathfinding state (Dec 21 2026): bumped on
@@ -184,6 +186,7 @@ namespace GameMod
                     }
                     if (found > 0)
                         Debug.Log("[CircularDoor] StartLevel: found " + found + " circular-door marker(s).");
+                    SpawnPropDoors();
                 }
                 catch (System.Exception ex)
                 {
@@ -191,6 +194,218 @@ namespace GameMod
                     Debug.Log("[CircularDoor] StartLevel scan failed (fail open): " + ex.ToString());
                 }
             }
+        }
+
+        // Dec 24 2026 L4 comb: wide prop doors from sidecar
+        // prop_doors[] (the old [DOOR SKIP] set: L4
+        // PlazaEntrance + 2, L5 Big Door x7, L13 x62...).
+        // Real .oof graft (D3Graft), PANI+RANI leaves,
+        // rectangular fill collider layer 17, same
+        // controller state machine (lock/stay/GuideBot/
+        // sounds). A reconvert marker controller near the
+        // record dedupes the spawn (marker hidden).
+        private static void SpawnPropDoors()
+        {
+            try
+            {
+                D3Sidecar.SidecarData data = D3Sidecar.Get();
+                if (data == null || data.Root == null) return;
+                var arr = data.Root["prop_doors"] as
+                    Newtonsoft.Json.Linq.JArray;
+                if (arr == null || arr.Count == 0) return;
+                int built = 0, deduped = 0;
+                foreach (Newtonsoft.Json.Linq.JObject rec in arr)
+                {
+                    try
+                    {
+                        if (BuildPropDoor(rec)) built++;
+                        else deduped++;
+                    }
+                    catch (System.Exception ex)
+                    {
+                        Debug.Log("[CircularDoor] prop door " +
+                            "build failed (fail open): " +
+                            ex.Message);
+                    }
+                }
+                Debug.Log("[CircularDoor] prop doors built " +
+                    built + " deduped/missing " + deduped +
+                    " of " + arr.Count + ".");
+            }
+            catch (System.Exception ex)
+            {
+                Debug.Log("[CircularDoor] SpawnPropDoors " +
+                    "failed (fail open): " + ex.Message);
+            }
+        }
+
+        private static Vector3 JPos(
+            Newtonsoft.Json.Linq.JToken t)
+        {
+            var a = t as Newtonsoft.Json.Linq.JArray;
+            if (a == null || a.Count < 3) return Vector3.zero;
+            return new Vector3((float)a[0], (float)a[1],
+                (float)a[2]);
+        }
+
+        private static bool BuildPropDoor(
+            Newtonsoft.Json.Linq.JObject rec)
+        {
+            Vector3 pos = JPos(rec["pos"]);
+            string model = (string)rec["model"];
+            float width = rec["width_m"] != null
+                ? (float)rec["width_m"] : 0f;
+            float height = rec["height_m"] != null
+                ? (float)rec["height_m"] : 0f;
+            if (model == null || width <= 0f || height <= 0f)
+                return false;
+            // Dedupe vs reconvert marker controller.
+            foreach (CircularDoorController existing in
+                     UnityEngine.Object
+                         .FindObjectsOfType<
+                             CircularDoorController>())
+            {
+                if (existing != null &&
+                    Vector3.Distance(existing.ClosedPosition, pos)
+                        < 3.0f)
+                {
+                    Debug.Log("[CircularDoor] prop door " +
+                        model + " at " + pos +
+                        " deduped vs marker controller.");
+                    return false;
+                }
+            }
+            GameObject root = D3Graft.Build(model,
+                "D3PropDoor_" + ((string)rec["d3_name"] ??
+                    (string)rec["d3_type"] ?? model));
+            if (root == null) return false;
+            root.transform.position = pos;
+            // D3 rotation mat4 rows: right/up/forward axes
+            // at [0..2]/[4..6]/[8..10] (converter order).
+            var rot = rec["rotation"] as
+                Newtonsoft.Json.Linq.JArray;
+            Vector3 right = Vector3.right, up = Vector3.up,
+                fwd = Vector3.forward;
+            if (rot != null && rot.Count >= 11)
+            {
+                right = new Vector3((float)rot[0],
+                    (float)rot[1], (float)rot[2]);
+                up = new Vector3((float)rot[4],
+                    (float)rot[5], (float)rot[6]);
+                fwd = new Vector3((float)rot[8],
+                    (float)rot[9], (float)rot[10]);
+            }
+            if (fwd.sqrMagnitude < 0.25f) fwd = Vector3.forward;
+            if (up.sqrMagnitude < 0.25f) up = Vector3.up;
+            root.transform.rotation = Quaternion.LookRotation(
+                fwd.normalized, up.normalized);
+            // Fill collider: rectangular, layer 17, cleared
+            // at f>=0.9 by the controller.
+            float thick = rec["thickness_m"] != null
+                ? (float)rec["thickness_m"] : 0f;
+            if (thick < 0.5f) thick = 1.0f;
+            var fill = new GameObject("PropDoorFill");
+            fill.layer = 17;
+            fill.transform.position = pos;
+            fill.transform.rotation = root.transform.rotation;
+            BoxCollider bc = fill.AddComponent<BoxCollider>();
+            bc.center = Vector3.zero;
+            bc.size = new Vector3(width, height, thick);
+            // Leaves by moving_sm<i>.
+            var byName = new System.Collections.Generic
+                .Dictionary<string, Transform>();
+            foreach (Transform tr in
+                     root.GetComponentsInChildren<Transform>(true))
+                if (tr != null && !byName.ContainsKey(tr.name))
+                    byName[tr.name] = tr;
+            var pani = ParseTracks(rec["pani"] as
+                Newtonsoft.Json.Linq.JArray, byName, false);
+            var rani = ParseTracks(rec["rani"] as
+                Newtonsoft.Json.Linq.JArray, byName, true);
+            var timings = rec["timings"] as
+                Newtonsoft.Json.Linq.JObject;
+            float openS = timings != null &&
+                timings["open_s"] != null
+                ? (float)timings["open_s"] : 1f;
+            float closeS = timings != null &&
+                timings["close_s"] != null
+                ? (float)timings["close_s"] : 1f;
+            float stayS = timings != null &&
+                timings["stay_s"] != null
+                ? (float)timings["stay_s"] : 2f;
+            bool locked = rec["initial_locked"] != null &&
+                (bool)rec["initial_locked"];
+            bool gbIgnore = rec["gb_ignore_locked"] == null ||
+                (bool)rec["gb_ignore_locked"];
+            float frames = rec["anim_frames"] != null
+                ? (float)rec["anim_frames"] : 0f;
+            CircularDoorController ctl =
+                root.AddComponent<CircularDoorController>();
+            ctl.InitPropDoor(pani, rani, fill, pos, width,
+                height, thick, fwd.normalized, openS, closeS,
+                stayS, locked, gbIgnore, frames);
+            Debug.Log("[CircularDoor] Built prop door " +
+                ((string)rec["d3_name"] ?? "") + " " +
+                (string)rec["d3_type"] + " model " + model +
+                " at " + pos + " " + width.ToString("F2") +
+                "x" + height.ToString("F2") + "m locked " +
+                locked + " open/close/stay " + openS + "/" +
+                closeS + "/" + stayS + "s pani " + pani.Count +
+                " rani " + rani.Count + ".");
+            return true;
+        }
+
+        internal class PropTrack
+        {
+            public Transform Leaf;
+            public float[] Frames;
+            public Vector3[] Pos;
+            public Quaternion[] Quats;
+        }
+
+        private static System.Collections.Generic.List<PropTrack>
+            ParseTracks(Newtonsoft.Json.Linq.JArray arr,
+                System.Collections.Generic
+                    .Dictionary<string, Transform> byName,
+                bool rani)
+        {
+            var outList = new System.Collections.Generic
+                .List<PropTrack>();
+            if (arr == null) return outList;
+            foreach (Newtonsoft.Json.Linq.JObject t in arr)
+            {
+                int sm = t["sm"] != null ? (int)t["sm"] : -1;
+                Transform leaf;
+                if (!byName.TryGetValue("moving_sm" + sm,
+                        out leaf))
+                    continue;
+                var keys = t["keys"] as
+                    Newtonsoft.Json.Linq.JArray;
+                if (keys == null || keys.Count == 0) continue;
+                var track = new PropTrack
+                {
+                    Leaf = leaf,
+                    Frames = new float[keys.Count],
+                    Pos = new Vector3[keys.Count],
+                    Quats = new Quaternion[keys.Count],
+                };
+                for (int i = 0; i < keys.Count; i++)
+                {
+                    var k = keys[i] as
+                        Newtonsoft.Json.Linq.JArray;
+                    track.Frames[i] = (float)k[0];
+                    var v = k[1] as
+                        Newtonsoft.Json.Linq.JArray;
+                    if (rani && v.Count >= 4)
+                        track.Quats[i] = new Quaternion(
+                            (float)v[0], (float)v[1],
+                            (float)v[2], (float)v[3]);
+                    else
+                        track.Pos[i] = JPos(v);
+                }
+                outList.Add(track);
+            }
+            return outList;
         }
 
         private static void BuildDoor(Destroyable marker)
@@ -613,6 +828,13 @@ namespace GameMod
         private Vector3[] m_leafClosed;
         private D3Sidecar.CircularDoorRecord m_rec;
         private GameObject m_fill;
+        // Dec 24 2026 prop door (rectangular graft).
+        private System.Collections.Generic
+            .List<CircularDoorPatch.PropTrack> m_pani;
+        private System.Collections.Generic
+            .List<CircularDoorPatch.PropTrack> m_rani;
+        private float m_rectW, m_rectH, m_animFrames;
+        public float Fraction { get { return m_f; } }
 
         // D3 DF_LOCKED equivalent. Set only via SetLocked (script bridge).
         public bool Locked { get; private set; }
@@ -694,8 +916,85 @@ namespace GameMod
             ApplyF();
         }
 
+        internal void InitPropDoor(
+            System.Collections.Generic
+                .List<CircularDoorPatch.PropTrack> pani,
+            System.Collections.Generic
+                .List<CircularDoorPatch.PropTrack> rani,
+            GameObject fill, Vector3 pos, float width,
+            float height, float thick, Vector3 normal,
+            float openS, float closeS, float stayS,
+            bool locked, bool gbIgnore, float animFrames)
+        {
+            m_pani = pani;
+            m_rani = rani;
+            m_fill = fill;
+            m_rectW = width;
+            m_rectH = height;
+            m_animFrames = animFrames;
+            m_leafClosed = new Vector3[pani.Count];
+            for (int i = 0; i < pani.Count; i++)
+                m_leafClosed[i] = pani[i].Leaf.localPosition;
+            m_parts = new[] { fill };
+            m_openParts = new[] { pos };
+            m_closedParts = new[] { pos };
+            m_closedPos = pos;
+            m_diameter = Mathf.Max(width, height);
+            m_iris = true;
+            m_halfThick = thick * 0.5f;
+            m_normal = normal;
+            m_openS = Mathf.Max(0.05f, openS);
+            m_closeS = Mathf.Max(0.05f, closeS);
+            m_stayS = Mathf.Max(0f, stayS);
+            m_gbIgnore = gbIgnore;
+            Locked = locked;
+            m_state = 0;
+            m_f = 0f;
+            m_farTimer = 0f;
+            ApplyF();
+        }
+
+        // D3 aDoorSetPos: drive to fraction (0 closed ..
+        // 1 open) immediately; state follows.
+        public void SetPositionF(float f)
+        {
+            m_f = Mathf.Clamp01(f);
+            m_state = m_f <= 0f ? 0 : m_f >= 1f ? 2 : 1;
+            m_farTimer = 0f;
+            ApplyF();
+            CircularDoorPatch.StateRevision++;
+            Debug.Log("[CircularDoor] SetPosition f=" + m_f +
+                " at " + m_closedPos + ".");
+        }
+
         private void ApplyF()
         {
+            if (m_pani != null)
+            {
+                float frame = m_f * m_animFrames;
+                for (int i = 0; i < m_pani.Count; i++)
+                {
+                    var track = m_pani[i];
+                    if (track.Leaf == null) continue;
+                    Vector3 pos = SamplePos(track, frame);
+                    track.Leaf.localPosition =
+                        m_leafClosed[i] + pos;
+                }
+                if (m_rani != null)
+                    foreach (var track in m_rani)
+                    {
+                        if (track.Leaf == null) continue;
+                        track.Leaf.localRotation =
+                            SampleQuat(track, frame);
+                    }
+                if (m_fill != null)
+                {
+                    Collider c =
+                        m_fill.GetComponent<Collider>();
+                    if (c != null) c.enabled = m_f < 0.9f;
+                }
+                return;
+            }
             if (m_leaves != null && m_rec != null)
             {
                 // D3 PANI: frame = f * anim_frames, keys are
@@ -749,6 +1048,47 @@ namespace GameMod
                 if (m_parts[i] != null)
                     m_parts[i].transform.position = Vector3.Lerp(
                         m_closedParts[i], m_openParts[i], e);
+        }
+
+        private static Vector3 SamplePos(
+            CircularDoorPatch.PropTrack track, float frame)
+        {
+            if (frame <= track.Frames[0]) return track.Pos[0];
+            for (int k = 1; k < track.Frames.Length; k++)
+            {
+                if (frame <= track.Frames[k])
+                {
+                    float span = track.Frames[k] -
+                        track.Frames[k - 1];
+                    float a = span > 0f
+                        ? (frame - track.Frames[k - 1]) / span
+                        : 1f;
+                    return Vector3.Lerp(track.Pos[k - 1],
+                        track.Pos[k], a);
+                }
+            }
+            return track.Pos[track.Pos.Length - 1];
+        }
+
+        private static Quaternion SampleQuat(
+            CircularDoorPatch.PropTrack track, float frame)
+        {
+            if (frame <= track.Frames[0])
+                return track.Quats[0];
+            for (int k = 1; k < track.Frames.Length; k++)
+            {
+                if (frame <= track.Frames[k])
+                {
+                    float span = track.Frames[k] -
+                        track.Frames[k - 1];
+                    float a = span > 0f
+                        ? (frame - track.Frames[k - 1]) / span
+                        : 1f;
+                    return Quaternion.Slerp(
+                        track.Quats[k - 1], track.Quats[k], a);
+                }
+            }
+            return track.Quats[track.Quats.Length - 1];
         }
 
         // D3 aDoorActivate equivalent: DoorwayActivate does not

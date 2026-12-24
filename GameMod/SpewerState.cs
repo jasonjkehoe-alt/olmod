@@ -138,6 +138,7 @@ namespace GameMod
         private const int kPfGravity = 0x80;
         private static Material s_matSteamWhite;
         private static Material s_matSteamBlack;
+        private static Material s_matFire;
 
         internal static void LoadSteamMaterials()
         {
@@ -154,6 +155,19 @@ namespace GameMod
                     s_matSteamBlack =
                         bundle.LoadAsset<Material>(
                             "mat_steam_black");
+                // Dec 24 2026 fire spewers: real flame
+                // material if poc carries it.
+                if (s_matFire == null)
+                    foreach (string fireName in new[]
+                        { "mat_weaponfx_redfire_0",
+                          "mat_weaponfx_redfire",
+                          "mat_blast_ring_fire" })
+                    {
+                        s_matFire =
+                            bundle.LoadAsset<Material>(
+                                fireName);
+                        if (s_matFire != null) break;
+                    }
             }
             if (s_matSteamWhite != null ||
                 s_matSteamBlack != null)
@@ -259,6 +273,28 @@ namespace GameMod
                         bestDist.ToString("F2") + " m, " +
                         "initial " + (state.On ? "ON" : "OFF"));
                 }
+                else if (rec.Fire)
+                {
+                    // Dec 24 2026: flame spewer has no .sp
+                    // carrier; spawn our own particle system
+                    // at the Dallas position with Dallas
+                    // tuning (L4 torches, L5 Flame*).
+                    ParticleSystem ps = SpawnFire(rec);
+                    if (ps != null)
+                    {
+                        state.Carriers.Add(ps);
+                        tuned++;
+                        Debug.Log("[SpewerState] spawned " +
+                            "fire spewer " + rec.ObjectName +
+                            " effect " + rec.EffectType +
+                            " initial " +
+                            (state.On ? "ON" : "OFF") +
+                            " mat=" + (s_matFire != null
+                                ? s_matFire.name
+                                : "steam-white fallback " +
+                                  "(earmark)"));
+                    }
+                }
                 else
                 {
                     Debug.Log("[SpewerState] no carrier within " +
@@ -285,6 +321,65 @@ namespace GameMod
                 s_driver = new GameObject("SpewerStateDriver");
                 s_driver.AddComponent<SpewerStateDriver>();
             }
+        }
+
+        private static ParticleSystem SpawnFire(
+            D3Sidecar.SpewerRecord rec)
+        {
+            var go = new GameObject(
+                "D3FireSpewer_" + (rec.ObjectName ?? "?"));
+            go.transform.position = rec.Pos;
+            ParticleSystem ps =
+                go.AddComponent<ParticleSystem>();
+            var main = ps.main;
+            main.loop = true;
+            main.playOnAwake = false;
+            main.simulationSpace =
+                ParticleSystemSimulationSpace.World;
+            float rate = 4f, sizeM = 1.6f, speedM = 3f;
+            float life = 2f;
+            if (rec.HasTuning)
+            {
+                int cap;
+                TuningFor(rec, out rate, out cap,
+                    out sizeM, out speedM);
+                main.maxParticles = Math.Max(cap, 16);
+                life = rec.BlobLifetimeS;
+            }
+            else main.maxParticles = 32;
+            var emission = ps.emission;
+            emission.rateOverTime = rate;
+            main.startLifetime = rec.Randomize
+                ? new ParticleSystem.MinMaxCurve(
+                    life * 0.75f, life * 1.25f)
+                : new ParticleSystem.MinMaxCurve(life);
+            main.startSpeed = rec.Randomize
+                ? new ParticleSystem.MinMaxCurve(
+                    speedM * 0.75f, speedM * 1.25f)
+                : new ParticleSystem.MinMaxCurve(speedM);
+            main.startSize = rec.Randomize
+                ? new ParticleSystem.MinMaxCurve(
+                    sizeM * 0.75f, sizeM * 1.25f)
+                : new ParticleSystem.MinMaxCurve(sizeM);
+            // Flame rises: buoyant, no D3 gravity flag on
+            // torch blobs (physics_flags 65536).
+            main.gravityModifier =
+                (rec.PhysicsFlags & kPfGravity) != 0
+                    ? 0.66f : -0.15f;
+            main.startColor =
+                new ParticleSystem.MinMaxGradient(
+                    new Color(1.0f, 0.55f, 0.15f, 0.85f));
+            var shape = ps.shape;
+            shape.shapeType =
+                ParticleSystemShapeType.Cone;
+            shape.angle = 18f;
+            shape.radius = 0.25f;
+            ParticleSystemRenderer renderer =
+                ps.GetComponent<ParticleSystemRenderer>();
+            Material mat = s_matFire ?? s_matSteamWhite;
+            if (renderer != null && mat != null)
+                renderer.material = mat;
+            return ps;
         }
 
         // D3-true carrier tuning (Dec 20). Shape stays the
