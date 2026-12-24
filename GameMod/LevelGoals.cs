@@ -127,6 +127,9 @@ namespace GameMod
             public bool Enabled;
             public bool ConsumerActive;
             public bool Completed;
+            // Dallas aGoalFailed (Dec 24 2026 L5 reactors):
+            // keep-alive goal failed; never completes after.
+            public bool Failed;
             public int ItemCount;
             public readonly HashSet<int> ItemsDone =
                 new HashSet<int>();
@@ -158,8 +161,8 @@ namespace GameMod
                 GoalState best = null;
                 foreach (GoalState g in Goals)
                 {
-                    if (!g.Enabled || g.Completed || g.Secondary ||
-                        g.Priority <= 0)
+                    if (!g.Enabled || g.Completed || g.Failed ||
+                        g.Secondary || g.Priority <= 0)
                         continue;
                     if (best == null || g.Priority < best.Priority)
                         best = g;
@@ -167,10 +170,11 @@ namespace GameMod
                 if (best != null)
                     return best;
                 foreach (GoalState g in Goals)
-                    if (g.Enabled && !g.Completed && !g.Secondary)
+                    if (g.Enabled && !g.Completed && !g.Failed &&
+                        !g.Secondary)
                         return g;
                 foreach (GoalState g in Goals)
-                    if (g.Enabled && !g.Completed)
+                    if (g.Enabled && !g.Completed && !g.Failed)
                         return g;
                 return null;
             }
@@ -228,6 +232,17 @@ namespace GameMod
                 g.Enabled = true;
                 if (!CompletionOrder.Contains(g.Index))
                     CompletionOrder.Add(g.Index);
+                return true;
+            }
+
+            // Dallas aGoalFailed force (Dec 24 2026).
+            public bool ForceFail(int index)
+            {
+                GoalState g = ByIndex(index);
+                if (g == null || g.Failed || g.Completed)
+                    return false;
+                g.Failed = true;
+                g.Enabled = true;
                 return true;
             }
 
@@ -676,6 +691,53 @@ namespace GameMod
                 }
             Debug.Log("[LevelGoals] script-state complete: " +
                 "no goal titled " + title);
+            return false;
+        }
+
+        // Dallas aGoalFailed via script-state (Dec 24 2026
+        // L5 reactor chain): mark failed + HUD announce.
+        internal static bool FailScriptState(string title)
+        {
+            if (s_tracker == null || title == null)
+                return false;
+            foreach (D3Sidecar.GoalRecord goal in s_goals)
+                if (MatchesTitleOrAlias(goal, title))
+                {
+                    if (s_tracker.ForceFail(goal.Index))
+                    {
+                        StateRevision++;
+                        Debug.Log("[LevelGoals] goal " +
+                            goal.Index + " FAILED " +
+                            "(script-state): " + goal.Title);
+                        try
+                        {
+                            GameplayManager.AddHUDMessage(
+                                "OBJECTIVE FAILED: " +
+                                goal.Title.ToUpperInvariant(),
+                                -1, true);
+                        }
+                        catch (Exception) { }
+                        AnnounceCurrent(false);
+                        return true;
+                    }
+                    return false;
+                }
+            Debug.Log("[LevelGoals] script-state fail: " +
+                "no goal titled " + title);
+            return false;
+        }
+
+        internal static bool IsFailedExternal(string title)
+        {
+            if (s_tracker == null || title == null)
+                return false;
+            foreach (D3Sidecar.GoalRecord goal in s_goals)
+                if (MatchesTitleOrAlias(goal, title))
+                {
+                    GoalTracker.GoalState st =
+                        s_tracker.ByIndex(goal.Index);
+                    return st != null && st.Failed;
+                }
             return false;
         }
 

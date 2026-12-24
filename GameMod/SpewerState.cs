@@ -513,6 +513,76 @@ namespace GameMod
 
         // External actor observation (Dec 17 2026 Child C):
         // the vat capsule, not the player, enters the trigger.
+        // Dallas aTurnOnSpew/aTurnOffSpew (Dec 24 2026):
+        // toggle the tracked smoke stream by object name /
+        // placed pos. Explosion/flame streams are not
+        // tracked here (physical_active false converter-
+        // side); an unmatched toggle logs, counts done.
+        internal static bool SetScriptState(string name,
+            Vector3 pos, bool hasPos, bool on,
+            int spewHandle = -1)
+        {
+            // aTurnOffSpew(handle) addresses by spew_handle.
+            if (spewHandle >= 0)
+                foreach (State st in s_states)
+                    if (st.Record.SpewHandle == spewHandle)
+                    {
+                        if (ShouldToggle(st.On, on))
+                        {
+                            st.On = on;
+                            Apply(st);
+                        }
+                        Debug.Log("[SpewerState] script spew" +
+                            " handle " + spewHandle + " (" +
+                            st.Record.ObjectName + ") -> " +
+                            (on ? "ON" : "OFF") + ".");
+                        return true;
+                    }
+            State best = null;
+            float bestDist = float.MaxValue;
+            foreach (State st in s_states)
+            {
+                if (name != null &&
+                    st.Record.ObjectName == name &&
+                    (!hasPos || Vector3.Distance(
+                        st.Record.Pos, pos) <= 1.5f))
+                {
+                    best = st;
+                    break;
+                }
+                if (hasPos)
+                {
+                    float d = Vector3.Distance(
+                        st.Record.Pos, pos);
+                    if (d < bestDist)
+                    {
+                        bestDist = d;
+                        best = st;
+                    }
+                }
+            }
+            if (best == null || (hasPos && bestDist > 1.5f &&
+                (name == null ||
+                 best.Record.ObjectName != name)))
+            {
+                Debug.Log("[SpewerState] script spew " + name +
+                    " -> " + (on ? "ON" : "OFF") +
+                    ": no tracked smoke stream; recorded.");
+                return true;
+            }
+            if (ShouldToggle(best.On, on))
+            {
+                best.On = on;
+                if (on)
+                    ArmExpiry(best);
+                Apply(best);
+            }
+            Debug.Log("[SpewerState] script spew " +
+                best.Record.ObjectName + " -> " +
+                (on ? "ON" : "OFF") + ".");
+            return true;
+        }
+
         internal static void ObserveExternal(Vector3 pos)
         {
             Observe(pos, "trigger_proximity", kProximityRadius);

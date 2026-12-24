@@ -299,6 +299,20 @@ namespace GameMod
             public int GoalUid = -1;
             public Dictionary<string, bool> MatcenEnabled =
                 new Dictionary<string, bool>();
+            // Dec 24 2026 L5 reactor / L6 entry chain:
+            // Dallas-failed goals, level-fail latch, script
+            // matcen/spew toggle state by Dallas name.
+            // (Integrated: matcen toggles write BOTH
+            // MatcenEnabled and MatcenStates; the L4 vehicle
+            // spawner and L5 robot-matcen consumers each
+            // read their own store/serialize lines.)
+            public HashSet<string> GoalsFailed =
+                new HashSet<string>();
+            public bool LevelFailed;
+            public Dictionary<string, bool> MatcenStates =
+                new Dictionary<string, bool>();
+            public Dictionary<string, bool> SpewStates =
+                new Dictionary<string, bool>();
         }
 
         public static string TargetKey(
@@ -550,6 +564,15 @@ namespace GameMod
                 else if (c.Kind == "goal_uid")
                 {
                     lhs = store.GoalUid;
+                }
+                else if (c.Kind == "goal_failed")
+                {
+                    // qGoalFailed(Goal_indexes[N]): mirror of
+                    // goal_completed (Dec 24 2026 L5).
+                    lhs = c.Name != null &&
+                        (store.GoalsFailed.Contains(c.Name) ||
+                         LevelGoals.IsFailedExternal(c.Name))
+                        ? 1f : 0f;
                 }
                 else if (c.Kind == "random_chance")
                 {
@@ -1505,9 +1528,17 @@ namespace GameMod
                     return "clipboard = " + key;
                 case "matcen_enable":
                 case "matcen_state":
+                    // Integrated Dec 24: L4 vehicle spawners
+                    // and L5 robot matcens share these ops;
+                    // write both stores so serialize/restore
+                    // and each consumer see the toggle.
                     if (a.MatcenName != null)
+                    {
                         store.MatcenEnabled[a.MatcenName] =
                             a.Value != 0f;
+                        store.MatcenStates[a.MatcenName] =
+                            a.Value != 0f;
+                    }
                     return a.Op + " " + a.MatcenName + "=" +
                         (a.Value != 0f);
                 case "save_handle":
@@ -1564,6 +1595,27 @@ namespace GameMod
                     }
                     return "goal " + a.GoalName + " enabled=" +
                         (a.Value != 0f);
+                case "goal_fail":
+                    if (a.Value != 0f && a.GoalName != null)
+                        store.GoalsFailed.Add(a.GoalName);
+                    return "goal " + a.GoalName + " failed=" +
+                        a.Value;
+                case "fail_level":
+                {
+                    bool first = !store.LevelFailed;
+                    store.LevelFailed = true;
+                    return "fail_level" +
+                        (first ? "" : " (already fired)");
+                }
+                case "spew_on":
+                case "spew_off":
+                    store.SpewStates[key] = a.Op == "spew_on";
+                    return "spew " + key + " " + a.Op +
+                        " effect=" + a.SpewEffect;
+                case "ai_set_target":
+                    store.AiGoals.Add(a.Op + " " + key);
+                    return "ai_goal " + a.Op + " " + key +
+                        " (recorded)";
                 case "spark":
                 {
                     string rec = "rate=" + a.SparkRate +
@@ -1716,6 +1768,21 @@ namespace GameMod
             foreach (string g in store.GoalsCompleted)
                 sb.Append("goalcompleted ").Append(g)
                   .Append('\n');
+            foreach (string g in store.GoalsFailed)
+                sb.Append("goalfailed ").Append(g)
+                  .Append('\n');
+            if (store.LevelFailed)
+                sb.Append("levelfailed 1\n");
+            foreach (KeyValuePair<string, bool> kv in
+                     store.MatcenStates)
+                sb.Append("matcenstate ").Append(Enc(kv.Key))
+                  .Append(' ')
+                  .Append(kv.Value ? '1' : '0').Append('\n');
+            foreach (KeyValuePair<string, bool> kv in
+                     store.SpewStates)
+                sb.Append("spewstate ").Append(Enc(kv.Key))
+                  .Append(' ')
+                  .Append(kv.Value ? '1' : '0').Append('\n');
             if (store.EndLevelFired)
                 sb.Append("endlevel 1\n");
             sb.Append("music ").Append(store.MusicRegion)
@@ -1856,6 +1923,23 @@ namespace GameMod
                     case "goalcompleted":
                         store.GoalsCompleted.Add(
                             line.Trim().Substring(14));
+                        break;
+                    case "goalfailed":
+                        store.GoalsFailed.Add(
+                            line.Trim().Substring(11));
+                        break;
+                    case "levelfailed":
+                        store.LevelFailed = parts[1] == "1";
+                        break;
+                    case "matcenstate":
+                        if (parts.Length == 3)
+                            store.MatcenStates[Dec(parts[1])] =
+                                parts[2] == "1";
+                        break;
+                    case "spewstate":
+                        if (parts.Length == 3)
+                            store.SpewStates[Dec(parts[1])] =
+                                parts[2] == "1";
                         break;
                     case "endlevel":
                         store.EndLevelFired = parts[1] == "1";
@@ -4399,10 +4483,16 @@ namespace GameMod
                     case "matcen_enable":
                     case "matcen_state":
                     {
+                        // Integrated Dec 24: vehicle spawner
+                        // (L4 trains/cars) AND robot matcen
+                        // (L5/L6) consumers both run; each
+                        // no-ops/logs on the other's matcens.
                         if (a.MatcenName != null)
                             D3Vehicles.SetMatcenEnabled(
                                 a.MatcenName, a.Value != 0f);
-                        return true;
+                        return MatcenD3Consumer.SetScriptState(
+                            a.MatcenName, a.MatcenPos,
+                            a.HasMatcenPos, a.Value != 0f);
                     }
                     case "door_set_pos":
                     {
@@ -4566,6 +4656,55 @@ namespace GameMod
                         LevelGoals.SetEnabledExternal(a.GoalName,
                             a.Value != 0f);
                         return true;
+                    case "goal_fail":
+                        if (a.Value != 0f)
+                            LevelGoals.FailScriptState(
+                                a.GoalName);
+                        else
+                            Debug.Log(kTag + " goal_fail " +
+                                a.GoalName + " value 0 " +
+                                "(un-fail unbuilt, recorded)");
+                        return true;
+                    case "fail_level":
+                    {
+                        // aFailLevel (Dec 24 2026 L5): mission
+                        // failed. No stock mission-fail screen
+                        // is proven; HUD + stock exit once via
+                        // the same one-exit latch as end_level
+                        // (never double-advance), gap named.
+                        if (!LevelSessionCore.TryBeginExit())
+                        {
+                            Debug.Log(kTag + " fail_level " +
+                                "already exited; not " +
+                                "re-entered.");
+                            return true;
+                        }
+                        try
+                        {
+                            GameplayManager.AddHUDMessage(
+                                "MISSION FAILED", -1, true);
+                        }
+                        catch (Exception) { }
+                        Debug.Log(kTag + " fail_level -- " +
+                            "stock exit sequence (mission-" +
+                            "fail screen gap named).");
+                        try
+                        {
+                            GameplayManager.ExitSequenceStart();
+                        }
+                        catch (Exception ex)
+                        {
+                            Debug.Log(kTag + " fail exit " +
+                                "failed (fail open): " +
+                                ex.Message);
+                        }
+                        return true;
+                    }
+                    case "spew_on":
+                    case "spew_off":
+                        return SpewerState.SetScriptState(
+                            a.TargetName, effPos, hasEffPos,
+                            a.Op == "spew_on", a.SpewHandle);
                     case "end_level":
                     {
                         // Stock exit sequence once; the D3
