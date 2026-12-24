@@ -277,6 +277,18 @@ namespace GameMod
                 new Dictionary<int, float>();
             public List<string> HudMessages =
                 new List<string>();
+            // Effects state (Dec 23 2026 L4 upload):
+            // spark emitters by target key -> rate/duration
+            // record, lightning bolts spawned (src->dst
+            // params), goals Dallas-enabled. Independent
+            // consumer state the verifier reads back; the
+            // Unity layer mirrors spark/lightning physicals.
+            public Dictionary<string, string> SparkEmitters =
+                new Dictionary<string, string>();
+            public List<string> LightningBolts =
+                new List<string>();
+            public HashSet<string> GoalsEnabled =
+                new HashSet<string>();
         }
 
         public static string TargetKey(
@@ -498,6 +510,28 @@ namespace GameMod
                     lhs = store.SavedHandles.TryGetValue(
                             c.Index, out key)
                         ? ObjectShields(store, key, null) : 0f;
+                }
+                else if (c.Kind == "player_type")
+                {
+                    // qObjType(qPlayerClosest(...)): the
+                    // closest player object is OBJ_PLAYER
+                    // (4, object.h) by construction; no
+                    // player ship yet fails closed so an
+                    // interval auto-add retries next poll.
+                    if (!store.HasPlayerPos)
+                        return false;
+                    lhs = 4f;
+                }
+                else if (c.Kind == "goal_completed")
+                {
+                    // qGoalCompleted(Goal_indexes[N]): Dallas
+                    // goal title carried by the converter;
+                    // script-completed set + LevelGoals
+                    // tracker (proximity completions).
+                    lhs = c.Name != null &&
+                        (store.GoalsCompleted.Contains(c.Name) ||
+                         LevelGoals.IsCompletedExternal(c.Name))
+                        ? 1f : 0f;
                 }
                 else if (c.Kind == "random_chance")
                 {
@@ -721,8 +755,14 @@ namespace GameMod
                 roots.Add(a.RootScript);
             }
             foreach (int root in roots)
+                // ScriptFires counts at DUE time (ApplyDue),
+                // not schedule: ctr guards on the movie-end
+                // script (mercenary intro on ctr_032) must
+                // hold while the cinematic still runs, or
+                // crossing the exit trigger early leaks the
+                // goal enable (Dec 23 2026 L4 flight).
                 ScheduleMovieEndRoot(store, actions, root,
-                    now + duration, true);
+                    now + duration, false);
             return roots;
         }
 
@@ -1063,6 +1103,78 @@ namespace GameMod
             }
             return markerMissing && rootName != null &&
                 store.Inventory.Contains(rootName);
+        }
+
+        // EVT_CREATED roots (Dec 23 2026 L4 upload): Dallas
+        // fires a created-object script when the object is
+        // created -- placed objects at level load. INIT
+        // scripts ghost spark-emitter globes (L4 root 30),
+        // save child handles (L3 collectors), set vars /
+        // ai_power / invulnerable (L7/L9/L12/L13 census).
+        // No poll path observed them, so none ever fired.
+        // Pure root selection; StartLevel fires these at
+        // fresh level start (never on v2 save restore,
+        // where the store already carries their state).
+        public static List<int> CreatedRoots(
+            List<D3Sidecar.ScriptStateActionRecord> actions)
+        {
+            var roots = new List<int>();
+            if (actions == null)
+                return roots;
+            foreach (D3Sidecar.ScriptStateActionRecord a in
+                     actions)
+                if (a.RootEvent == "EVT_CREATED" &&
+                    (a.ConsumerActive || IsDoorOp(a)) &&
+                    !roots.Contains(a.RootScript))
+                    roots.Add(a.RootScript);
+            return roots;
+        }
+
+        // Goal op deferral (Dec 23 2026 L4 goal 5): a Dallas
+        // script that itself completes/enables a goal owns
+        // that transition -- its guard (ScriptActionCtr
+        // chain) decides. LevelGoals proximity observation
+        // of the same trigger must not pre-empt it: goal 5
+        // enabled on crossing ExitUpload before the upload
+        // movie ended because the enable-event route had
+        // no guard/deferral check (completion already did).
+        public static bool GoalOpDeferred(
+            List<D3Sidecar.ScriptStateActionRecord> actions,
+            int script, string goalTitle, string op)
+        {
+            if (actions == null || goalTitle == null)
+                return false;
+            foreach (D3Sidecar.ScriptStateActionRecord a in
+                     actions)
+                if (a.Script == script && a.Op == op &&
+                    a.GoalName != null &&
+                    string.Equals(a.GoalName, goalTitle,
+                        StringComparison.OrdinalIgnoreCase))
+                    return true;
+            return false;
+        }
+
+        // Mission-flag grant fallback (Dec 23 2026 L4 dead
+        // centre): when no Dallas inv_add target matches a
+        // granted mission item, the EVT_USE root whose root
+        // object name matches the spec is the inventory
+        // truth -- feeding that name arms the use poll
+        // instead of leaving a dead flag-only state the
+        // player can never use. Pure; null when no match.
+        public static string MissionUseRootName(
+            List<D3Sidecar.ScriptStateActionRecord> actions,
+            string specId, string[] keys)
+        {
+            if (actions == null)
+                return null;
+            foreach (D3Sidecar.ScriptStateActionRecord a in
+                     actions)
+                if (a.RootEvent == "EVT_USE" &&
+                    a.RootName != null &&
+                    CartridgeThiefCore.MissionNameMatches(
+                        specId, keys, a.RootName))
+                    return a.RootName;
+            return null;
         }
 
         // Switch-hit root selection (Dec 22 2026, L3 RadioDoor
@@ -1417,8 +1529,38 @@ namespace GameMod
                     return "goal " + a.GoalName + " completed=" +
                         a.Value;
                 case "goal_enable":
+                    if (a.GoalName != null)
+                    {
+                        if (a.Value != 0f)
+                            store.GoalsEnabled.Add(a.GoalName);
+                        else
+                            store.GoalsEnabled.Remove(
+                                a.GoalName);
+                    }
                     return "goal " + a.GoalName + " enabled=" +
                         (a.Value != 0f);
+                case "spark":
+                {
+                    string rec = "rate=" + a.SparkRate +
+                        "/s dur=" + a.SparkDurationS + "s";
+                    store.SparkEmitters[key] = rec;
+                    return "spark " + key + " " + rec;
+                }
+                case "lightning":
+                case "lightning_gunpoints":
+                {
+                    string src = a.FxSourceName ??
+                        (a.FxSourceKind == "saved_handle"
+                            ? "saved:" + a.FxSourceSlot
+                            : a.FxSourceKind ?? "none");
+                    string rec = src + " -> " + key +
+                        " life=" + a.FxLifetimeS +
+                        "s thick=" + a.FxThickness +
+                        " tiles=" + a.FxNumTiles +
+                        " tex=" + (a.FxTextureName ?? "?");
+                    store.LightningBolts.Add(rec);
+                    return "lightning " + rec;
+                }
                 case "end_level":
                 {
                     bool first = !store.EndLevelFired;
@@ -2041,6 +2183,20 @@ namespace GameMod
         // the intro thief never arrived at the upload nodes.
         private static Vector3 s_clipboardPos;
         private static bool s_hasClipboardPos;
+        // Spark emitters (Dec 23 2026 effects consumer):
+        // key target name|pos -> live ParticleSystem +
+        // expiry (Time.time; 99999 s Dallas duration is
+        // effectively forever). Re-sparking a target
+        // replaces rate/duration on the same emitter.
+        private class SparkEmitter
+        {
+            public GameObject Go;
+            public ParticleSystem Ps;
+            public float Until;
+        }
+        private static readonly Dictionary<string,
+            SparkEmitter> s_sparks =
+            new Dictionary<string, SparkEmitter>();
         private static List<RobotBinding> s_robotBindings =
             new List<RobotBinding>();
 
@@ -2097,6 +2253,10 @@ namespace GameMod
             s_retries = new List<Retry>();
             s_pollTimer = 0f;
             s_ghostedItems.Clear();
+            foreach (SparkEmitter em in s_sparks.Values)
+                if (em.Go != null)
+                    UnityEngine.Object.Destroy(em.Go);
+            s_sparks.Clear();
             s_hasClipboardPos = false;
             s_intervalLogged = new HashSet<int>();
             s_robotBindings = new List<RobotBinding>();
@@ -2177,6 +2337,21 @@ namespace GameMod
                 Debug.Log(kTag + " door at " + door.Pos +
                     " initial LOCKED (DF_LOCKED).");
             }
+            // EVT_CREATED roots fire now (Dec 23 2026 L4
+            // upload): placed objects are created at level
+            // load, so their INIT scripts run before
+            // level-start -- ghosting spark-emitter globes,
+            // saving child handles, arming vars. Never on
+            // a v2 save-load restore (store carries it);
+            // spark emitters re-arm below instead.
+            if (!v2Restore)
+                foreach (int root in ScriptStateCore
+                             .CreatedRoots(s_actions))
+                {
+                    Debug.Log(kTag + " EVT_CREATED root " +
+                        root + " firing at level start.");
+                    FireRoot(root, false);
+                }
             // Level-start roots fire now (never on a v2
             // save-load restore).
             foreach (int root in roots)
@@ -2218,6 +2393,19 @@ namespace GameMod
                 Debug.Log(kTag + " D3State v2 restore: " +
                     "EVT_LEVELSTART suppressed, exact " +
                     "Dallas store restored.");
+                // Spark emitters are physical-only state:
+                // re-arm EVT_CREATED spark ops at full
+                // Dallas duration (corner emitters run
+                // 99999 s; a mid-upload save loses the
+                // timed sparks, named limitation like
+                // spewer toggles). Ghost state itself
+                // re-applies from the restored store.
+                foreach (D3Sidecar.ScriptStateActionRecord a
+                         in s_actions)
+                    if (a.RootEvent == "EVT_CREATED" &&
+                        a.Op == "spark" && a.ConsumerActive &&
+                        a.PhysicalActive)
+                        ApplyPhysical(a, Vector3.zero, false);
             }
             else
             {
@@ -2371,6 +2559,24 @@ namespace GameMod
                 }
                 if (cands.Count == 0)
                 {
+                    // No inv_add target: an EVT_USE root on
+                    // the matching object is the inventory
+                    // truth (Dec 23 2026 L4 dead centre --
+                    // flag-only grant could never fire USE).
+                    string useName = ScriptStateCore
+                        .MissionUseRootName(s_actions, specId,
+                            keys);
+                    if (useName != null)
+                    {
+                        AddInventoryExternal(useName);
+                        Debug.Log(kTag + " mission grant " +
+                            specId + " (" + why + "): no " +
+                            "Dallas inv_add target; EVT_USE " +
+                            "root object '" + useName +
+                            "' fed to Dallas inventory, " +
+                            "use armed.");
+                        return;
+                    }
                     Debug.Log(kTag + " mission grant " +
                         specId + " (" + why + "): no Dallas " +
                         "inv_add target in this level; " +
@@ -2948,8 +3154,18 @@ namespace GameMod
                 }
                 Debug.Log(kTag + " script " + a.Script + " " +
                     effect + ".");
-                if (a.Route == "movie_end")
-                    s_store.MovieEndPending.Remove(a.RootScript);
+                if (a.Route == "movie_end" &&
+                    s_store.MovieEndPending.Remove(a.RootScript))
+                {
+                    // Count the movie-end execution NOW (due
+                    // time), not at cinematic schedule: ctr
+                    // guards on this script hold during the
+                    // cinematic (Dec 23 2026 L4 goal 5 leak).
+                    int mf;
+                    s_store.ScriptFires.TryGetValue(
+                        a.RootScript, out mf);
+                    s_store.ScriptFires[a.RootScript] = mf + 1;
+                }
                 if (a.Op == "cinematic")
                 {
                     float dur = a.HasValue && a.Value > 0f
@@ -3000,6 +3216,8 @@ namespace GameMod
             if (s_store == null)
                 return;
             ObserveFired(false);
+            TickSparks();
+            LightningChain.TickGeneralBolts();
             s_pollTimer += 0.1f;
             if (s_pollTimer >= 0.25f)
             {
@@ -3146,17 +3364,17 @@ namespace GameMod
         internal static bool ScriptCompletesGoal(
             int script, string goalTitle)
         {
-            if (goalTitle == null)
-                return false;
-            foreach (D3Sidecar.ScriptStateActionRecord a in
-                     s_actions)
-                if (a.Script == script &&
-                    a.Op == "goal_complete" &&
-                    a.GoalName != null &&
-                    string.Equals(a.GoalName, goalTitle,
-                        StringComparison.OrdinalIgnoreCase))
-                    return true;
-            return false;
+            return ScriptStateCore.GoalOpDeferred(s_actions,
+                script, goalTitle, "goal_complete");
+        }
+
+        // Same deferral for goal_enable (Dec 23 2026 L4
+        // goal 5 premature enable on ExitUpload crossing).
+        internal static bool ScriptEnablesGoal(
+            int script, string goalTitle)
+        {
+            return ScriptStateCore.GoalOpDeferred(s_actions,
+                script, goalTitle, "goal_enable");
         }
 
         // Polled root observation (Dec 21 2026 L3 completion):
@@ -3726,6 +3944,92 @@ namespace GameMod
                 : null;
         }
 
+        // Placed position for a Dallas object name, from
+        // any script-state target/root record (saved-handle
+        // endpoints resolve through the store name).
+        private static bool NamePos(string name, out Vector3 pos)
+        {
+            pos = Vector3.zero;
+            if (name == null)
+                return false;
+            foreach (D3Sidecar.ScriptStateActionRecord a in
+                     s_actions)
+            {
+                if (a.TargetName == name && a.HasTargetPos)
+                {
+                    pos = a.TargetPos;
+                    return true;
+                }
+                if (a.RootName == name && a.HasRootPos)
+                {
+                    pos = a.RootPos;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static bool EndpointPos(
+            D3Sidecar.ScriptStateActionRecord a, bool source,
+            Vector3 eventPos, bool hasEventPos, out Vector3 pos)
+        {
+            pos = Vector3.zero;
+            string kind = source ? a.FxSourceKind
+                : a.TargetKind;
+            string name = source ? a.FxSourceName
+                : a.TargetName;
+            int slot = source ? a.FxSourceSlot : a.TargetSlot;
+            if (source && a.HasFxSourcePos)
+            {
+                pos = a.FxSourcePos;
+                return true;
+            }
+            if (!source && a.HasTargetPos)
+            {
+                // Live item position wins (cartridge moved
+                // to the holder before the bolts fire).
+                Item item = Nearest<Item>(a.TargetPos,
+                    kTargetRadius);
+                pos = item != null
+                    ? item.transform.position : a.TargetPos;
+                return true;
+            }
+            if (kind == "saved_handle" && s_store != null)
+            {
+                string saved;
+                if (s_store.SavedHandles.TryGetValue(slot,
+                        out saved))
+                    return NamePos(saved, out pos);
+                return false;
+            }
+            if (kind == "event_object" && hasEventPos)
+            {
+                pos = eventPos;
+                return true;
+            }
+            return NamePos(name, out pos);
+        }
+
+        private static void TickSparks()
+        {
+            if (s_sparks.Count == 0)
+                return;
+            var done = new List<string>();
+            foreach (KeyValuePair<string, SparkEmitter> kv
+                     in s_sparks)
+                if (Time.time >= kv.Value.Until)
+                    done.Add(kv.Key);
+            foreach (string key in done)
+            {
+                SparkEmitter em = s_sparks[key];
+                if (em.Go != null)
+                    UnityEngine.Object.Destroy(em.Go);
+                s_sparks.Remove(key);
+                Debug.Log(kTag + " spark " + key +
+                    " expired (Dallas duration).");
+            }
+        }
+
         // Physical subset. Returns false when the target entity
         // is not present yet (retry), true when applied or when
         // the op has no physical step to retry.
@@ -3964,7 +4268,24 @@ namespace GameMod
                         DoorBase door = Nearest<DoorBase>(
                             a.TargetPos, kTargetRadius);
                         if (door == null)
+                        {
+                            // Missing converted door (Dec 23
+                            // 2026 L4 PlazaEntrance: doors
+                            // 6->1 in conversion): degrade
+                            // LOUD, never fail the script --
+                            // store DoorLocked already
+                            // recorded, upload continues.
+                            // Retry window still applies in
+                            // case the door binds late.
+                            Debug.Log(kTag + " door_lock " +
+                                a.TargetName + " at " +
+                                a.TargetPos + ": NO scene " +
+                                "door bound (missing in " +
+                                "conversion?); state " +
+                                "recorded, script continues " +
+                                "(script " + a.Script + ").");
                             return false;
+                        }
                         // LockType values LOCKED/NONE are the
                         // stock ScriptDoorLock semantics
                         // (CircularDoor bridge notes); set via
@@ -4229,6 +4550,136 @@ namespace GameMod
                     case "volume_object_sound":
                         ScriptSounds.VolumeForTarget(a);
                         return true;
+                    case "spark":
+                    {
+                        // aObjSpark(obj, rate/s, seconds):
+                        // D3 electrical bolts on the model
+                        // verts (CreateElectricalBolts, 1 s
+                        // life). Consumer: additive blue
+                        // particle emitter at the target,
+                        // Dallas rate/duration exact, poc
+                        // bluespark material when cached.
+                        // The ghosted emitter object itself
+                        // stays invisible/unpickable; sparks
+                        // are the visible machinery.
+                        Vector3 spos;
+                        if (!EndpointPos(a, false, eventPos,
+                                hasEventPos, out spos))
+                            return false;
+                        string skey = (a.TargetName ?? "spark") +
+                            "|" + ScriptStateCore.PosKey(spos);
+                        SparkEmitter em;
+                        if (!s_sparks.TryGetValue(skey, out em)
+                            || em.Go == null)
+                        {
+                            var go = new GameObject(
+                                "D3SparkEmitter");
+                            go.transform.position = spos;
+                            ParticleSystem ps =
+                                go.AddComponent<ParticleSystem>();
+                            var main = ps.main;
+                            main.startLifetime = 0.6f;
+                            main.startSpeed = 1.6f;
+                            main.startSize = 0.14f;
+                            main.startColor = new Color(
+                                0.45f, 0.65f, 1f, 0.95f);
+                            main.gravityModifier = 0f;
+                            main.maxParticles = 256;
+                            main.simulationSpace =
+                                ParticleSystemSimulationSpace
+                                    .World;
+                            var shape = ps.shape;
+                            shape.shapeType =
+                                ParticleSystemShapeType.Sphere;
+                            shape.radius = 0.35f;
+                            ParticleSystemRenderer rend = ps
+                                .GetComponent<
+                                    ParticleSystemRenderer>();
+                            Material mat = PocPreload
+                                .MaterialFor(
+                                    "mat_weaponfx_bluespark_0");
+                            if (mat != null)
+                                rend.material = mat;
+                            else
+                            {
+                                Shader sh = PocPreload.ShaderFor(
+                                    "Particles/Additive");
+                                if (sh != null)
+                                    rend.material =
+                                        new Material(sh);
+                            }
+                            em = new SparkEmitter
+                            {
+                                Go = go, Ps = ps,
+                            };
+                            s_sparks[skey] = em;
+                        }
+                        em.Go.transform.position = spos;
+                        var emission = em.Ps.emission;
+                        emission.rateOverTime = Math.Max(0f,
+                            a.SparkRate);
+                        em.Until = Time.time + Math.Max(0f,
+                            a.SparkDurationS);
+                        if (!em.Ps.isPlaying)
+                            em.Ps.Play();
+                        Debug.Log(kTag + " spark physical " +
+                            a.TargetName + " at " + spos +
+                            " rate=" + a.SparkRate +
+                            "/s dur=" + a.SparkDurationS +
+                            "s (script " + a.Script + ").");
+                        return true;
+                    }
+                    case "lightning":
+                    {
+                        // aLightningCreate(src, dst, ...):
+                        // reuse the flight-proven L3 bolt
+                        // renderer with Dallas params from
+                        // the sidecar. Texture name rides
+                        // the record; the poc carries
+                        // FunkyEffect5 only, so any other
+                        // Dallas texture stands in with it
+                        // and logs loud (named earmark:
+                        // real texture needs the poc
+                        // exporter, Jason approval).
+                        Vector3 from, to;
+                        if (!EndpointPos(a, true, eventPos,
+                                hasEventPos, out from) ||
+                            !EndpointPos(a, false, eventPos,
+                                hasEventPos, out to))
+                        {
+                            Debug.Log(kTag + " lightning " +
+                                a.FxSourceName + " -> " +
+                                a.TargetName +
+                                " endpoint unresolved; " +
+                                "retrying (script " +
+                                a.Script + ").");
+                            return false;
+                        }
+                        if (a.FxTextureName != null &&
+                            !string.Equals(a.FxTextureName,
+                                "FunkyEffect5",
+                                StringComparison
+                                    .OrdinalIgnoreCase))
+                            Debug.Log(kTag + " lightning " +
+                                "texture " + a.FxTextureName +
+                                " not in poc; FunkyEffect5 " +
+                                "stand-in (earmark, script " +
+                                a.Script + ").");
+                        Color col = a.ColorRgb != null &&
+                                a.ColorRgb.Length == 3
+                            ? new Color(a.ColorRgb[0] / 255f,
+                                a.ColorRgb[1] / 255f,
+                                a.ColorRgb[2] / 255f)
+                            : Color.white;
+                        LightningChain.SpawnGeneralBolt(from,
+                            to, a.FxLifetimeS, a.FxThickness,
+                            (int)a.FxNumTiles, a.FxSlideS,
+                            (int)a.FxTimesDrawn, col,
+                            "script " + a.Script + " " +
+                            a.FxSourceName + "->" +
+                            a.TargetName);
+                        return true;
+                    }
                     default:
                         return true;
                 }

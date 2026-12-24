@@ -335,6 +335,10 @@ namespace GameMod
             s_hot = false;
             s_bolts.Clear();
             s_boltUntil.Clear();
+            foreach (GeneralBolt b in s_generalBolts)
+                if (b.Go != null)
+                    UnityEngine.Object.Destroy(b.Go);
+            s_generalBolts.Clear();
             if (s_driver != null)
             {
                 UnityEngine.Object.Destroy(s_driver);
@@ -607,6 +611,99 @@ namespace GameMod
 
         private static bool s_boltFailLogged;
         private static bool s_clipFailLogged;
+
+        // General Dallas aLightningCreate bolts (Dec 23
+        // 2026 L4 upload crisscross): same renderer as the
+        // flight-proven L3 chain bolts, Dallas params from
+        // the sidecar record, lifetime/re-jitter ticked by
+        // ScriptState's driver (no lightning_chain record
+        // needed). Slide time re-jitters the segments so a
+        // 10 s upload bolt crackles instead of freezing.
+        private class GeneralBolt
+        {
+            public GameObject Go;
+            public LineRenderer Lr;
+            public Vector3 From, To;
+            public float Until, NextJitter, SlideS;
+            public int Segments;
+        }
+        private static readonly List<GeneralBolt>
+            s_generalBolts = new List<GeneralBolt>();
+
+        internal static void SpawnGeneralBolt(Vector3 from,
+            Vector3 to, float lifetimeS, float thickness,
+            int numTiles, float slideS, int timesDrawn,
+            Color color, string why)
+        {
+            var spec = new BoltSpec
+            {
+                LifetimeS = lifetimeS,
+                Thickness = thickness,
+                NumTiles = Math.Max(1, numTiles),
+                SlideS = slideS,
+                TimesDrawn = timesDrawn,
+                Color = color,
+            };
+            int before = s_bolts.Count;
+            SpawnBolt(from, to, spec, why);
+            if (s_bolts.Count == before)
+                return;
+            GameObject go = s_bolts[s_bolts.Count - 1];
+            float until = s_boltUntil[s_boltUntil.Count - 1];
+            s_bolts.RemoveAt(s_bolts.Count - 1);
+            s_boltUntil.RemoveAt(s_boltUntil.Count - 1);
+            LineRenderer lr = go.GetComponent<LineRenderer>();
+            s_generalBolts.Add(new GeneralBolt
+            {
+                Go = go,
+                Lr = lr,
+                From = from,
+                To = to,
+                Until = until,
+                SlideS = slideS > 0f ? slideS : 0.25f,
+                NextJitter = Time.time +
+                    (slideS > 0f ? slideS : 0.25f),
+                Segments = lr != null
+                    ? lr.positionCount - 1 : 8,
+            });
+            Debug.Log(kTag + " general bolt " + why +
+                " life=" + lifetimeS + "s slide=" + slideS +
+                "s drawn=" + timesDrawn);
+        }
+
+        internal static void TickGeneralBolts()
+        {
+            for (int i = s_generalBolts.Count - 1; i >= 0; i--)
+            {
+                GeneralBolt b = s_generalBolts[i];
+                if (b.Go == null || Time.time >= b.Until)
+                {
+                    if (b.Go != null)
+                        UnityEngine.Object.Destroy(b.Go);
+                    s_generalBolts.RemoveAt(i);
+                    continue;
+                }
+                if (Time.time < b.NextJitter || b.Lr == null)
+                    continue;
+                b.NextJitter = Time.time + b.SlideS;
+                Vector3 dir = b.To - b.From;
+                float len = dir.magnitude;
+                for (int s = 1; s < b.Segments; s++)
+                {
+                    float tt = (float)s / b.Segments;
+                    Vector3 pos = b.From + dir * tt +
+                        UnityEngine.Random.insideUnitSphere *
+                        (0.04f * len) *
+                        Mathf.Sin(tt * Mathf.PI);
+                    b.Lr.SetPosition(s, pos);
+                }
+            }
+        }
+
+        internal static int GeneralBoltCount
+        {
+            get { return s_generalBolts.Count; }
+        }
 
         private static void SpawnBolt(Vector3 from, Vector3 to,
             BoltSpec spec, string why)

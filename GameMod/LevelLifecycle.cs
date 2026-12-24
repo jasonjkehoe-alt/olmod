@@ -283,6 +283,10 @@ namespace GameMod
             // Shader donors (container-verified Dec 22).
             matNames.Add("mat_laser_red_1");
             matNames.Add("mat_weaponfx_explosione_0");
+            // Spark consumer material (Dec 23 2026 effects):
+            // real D3 bluespark weaponfx material, cached
+            // while the poc bundle is loaded.
+            matNames.Add("mat_weaponfx_bluespark_0");
             D3Sidecar.SidecarData data = D3Sidecar.Get();
             if (data != null)
             {

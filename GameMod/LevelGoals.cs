@@ -596,6 +596,17 @@ namespace GameMod
                     if (!ev.HasPos ||
                         !ev.Routes.Contains(routeKind))
                         continue;
+                    // Dallas script enables this goal itself
+                    // (aGoalEnableDisable): proximity must
+                    // not pre-empt its guard (Dec 23 2026
+                    // L4 goal 5 enabled crossing ExitUpload
+                    // before the upload movie ended; the
+                    // script guard ctr_032 held, the goal
+                    // route had no deferral). Same rule as
+                    // completion above.
+                    if (ScriptState.ScriptEnablesGoal(
+                            ev.Script, goal.Title))
+                        continue;
                     float reach = routeKind ==
                         "trigger_proximity" && ev.RadiusM > 0f
                         ? ev.RadiusM : radius;

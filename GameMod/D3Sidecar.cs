@@ -1759,6 +1759,25 @@ namespace GameMod
             public float FormatArgValue;
             public bool HasFormatArgValue;
             public string FormatArgExpr;
+            // Effects extra (Dec 23 2026 L4 upload):
+            // aObjSpark rate/duration; aLightningCreate
+            // source endpoint + lifetime/thickness/tiles/
+            // texture/slide/times-drawn/rgb/autotile, all
+            // Dallas params from the sidecar, no literals.
+            public float SparkRate;
+            public float SparkDurationS;
+            public string FxSourceName;
+            public Vector3 FxSourcePos;
+            public bool HasFxSourcePos;
+            public string FxSourceKind;
+            public int FxSourceSlot = -1;
+            public float FxLifetimeS;
+            public float FxThickness;
+            public float FxNumTiles;
+            public string FxTextureName;
+            public float FxSlideS;
+            public float FxTimesDrawn;
+            public float FxAutotile;
         }
 
         // Universal GuideBot legs, crossings & nav records (Dec 21 2026).
@@ -7898,6 +7917,7 @@ namespace GameMod
                 "hud_message_obj", "hud_message_obj_f",
                 "hud_message_f", "hud_message_colored",
                 "hud_message_colored_obj", "cinematic",
+                "spark", "lightning", "lightning_gunpoints",
             };
         private static readonly HashSet<string> kPhysicalOps =
             new HashSet<string>
@@ -7923,6 +7943,7 @@ namespace GameMod
                 "hud_message_obj", "hud_message_obj_f",
                 "hud_message_f", "hud_message_colored",
                 "hud_message_colored_obj", "cinematic",
+                "spark", "lightning",
             };
         private static readonly HashSet<string> kTargetlessOps =
             new HashSet<string>
@@ -8215,6 +8236,45 @@ namespace GameMod
                     if (GetFloat(extra, "sound_max_dist_m",
                             out soundMax))
                         action.SoundMaxDistM = soundMax;
+                    float fxv;
+                    if (GetFloat(extra, "spark_rate", out fxv))
+                        action.SparkRate = fxv;
+                    if (GetFloat(extra, "spark_duration_s",
+                            out fxv))
+                        action.SparkDurationS = fxv;
+                    string fxSource, fxKind, fxTexture;
+                    if (GetNullableString(extra, "source_name",
+                            out fxSource))
+                        action.FxSourceName = fxSource;
+                    if (GetNullableString(extra, "source_kind",
+                            out fxKind))
+                        action.FxSourceKind = fxKind;
+                    if (GetNullableString(extra, "texture_name",
+                            out fxTexture))
+                        action.FxTextureName = fxTexture;
+                    Vector3 fxPos;
+                    if (GetPosArray(extra["source_pos"],
+                            out fxPos))
+                    {
+                        action.FxSourcePos = fxPos;
+                        action.HasFxSourcePos = true;
+                    }
+                    int fxSlot;
+                    if (GetNullableInt(extra, "source_slot",
+                            out fxSlot))
+                        action.FxSourceSlot = fxSlot;
+                    if (GetFloat(extra, "lifetime_s", out fxv))
+                        action.FxLifetimeS = fxv;
+                    if (GetFloat(extra, "thickness", out fxv))
+                        action.FxThickness = fxv;
+                    if (GetFloat(extra, "numtiles", out fxv))
+                        action.FxNumTiles = fxv;
+                    if (GetFloat(extra, "slidetime_s", out fxv))
+                        action.FxSlideS = fxv;
+                    if (GetFloat(extra, "timesdrawn", out fxv))
+                        action.FxTimesDrawn = fxv;
+                    if (GetFloat(extra, "autotile", out fxv))
+                        action.FxAutotile = fxv;
                 }
                 string guardGroup;
                 if (GetNullableString(rec, "guard_group",
@@ -8325,6 +8385,18 @@ namespace GameMod
                 if (family == "hud" &&
                     (string.IsNullOrEmpty(action.MessageName) ||
                      string.IsNullOrEmpty(action.MessageText)))
+                    derivableActive = false;
+                // Effects mirror (Dec 23 2026): spark needs
+                // rate+duration; lightning source object
+                // must have resolved to a placed position
+                // (saved/event sources resolve at apply).
+                if (op == "spark" &&
+                    (action.SparkRate <= 0f ||
+                     action.SparkDurationS <= 0f))
+                    derivableActive = false;
+                if (op == "lightning" &&
+                    action.FxSourceKind == "object" &&
+                    !action.HasFxSourcePos)
                     derivableActive = false;
                 // timer_id -1 is a real D3 object timer (the
                 // object's own EVT_TIMER, e.g. Octa switch
