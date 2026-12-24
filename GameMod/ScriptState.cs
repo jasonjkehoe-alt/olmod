@@ -1157,6 +1157,85 @@ namespace GameMod
                 store.Inventory.Contains(rootName);
         }
 
+        // Eaten goal ops (Dec 24 L2 perimeter): roots
+        // fired under the old guard pre-eval, var reached
+        // threshold, goal_complete/enable skipped and
+        // never recorded. Pure finder: fired root +
+        // guard reads var/flag unconditionally mutated
+        // earlier same root + guard passes now + goal
+        // not recorded. Idempotent via recorded check.
+        public static List<
+            D3Sidecar.ScriptStateActionRecord> EatenGoalOps(
+            Store store,
+            List<D3Sidecar.ScriptStateActionRecord> actions,
+            HashSet<int> firedRoots)
+        {
+            var eaten = new List<
+                D3Sidecar.ScriptStateActionRecord>();
+            if (store == null || actions == null ||
+                firedRoots == null)
+                return eaten;
+            var byRoot = new Dictionary<int, List<
+                D3Sidecar.ScriptStateActionRecord>>();
+            foreach (D3Sidecar.ScriptStateActionRecord a in
+                     actions)
+            {
+                if (!firedRoots.Contains(a.RootScript))
+                    continue;
+                List<D3Sidecar.ScriptStateActionRecord> list;
+                if (!byRoot.TryGetValue(a.RootScript,
+                        out list))
+                {
+                    list = new List<D3Sidecar
+                        .ScriptStateActionRecord>();
+                    byRoot[a.RootScript] = list;
+                }
+                list.Add(a);
+            }
+            foreach (KeyValuePair<int, List<D3Sidecar
+                         .ScriptStateActionRecord>> kv in
+                     byRoot)
+            {
+                kv.Value.Sort((x, y) =>
+                    x.Seq.CompareTo(y.Seq));
+                var mutated = new HashSet<string>();
+                foreach (D3Sidecar.ScriptStateActionRecord a
+                         in kv.Value)
+                {
+                    if (IsUnconditionalMutator(a))
+                    {
+                        mutated.Add(MutatorKey(a));
+                        continue;
+                    }
+                    if ((a.Op != "goal_complete" &&
+                         a.Op != "goal_enable") ||
+                        a.Value == 0f || a.GoalName == null)
+                        continue;
+                    bool readsMutated = false;
+                    if (a.GuardConditions != null)
+                        foreach (D3Sidecar
+                                     .GuardConditionRecord c
+                                 in a.GuardConditions)
+                            if (mutated.Contains(
+                                    c.Kind + ":" + c.Index))
+                                readsMutated = true;
+                    if (!readsMutated)
+                        continue;
+                    if (a.Op == "goal_complete" &&
+                        store.GoalsCompleted.Contains(
+                            a.GoalName))
+                        continue;
+                    if (a.Op == "goal_enable" &&
+                        store.GoalsEnabled.Contains(
+                            a.GoalName))
+                        continue;
+                    if (GuardPasses(store, a))
+                        eaten.Add(a);
+                }
+            }
+            return eaten;
+        }
+
         // EVT_CREATED roots (Dec 23 2026 L4 upload): Dallas
         // fires a created-object script when the object is
         // created -- placed objects at level load. INIT
@@ -3021,6 +3100,7 @@ namespace GameMod
                         : inventory.Length) + ".");
                 RestoreDallasInventory(inventory);
                 HealSoftLockedUseRoots();
+                HealEatenGoalOps();
             }
             catch (Exception ex)
             {
@@ -3263,6 +3343,7 @@ namespace GameMod
                 ReapplyPhysicalStates();
                 HealGhostedRobots("save-restore");
                 HealSoftLockedUseRoots();
+                HealEatenGoalOps();
                 Debug.Log(kTag + " D3State script restore: " +
                     "inventory=" + s_store.Inventory.Count +
                     " flags=" + s_store.Flags.Count +
@@ -3889,6 +3970,35 @@ namespace GameMod
             }
         }
 
+        private static void HealEatenGoalOps()
+        {
+            if (s_store == null || s_firedRoots.Count == 0)
+                return;
+            List<D3Sidecar.ScriptStateActionRecord> eaten =
+                ScriptStateCore.EatenGoalOps(s_store,
+                    s_actions, s_firedRoots);
+            foreach (D3Sidecar.ScriptStateActionRecord a in
+                     eaten)
+            {
+                if (a.Op == "goal_complete")
+                {
+                    s_store.GoalsCompleted.Add(a.GoalName);
+                    LevelGoals.CompleteScriptState(
+                        a.GoalName);
+                }
+                else
+                {
+                    s_store.GoalsEnabled.Add(a.GoalName);
+                    LevelGoals.SetEnabledExternal(
+                        a.GoalName, true);
+                }
+                Debug.Log(kTag + " HEAL eaten goal op " +
+                    a.Op + " " + a.GoalName + " (root " +
+                    a.RootScript + " fired, guard now " +
+                    "passes; pre-fix guard pre-eval ate it).");
+            }
+        }
+
         // Does this Dallas script complete the named
         // goal itself (aGoalCompleted)? LevelGoals
         // proximity must not pre-empt it (Dec 23 2026:
@@ -4002,6 +4112,7 @@ namespace GameMod
                     FireRoot(bind.Root, false);
                 }
                 HealSoftLockedUseRoots();
+                HealEatenGoalOps();
                 var roots = new HashSet<int>();
                 var useRoots = new HashSet<int>();
                 var intervalRoots = new HashSet<int>();

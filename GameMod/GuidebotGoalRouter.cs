@@ -78,6 +78,33 @@ namespace GameMod
             public string HudMessage;
         }
 
+        // Pure: destroy-event multi-item goal (Dec 24 L2
+        // turrets): every item has a completion event
+        // naming it via object_damage. L3 cartridge
+        // (thief+cartridge) is false, unchanged.
+        internal static bool IsDestroyEventMultiItemGoal(
+            D3Sidecar.GoalRecord goal)
+        {
+            if (goal == null || goal.Items == null ||
+                goal.Items.Count <= 1 ||
+                goal.CompletionEvents == null)
+                return false;
+            foreach (D3Sidecar.GoalItemRecord item in
+                     goal.Items)
+            {
+                bool found = false;
+                foreach (D3Sidecar.GoalEventRecord ev in
+                         goal.CompletionEvents)
+                    if (ev.Name != null &&
+                        ev.Name == item.Name &&
+                        ev.Routes.Contains("object_damage"))
+                    { found = true; break; }
+                if (!found)
+                    return false;
+            }
+            return true;
+        }
+
         // Pure target-resolution core (reflection-driven by offline
         // verifier without Unity scene objects).
         internal static GoalTargetResolution ResolveGoalTargetCore(
@@ -145,8 +172,17 @@ namespace GameMod
                             foundCandidate = true;
                         }
                     }
-                    // If multi-item dead-filter filtered everything, fall back
-                    // to the nearest incomplete item with a position.
+                    // If multi-item dead-filter filtered
+                    // everything: destroy-event goals must
+                    // NOT fall back to a corpse (Dec 24 L2:
+                    // GuideBot routed to dead turret).
+                    // Other goals keep nearest fallback.
+                    if (!foundCandidate &&
+                        IsDestroyEventMultiItemGoal(goal))
+                    {
+                        sawNoNav = true;
+                        continue;
+                    }
                     if (!foundCandidate)
                     {
                         for (int i = 0; i < goal.Items.Count; i++)
@@ -170,8 +206,11 @@ namespace GameMod
                     }
                 }
 
-                // 2. Fallback to positioned Dallas completion events.
-                if (!foundCandidate && goal.CompletionEvents != null)
+                // 2. Fallback to positioned Dallas completion
+                // events (never a destroyed item's event).
+                if (!foundCandidate &&
+                    !IsDestroyEventMultiItemGoal(goal) &&
+                    goal.CompletionEvents != null)
                 {
                     foreach (D3Sidecar.GoalEventRecord ev in goal.CompletionEvents)
                     {
@@ -1137,7 +1176,8 @@ namespace GameMod
                     // + scene scans in one flight tail.
                     if (rec != null && rec.Items != null && rec.Items.Count > 1 &&
                         (rec.CompMode == "destroy" ||
-                         rec.CompMode == "player_weapon") &&
+                         rec.CompMode == "player_weapon" ||
+                         IsDestroyEventMultiItemGoal(rec)) &&
                         IsLiveTargetDeadAt(s_activeTargetPos))
                     {
                         Debug.Log(kTag + " current target item destroyed; switching to next live item");
