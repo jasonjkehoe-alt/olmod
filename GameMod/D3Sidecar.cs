@@ -1730,6 +1730,14 @@ namespace GameMod
             public DelayExprRecord DelayExpr;
             public int MatcenIndex = -1;
             public string MatcenName;
+            // Matcen script control (Dec 24 2026): MTCN
+            // create point for matcen_state/matcen_enable
+            // binding; spew effect type for spew_on/off
+            // physical honesty (smoke 7/8 only).
+            public Vector3 MatcenPos;
+            public bool HasMatcenPos;
+            public float SpewEffect = -1f;
+            public int SpewHandle = -1;
             // Sound/music extra (Dec 21 2026 sounds class):
             // resolved D3 sound name + poc clip + page
             // loop/distances; music region rides Index.
@@ -7923,7 +7931,10 @@ namespace GameMod
                 "play_streaming_obj_sound", "stop_object_sound",
                 "volume_object_sound",
                 "music_region", "music_region_all",
-                "goal_complete", "goal_enable", "end_level",
+                "goal_complete", "goal_enable", "goal_fail",
+                "fail_level", "matcen_state", "matcen_enable",
+                "spew_on", "spew_off", "ai_set_target",
+                "end_level",
                 "hud_message", "hud_message_i",
                 "hud_message_obj", "hud_message_obj_f",
                 "hud_message_f", "hud_message_colored",
@@ -7949,7 +7960,9 @@ namespace GameMod
                 "play_2d_obj_sound", "play_streaming_sound",
                 "play_streaming_obj_sound", "stop_object_sound",
                 "volume_object_sound",
-                "goal_complete", "goal_enable", "end_level",
+                "goal_complete", "goal_enable", "goal_fail",
+                "fail_level", "matcen_state", "matcen_enable",
+                "spew_on", "spew_off", "end_level",
                 "hud_message", "hud_message_i",
                 "hud_message_obj", "hud_message_obj_f",
                 "hud_message_f", "hud_message_colored",
@@ -7966,7 +7979,9 @@ namespace GameMod
                 "portal_break_glass", "portal_render_set",
                 "play_2d_sound", "play_streaming_sound",
                 "music_region", "music_region_all",
-                "goal_complete", "goal_enable", "end_level",
+                "goal_complete", "goal_enable", "goal_fail",
+                "fail_level", "matcen_state", "matcen_enable",
+                "spew_off", "end_level",
                 "hud_message", "hud_message_i",
                 "hud_message_obj", "hud_message_obj_f",
                 "hud_message_f", "hud_message_colored",
@@ -8183,6 +8198,21 @@ namespace GameMod
                     if (GetNullableString(extra, "matcen_name",
                             out matcenName))
                         action.MatcenName = matcenName;
+                    Vector3 matcenPos;
+                    if (GetPosArray(extra["matcen_pos"],
+                            out matcenPos))
+                    {
+                        action.MatcenPos = matcenPos;
+                        action.HasMatcenPos = true;
+                    }
+                    float spewEffect;
+                    if (GetFloat(extra, "spew_effect",
+                            out spewEffect))
+                        action.SpewEffect = spewEffect;
+                    int spewHandle;
+                    if (GetNullableInt(extra, "spew_handle",
+                            out spewHandle))
+                        action.SpewHandle = spewHandle;
                     action.DelayExpr = ParseDelayExpr(
                         extra["delay_expr"] as JObject);
                     string soundName, soundClip;
@@ -8387,8 +8417,14 @@ namespace GameMod
                      op == "music_region_all") && index < 0)
                     derivableActive = false;
                 if ((op == "goal_complete" ||
-                     op == "goal_enable") &&
+                     op == "goal_enable" ||
+                     op == "goal_fail") &&
                     string.IsNullOrEmpty(action.GoalName))
+                    derivableActive = false;
+                if ((op == "matcen_state" ||
+                     op == "matcen_enable") &&
+                    (string.IsNullOrEmpty(action.MatcenName) ||
+                     !action.HasMatcenPos))
                     derivableActive = false;
                 // Script HUD (Dec 23 2026): converter marks a
                 // hud action inactive when the .msg text did
@@ -8453,6 +8489,13 @@ namespace GameMod
                 }
                 bool derivablePhysical = active &&
                     kPhysicalOps.Contains(op);
+                if ((op == "spew_on" || op == "spew_off") &&
+                    action.SpewEffect != 7f &&
+                    action.SpewEffect != 8f)
+                    // Smoke effects only (SpewerState carrier
+                    // class); flame/explosion toggles execute
+                    // in the store, gap named converter-side.
+                    derivablePhysical = false;
                 if (op == "play_anim" &&
                     action.AnimCarrier != null)
                     // Dec 21 2026: physical only on a bindable

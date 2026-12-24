@@ -185,6 +185,54 @@ namespace GameMod
             return best;
         }
 
+        // Dallas aMatcenSetState / aMatcenSetEnableState
+        // (Dec 24 2026): toggle the bound RobotMatcen by
+        // Dallas name (sidecar record) or create-point pos.
+        // Unbound (vehicle/unemitted matcen) logs and counts
+        // done -- no spawner exists to toggle, retrying
+        // forever would wedge the script queue.
+        internal static bool SetScriptState(string name,
+            Vector3 pos, bool hasPos, bool on)
+        {
+            Bound best = null;
+            float bestDist = float.MaxValue;
+            foreach (Bound b in s_bounds)
+            {
+                if (b.Record != null && name != null &&
+                    b.Record.Name == name)
+                {
+                    best = b;
+                    break;
+                }
+                if (hasPos && b.Matcen != null)
+                {
+                    float d = Vector3.Distance(
+                        b.Matcen.transform.position, pos);
+                    if (d < bestDist)
+                    {
+                        bestDist = d;
+                        best = b;
+                    }
+                }
+            }
+            if (best == null || best.Matcen == null ||
+                (hasPos && bestDist > 2.0f &&
+                 (best.Record == null ||
+                  best.Record.Name != name)))
+            {
+                Debug.Log(kTag + " script matcen " + name +
+                    " -> " + (on ? "ON" : "OFF") +
+                    ": no bound RobotMatcen (vehicle/" +
+                    "unemitted); recorded only.");
+                return true;
+            }
+            best.Matcen.m_matcen_activated = on;
+            Debug.Log(kTag + " script matcen " +
+                (best.Record != null ? best.Record.Name : name) +
+                " -> " + (on ? "ON" : "OFF") + ".");
+            return true;
+        }
+
         private static Bound BoundFor(RobotMatcen matcen)
         {
             foreach (Bound b in s_bounds)
