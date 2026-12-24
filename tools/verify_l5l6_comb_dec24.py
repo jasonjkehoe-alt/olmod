@@ -46,7 +46,7 @@ def sha256(p):
 
 
 PROG = r"C:\ProgramData\Revival\Overload"
-STAGED = r"D:\dec24-l5l6-staged"
+STAGED = r"D:\dec24-overnight-integrate-staged"
 MANAGED = (r"C:\Program Files (x86)\Steam\steamapps"
            r"\common\Overload\Overload_Data\Managed")
 CSC = r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
