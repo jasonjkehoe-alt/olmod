@@ -1196,8 +1196,8 @@ namespace GameMod
                          .ScriptStateActionRecord>> kv in
                      byRoot)
             {
-                kv.Value.Sort((x, y) =>
-                    x.Seq.CompareTo(y.Seq));
+                // actions list order is Dallas seq order
+                // (stable; Pending.Seq is schedule-time).
                 var mutated = new HashSet<string>();
                 foreach (D3Sidecar.ScriptStateActionRecord a
                          in kv.Value)
@@ -3750,7 +3750,7 @@ namespace GameMod
             {
                 RobotObjective o = s_robotObjectives[i];
                 if (o.Robot == null ||
-                    o.Robot.m_hitpoints <= 0f)
+                    o.Robot.m_hp <= 0f)
                 {
                     s_robotObjectives.RemoveAt(i);
                     continue;
@@ -5086,9 +5086,13 @@ namespace GameMod
                             pending != null &&
                             pending.EventRobot != null)
                         {
-                            List<Vector3> nodes =
+                            Vector3[] nodeArr =
                                 D3Vehicles.PathNodes(
                                     a.PathName);
+                            List<Vector3> nodes =
+                                nodeArr == null ? null
+                                : new List<Vector3>(
+                                    nodeArr);
                             if (nodes == null ||
                                 nodes.Count == 0)
                             {

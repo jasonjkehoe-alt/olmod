@@ -508,7 +508,15 @@ namespace GameMod
                         "production " + b.Record.Name +
                         " player " + distP.ToString("F0") +
                         "m beyond stock gate; spawning.");
-                    b.Matcen.SpawnRobot();
+                    typeof(RobotMatcen).GetMethod(
+                        "SpawnRobot",
+                        System.Reflection.BindingFlags
+                            .Instance |
+                        System.Reflection.BindingFlags
+                            .Public |
+                        System.Reflection.BindingFlags
+                            .NonPublic).Invoke(b.Matcen,
+                                null);
                     b.NextScriptSpawnAt = Time.time + wait;
                 }
                 catch (Exception ex)
