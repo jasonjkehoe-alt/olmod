@@ -108,8 +108,8 @@ namespace GameMod
     [HarmonyPatch(typeof(Robot), "SpawnRobotFromMatcen")]
     public class Robot_SpawnRobotFromMatcen_ScriptState
     {
-        static void Postfix(Vector3 spawn_position,
-            RobotMatcen matcen)
+        static void Postfix(Robot __instance,
+            Vector3 spawn_position, RobotMatcen matcen)
         {
             try
             {
@@ -117,7 +117,7 @@ namespace GameMod
                     matcen != null && matcen.transform != null
                         ? matcen.transform.position
                         : spawn_position,
-                    spawn_position);
+                    spawn_position, null, __instance);
             }
             catch (Exception ex)
             {
@@ -186,6 +186,11 @@ namespace GameMod
             // schedule time for event_object targets.
             public Vector3 EventPos;
             public bool HasEventPos;
+            // Dec 24 2026 flight fixes: exact event identity
+            // (spawned vehicle / robot), never nearest-by-pos
+            // when the event instance is known.
+            public D3Vehicles.Vehicle EventVehicle;
+            public Robot EventRobot;
         }
 
         public class Store
@@ -242,6 +247,8 @@ namespace GameMod
                 new HashSet<string>();
             public Vector3 CurrentEventPos;
             public bool HasCurrentEventPos;
+            public D3Vehicles.Vehicle CurrentEventVehicle;
+            public Robot CurrentEventRobot;
             public System.Random Rng = new System.Random(12345);
             // Sounds class (Dec 21 2026): current D3 music
             // region (-1 = none set) + last sound per target.
@@ -746,6 +753,10 @@ namespace GameMod
                         ? armingPending.EventPos : Vector3.zero,
                     HasEventPos = armingPending != null &&
                         armingPending.HasEventPos,
+                    EventVehicle = armingPending != null
+                        ? armingPending.EventVehicle : null,
+                    EventRobot = armingPending != null
+                        ? armingPending.EventRobot : null,
                 });
                 roots.Add(a.RootScript);
                 scheduled++;
@@ -1296,6 +1307,80 @@ namespace GameMod
             return any;
         }
 
+        // ---- Guard entry semantics (Dec 24 2026) ----
+        // Unconditional mutator: var_inc/var_dec/var_set/
+        // flag_set with a trivial guard. A later guard group
+        // reading that var/flag is sequential Dallas
+        // (mutate-then-test) and must not entry-pre-evaluate.
+        public static bool IsUnconditionalMutator(
+            D3Sidecar.ScriptStateActionRecord a)
+        {
+            if (a.Op != "var_inc" && a.Op != "var_dec" &&
+                a.Op != "var_set" && a.Op != "flag_set")
+                return false;
+            return (a.GuardConditions == null ||
+                    a.GuardConditions.Count == 0) &&
+                   IsTrivialGuard(a.GuardText);
+        }
+        private static string MutatorKey(
+            D3Sidecar.ScriptStateActionRecord a)
+        {
+            return (a.Op == "flag_set" ? "flag:" : "var:") +
+                   a.Index;
+        }
+        // Guard groups (batch|group keys) deferred because an
+        // earlier unconditional mutator writes a var/flag
+        // they read. Pure; verifier driven.
+        public static HashSet<string> DeferredGuardGroups(
+            List<Pending> pendings)
+        {
+            var deferred = new HashSet<string>();
+            var mutated = new HashSet<string>();
+            var sorted = new List<Pending>(pendings);
+            sorted.Sort((x, y) => x.Seq.CompareTo(y.Seq));
+            foreach (Pending p in sorted)
+            {
+                D3Sidecar.ScriptStateActionRecord a = p.Action;
+                if (a.GuardConditions != null)
+                    foreach (D3Sidecar.GuardConditionRecord c
+                             in a.GuardConditions)
+                    {
+                        string key = (c.Kind == "flag"
+                            ? "flag:" : c.Kind == "var"
+                            ? "var:" : null);
+                        if (key != null &&
+                            mutated.Contains(key + c.Index))
+                            deferred.Add(p.Batch + "|" +
+                                (a.GuardGroup ?? ""));
+                    }
+                if (IsUnconditionalMutator(a))
+                    mutated.Add(MutatorKey(a));
+            }
+            return deferred;
+        }
+        // Entry pre-evaluation for one root firing (immediate
+        // ScheduleRoot pendings, or a timer-handler root at
+        // due time -- Dec 24 L4 trains: timer else-if chains
+        // collapsed because each branch guard evaluated
+        // lazily against the previous branch's mutation;
+        // entry snapshot gives Dallas block semantics).
+        public static void PreEvaluateGuards(Store store,
+            List<Pending> pendings)
+        {
+            HashSet<string> deferred =
+                DeferredGuardGroups(pendings);
+            foreach (Pending p in pendings)
+            {
+                string cacheKey = p.Batch + "|" +
+                    (p.Action.GuardGroup ?? "");
+                if (deferred.Contains(cacheKey))
+                    continue;
+                if (!store.GuardCache.ContainsKey(cacheKey))
+                    store.GuardCache[cacheKey] =
+                        GuardPasses(store, p.Action);
+            }
+        }
+
         // Schedule every consumer_active action of one root
         // script at now + at_s (timer-chain stages included).
         // Returns how many were scheduled. ScriptFires counts
@@ -1356,6 +1441,8 @@ namespace GameMod
                     Batch = batch,
                     EventPos = store.CurrentEventPos,
                     HasEventPos = store.HasCurrentEventPos,
+                    EventVehicle = store.CurrentEventVehicle,
+                    EventRobot = store.CurrentEventRobot,
                 });
                 scheduled++;
             }
@@ -1365,29 +1452,20 @@ namespace GameMod
                 store.ScriptFires.TryGetValue(rootScript, out fires);
                 store.ScriptFires[rootScript] = fires + 1;
             }
-            // Dallas block guards evaluate at block ENTRY, before
-            // any action in the block runs (Dec 17 2026 tower:
-            // L2 script 39 sets flag8 in its first guard group,
-            // a nested flag0 group splits the outer block, and
-            // the returning outer group -- timer15 + DockingDoor
-            // unlock -- re-evaluated flag8==false at apply time
-            // and was eaten). Pre-evaluate every IMMEDIATE
-            // (at_s == 0) guard now, after the fire count, so
-            // apply-time cache hits are entry-time results.
-            // Timer stages (at_s > 0) keep apply-time evaluation:
-            // their Dallas handler runs later, against the state
-            // then. L1 script 4 is the control: one group, same
-            // result either way.
+            // Dallas block guards evaluate at block ENTRY
+            // (Dec 17 tower script 39 control), EXCEPT groups
+            // reading a var/flag unconditionally mutated
+            // earlier in the same root (Dec 24 L2 perimeter:
+            // var_inc then var>4 goal ops -- entry pre-eval
+            // ate the completion at var=5). Deferred groups
+            // evaluate at first apply, after the mutator, via
+            // the batch|group cache. Guarded mutators
+            // (if/else, script 39 flag8) defer nothing.
+            var immediate = new List<Pending>();
             foreach (Pending p in store.PendingList)
-            {
-                if (p.Batch != batch || p.Action.AtS > 0f)
-                    continue;
-                string cacheKey = batch + "|" +
-                    (p.Action.GuardGroup ?? "");
-                if (!store.GuardCache.ContainsKey(cacheKey))
-                    store.GuardCache[cacheKey] =
-                        GuardPasses(store, p.Action);
-            }
+                if (p.Batch == batch && p.Action.AtS <= 0f)
+                    immediate.Add(p);
+            PreEvaluateGuards(store, immediate);
             return scheduled;
         }
 
@@ -2229,6 +2307,7 @@ namespace GameMod
             public Vector3 EventPos;
             public bool HasEventPos;
             public float NextLog;
+            public ScriptStateCore.Pending Pending;
         }
         // Dallas-ghosted/hidden pickup items (Dec 22 2026
         // cartridge/thief slice): instance IDs whose
@@ -2349,6 +2428,46 @@ namespace GameMod
         // the intro thief never arrived at the upload nodes.
         private static Vector3 s_clipboardPos;
         private static bool s_hasClipboardPos;
+        // Per-batch clipboard (Dec 24 trains): concurrent
+        // timer roots must not share one global clipboard.
+        private class ClipboardVal
+        {
+            public Vector3 Pos;
+            public Quaternion Rot;
+            public bool HasRot;
+        }
+        private static readonly Dictionary<int, ClipboardVal>
+            s_clipboardByBatch =
+                new Dictionary<int, ClipboardVal>();
+        private static void StoreClipboard(
+            ScriptStateCore.Pending pending, Vector3 pos,
+            Quaternion rot, bool hasRot)
+        {
+            s_clipboardPos = pos;
+            s_hasClipboardPos = true;
+            if (pending != null)
+                s_clipboardByBatch[pending.Batch] =
+                    new ClipboardVal
+                    { Pos = pos, Rot = rot, HasRot = hasRot };
+        }
+        private static bool LoadClipboard(
+            ScriptStateCore.Pending pending, out Vector3 pos,
+            out Quaternion rot, out bool hasRot)
+        {
+            ClipboardVal v;
+            if (pending != null &&
+                s_clipboardByBatch.TryGetValue(
+                    pending.Batch, out v))
+            {
+                pos = v.Pos; rot = v.Rot;
+                hasRot = v.HasRot;
+                return true;
+            }
+            pos = s_clipboardPos;
+            rot = Quaternion.identity;
+            hasRot = false;
+            return s_hasClipboardPos;
+        }
         // Spark emitters (Dec 23 2026 effects consumer):
         // key target name|pos -> live ParticleSystem +
         // expiry (Time.time; 99999 s Dallas duration is
@@ -3245,7 +3364,9 @@ namespace GameMod
         // every spawn is a Dallas event, no fired-root dedupe.
         // The spawned bot position rides as the event object.
         internal static void OnMatcenSpawn(Vector3 matcenPos,
-            Vector3 spawnPos)
+            Vector3 spawnPos,
+            D3Vehicles.Vehicle vehicle = null,
+            Robot robot = null)
         {
             if (s_store == null)
                 return;
@@ -3277,6 +3398,8 @@ namespace GameMod
                 return;
             s_store.CurrentEventPos = spawnPos;
             s_store.HasCurrentEventPos = true;
+            s_store.CurrentEventVehicle = vehicle;
+            s_store.CurrentEventRobot = robot;
             try
             {
                 foreach (int root in roots)
@@ -3294,6 +3417,8 @@ namespace GameMod
             finally
             {
                 s_store.HasCurrentEventPos = false;
+                s_store.CurrentEventVehicle = null;
+                s_store.CurrentEventRobot = null;
             }
             ApplyDue();
         }
@@ -3306,6 +3431,7 @@ namespace GameMod
         {
             if (s_store == null) return;
             s_store.GoalUid = gid;
+            s_store.CurrentEventVehicle = vehicle;
             if (vehicle != null && vehicle.Root != null)
             {
                 s_store.CurrentEventPos =
@@ -3344,6 +3470,7 @@ namespace GameMod
             {
                 s_store.GoalUid = -1;
                 s_store.HasCurrentEventPos = false;
+                s_store.CurrentEventVehicle = null;
             }
         }
 
@@ -3368,11 +3495,35 @@ namespace GameMod
             if (s_store == null)
                 return;
             UpdatePlayerPos();
-            foreach (ScriptStateCore.Pending pending in
-                     ScriptStateCore.Tick(s_store, Now()))
+            List<ScriptStateCore.Pending> due =
+                ScriptStateCore.Tick(s_store, Now());
+            var timerRootsSeen = new HashSet<string>();
+            foreach (ScriptStateCore.Pending pending in due)
             {
                 D3Sidecar.ScriptStateActionRecord a =
                     pending.Action;
+                // Timer-handler entry snapshot (Dec 24
+                // trains): first due pending of a
+                // (batch, root) pre-evaluates that root's
+                // guard groups before any of its actions
+                // apply. Per-root, so sequential scripts in
+                // one EVT_TIMER still see each other's
+                // mutations. Unconditional-mutator groups
+                // defer inside PreEvaluateGuards.
+                if (a.Route == "timer" &&
+                    timerRootsSeen.Add(pending.Batch + "|" +
+                        a.RootScript))
+                {
+                    var rootDue = new List<
+                        ScriptStateCore.Pending>();
+                    foreach (ScriptStateCore.Pending q in due)
+                        if (q.Batch == pending.Batch &&
+                            q.Action.RootScript ==
+                                a.RootScript)
+                            rootDue.Add(q);
+                    ScriptStateCore.PreEvaluateGuards(
+                        s_store, rootDue);
+                }
                 string effect = ScriptStateCore.Apply(s_store,
                     pending, Now());
                 if (effect == null)
@@ -3453,7 +3604,7 @@ namespace GameMod
                      a.Op == "matcen_state" ||
                      a.Op == "door_set_pos") &&
                     !ApplyPhysical(a, pending.EventPos,
-                        pending.HasEventPos))
+                        pending.HasEventPos, pending))
                 {
                     s_retries.Add(new Retry
                     {
@@ -3461,6 +3612,7 @@ namespace GameMod
                         Deadline = Now() + kRetrySeconds,
                         EventPos = pending.EventPos,
                         HasEventPos = pending.HasEventPos,
+                        Pending = pending,
                     });
                 }
             }
@@ -3499,7 +3651,8 @@ namespace GameMod
             {
                 if (ApplyPhysical(s_retries[i].Action,
                         s_retries[i].EventPos,
-                        s_retries[i].HasEventPos))
+                        s_retries[i].HasEventPos,
+                        s_retries[i].Pending))
                 {
                     Debug.Log(kTag + " physical retry landed: " +
                         s_retries[i].Action.Fn + " " +
@@ -4444,7 +4597,8 @@ namespace GameMod
         // the op has no physical step to retry.
         private static bool ApplyPhysical(
             D3Sidecar.ScriptStateActionRecord a,
-            Vector3 eventPos, bool hasEventPos)
+            Vector3 eventPos, bool hasEventPos,
+            ScriptStateCore.Pending pending = null)
         {
             // Event-object targets (matcen spawn) bind at the
             // spawn position captured at schedule time.
@@ -4466,13 +4620,24 @@ namespace GameMod
                         ScriptStateCore.VisibilityTagState(
                             a.Op, a.Value, out tagGhosted,
                             out tagCloaked);
-                        // Dec 24 2026 vehicles/templates.
+                        // Dec 24 2026 vehicles/templates:
+                        // exact event identity first; named
+                        // template is record-only and a retry
+                        // never binds a spawned vehicle.
                         if (D3Vehicles.SetGhost(a.TargetName,
                                 a.TargetKind == "saved_handle"
                                     ? a.TargetSlot : -1,
                                 effPos, hasEffPos,
                                 a.Op == "ghost" &&
-                                    a.Value != 0f))
+                                    a.Value != 0f,
+                                a.TargetKind == "event_object" &&
+                                pending != null
+                                    ? pending.EventVehicle
+                                    : null))
+                            return true;
+                        if (a.TargetName != null &&
+                            D3Vehicles.IsTemplate(
+                                a.TargetName))
                             return true;
                         if (!hasEffPos)
                             return true;
@@ -4551,12 +4716,14 @@ namespace GameMod
                     case "clipboard_store":
                     {
                         Vector3 vehPos;
+                        Quaternion vehRot; bool vehHasRot;
                         if (D3Vehicles.ClipboardStore(
                                 a.TargetName, a.TargetPos,
-                                out vehPos))
+                                out vehPos, out vehRot,
+                                out vehHasRot))
                         {
-                            s_clipboardPos = vehPos;
-                            s_hasClipboardPos = true;
+                            StoreClipboard(pending, vehPos,
+                                vehRot, vehHasRot);
                             Debug.Log(kTag +
                                 " clipboard_store template " +
                                 a.TargetName + " pos=" +
@@ -4596,8 +4763,8 @@ namespace GameMod
                                     liveSrc = "live item";
                                 }
                             }
-                            s_clipboardPos = livePos;
-                            s_hasClipboardPos = true;
+                            StoreClipboard(pending, livePos,
+                                Quaternion.identity, false);
                             Debug.Log(kTag +
                                 " clipboard_store " +
                                 a.TargetName + " pos=" +
@@ -4609,7 +4776,11 @@ namespace GameMod
                     }
                     case "clipboard_move":
                     {
-                        if (!s_hasClipboardPos)
+                        Vector3 clipPos;
+                        Quaternion clipRot; bool clipHasRot;
+                        if (!LoadClipboard(pending,
+                                out clipPos, out clipRot,
+                                out clipHasRot))
                         {
                             Debug.Log(kTag +
                                 " clipboard_move " +
@@ -4620,7 +4791,8 @@ namespace GameMod
                         }
                         if (a.TargetKind == "saved_handle" &&
                             D3Vehicles.ClipboardMove(
-                                a.TargetSlot, s_clipboardPos))
+                                a.TargetSlot, clipPos,
+                                clipRot, clipHasRot))
                             return true;
                         Robot robot = a.TargetType == "ENEMY"
                             ? BoundRobot(a, effPos, hasEffPos)
@@ -4628,11 +4800,11 @@ namespace GameMod
                         if (robot != null)
                         {
                             robot.transform.position =
-                                s_clipboardPos;
+                                clipPos;
                             Debug.Log(kTag +
                                 " clipboard_move " +
                                 a.TargetName + " -> " +
-                                s_clipboardPos + " (script " +
+                                clipPos + " (script " +
                                 a.Script + ").");
                             return true;
                         }
@@ -4644,11 +4816,11 @@ namespace GameMod
                         if (item != null)
                         {
                             item.transform.position =
-                                s_clipboardPos;
+                                clipPos;
                             Debug.Log(kTag +
                                 " clipboard_move item " +
                                 a.TargetName + " -> " +
-                                s_clipboardPos + " " +
+                                clipPos + " " +
                                 VisibilityCounts(
                                     item.gameObject) +
                                 " (script " + a.Script + ").");
@@ -4659,8 +4831,24 @@ namespace GameMod
                     case "save_handle":
                     {
                         if (a.TargetKind == "event_object")
-                            D3Vehicles.BindSavedSlot(a.Index,
-                                eventPos, hasEventPos);
+                        {
+                            if (pending != null &&
+                                pending.EventVehicle != null)
+                                D3Vehicles.BindSavedSlot(
+                                    a.Index,
+                                    pending.EventVehicle);
+                            else
+                                D3Vehicles.BindSavedSlot(
+                                    a.Index, eventPos,
+                                    hasEventPos);
+                        }
+                        else if (a.TargetKind ==
+                                 "saved_handle")
+                            D3Vehicles.CopySavedSlot(
+                                a.TargetSlot, a.Index);
+                        else if (a.TargetName != null)
+                            D3Vehicles.BindSavedSlotTemplate(
+                                a.Index, a.TargetName);
                         return true;
                     }
                     case "ai_follow_path_simple":
@@ -4681,8 +4869,14 @@ namespace GameMod
                             ? (int)a.Numbers[4] : -1;
                         if (a.TargetKind == "object" &&
                             a.HasTargetPos && hasEventPos)
-                            return D3Vehicles.GotoObject(
-                                eventPos, a.TargetPos, gid);
+                            return pending != null &&
+                                pending.EventVehicle != null
+                                ? D3Vehicles.GotoObject(
+                                    pending.EventVehicle,
+                                    a.TargetPos, gid)
+                                : D3Vehicles.GotoObject(
+                                    eventPos, a.TargetPos,
+                                    gid);
                         return true;
                     }
                     case "delete":
@@ -4690,10 +4884,15 @@ namespace GameMod
                         // Event-object delete (goal-complete
                         // train/car). Saved-handle delete too.
                         D3Vehicles.Vehicle veh = null;
-                        if (a.TargetKind == "saved_handle")
+                        if (pending != null &&
+                            pending.EventVehicle != null)
+                            veh = pending.EventVehicle;
+                        else if (a.TargetKind ==
+                                 "saved_handle")
                             veh = D3Vehicles.BySlot(
                                 a.TargetSlot);
-                        else if (hasEventPos)
+                        else if (hasEventPos &&
+                                 a.TargetName == null)
                             veh = D3Vehicles.NearestVehicle(
                                 eventPos, 10f);
                         if (veh != null)
@@ -4706,13 +4905,26 @@ namespace GameMod
                     case "matcen_enable":
                     case "matcen_state":
                     {
-                        // Integrated Dec 24: vehicle spawner
-                        // (L4 trains/cars) AND robot matcen
-                        // (L5/L6) consumers both run; each
-                        // no-ops/logs on the other's matcens.
+                        // Vehicle spawner (L4) AND robot
+                        // matcen (L5/L6) consumers both run.
+                        // Dec 24 flight fix: matcen_state =
+                        // ACTIVE bit, matcen_enable =
+                        // DISABLED bit (separate D3 bits);
+                        // robot consumer maps both to
+                        // activated and returns false for an
+                        // emitted-but-unbound matcen so the
+                        // retry queue reapplies after bind.
                         if (a.MatcenName != null)
-                            D3Vehicles.SetMatcenEnabled(
-                                a.MatcenName, a.Value != 0f);
+                        {
+                            if (a.Op == "matcen_state")
+                                D3Vehicles.SetMatcenActive(
+                                    a.MatcenName,
+                                    a.Value != 0f);
+                            else
+                                D3Vehicles.SetMatcenEnabled(
+                                    a.MatcenName,
+                                    a.Value != 0f);
+                        }
                         return MatcenD3Consumer.SetScriptState(
                             a.MatcenName, a.MatcenPos,
                             a.HasMatcenPos, a.Value != 0f);

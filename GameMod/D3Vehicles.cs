@@ -50,8 +50,30 @@ namespace GameMod
             public bool Lethal;
             public float Hp;
             public Vector3 Dims;
+            public float TimeS; // D3 prod time (FSM)
+            public int Max; // per-prod max, -1 = none
+            public int Priority;
         }
 
+        internal class TemplateDef
+        {
+            public string Name;
+            public string Gname;
+            public Vector3 Pos;
+            public Quaternion Rot;
+            public bool HasRot;
+        }
+
+        // D3 matcen FSM (matcen.cpp): NOTPROD waits until
+        // cached_prod_time (compute + prod_time), PREPROD
+        // waits preprod, spawn, POSTPROD waits postprod,
+        // Finish recomputes. ACTIVE (2) / DISABLED (1) are
+        // separate status bits: aMatcenSetState drives
+        // ACTIVE, aMatcenSetEnableState drives DISABLED.
+        // Train headway with script disable-at-spawn /
+        // enable-at-launch(delay): max(3.5, delay+1.5) s.
+        internal enum MatcenPhase
+        { NotProd = 0, PreProd = 1, PostProd = 2 }
         internal class Spawner
         {
             public string Name;
@@ -59,12 +81,32 @@ namespace GameMod
             public float PreprodS;
             public float PostprodS;
             public int MaxAlive;
+            public int MaxProd = -1;
             public bool SpawnRandom;
             public List<ProdDef> Prods = new List<ProdDef>();
-            public bool Enabled = true;
-            public float NextSpawnAt;
+            public bool Active;
+            public bool Disabled;
+            public int Status;
+            public int ControlType;
+            public MatcenPhase Phase = MatcenPhase.NotProd;
+            public float CachedProdAt;
+            public float PhaseUntil;
             public int Alive;
             public int SpawnedTotal;
+            public int ProdCursor;
+            public bool LeakLogged;
+            public bool Enabled
+            {
+                get { return Active && !Disabled; }
+            }
+        }
+        // Pure FSM headway (verifier): spawn-to-spawn when
+        // disabled at spawn and re-enabled delay s later.
+        internal static float HeadwayS(float prodS,
+            float preS, float postS, float delayS)
+        {
+            float floor = postS + prodS + preS;
+            return Math.Max(floor, delayS + preS);
         }
 
         internal class Vehicle
@@ -94,8 +136,23 @@ namespace GameMod
             new List<Spawner>();
         private static readonly List<Vehicle> s_vehicles =
             new List<Vehicle>();
-        private static readonly Dictionary<string, Vector3>
-            s_templates = new Dictionary<string, Vector3>();
+        private static readonly Dictionary<string,
+            TemplateDef> s_templates =
+            new Dictionary<string, TemplateDef>();
+        // Saved-handle identity (Dec 24 trains): slot ->
+        // vehicle, assignment REPLACES (Dallas variable).
+        // Old first-match scan returned train #1 forever:
+        // yo-yo teleport, 0 goal-complete, unbounded leak.
+        private static readonly Dictionary<int, Vehicle>
+            s_slots = new Dictionary<int, Vehicle>();
+        private static readonly Dictionary<int, string>
+            s_slotTemplates = new Dictionary<int, string>();
+        // Recorded script state before StartLevel binding.
+        private static readonly Dictionary<string, bool>
+            s_recordedActive = new Dictionary<string, bool>();
+        private static readonly Dictionary<string, bool>
+            s_recordedDisabled =
+                new Dictionary<string, bool>();
         private static GameObject s_driver;
         private static System.Random s_rng =
             new System.Random(12345);
@@ -139,6 +196,8 @@ namespace GameMod
             s_spawners.Clear();
             s_vehicles.Clear();
             s_templates.Clear();
+            s_slots.Clear();
+            s_slotTemplates.Clear();
             if (s_driver != null)
             {
                 UnityEngine.Object.Destroy(s_driver);
@@ -184,6 +243,9 @@ namespace GameMod
                             (string)v["inactive_reason"]);
                         continue;
                     }
+                    bool hasStatus = v["status"] != null;
+                    int status = hasStatus
+                        ? (int)v["status"] : 2;
                     var sp = new Spawner
                     {
                         Name = (string)v["name"],
@@ -194,12 +256,31 @@ namespace GameMod
                             ? (float)v["postprod_s"] : 0f,
                         MaxAlive = v["max_alive"] != null
                             ? (int)v["max_alive"] : -1,
+                        MaxProd = v["max_prod"] != null
+                            ? (int)v["max_prod"] : -1,
                         SpawnRandom = v["spawn_random"] != null &&
                             (bool)v["spawn_random"],
-                        NextSpawnAt = Time.time +
-                            (v["preprod_s"] != null
-                                ? (float)v["preprod_s"] : 0f),
+                        Status = status,
+                        ControlType =
+                            v["control_type"] != null
+                                ? (int)v["control_type"] : 0,
+                        // Old sidecars (no status): active
+                        // as before. New: D3 bits; Dallas
+                        // level-start script activates.
+                        Active = (status & 2) != 0,
+                        Disabled = (status & 1) != 0,
+                        Phase = MatcenPhase.NotProd,
+                        CachedProdAt = Time.time,
                     };
+                    bool rec;
+                    if (sp.Name != null &&
+                        s_recordedActive.TryGetValue(
+                            sp.Name, out rec))
+                        sp.Active = rec;
+                    if (sp.Name != null &&
+                        s_recordedDisabled.TryGetValue(
+                            sp.Name, out rec))
+                        sp.Disabled = rec;
                     var prods = v["prods"] as JArray;
                     if (prods != null)
                         foreach (JObject pr in prods)
@@ -221,27 +302,77 @@ namespace GameMod
                                 Hp = pr["hp"] != null
                                     ? (float)pr["hp"] : 0f,
                                 Dims = JPos(pr["dims_m"]),
+                                TimeS = pr["time_s"] != null
+                                    ? (float)pr["time_s"] : 0f,
+                                Max = pr["max"] != null
+                                    ? (int)pr["max"] : -1,
+                                Priority =
+                                    pr["priority"] != null
+                                        ? (int)pr["priority"]
+                                        : 0,
                             });
                         }
                     if (sp.Prods.Count > 0)
                         s_spawners.Add(sp);
                 }
-                // Templates: placed vehicle objects (Train1-4)
-                // from objects[] -- ghosted by Dallas at
-                // level start, clipboard source pose.
+                // Templates: placed vehicle objects (Train1-4,
+                // otype 16) from templates[] (converter raw
+                // OBJS scan, Dec 24) with objects[] fallback.
+                // Ghosted by Dallas at level start, clipboard
+                // source pose incl. rotation.
+                var templates = data.Root["templates"]
+                    as JArray;
+                if (templates != null)
+                    foreach (JObject o in templates)
+                    {
+                        string name = (string)o["name"];
+                        if (name == null) continue;
+                        var td = new TemplateDef
+                        {
+                            Name = name,
+                            Gname = (string)o["gname"],
+                            Pos = JPos(o["pos"]),
+                        };
+                        var rot = o["rotation"] as JArray;
+                        if (rot != null && rot.Count >= 11)
+                        {
+                            var r = new Vector3((float)rot[0],
+                                (float)rot[1], (float)rot[2]);
+                            var u = new Vector3((float)rot[4],
+                                (float)rot[5], (float)rot[6]);
+                            var f = new Vector3((float)rot[8],
+                                (float)rot[9], (float)rot[10]);
+                            if (f.sqrMagnitude > 0.25f &&
+                                u.sqrMagnitude > 0.25f)
+                            {
+                                td.Rot = Quaternion
+                                    .LookRotation(
+                                        f.normalized,
+                                        u.normalized);
+                                td.HasRot = true;
+                            }
+                        }
+                        s_templates[name] = td;
+                    }
                 var objects = data.Root["objects"] as JArray;
                 if (objects != null)
                     foreach (JObject o in objects)
                     {
                         string gname = (string)o["gname"];
                         string name = (string)o["name"];
-                        if (name == null || gname == null)
+                        if (name == null || gname == null ||
+                            s_templates.ContainsKey(name))
                             continue;
                         foreach (Spawner sp in s_spawners)
                             foreach (ProdDef pr in sp.Prods)
                                 if (pr.Name == gname)
                                     s_templates[name] =
-                                        JPos(o["pos"]);
+                                        new TemplateDef
+                                        {
+                                            Name = name,
+                                            Gname = gname,
+                                            Pos = JPos(o["pos"]),
+                                        };
                     }
                 if (s_spawners.Count == 0) return;
                 s_driver = new GameObject("D3VehicleDriver");
@@ -261,15 +392,21 @@ namespace GameMod
         {
             float now = Time.time;
             foreach (Spawner sp in s_spawners)
-            {
-                if (!sp.Enabled) continue;
-                if (sp.MaxAlive > 0 && sp.Alive >= sp.MaxAlive)
-                    continue;
-                if (now < sp.NextSpawnAt) continue;
-                Spawn(sp);
-                sp.NextSpawnAt = now + Math.Max(0.1f,
-                    sp.PostprodS);
-            }
+                TickSpawner(sp, now);
+            // Leak guard: alive beyond in-flight bound is
+            // loud, never silent accumulation.
+            foreach (Spawner sp in s_spawners)
+                if (!sp.LeakLogged && sp.Alive > 12 &&
+                    (sp.MaxAlive <= 0 || sp.Alive >
+                        sp.MaxAlive))
+                {
+                    sp.LeakLogged = true;
+                    Debug.Log(kTag + " LEAK GUARD " + sp.Name +
+                        " alive=" + sp.Alive +
+                        " max_alive=" + sp.MaxAlive +
+                        " spawned=" + sp.SpawnedTotal +
+                        " (goal/delete chain broken?)");
+                }
             for (int i = s_vehicles.Count - 1; i >= 0; i--)
             {
                 Vehicle v = s_vehicles[i];
@@ -282,17 +419,75 @@ namespace GameMod
             }
         }
 
+        private static ProdDef ChooseProd(Spawner sp)
+        {
+            if (sp.Prods.Count == 0) return null;
+            if (!sp.SpawnRandom)
+            {
+                ProdDef p = sp.Prods[sp.ProdCursor %
+                    sp.Prods.Count];
+                sp.ProdCursor++;
+                return p;
+            }
+            float total = 0f;
+            foreach (ProdDef p in sp.Prods)
+                total += Math.Max(0, p.Priority);
+            if (total <= 0f)
+                return sp.Prods[s_rng.Next(sp.Prods.Count)];
+            float roll = (float)s_rng.NextDouble() * total;
+            foreach (ProdDef p in sp.Prods)
+            {
+                roll -= Math.Max(0, p.Priority);
+                if (roll <= 0f) return p;
+            }
+            return sp.Prods[sp.Prods.Count - 1];
+        }
+
+        private static void TickSpawner(Spawner sp, float now)
+        {
+            if (sp.Prods.Count == 0) return;
+            if (sp.MaxProd > 0 &&
+                sp.SpawnedTotal >= sp.MaxProd) return;
+            switch (sp.Phase)
+            {
+                case MatcenPhase.NotProd:
+                    if (!sp.Enabled) return;
+                    if (now < sp.CachedProdAt) return;
+                    if (sp.MaxAlive > 0 &&
+                        sp.Alive >= sp.MaxAlive) return;
+                    sp.Phase = MatcenPhase.PreProd;
+                    sp.PhaseUntil = now + sp.PreprodS;
+                    break;
+                case MatcenPhase.PreProd:
+                    if (!sp.Enabled) return;
+                    if (now < sp.PhaseUntil) return;
+                    if (sp.MaxAlive > 0 &&
+                        sp.Alive >= sp.MaxAlive) return;
+                    Spawn(sp);
+                    sp.Phase = MatcenPhase.PostProd;
+                    sp.PhaseUntil = now + sp.PostprodS;
+                    break;
+                case MatcenPhase.PostProd:
+                    if (now < sp.PhaseUntil) return;
+                    // Finish: recompute cached prod time
+                    // from the next prod's time.
+                    float prodS = sp.Prods[0].TimeS;
+                    sp.CachedProdAt = now + prodS;
+                    sp.Phase = MatcenPhase.NotProd;
+                    break;
+            }
+        }
+
         private static void Spawn(Spawner sp)
         {
-            ProdDef prod = sp.Prods[0];
-            if (sp.SpawnRandom && sp.Prods.Count > 1)
-                prod = sp.Prods[s_rng.Next(sp.Prods.Count)];
+            ProdDef prod = ChooseProd(sp);
+            if (prod == null) return;
             GameObject root = D3Graft.Build(prod.Model,
                 "D3Vehicle_" + prod.Name + "_" +
                 sp.SpawnedTotal);
             if (root == null)
             {
-                sp.Enabled = false;
+                sp.Active = false;
                 Debug.Log(kTag + " spawn " + sp.Name +
                     " model " + prod.Model +
                     " missing; spawner disabled (earmark).");
@@ -314,7 +509,7 @@ namespace GameMod
                 sp.Alive + ".");
             // Dallas EVT_MATCEN_CREATE: ghost + save_handle
             // (trains) / ai_goto_object (cars) fire here.
-            ScriptState.OnMatcenSpawn(sp.Pos, sp.Pos);
+            ScriptState.OnMatcenSpawn(sp.Pos, sp.Pos, v);
         }
 
         private static void TickVehicle(Vehicle v, float dt)
@@ -344,13 +539,28 @@ namespace GameMod
             float step = v.SpeedNow * dt;
             if (dist <= Math.Max(step, 0.5f))
             {
-                // Plane-crossing arrival: snap through node.
+                float remainder = Math.Max(0f, step - dist);
                 v.Root.transform.position = target;
                 if (v.Following && v.Path != null)
                 {
                     v.NodeIndex++;
                     if (v.NodeIndex < v.Path.Nodes.Length)
+                    {
+                        // Carry overshoot into next segment
+                        // (no snap judder at 140 m/s).
+                        Vector3 next = v.Path.Nodes[
+                            v.NodeIndex];
+                        Vector3 nd = next - target;
+                        if (nd.sqrMagnitude > 0.001f &&
+                            remainder > 0f)
+                            v.Root.transform.position =
+                                target + nd.normalized *
+                                Math.Min(remainder,
+                                    nd.magnitude);
+                        if (v.Prod.Lethal)
+                            LethalContact(v);
                         return;
+                    }
                     v.Following = false;
                 }
                 else v.HasGoto = false;
@@ -466,9 +676,10 @@ namespace GameMod
         // ---- ScriptState hooks ----
         internal static Vehicle BySlot(int slot)
         {
-            foreach (Vehicle v in s_vehicles)
-                if (!v.Deleted && v.SavedSlot == slot)
-                    return v;
+            Vehicle v;
+            if (s_slots.TryGetValue(slot, out v) &&
+                v != null && !v.Deleted)
+                return v;
             return null;
         }
 
@@ -488,34 +699,103 @@ namespace GameMod
         }
 
         internal static bool BindSavedSlot(int slot,
+            Vehicle vehicle)
+        {
+            if (vehicle == null || vehicle.Deleted)
+                return false;
+            Vehicle old;
+            if (s_slots.TryGetValue(slot, out old) &&
+                old != null && old != vehicle &&
+                old.SavedSlot == slot)
+                old.SavedSlot = -1;
+            s_slots[slot] = vehicle;
+            s_slotTemplates.Remove(slot);
+            vehicle.SavedSlot = slot;
+            Debug.Log(kTag + " saved_handle slot " + slot +
+                " = " + vehicle.ProdName + " from " +
+                vehicle.SpawnerName + ".");
+            return true;
+        }
+
+        internal static bool BindSavedSlot(int slot,
             Vector3 eventPos, bool hasEventPos)
         {
             if (!hasEventPos) return false;
             Vehicle v = NearestVehicle(eventPos, 10f);
             if (v == null) return false;
-            v.SavedSlot = slot;
-            Debug.Log(kTag + " saved_handle slot " + slot +
-                " = " + v.ProdName + " from " +
-                v.SpawnerName + ".");
+            return BindSavedSlot(slot, v);
+        }
+
+        // aObjSaveHandle(qObjSavedHandle(src), dst) alias
+        // (train shaker ring slots 4-13, L3 aliases).
+        internal static bool CopySavedSlot(int src, int dst)
+        {
+            Vehicle v = BySlot(src);
+            if (v != null)
+                return BindSavedSlot(dst, v);
+            string tmpl;
+            if (s_slotTemplates.TryGetValue(src, out tmpl))
+            {
+                s_slotTemplates[dst] = tmpl;
+                s_slots.Remove(dst);
+                return true;
+            }
+            return false;
+        }
+
+        internal static bool BindSavedSlotTemplate(int slot,
+            string templateName)
+        {
+            if (templateName == null ||
+                !s_templates.ContainsKey(templateName))
+                return false;
+            s_slotTemplates[slot] = templateName;
+            Vehicle old;
+            if (s_slots.TryGetValue(slot, out old) &&
+                old != null && old.SavedSlot == slot)
+                old.SavedSlot = -1;
+            s_slots.Remove(slot);
             return true;
+        }
+
+        internal static bool IsTemplate(string name)
+        {
+            return name != null &&
+                s_templates.ContainsKey(name);
         }
 
         internal static bool SetGhost(string targetName,
             int slot, Vector3 effPos, bool hasEffPos,
             bool ghosted)
         {
+            return SetGhost(targetName, slot, effPos,
+                hasEffPos, ghosted, null);
+        }
+
+        internal static bool SetGhost(string targetName,
+            int slot, Vector3 effPos, bool hasEffPos,
+            bool ghosted, Vehicle eventVehicle)
+        {
             // Template ghost: no scene object (never built);
-            // record only.
-            if (targetName != null &&
-                s_templates.ContainsKey(targetName))
+            // record only. A retry must never land on a
+            // spawned vehicle by proximity (Dec 24 Bug C).
+            string tmplName = targetName;
+            if (tmplName == null && slot >= 0)
+                s_slotTemplates.TryGetValue(slot,
+                    out tmplName);
+            if (tmplName != null &&
+                s_templates.ContainsKey(tmplName))
             {
-                Debug.Log(kTag + " template " + targetName +
+                Debug.Log(kTag + " template " + tmplName +
                     " ghost=" + ghosted +
                     " (pose clipboard source).");
                 return true;
             }
-            Vehicle v = slot >= 0 ? BySlot(slot) : null;
-            if (v == null && hasEffPos)
+            Vehicle v = eventVehicle != null &&
+                !eventVehicle.Deleted ? eventVehicle
+                : slot >= 0 ? BySlot(slot) : null;
+            if (v == null && targetName == null &&
+                hasEffPos)
                 v = NearestVehicle(effPos, 10f);
             if (v == null) return false;
             v.Ghosted = ghosted;
@@ -529,19 +809,46 @@ namespace GameMod
         internal static bool ClipboardStore(string targetName,
             Vector3 targetPos, out Vector3 pos)
         {
+            Quaternion rot; bool hasRot;
+            return ClipboardStore(targetName, targetPos,
+                out pos, out rot, out hasRot);
+        }
+
+        internal static bool ClipboardStore(string targetName,
+            Vector3 targetPos, out Vector3 pos,
+            out Quaternion rot, out bool hasRot)
+        {
             pos = targetPos;
+            rot = Quaternion.identity;
+            hasRot = false;
+            TemplateDef td;
             if (targetName != null &&
-                s_templates.TryGetValue(targetName, out pos))
+                s_templates.TryGetValue(targetName, out td))
+            {
+                pos = td.Pos;
+                rot = td.Rot;
+                hasRot = td.HasRot;
                 return true;
+            }
             return false;
         }
 
         internal static bool ClipboardMove(int slot,
             Vector3 clipboardPos)
         {
+            return ClipboardMove(slot, clipboardPos,
+                Quaternion.identity, false);
+        }
+
+        internal static bool ClipboardMove(int slot,
+            Vector3 clipboardPos, Quaternion rot,
+            bool hasRot)
+        {
             Vehicle v = BySlot(slot);
             if (v == null || v.Root == null) return false;
             v.Root.transform.position = clipboardPos;
+            if (hasRot)
+                v.Root.transform.rotation = rot;
             v.SpeedNow = 0f;
             Debug.Log(kTag + " clipboard_move " + v.ProdName +
                 " -> " + clipboardPos + ".");
@@ -575,11 +882,26 @@ namespace GameMod
             return true;
         }
 
+        internal static Vector3[] PathNodes(string pathName)
+        {
+            PathDef path;
+            if (pathName != null &&
+                s_paths.TryGetValue(pathName, out path))
+                return path.Nodes;
+            return null;
+        }
+
         internal static bool GotoObject(Vector3 eventPos,
             Vector3 targetPos, int gid)
         {
-            Vehicle v = NearestVehicle(eventPos, 10f);
-            if (v == null) return false;
+            return GotoObject(NearestVehicle(eventPos, 10f),
+                targetPos, gid);
+        }
+
+        internal static bool GotoObject(Vehicle v,
+            Vector3 targetPos, int gid)
+        {
+            if (v == null || v.Deleted) return false;
             v.GotoTarget = targetPos;
             v.HasGoto = true;
             v.GotoGid = gid;
@@ -594,6 +916,12 @@ namespace GameMod
         {
             if (v == null || v.Deleted) return false;
             v.Deleted = true;
+            var deadSlots = new List<int>();
+            foreach (KeyValuePair<int, Vehicle> kv in s_slots)
+                if (kv.Value == v) deadSlots.Add(kv.Key);
+            foreach (int slot in deadSlots)
+                s_slots.Remove(slot);
+            v.SavedSlot = -1;
             foreach (Spawner sp in s_spawners)
                 if (sp.Name == v.SpawnerName && sp.Alive > 0)
                     sp.Alive--;
@@ -604,21 +932,45 @@ namespace GameMod
             return true;
         }
 
-        internal static bool SetMatcenEnabled(string name,
-            bool enabled)
+        // aMatcenSetState -> ACTIVE bit.
+        internal static bool SetMatcenActive(string name,
+            bool active)
         {
+            if (name != null)
+                s_recordedActive[name] = active;
             foreach (Spawner sp in s_spawners)
                 if (sp.Name == name)
                 {
-                    sp.Enabled = enabled;
-                    if (enabled)
-                        sp.NextSpawnAt = Math.Min(
-                            sp.NextSpawnAt,
-                            Time.time + sp.PreprodS);
+                    sp.Active = active;
+                    Debug.Log(kTag + " matcen " + name +
+                        " active=" + active + ".");
+                    return true;
+                }
+            return false;
+        }
+
+        // aMatcenSetEnableState -> DISABLED bit
+        // (value true = enabled = not disabled).
+        internal static bool SetMatcenEnabled(string name,
+            bool enabled)
+        {
+            if (name != null)
+                s_recordedDisabled[name] = !enabled;
+            foreach (Spawner sp in s_spawners)
+                if (sp.Name == name)
+                {
+                    sp.Disabled = !enabled;
                     Debug.Log(kTag + " matcen " + name +
                         " enabled=" + enabled + ".");
                     return true;
                 }
+            return false;
+        }
+
+        internal static bool IsVehicleMatcen(string name)
+        {
+            foreach (Spawner sp in s_spawners)
+                if (sp.Name == name) return true;
             return false;
         }
 
