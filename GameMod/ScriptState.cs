@@ -1915,6 +1915,63 @@ namespace GameMod
             cloaked = op == "cloak";
         }
 
+        // Security-key grant decision (Dec 24 2026 L1
+        // key flight): a Dallas give_key / inv_add on a
+        // stock KEY_SECURITY item is a pickup grant, not
+        // a hide. The collide root is observed by 3.5 m
+        // proximity, so it can fire before the player
+        // touches the item (stock pickup radius ~1 m);
+        // the old consumer then ghost-hid the item
+        // (renderers + trigger colliders off) without
+        // granting the stock key, so the goal completed
+        // but the HUD key stayed not-yet and the locked
+        // door refused. The grant must therefore do
+        // what the stock pickup would have done, at
+        // Dallas authority: give_key sets the unlock
+        // level to its key number (1-4; stock AddKey
+        // only increments and caps at LEVEL3, so a
+        // key_num 4 grant can never come from stock),
+        // inv_add on a pass/icon item increments like
+        // stock AddKey (cap LEVEL3). alreadyGranted is
+        // the save-restore heal: the unlock level in
+        // the save already counted an inv_add pass, so
+        // only the give_key floor is re-asserted.
+        // Pure; unlock levels are DoorLock ordinals.
+        public static int KeyGrantUnlockLevel(string op,
+            float keyNum, int currentUnlock,
+            bool alreadyGranted)
+        {
+            if (op == "give_key")
+            {
+                int target = (int)(keyNum + 0.5f);
+                if (target < 1)
+                    target = 1;
+                if (target > 4)
+                    target = 4;
+                return currentUnlock > target
+                    ? currentUnlock : target;
+            }
+            if ((op == "inv_add" ||
+                 op == "inv_add_named") &&
+                !alreadyGranted && currentUnlock < 3)
+                return currentUnlock + 1;
+            return currentUnlock;
+        }
+
+        // A grant op on a security-key item removes the
+        // item from the world (stock pickup destroys
+        // it; the HUD/GuideBot/pass consumers read item
+        // absence as held). It must never ghost-hide
+        // it: a hidden-but-present key reads not-yet
+        // on the HUD and can never be grabbed. Pure.
+        public static bool KeyGrantRemovesItem(string op,
+            bool itemIsSecurityKey)
+        {
+            return itemIsSecurityKey &&
+                (op == "give_key" || op == "inv_add" ||
+                 op == "inv_add_named");
+        }
+
     }
 
     // Pure decision core for the Dec 22 2026 cartridge/
@@ -2632,6 +2689,33 @@ namespace GameMod
                 if (string.IsNullOrEmpty(name))
                     continue;
                 AddInventoryExternal(name);
+                // Security-key heal (Dec 24 2026 L1
+                // key): restored Dallas inventory says
+                // the key/pass was granted, but a fresh
+                // level load puts the item back in the
+                // world (and a pre-fix save may have it
+                // ghost-hidden with no stock grant at
+                // all). Re-assert the grant and remove
+                // the item so HUD/door/pass consumers
+                // agree; alreadyGranted keeps an
+                // inv_add pass from double-counting the
+                // unlock level the save already holds.
+                foreach (D3Sidecar.ScriptStateActionRecord a
+                         in s_actions)
+                {
+                    if (!a.ConsumerActive ||
+                        (a.Op != "inv_add" &&
+                         a.Op != "give_key") ||
+                        a.TargetName != name ||
+                        !a.HasTargetPos)
+                        continue;
+                    Item keyItem = NearestSecurityKey(
+                        a.TargetPos, kTargetRadius);
+                    if (keyItem != null)
+                        GrantSecurityKeyItem(a, keyItem,
+                            true, "restore heal");
+                    break;
+                }
                 foreach (D3Sidecar.ScriptStateActionRecord a
                          in s_actions)
                 {
@@ -3804,6 +3888,145 @@ namespace GameMod
             return best;
         }
 
+
+        // Nearest stock security-key item to a grant
+        // target (Dec 24 2026 L1 key): type-filtered,
+        // so a grant can never bind (and hide) a
+        // neighbouring pickup instead of the key.
+        private static Item NearestSecurityKey(
+            Vector3 pos, float radius)
+        {
+            Item best = null;
+            float bestDist = radius;
+            foreach (Item candidate in UnityEngine.Object
+                         .FindObjectsOfType<Item>())
+            {
+                if (candidate == null ||
+                    candidate.m_type !=
+                        ItemType.KEY_SECURITY ||
+                    candidate.transform == null)
+                    continue;
+                float d = Vector3.Distance(pos,
+                    candidate.transform.position);
+                if (d <= bestDist)
+                {
+                    bestDist = d;
+                    best = candidate;
+                }
+            }
+            return best;
+        }
+
+        // Does this grant target sit on a sidecar
+        // security_key pickup record? Then it is a
+        // key-class grant even when the item is already
+        // gone (stock pickup won the race, or a repeat
+        // inv_add at use time): the physical step must
+        // not fall through to hiding the nearest other
+        // item. Record pos is the placed key pos;
+        // grant targets match it exactly except one
+        // census offset of 1.437 m, inside 2.5 m.
+        private static bool IsSecurityKeyGrantTarget(
+            D3Sidecar.ScriptStateActionRecord a)
+        {
+            if (a.Op == "give_key")
+                return true;
+            if (!a.HasTargetPos)
+                return false;
+            D3Sidecar.SidecarData data = D3Sidecar.Get();
+            if (data == null || data.Pickups == null)
+                return false;
+            foreach (D3Sidecar.PickupRecord rec in
+                     data.Pickups)
+                if (rec.Role == "security_key" &&
+                    Vector3.Distance(a.TargetPos,
+                        rec.Pos) <= 2.5f)
+                    return true;
+            return false;
+        }
+
+        // Physical security-key grant (Dec 24 2026 L1
+        // key): everything the stock KEY_SECURITY
+        // pickup would have done, because the Dallas
+        // proximity root may fire before touch and the
+        // item is then removed. Unlock level per
+        // KeyGrantUnlockLevel (stock AddKey for the
+        // single-increment case, so popup/analytics/
+        // sound match a touch pickup; direct set for
+        // key_num jumps stock cannot express), pass
+        // noted for the forcefield/HUD consumers,
+        // GuideBot pickup flag set, item removed from
+        // the master list and destroyed so absence
+        // reads held everywhere. Returns false when
+        // there is no local player yet (retry).
+        private static bool GrantSecurityKeyItem(
+            D3Sidecar.ScriptStateActionRecord a, Item item,
+            bool alreadyGranted, string why)
+        {
+            Player player = GameManager.m_local_player;
+            if (player == null || item == null)
+                return false;
+            int current = (int)player.m_unlock_level;
+            int target = ScriptStateCore
+                .KeyGrantUnlockLevel(a.Op, a.KeyNum,
+                    current, alreadyGranted);
+            if (target > current)
+            {
+                bool stocked = false;
+                if (target == current + 1 && current < 3)
+                {
+                    try
+                    {
+                        stocked = player.AddKey() &&
+                            (int)player.m_unlock_level >=
+                                target;
+                    }
+                    catch (Exception) { }
+                }
+                if (!stocked)
+                {
+                    player.m_unlock_level =
+                        (DoorLock)target;
+                    try
+                    {
+                        GameplayManager.m_gm
+                            .m_security_manager
+                            .UpdateSecurityLevel();
+                    }
+                    catch (Exception) { }
+                    try
+                    {
+                        GameplayManager.InfoPopup(
+                            "SECURITY ACCESS GRANTED!",
+                            "SECURITY KEY ACQUIRED!", 8f);
+                    }
+                    catch (Exception) { }
+                }
+            }
+            try
+            {
+                ForcefieldGates.NotePassPickup(
+                    item.transform.position);
+            }
+            catch (Exception) { }
+            Robot.m_player_picked_up_security_key = true;
+            s_ghostedItems.Remove(item.GetInstanceID());
+            try
+            {
+                RobotManager.RemoveItemFromList(item);
+            }
+            catch (Exception) { }
+            Debug.Log(kTag + " key grant " + a.TargetName +
+                " (" + a.Op + " key_num=" + a.KeyNum +
+                ") unlock " + current + "->" +
+                (int)player.m_unlock_level +
+                " item removed at " +
+                item.transform.position + " (" + why +
+                ", script " + a.Script + ").");
+            UnityEngine.Object.Destroy(item.gameObject);
+            return true;
+        }
+
         private static Item TaggedItem(
             D3Sidecar.ScriptStateActionRecord a)
         {
@@ -4484,14 +4707,58 @@ namespace GameMod
                         catch (Exception) { }
                         if (a.Op != "inv_remove" && a.HasTargetPos)
                         {
-                            Item item = Nearest<Item>(a.TargetPos,
-                                kTargetRadius);
-                            if (item != null)
+                            // Security-key grant (Dec 24
+                            // 2026 L1 key): grant + remove,
+                            // never ghost-hide. The Dallas
+                            // collide root fires by 3.5 m
+                            // proximity, before stock touch
+                            // (~1 m); hiding the key here
+                            // left goal complete, HUD
+                            // not-yet, door locked, item
+                            // invisible and ungrabbable.
+                            Item keyItem = a.Op ==
+                                    "give_invisible_key"
+                                ? null
+                                : NearestSecurityKey(
+                                    a.TargetPos,
+                                    kTargetRadius);
+                            if (keyItem != null &&
+                                ScriptStateCore
+                                    .KeyGrantRemovesItem(a.Op,
+                                        true))
                             {
-                                SetVisible(item.gameObject,
-                                    false);
-                                s_ghostedItems.Add(
-                                    item.GetInstanceID());
+                                if (!GrantSecurityKeyItem(a,
+                                        keyItem, false,
+                                        "dallas grant"))
+                                    return false;
+                            }
+                            else if (a.Op !=
+                                    "give_invisible_key" &&
+                                IsSecurityKeyGrantTarget(a))
+                            {
+                                // Key already collected
+                                // (stock touch won, or a
+                                // repeat inv_add): nothing
+                                // physical, and never hide
+                                // a neighbouring item.
+                                Debug.Log(kTag + " key grant " +
+                                    a.TargetName + " (" + a.Op +
+                                    ") item already collected;" +
+                                    " stock grant stands" +
+                                    " (script " + a.Script +
+                                    ").");
+                            }
+                            else
+                            {
+                                Item item = Nearest<Item>(
+                                    a.TargetPos, kTargetRadius);
+                                if (item != null)
+                                {
+                                    SetVisible(item.gameObject,
+                                        false);
+                                    s_ghostedItems.Add(
+                                        item.GetInstanceID());
+                                }
                             }
                         }
                         return true;

@@ -1748,6 +1748,13 @@ namespace GameMod
             public float RootRadius;
             public string GoalName;
             public string MessageName;
+            // give_key extra (Dec 24 2026 L1 key): Dallas
+            // aObjectPlayerGiveKey key number (1-4), the
+            // authoritative unlock level for the grant.
+            // It was never parsed, so the physical
+            // consumer could not grant the stock key.
+            // 0 when absent (older sidecar / other ops).
+            public float KeyNum;
             // Script HUD (Dec 23 2026 L4): Dallas HUD message
             // text/color/format vararg carried by the
             // converter hud family. MessageName above is the
@@ -8206,6 +8213,10 @@ namespace GameMod
                     if (GetNullableString(extra, "message_name",
                             out messageName))
                         action.MessageName = messageName;
+                    float keyNum;
+                    if (GetFloat(extra, "key_num",
+                            out keyNum))
+                        action.KeyNum = keyNum;
                     string messageText, formatKind, formatExpr;
                     if (GetNullableString(extra, "message_text",
                             out messageText))
