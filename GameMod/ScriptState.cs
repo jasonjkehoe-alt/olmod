@@ -2799,11 +2799,70 @@ namespace GameMod
         // re-assert inert (tag + park + renderers/
         // colliders off) regardless of awakened/save
         // state. Idempotent; cloaked robots untouched.
+        // Dec 25 2026 save/load heal (Jason priority:
+        // flight tests must not require level-start):
+        // existing saves can carry illegal AI combos --
+        // Slot 6 SuperThief deserializes (CLAW, LURKING)
+        // then ghost-park made (ASLEEP, LURKING), the
+        // crash state; a save taken mid-burst could
+        // carry (APPROACH, LURKING) directly. Heal on
+        // every load/tag/start scan, invariant-logged,
+        // never rewriting the save file itself.
+        internal static bool HealIllegalAiState(
+            Robot robot, string why)
+        {
+            try
+            {
+                if (robot == null || robot.m_is_guide_bot)
+                    return false;
+                bool healed = false;
+                if (!Enum.IsDefined(typeof(AIModeType),
+                        robot.AI_mode))
+                {
+                    Debug.Log("[D3LurkingGuard] load-heal " +
+                        "invariant (" + why + ") " +
+                        robot.gameObject.name +
+                        " illegal AI_mode=" +
+                        (int)robot.AI_mode + " -> ASLEEP");
+                    robot.AI_mode = AIModeType.ASLEEP;
+                    healed = true;
+                }
+                if (!Enum.IsDefined(typeof(AISubmodeType),
+                        robot.AI_submode))
+                {
+                    Debug.Log("[D3LurkingGuard] load-heal " +
+                        "invariant (" + why + ") " +
+                        robot.gameObject.name +
+                        " illegal AI_submode=" +
+                        (int)robot.AI_submode + " -> WANDER");
+                    robot.AI_submode = AISubmodeType.WANDER;
+                    healed = true;
+                }
+                if (robot.AI_submode ==
+                        AISubmodeType.LURKING &&
+                    !Robot_set_AI_mode_LurkingGuard
+                        .IsLurkingMode(robot.AI_mode))
+                {
+                    Debug.Log("[D3LurkingGuard] load-heal " +
+                        "invariant (" + why + ") " +
+                        robot.gameObject.name + " mode=" +
+                        robot.AI_mode +
+                        " submode=LURKING -> WANDER");
+                    robot.AI_submode = AISubmodeType.WANDER;
+                    RobotWakeFlags.Clear(robot);
+                    healed = true;
+                }
+                return healed;
+            }
+            catch (Exception) { return false; }
+        }
+
         internal static bool HealGhostedRobot(Robot robot,
             string why)
         {
             try
             {
+                HealIllegalAiState(robot, why);
                 if (robot == null || robot.m_is_guide_bot ||
                     !IsGhostedRobot(robot))
                     return false;
@@ -2826,6 +2885,8 @@ namespace GameMod
                         robot.gameObject == null ||
                         robot.gameObject.scene.name == null)
                         continue;
+                    if (HealIllegalAiState(robot, why))
+                        healed++;
                     if (HealGhostedRobot(robot, why))
                         healed++;
                 }
