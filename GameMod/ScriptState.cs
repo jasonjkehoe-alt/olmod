@@ -320,6 +320,15 @@ namespace GameMod
                 new Dictionary<string, bool>();
             public Dictionary<string, bool> SpewStates =
                 new Dictionary<string, bool>();
+            // Dec 24 2026 reactor/timer slice.
+            public int ShownTimerId = -1;
+            public bool ReactorDisplayInit;
+            public string ReactorDisplayLabel;
+            public Dictionary<string, float> InvulnerableUntil =
+                new Dictionary<string, float>();
+            public float PlayerShields = 100f;
+            public List<string> GameMessages =
+                new List<string>();
         }
 
         public static string TargetKey(
@@ -533,7 +542,29 @@ namespace GameMod
                 else if (c.Kind == "object_shields")
                 {
                     lhs = ObjectShields(store, c.Name,
-                        c.HasPos ? (Vector3?)c.Pos : null);
+                        c.HasPos ? (Vector3?)c.Pos : null,
+                        c.InitialShields);
+                }
+                else if (c.Kind == "object_shields_var")
+                {
+                    float rhs;
+                    lhs = ObjectShields(store, c.Name,
+                        c.HasPos ? (Vector3?)c.Pos : null,
+                        c.InitialShields);
+                    rhs = store.Vars.TryGetValue(c.Index2,
+                        out rhs) ? rhs : 0f;
+                    return Compare(lhs, c.Op, rhs);
+                }
+                else if (c.Kind == "player_shields")
+                {
+                    lhs = store.PlayerShields;
+                    if (c.Index2 >= 0)
+                    {
+                        float rhs;
+                        rhs = store.Vars.TryGetValue(c.Index2,
+                            out rhs) ? rhs : 0f;
+                        return Compare(lhs, c.Op, rhs);
+                    }
                 }
                 else if (c.Kind == "saved_shields")
                 {
@@ -661,11 +692,54 @@ namespace GameMod
         private static float ObjectShields(Store store,
             string name, Vector3? pos)
         {
+            return ObjectShields(store, name, pos, 0f);
+        }
+
+        private static float ObjectShields(Store store,
+            string name, Vector3? pos, float initialShields)
+        {
             float shields;
             if (name != null && store.Shields.TryGetValue(
                     name, out shields))
                 return shields;
+            if (IsDestroyedState(store, name))
+                return 0f;
+            if (pos.HasValue &&
+                store.DestroyedPos.Contains(PosKey(pos.Value)))
+                return 0f;
+            // Threshold guards carry table.gam hp; never
+            // evaluate <22500 against alive sentinel 1.
+            if (initialShields > 0f)
+                return initialShields;
             return ObjectExists(store, name, pos) ? 1f : 0f;
+        }
+
+        // Pure reactor/timer math (verifier-driven).
+        public static int ReactorPercent(float shields,
+            float initialShields)
+        {
+            if (initialShields <= 0f)
+                return 0;
+            float pct = (float)Math.Ceiling(
+                Math.Max(0f, shields) / initialShields * 100f);
+            return (int)Math.Min(100f, pct);
+        }
+
+        public static string FormatTimer(float remainingS)
+        {
+            int total = (int)Math.Ceiling(
+                Math.Max(0f, remainingS));
+            return (total / 60) + ":" +
+                (total % 60).ToString("00");
+        }
+
+        public static bool DamageBlocked(Store store,
+            string key, float now)
+        {
+            float until;
+            return key != null &&
+                store.InvulnerableUntil.TryGetValue(key,
+                    out until) && until > now;
         }
 
         // Timer delay expression at arm time (slice 2).
@@ -1631,12 +1705,34 @@ namespace GameMod
                         a.DelayS + "s";
                 case "cancel_timer":
                     store.ArmedTimers.Remove(a.TimerId);
+                    if (store.ShownTimerId == a.TimerId)
+                        store.ShownTimerId = -1;
                     store.PendingList.RemoveAll(p =>
                         p.Action.Route == "timer" &&
                         p.Action.HandlerTimerId == a.TimerId);
                     return "timer " + a.TimerId + " cancelled";
                 case "timer_show":
-                    return "timer " + a.TimerId + " shown (recorded)";
+                    store.ShownTimerId = a.TimerId;
+                    return "timer " + a.TimerId + " shown";
+                case "reactor_display_init":
+                    store.ReactorDisplayInit = true;
+                    store.ReactorDisplayLabel =
+                        a.MessageText ?? "Reactors:";
+                    return "reactor display init " +
+                        store.ReactorDisplayLabel;
+                case "reactor_display_update":
+                    return "reactor display update";
+                case "game_message":
+                {
+                    string gm = a.GameMessageText ?? "";
+                    string hm = a.MessageText ?? "";
+                    if (gm.Length > 0)
+                        store.GameMessages.Add(gm);
+                    if (hm.Length > 0)
+                        store.HudMessages.Add(hm);
+                    return "game_message \"" + gm +
+                        "\" hud \"" + hm + "\"";
+                }
                 case "play_anim":
                     if (a.HasTargetPos)
                         store.AnimFrames[PosKey(a.TargetPos)] =
@@ -1836,12 +1932,23 @@ namespace GameMod
                         (a.HasValue ? ":" + a.Value : "");
                     if (a.Op == "set_shields")
                         store.Shields[key] = a.Value;
+                    else if (a.Op == "invulnerable")
+                        store.InvulnerableUntil[key] =
+                            now + (a.HasValue && a.Value > 0f
+                                ? a.Value : 99999f);
+                    else if (a.Op == "vulnerable")
+                        store.InvulnerableUntil.Remove(key);
                     else if (a.Op == "apply_damage")
                     {
-                        float cur;
-                        if (store.Shields.TryGetValue(key,
-                                out cur))
-                            store.Shields[key] = cur - a.Value;
+                        if (!DamageBlocked(store, key, now))
+                        {
+                            float cur;
+                            if (!store.Shields.TryGetValue(key,
+                                    out cur))
+                                cur = 1f;
+                            store.Shields[key] =
+                                Math.Max(0f, cur - a.Value);
+                        }
                     }
                     else if (a.Op == "destroy" ||
                              a.Op == "delete" || a.Op == "kill")
@@ -1954,6 +2061,24 @@ namespace GameMod
                   .Append(kv.Value.ToString("R",
                       System.Globalization.CultureInfo
                           .InvariantCulture)).Append('\n');
+            if (store.ShownTimerId >= 0)
+                sb.Append("showntimer ")
+                  .Append(store.ShownTimerId).Append('\n');
+            if (store.ReactorDisplayInit)
+                sb.Append("reactordisplay ")
+                  .Append(Enc(store.ReactorDisplayLabel ?? ""))
+                  .Append('\n');
+            foreach (KeyValuePair<string, float> kv in
+                     store.InvulnerableUntil)
+                sb.Append("invuln ").Append(Enc(kv.Key))
+                  .Append(' ')
+                  .Append(kv.Value.ToString("R",
+                      System.Globalization.CultureInfo
+                          .InvariantCulture)).Append('\n');
+            sb.Append("playershields ")
+              .Append(store.PlayerShields.ToString("R",
+                  System.Globalization.CultureInfo
+                      .InvariantCulture)).Append('\n');
             foreach (KeyValuePair<string, string> kv in
                      store.ObjectSounds)
                 sb.Append("objsound ").Append(Enc(kv.Key))
@@ -2121,6 +2246,37 @@ namespace GameMod
                                     .CultureInfo
                                     .InvariantCulture, out md))
                             store.MovieEndPending[idx] = md;
+                        break;
+                    case "showntimer":
+                        if (int.TryParse(parts[1], out idx))
+                            store.ShownTimerId = idx;
+                        break;
+                    case "reactordisplay":
+                        store.ReactorDisplayInit = true;
+                        store.ReactorDisplayLabel =
+                            parts.Length > 1 ? Dec(parts[1]) : "";
+                        break;
+                    case "invuln":
+                        float iu;
+                        if (parts.Length == 3 &&
+                            float.TryParse(parts[2],
+                                System.Globalization
+                                    .NumberStyles.Float,
+                                System.Globalization
+                                    .CultureInfo
+                                    .InvariantCulture, out iu))
+                            store.InvulnerableUntil[
+                                Dec(parts[1])] = iu;
+                        break;
+                    case "playershields":
+                        float ps;
+                        if (float.TryParse(parts[1],
+                                System.Globalization
+                                    .NumberStyles.Float,
+                                System.Globalization
+                                    .CultureInfo
+                                    .InvariantCulture, out ps))
+                            store.PlayerShields = ps;
                         break;
                     case "objsound":
                         if (parts.Length == 3)
@@ -2569,6 +2725,12 @@ namespace GameMod
             return Time.time - s_startTime;
         }
 
+        internal static float NowExternal() { return Now(); }
+        internal static ScriptStateCore.Store StoreExternal()
+        {
+            return s_store;
+        }
+
         // Face-swap stage guard evaluation against the live
         // store (Dec 15 2026). No store (no script_state
         // section) reads every var/flag as 0, matching D3
@@ -2599,6 +2761,18 @@ namespace GameMod
                 s_store.HasPlayerPos = true;
                 s_store.PlayerOnTerrain =
                     TerrainReverb.IsOutside(pos);
+                // Player shields for qObjShields(it_handle)
+                // guards (L12 repair ship): reflect the
+                // stock armor field, fail-open to last.
+                try
+                {
+                    FieldInfo af = ship.GetType().GetField(
+                        "m_armor");
+                    if (af != null)
+                        s_store.PlayerShields =
+                            (float)af.GetValue(ship);
+                }
+                catch (Exception) { }
             }
             catch (Exception)
             {
@@ -2707,6 +2881,16 @@ namespace GameMod
                 Debug.Log(kTag + " door at " + door.Pos +
                     " initial LOCKED (DF_LOCKED).");
             }
+            // Reactor/building entities + shields seed
+            // BEFORE any root fires (Dec 24 2026 slice):
+            // display init reads initial shields, threshold
+            // guards must never see the alive sentinel.
+            try { D3Reactors.StartLevel(s_store, v2Restore); }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " reactor start failed " +
+                    "(fail open): " + ex.Message);
+            }
             // EVT_CREATED roots fire now (Dec 23 2026 L4
             // upload): placed objects are created at level
             // load, so their INIT scripts run before
@@ -2786,7 +2970,14 @@ namespace GameMod
             }
             BindRobotDestroyRoots();
             if (v2Restore)
+            {
                 ApplyDeadRobotRoots();
+                try
+                {
+                    D3Reactors.SyncFromStore(s_store, Now());
+                }
+                catch (Exception) { }
+            }
             ApplyDue();
             s_driver = new GameObject("ScriptStateDriver");
             s_driver.AddComponent<ScriptStateDriver>();
@@ -3731,6 +3922,7 @@ namespace GameMod
             public bool HasTarget;
             public string TargetName;
             public bool ArrivedLogged;
+            public float ObjectiveDps;
         }
         private static readonly List<RobotObjective>
             s_robotObjectives = new List<RobotObjective>();
@@ -3783,15 +3975,44 @@ namespace GameMod
                         if (o.Nodes != null &&
                             o.Index < o.Nodes.Count)
                             o.Index++;
-                        else if (!o.ArrivedLogged)
+                        else
                         {
-                            o.ArrivedLogged = true;
-                            Debug.Log(kTag +
-                                " spawned bot arrived at " +
-                                "objective " +
-                                (o.TargetName ?? "?") +
-                                " (reactor damage not " +
-                                "faked; named class).");
+                            if (!o.ArrivedLogged)
+                            {
+                                o.ArrivedLogged = true;
+                                Debug.Log(kTag +
+                                    " spawned bot arrived at " +
+                                    "objective " +
+                                    (o.TargetName ?? "?") +
+                                    " dps=" + o.ObjectiveDps +
+                                    " (D3 battery DPS applied " +
+                                    "at arrival; projectile " +
+                                    "visual earmark).");
+                            }
+                            // Objective damage (Dec 24 2026
+                            // reactor slice): converter
+                            // objective_dps from table.gam
+                            // battery; named approximation,
+                            // no projectile visual yet.
+                            if (o.ObjectiveDps > 0f &&
+                                o.TargetName != null &&
+                                s_store != null &&
+                                !ScriptStateCore.DamageBlocked(
+                                    s_store, o.TargetName,
+                                    Now()))
+                            {
+                                float cur;
+                                if (s_store.Shields
+                                        .TryGetValue(
+                                            o.TargetName,
+                                            out cur) &&
+                                    cur > 0f)
+                                    s_store.Shields[
+                                        o.TargetName] =
+                                        Math.Max(0f, cur -
+                                            o.ObjectiveDps *
+                                            Time.deltaTime);
+                            }
                         }
                         continue;
                     }
@@ -3807,6 +4028,78 @@ namespace GameMod
                 {
                     s_robotObjectives.RemoveAt(i);
                 }
+            }
+        }
+
+        // Reactor damage feed + threshold roots (Dec 24
+        // 2026): Destroyable hp drops (player/splash) fold
+        // into store shields; then every unfired
+        // object_activation EVT_COLLIDE root whose guard
+        // reads object_shields for a building entity fires
+        // when its guard passes (75/50/25/destroyed, once
+        // via s_firedRoots + ScriptActionCtr guard). No
+        // player-pos dependence: world state, not proximity.
+        private static void TickReactors()
+        {
+            try
+            {
+                if (s_store == null ||
+                    D3Reactors.Entities.Count == 0)
+                    return;
+                foreach (D3Reactors.Entity e in
+                         D3Reactors.Entities)
+                {
+                    if (e.Destroyable == null) continue;
+                    float hp = e.Destroyable.m_hp;
+                    float shields;
+                    if (!s_store.Shields.TryGetValue(e.Name,
+                            out shields))
+                        shields = e.InitialShields;
+                    if (hp < shields - 0.01f &&
+                        !ScriptStateCore.DamageBlocked(
+                            s_store, e.Name, Now()))
+                    {
+                        s_store.Shields[e.Name] =
+                            Math.Max(0f, hp);
+                        Debug.Log(kTag + " building " +
+                            e.Name + " shields " + shields +
+                            " -> " + hp + " (stock damage).");
+                    }
+                }
+                var roots = new HashSet<int>();
+                foreach (D3Sidecar.ScriptStateActionRecord a
+                         in s_actions)
+                {
+                    if (!a.ConsumerActive ||
+                        a.Route != "object_activation" ||
+                        a.RootEvent != "EVT_COLLIDE" ||
+                        a.RootName == null ||
+                        D3Reactors.ByName(a.RootName) == null ||
+                        s_firedRoots.Contains(a.RootScript))
+                        continue;
+                    bool shieldsGuard = false;
+                    foreach (D3Sidecar.GuardConditionRecord c
+                             in a.GuardConditions)
+                        if (c.Kind == "object_shields" ||
+                            c.Kind == "object_shields_var")
+                            shieldsGuard = true;
+                    if (shieldsGuard)
+                        roots.Add(a.RootScript);
+                }
+                foreach (int root in roots)
+                    if (ScriptStateCore.RootGuardPasses(
+                            s_store, s_actions, root))
+                    {
+                        Debug.Log(kTag + " building shields " +
+                            "root " + root + " firing.");
+                        FireRoot(root, false);
+                    }
+                D3Reactors.SyncFromStore(s_store, Now());
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " reactor tick failed " +
+                    "(fail open): " + ex.Message);
             }
         }
 
@@ -3831,6 +4124,7 @@ namespace GameMod
             ObserveFired(false);
             TickSparks();
             TickRobotObjectives();
+            TickReactors();
             LightningChain.TickGeneralBolts();
             s_pollTimer += 0.1f;
             if (s_pollTimer >= 0.25f)
@@ -5131,6 +5425,7 @@ namespace GameMod
                             obj.TargetPos = a.TargetPos;
                             obj.HasTarget = true;
                             obj.TargetName = a.TargetName;
+                            obj.ObjectiveDps = a.ObjectiveDps;
                             obj.ArrivedLogged = false;
                             Debug.Log(kTag +
                                 " ai_set_target spawned " +
@@ -5237,20 +5532,81 @@ namespace GameMod
                     case "set_shields":
                     case "invulnerable":
                     case "vulnerable":
+                    case "apply_damage":
                     {
+                        // Building entity first (Dec 24 2026
+                        // reactor slice): store shields are
+                        // authoritative, Destroyable mirrors.
+                        D3Reactors.Entity bent =
+                            D3Reactors.ByName(a.TargetName);
+                        if (bent != null && s_store != null)
+                        {
+                            if (a.Op == "set_shields")
+                                s_store.Shields[bent.Name] =
+                                    a.Value;
+                            else if (a.Op == "apply_damage" &&
+                                !ScriptStateCore.DamageBlocked(
+                                    s_store, bent.Name, Now()))
+                            {
+                                float cur;
+                                if (!s_store.Shields
+                                        .TryGetValue(bent.Name,
+                                            out cur))
+                                    cur = bent.InitialShields;
+                                s_store.Shields[bent.Name] =
+                                    Math.Max(0f, cur - a.Value);
+                            }
+                            // invulnerable/vulnerable: store
+                            // InvulnerableUntil already set by
+                            // core Apply; mirror now.
+                            D3Reactors.SyncFromStore(s_store,
+                                Now());
+                            Debug.Log(kTag + " " + a.Op +
+                                " building " + bent.Name +
+                                " shields=" +
+                                s_store.Shields[bent.Name] +
+                                ".");
+                            return true;
+                        }
                         if (!hasEffPos)
                             return true;
                         Robot robot = Nearest<Robot>(effPos,
                             kTargetRadius);
                         if (robot == null)
-                            return false;
+                            return a.Op == "apply_damage";
                         if (a.Op == "set_shields")
                             robot.m_hp = Math.Min(a.Value, 100000f);
                         else if (a.Op == "invulnerable")
                             robot.m_hp = Math.Max(robot.m_hp,
                                 100000f);
+                        else if (a.Op == "apply_damage")
+                            robot.m_hp = Math.Max(0f,
+                                robot.m_hp - a.Value);
                         // vulnerable: no stock invuln flag to
                         // clear; the store state stands.
+                        return true;
+                    }
+                    case "timer_show":
+                    case "reactor_display_init":
+                    case "reactor_display_update":
+                        // HUD driver in D3Reactors reads the
+                        // store; physical = widget exists.
+                        return true;
+                    case "game_message":
+                    {
+                        string hm = a.MessageText;
+                        if (!string.IsNullOrEmpty(hm))
+                        {
+                            try
+                            {
+                                GameplayManager.AddHUDMessage(
+                                    hm, -1, true);
+                            }
+                            catch (Exception) { }
+                        }
+                        Debug.Log(kTag + " game_message \"" +
+                            (a.GameMessageText ?? "") +
+                            "\" hud \"" + (hm ?? "") + "\".");
                         return true;
                     }
                     case "door_lock":

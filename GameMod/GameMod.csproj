@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="utf-8"?>
+﻿<?xml version="1.0" encoding="utf-8"?>
 <Project ToolsVersion="15.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <Import Project="$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props" Condition="Exists('$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props')" />
   <PropertyGroup>
@@ -197,6 +197,8 @@
     <Compile Include="D3Graft.cs" />
     <Compile Include="DoorGraftData.cs" />
     <Compile Include="VehicleGraftData.cs" />
+    <Compile Include="ReactorGraftData.cs" />
+    <Compile Include="D3Reactors.cs" />
     <Compile Include="D3Vehicles.cs" />
     <Compile Include="CombinedProbe.cs" />
     <Compile Include="SkyProbe.cs" />
@@ -481,9 +483,19 @@
     <EmbeddedResource Include="Resources\graft_tex_vault_door_left.png" />
     <EmbeddedResource Include="Resources\graft_tex_vault_doorright.png" />
     <EmbeddedResource Include="Resources\graft_tex_wallbottom.png" />
+    <EmbeddedResource Include="Resources\face_staticscrolling.png" />
+    <EmbeddedResource Include="Resources\face_redamon25.png" />
+    <EmbeddedResource Include="Resources\face_redamon50.png" />
+    <EmbeddedResource Include="Resources\face_redamon75.png" />
+    <EmbeddedResource Include="Resources\face_redamon99.png" />
+    <EmbeddedResource Include="Resources\graft_tex_ra-plain2.png" />
+    <EmbeddedResource Include="Resources\graft_tex_ra-grooved1.png" />
+    <EmbeddedResource Include="Resources\graft_tex_ra-doubleply1.png" />
+    <EmbeddedResource Include="Resources\graft_tex_matcen.png" />
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
   <PropertyGroup>
     <LangVersion>7.0</LangVersion>
   </PropertyGroup>
 </Project>
+

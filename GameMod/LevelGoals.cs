@@ -188,6 +188,35 @@ namespace GameMod
                 return null;
             }
 
+            // Keep-alive counter (Dec 24 2026 reactor slice):
+            // fail_only defend goals alive/total, derived
+            // generally from tracker state, no title literals.
+            public int FailOnlyTotal()
+            {
+                int n = 0;
+                foreach (GoalState g in Goals)
+                    if (g.FailOnly) n++;
+                return n;
+            }
+            public int FailOnlyAlive()
+            {
+                int n = 0;
+                foreach (GoalState g in Goals)
+                    if (g.FailOnly && !g.Failed) n++;
+                return n;
+            }
+            public string AnnounceText(GoalState current)
+            {
+                if (current == null) return null;
+                string text = "OBJECTIVE: " +
+                    current.Title.ToUpperInvariant();
+                int total = FailOnlyTotal();
+                if (total > 0 && !current.FailOnly)
+                    text += " (" + FailOnlyAlive() + " OF " +
+                        total + " ALIVE)";
+                return text;
+            }
+
             // Dallas completion event fired at a position key.
             // Returns true only on the call that completes the
             // goal (counter guards need RequiredEventCount
@@ -289,6 +318,7 @@ namespace GameMod
             new List<D3Sidecar.GoalRecord>();
         private static GameObject s_driver;
         private static int s_announcedIndex = -2;
+        private static int s_announcedAlive = -1;
         internal static int StateRevision;
 
         internal static bool HasGoals()
@@ -404,6 +434,7 @@ namespace GameMod
             s_tracker = null;
             s_goals = new List<D3Sidecar.GoalRecord>();
             s_announcedIndex = -2;
+            s_announcedAlive = -1;
             if (s_driver != null)
             {
                 UnityEngine.Object.Destroy(s_driver);
@@ -512,9 +543,12 @@ namespace GameMod
                 return;
             GoalTracker.GoalState current = s_tracker.Current();
             int index = current != null ? current.Index : -1;
-            if (!force && index == s_announcedIndex)
+            int alive = s_tracker.FailOnlyAlive();
+            if (!force && index == s_announcedIndex &&
+                alive == s_announcedAlive)
                 return;
             s_announcedIndex = index;
+            s_announcedAlive = alive;
             if (current == null)
             {
                 Debug.Log("[LevelGoals] no current goal (" +
@@ -527,8 +561,7 @@ namespace GameMod
             try
             {
                 GameplayManager.AddHUDMessage(
-                    "OBJECTIVE: " + current.Title.ToUpperInvariant(),
-                    -1, true);
+                    s_tracker.AnnounceText(current), -1, true);
             }
             catch (Exception ex)
             {
@@ -944,6 +977,8 @@ namespace GameMod
                         e["index"] = g.Index;
                         e["enabled"] = g.Enabled;
                         e["completed"] = g.Completed;
+                        e["failed"] = g.Failed;
+                        e["fail_only"] = g.FailOnly;
                         var done = new JArray();
                         foreach (int i in g.ItemsDone)
                             done.Add(i);
@@ -991,6 +1026,8 @@ namespace GameMod
                             e["enabled"].Value<bool>();
                         g.Completed =
                             e["completed"].Value<bool>();
+                        if (e["failed"] != null)
+                            g.Failed = e["failed"].Value<bool>();
                         g.ItemsDone.Clear();
                         JArray done =
                             e["items_done"] as JArray;
@@ -1015,6 +1052,7 @@ namespace GameMod
                             t.Value<int>());
                 StateRevision++;
                 s_announcedIndex = -2;
+            s_announcedAlive = -1;
                 AnnounceCurrent(true);
             }
             catch (Exception ex)

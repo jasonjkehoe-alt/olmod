@@ -136,6 +136,23 @@ namespace GameMod
             return -1;
         }
 
+        // Shields-threshold screens (Dec 24 2026 reactor
+        // slice): several schedules share one face, each a
+        // single stage at at_s 0 guarded <75%/<50%/<25%/<=0.
+        // Within one schedule SelectStage stands; across
+        // schedules the shared material last-applied wins,
+        // so TickAll must apply in severity order. Pure:
+        // threshold value from guard conds, lower = severer;
+        // no shields cond = +infinity (applies first).
+        public static float StageSeverity(float[] thresholds)
+        {
+            float best = float.PositiveInfinity;
+            if (thresholds != null)
+                foreach (float t in thresholds)
+                    if (t < best) best = t;
+            return best;
+        }
+
         // Which scripted_lighting[] records this consumer drives.
         // consumer_active is per-kind, NOT global: room_fog records
         // are consumer_active for the RoomFog consumer and carry no
@@ -320,7 +337,13 @@ namespace GameMod
             // -> MeshGlass1 at 0 s) start now.
             foreach (ActiveSchedule sched in s_schedules)
             {
-                if (sched.Record.TriggerKind == "level_start" &&
+                if ((sched.Record.TriggerKind == "level_start" ||
+                     (sched.Record.TriggerKind == "object" &&
+                      sched.Record.TriggerEvent == "EVT_COLLIDE" &&
+                      sched.Record.Stages.Count > 0 &&
+                      sched.Record.Stages[0].GuardConditions
+                          .Exists(c => c.Kind ==
+                              "object_shields"))) &&
                     !sched.Started)
                 {
                     sched.Started = true;
@@ -1006,11 +1029,27 @@ namespace GameMod
                 interval.Record.Face + ".");
         }
 
+        private static float SeverityOf(ActiveSchedule sched)
+        {
+            var vals = new List<float>();
+            foreach (D3Sidecar.FaceSwapStage st in
+                     sched.Record.Stages)
+                foreach (D3Sidecar.GuardConditionRecord c in
+                         st.GuardConditions)
+                    if (c.Kind == "object_shields")
+                        vals.Add(c.Value);
+            return FaceSwapScheduleMath.StageSeverity(
+                vals.ToArray());
+        }
+
         internal static void TickAll(float dt)
         {
             TickPendingDestroy();
             PollPassUseSchedules();
-            foreach (ActiveSchedule sched in s_schedules)
+            var ordered = new List<ActiveSchedule>(s_schedules);
+            ordered.Sort((x, y) =>
+                SeverityOf(y).CompareTo(SeverityOf(x)));
+            foreach (ActiveSchedule sched in ordered)
             {
                 if (!sched.Started || sched.Finished)
                     continue;

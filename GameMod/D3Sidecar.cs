@@ -1675,6 +1675,9 @@ namespace GameMod
             public int DnfTerm;
             public int Index2 = -1;
             public string Name;
+            // Dec 24 2026 reactor slice: table.gam generic hp
+            // for shields guards; 0 = absent (old sidecar).
+            public float InitialShields;
         }
 
         // Timer delay expression tree (Dec 21 2026 slice 2):
@@ -1816,6 +1819,10 @@ namespace GameMod
             // Dec 24 2026: raw Dallas numeric args (gid/
             // flags for ai goals), null entries = NaN.
             public float[] Numbers;
+            // Dec 24 2026 reactor slice.
+            public float ObjectiveDps;
+            public string GameMessageName;
+            public string GameMessageText;
         }
 
         // Universal GuideBot legs, crossings & nav records (Dec 21 2026).
@@ -5598,7 +5605,7 @@ namespace GameMod
                                             "] malformed";
                                         return null;
                                     }
-                                    stage.GuardConditions.Add(
+                                    var gcRec =
                                         new GuardConditionRecord
                                         {
                                             Kind = condKind,
@@ -5606,7 +5613,36 @@ namespace GameMod
                                             Op = condOp,
                                             Value = condValue,
                                             Bounds = GetGuardBounds(cond),
-                                        });
+                                        };
+                                    int gcAny, gcDnf, gcIdx2;
+                                    if (GetNullableInt(cond,
+                                            "any_group", out gcAny)
+                                        && gcAny > 0)
+                                        gcRec.AnyGroup = gcAny;
+                                    if (GetNullableInt(cond,
+                                            "dnf_term", out gcDnf)
+                                        && gcDnf > 0)
+                                        gcRec.DnfTerm = gcDnf;
+                                    if (GetNullableInt(cond,
+                                            "index2", out gcIdx2))
+                                        gcRec.Index2 = gcIdx2;
+                                    string gcName;
+                                    if (GetNullableString(cond,
+                                            "name", out gcName))
+                                        gcRec.Name = gcName;
+                                    float gcInit;
+                                    if (GetFloat(cond,
+                                            "initial_shields",
+                                            out gcInit))
+                                        gcRec.InitialShields = gcInit;
+                                    Vector3 gcPos;
+                                    if (GetPosArray(cond["pos"],
+                                            out gcPos))
+                                    {
+                                        gcRec.Pos = gcPos;
+                                        gcRec.HasPos = true;
+                                    }
+                                    stage.GuardConditions.Add(gcRec);
                                 }
                             }
                             if (active)
@@ -7985,6 +8021,8 @@ namespace GameMod
                 "hud_message_colored_obj", "cinematic",
                 "spark", "lightning", "lightning_gunpoints",
                 "matcen_enable", "matcen_state",
+                "reactor_display_init", "reactor_display_update",
+                "game_message",
             };
         private static readonly HashSet<string> kPhysicalOps =
             new HashSet<string>
@@ -8022,6 +8060,9 @@ namespace GameMod
                 // Dec 24 flight fix: matcen-spawned bot
                 // objective driver (route-gated below).
                 "ai_set_target",
+                "timer_show", "reactor_display_init",
+                "reactor_display_update", "game_message",
+                "apply_damage",
             };
         private static readonly HashSet<string> kTargetlessOps =
             new HashSet<string>
@@ -8041,6 +8082,8 @@ namespace GameMod
                 "hud_message_f", "hud_message_colored",
                 "hud_message_colored_obj", "cinematic",
                 "matcen_enable", "matcen_state",
+                "reactor_display_init", "reactor_display_update",
+                "game_message",
             };
 
 
@@ -8387,6 +8430,15 @@ namespace GameMod
                         action.FxTimesDrawn = fxv;
                     if (GetFloat(extra, "autotile", out fxv))
                         action.FxAutotile = fxv;
+                    if (GetFloat(extra, "objective_dps", out fxv))
+                        action.ObjectiveDps = fxv;
+                    string gmName, gmText;
+                    if (GetNullableString(extra,
+                            "game_message_name", out gmName))
+                        action.GameMessageName = gmName;
+                    if (GetNullableString(extra,
+                            "game_message_text", out gmText))
+                        action.GameMessageText = gmText;
                 }
                 string guardGroup;
                 if (GetNullableString(rec, "guard_group",
@@ -8445,6 +8497,10 @@ namespace GameMod
                     if (GetNullableString(cond, "name",
                             out condName))
                         guardCond.Name = condName;
+                    float condInit;
+                    if (GetFloat(cond, "initial_shields",
+                            out condInit))
+                        guardCond.InitialShields = condInit;
                     Vector3 condPos;
                     if (GetPosArray(cond["pos"], out condPos))
                     {
@@ -8500,9 +8556,13 @@ namespace GameMod
                 // Script HUD (Dec 23 2026): converter marks a
                 // hud action inactive when the .msg text did
                 // not resolve; mirror that exactly.
-                if (family == "hud" &&
+                if (family == "hud" && op != "game_message" &&
                     (string.IsNullOrEmpty(action.MessageName) ||
                      string.IsNullOrEmpty(action.MessageText)))
+                    derivableActive = false;
+                if (op == "game_message" &&
+                    string.IsNullOrEmpty(action.MessageText) &&
+                    string.IsNullOrEmpty(action.GameMessageText))
                     derivableActive = false;
                 // Effects mirror (Dec 23 2026): spark needs
                 // rate+duration; lightning source object
@@ -8586,11 +8646,16 @@ namespace GameMod
                         (action.AnimCarrier == "general" ||
                          action.AnimCarrier == "moving_child");
                 if ((op == "ghost" || op == "hide" ||
-                     op == "cloak" || op == "uncloak" ||
-                     op == "set_shields" ||
-                     op == "invulnerable" ||
-                     op == "vulnerable") &&
+                     op == "cloak" || op == "uncloak") &&
                     targetType != "ENEMY" && targetType != "ITEM")
+                    derivablePhysical = false;
+                if ((op == "set_shields" ||
+                     op == "invulnerable" ||
+                     op == "vulnerable" ||
+                     op == "apply_damage") &&
+                    targetType != "ENEMY" &&
+                    targetType != "ITEM" &&
+                    targetType != "BUILDING")
                     derivablePhysical = false;
                 // Physical honesty mirror (Dec 24 L5):
                 // follow_path physical only saved-handle
