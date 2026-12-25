@@ -4043,6 +4043,11 @@ namespace GameMod
             public bool NoEntityLogged;
             public float NextDamageAt;
             public Destroyable TargetEntity;
+            public bool ContinuationPlanned;
+            public bool OutsideLogged;
+            public bool DamageLogged;
+            public float StuckSince;
+            public Vector3 StuckPos;
         }
         // Spawned-bot objective damage cadence (integrated
         // Dec 24 L5 closer): ONE damage path. The driver
@@ -4124,130 +4129,403 @@ namespace GameMod
             s_robotObjectives.Add(created);
             return created;
         }
-        private static void TickRobotObjectives()
+        // Dec 25 2026 re-derivation (L5 flight failed):
+        // (1) arrival was 6 m from target CENTRE, inside
+        // the 19x23x18 m reactor collider -- surface
+        // bots never arrived. Attack range is now
+        // surface distance to the target collider.
+        // (2) step was 8*frame-delta on a 0.1 s tick
+        // (~1.3 m/s). Velocity steering at kObjectiveSpeed
+        // m/s, dt-explicit.
+        // (3) transform teleport fought stock/Evader
+        // rigidbody AI and never synced segment (308k
+        // outside-world warnings). Now rigidbody velocity,
+        // segment resync, Evader goal suppressed, stock
+        // mode PATHFIND.
+        // (4) D3 path may end far from the Dallas target
+        // (Matcen34 paths end ~200 m from their named
+        // reactor -- author data; D3 AI continues).
+        // Segment-portal BFS continuation to target.
+        internal const float kObjectiveSpeed = 8f;
+        internal const float kObjectiveAttackSurfaceM = 4f;
+        internal const float kObjectiveNodeRadiusM = 2.5f;
+        // Pure (verifier): surface-range attack gate.
+        internal static bool ObjectiveInAttackRange(
+            float surfaceDistM)
+        {
+            return surfaceDistM <=
+                kObjectiveAttackSurfaceM;
+        }
+        // Pure (verifier): effective speed of the driver.
+        internal static float ObjectiveSpeedMps()
+        {
+            return kObjectiveSpeed;
+        }
+        private static float ObjectiveSurfaceDist(
+            RobotObjective o, Vector3 pos)
+        {
+            Destroyable ent = FindObjectiveEntity(o);
+            if (ent != null)
+            {
+                Collider col =
+                    ent.GetComponent<Collider>();
+                if (col != null)
+                    return Vector3.Distance(pos,
+                        col.ClosestPoint(pos));
+                return Math.Max(0f, Vector3.Distance(
+                    pos, ent.transform.position) - 6f);
+            }
+            return Vector3.Distance(pos, o.TargetPos);
+        }
+        private static bool PlanObjectiveContinuation(
+            RobotObjective o, Vector3 pos)
+        {
+            try
+            {
+                LevelData ld = GameManager.m_level_data;
+                if (ld == null || ld.Segments == null)
+                    return false;
+                int from = ld
+                    .FindSegmentContainingWorldPosition(
+                        pos, o.Robot.m_current_segment);
+                int to = ld
+                    .FindSegmentContainingWorldPosition(
+                        o.TargetPos);
+                if (from < 0 || to < 0)
+                {
+                    Debug.Log(kTag + " objective " +
+                        o.TargetName + " continuation: " +
+                        "segment unresolved from=" + from +
+                        " to=" + to + "; holding loud.");
+                    return false;
+                }
+                if (from == to)
+                {
+                    o.Nodes = new List<Vector3>
+                        { o.TargetPos };
+                    o.Index = 0;
+                    return true;
+                }
+                // portal id -> segments sharing it
+                var byPortal =
+                    new Dictionary<int, List<int>>();
+                for (int i = 0; i < ld.Segments.Length; i++)
+                {
+                    int[] ports = ld.Segments[i].Portals;
+                    if (ports == null) continue;
+                    foreach (int pid in ports)
+                    {
+                        if (pid < 0) continue;
+                        List<int> lst;
+                        if (!byPortal.TryGetValue(pid,
+                                out lst))
+                            byPortal[pid] = lst =
+                                new List<int>();
+                        if (!lst.Contains(i))
+                            lst.Add(i);
+                    }
+                }
+                var prev = new Dictionary<int, int>();
+                var prevPortal =
+                    new Dictionary<int, int>();
+                var queue = new Queue<int>();
+                prev[from] = from;
+                queue.Enqueue(from);
+                while (queue.Count > 0)
+                {
+                    int cur = queue.Dequeue();
+                    if (cur == to) break;
+                    int[] ports = ld.Segments[cur].Portals;
+                    if (ports == null) continue;
+                    foreach (int pid in ports)
+                    {
+                        List<int> segs;
+                        if (pid < 0 ||
+                            !byPortal.TryGetValue(pid,
+                                out segs))
+                            continue;
+                        foreach (int nb in segs)
+                        {
+                            if (nb == cur ||
+                                prev.ContainsKey(nb))
+                                continue;
+                            prev[nb] = cur;
+                            prevPortal[nb] = pid;
+                            queue.Enqueue(nb);
+                        }
+                    }
+                }
+                if (!prev.ContainsKey(to))
+                {
+                    Debug.Log(kTag + " objective " +
+                        o.TargetName + " continuation: no " +
+                        "segment route " + from + "->" + to +
+                        "; holding loud.");
+                    return false;
+                }
+                var chain = new List<int>();
+                for (int cur = to; cur != from;
+                     cur = prev[cur])
+                    chain.Add(cur);
+                chain.Reverse();
+                var nodes = new List<Vector3>();
+                int at = from;
+                foreach (int seg in chain)
+                {
+                    Vector3 centre;
+                    if (PortalCentre(ld, at,
+                            prevPortal[seg], out centre))
+                        nodes.Add(centre);
+                    nodes.Add(ld.Segments[seg].Center);
+                    at = seg;
+                }
+                nodes.Add(o.TargetPos);
+                o.Nodes = nodes;
+                o.Index = 0;
+                o.ContinuationPlanned = true;
+                Debug.Log(kTag + " objective " +
+                    o.TargetName + " continuation planned: " +
+                    chain.Count + " segments, " +
+                    nodes.Count + " waypoints (D3 path " +
+                    "ended far from Dallas target).");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " objective continuation " +
+                    "failed (fail open): " + ex.Message);
+                return false;
+            }
+        }
+        private static bool PortalCentre(LevelData ld,
+            int seg, int portalId, out Vector3 centre)
+        {
+            centre = Vector3.zero;
+            try
+            {
+                int[] ports = ld.Segments[seg].Portals;
+                int[] verts =
+                    ld.Segments[seg].VertIndices;
+                if (ports == null || verts == null ||
+                    ld.SegmentVerts == null)
+                    return false;
+                int n = Math.Min(ports.Length, 6);
+                for (int i = 0; i < n; i++)
+                {
+                    if (ports[i] != portalId) continue;
+                    Vector3 sum = Vector3.zero;
+                    for (int k = 0; k < 4; k++)
+                    {
+                        int vi = verts[SegmentData
+                            .SideVertexOrder[i][k]];
+                        sum += ld.SegmentVerts[vi];
+                    }
+                    centre = sum * 0.25f;
+                    return true;
+                }
+                return false;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+        private static void TickRobotObjectives(float dt)
         {
             for (int i = s_robotObjectives.Count - 1;
                  i >= 0; i--)
             {
                 RobotObjective o = s_robotObjectives[i];
-                if (o.Robot == null ||
-                    o.Robot.m_hp <= 0f)
+                if (o.Robot == null || o.Robot.m_hp <= 0f)
                 {
                     s_robotObjectives.RemoveAt(i);
                     continue;
                 }
                 try
                 {
-                    Vector3 dest;
-                    bool haveDest = false;
-                    float arriveR = 1.5f;
-                    if (o.Nodes != null &&
-                        o.Index < o.Nodes.Count)
+                    Vector3 pos = o.Robot.transform.position;
+                    // Segment resync: stock outside-world
+                    // flood came from stale segment.
+                    try
                     {
-                        dest = o.Nodes[o.Index];
-                        haveDest = true;
-                    }
-                    else if (o.HasTarget)
-                    {
-                        dest = o.TargetPos;
-                        haveDest = true;
-                        arriveR = 6f;
-                    }
-                    else
-                        continue;
-                    Vector3 pos =
-                        o.Robot.transform.position;
-                    Vector3 delta = dest - pos;
-                    float dist = delta.magnitude;
-                    if (dist <= arriveR)
-                    {
-                        if (o.Nodes != null &&
-                            o.Index < o.Nodes.Count)
-                            o.Index++;
-                        else
+                        LevelData ld =
+                            GameManager.m_level_data;
+                        if (ld != null)
                         {
-                            if (!o.ArrivedLogged)
+                            int seg = ld
+                                .FindSegmentContainingWorldPosition(
+                                    pos,
+                                    o.Robot
+                                        .m_current_segment);
+                            if (seg >= 0)
+                                o.Robot.m_current_segment =
+                                    seg;
+                            else if (!o.OutsideLogged)
                             {
-                                o.ArrivedLogged = true;
+                                o.OutsideLogged = true;
                                 Debug.Log(kTag +
-                                    " spawned bot arrived at " +
-                                    "objective " +
-                                    (o.TargetName ?? "?") +
-                                    " dps=" + o.ObjectiveDps +
-                                    " (D3 battery DPS via " +
-                                    "target Destroyable; " +
-                                    "projectile visual " +
-                                    "earmark).");
+                                    " objective bot outside " +
+                                    "every segment at " + pos +
+                                    " target " +
+                                    o.TargetName +
+                                    " (steering to node; " +
+                                    "spawn/path validity).");
                             }
-                            Destroyable ent =
-                                FindObjectiveEntity(o);
-                            if (ent == null &&
-                                !o.NoEntityLogged)
+                        }
+                    }
+                    catch (Exception) { }
+                    // Persistent objective owns steering.
+                    EvaderMotion ev = o.Robot
+                        .GetComponent<EvaderMotion>();
+                    if (ev != null)
+                        ev.SuppressGoal(true);
+                    if (o.Robot.AI_mode !=
+                            AIModeType.PATHFIND &&
+                        o.Robot.AI_mode != AIModeType.DYING)
+                        o.Robot.AI_mode =
+                            AIModeType.PATHFIND;
+                    // Attack gate first: surface range,
+                    // even with path nodes remaining.
+                    if (o.HasTarget &&
+                        ObjectiveInAttackRange(
+                            ObjectiveSurfaceDist(o, pos)))
+                    {
+                        if (!o.ArrivedLogged)
+                        {
+                            o.ArrivedLogged = true;
+                            Debug.Log(kTag +
+                                " spawned bot arrived at " +
+                                "objective " + o.TargetName +
+                                " surface_dist=" +
+                                ObjectiveSurfaceDist(o, pos) +
+                                " dps=" + o.ObjectiveDps);
+                        }
+                        Destroyable ent =
+                            FindObjectiveEntity(o);
+                        if (ent == null && !o.NoEntityLogged)
+                        {
+                            o.NoEntityLogged = true;
+                            Debug.Log(kTag +
+                                " spawned bot at " +
+                                o.TargetName +
+                                ": no Destroyable entity; " +
+                                "holding (damage not faked).");
+                        }
+                        bool blocked = o.TargetName != null &&
+                            s_store != null &&
+                            ScriptStateCore.DamageBlocked(
+                                s_store, o.TargetName, Now());
+                        Rigidbody rb0 = o.Robot.c_rigidbody;
+                        if (rb0 != null)
+                            rb0.velocity = Vector3.zero;
+                        if (ObjectiveDamageDue(true,
+                                ent != null && !blocked,
+                                Time.time, o.NextDamageAt))
+                        {
+                            o.NextDamageAt = Time.time +
+                                kObjectiveDamageSeconds;
+                            Vector3 toEnt =
+                                ent.transform.position - pos;
+                            if (toEnt.sqrMagnitude > 0.0001f)
+                                o.Robot.transform.rotation =
+                                    Quaternion.LookRotation(
+                                        toEnt.normalized);
+                            float amt =
+                                ObjectiveDamageAmount(
+                                    o.ObjectiveDps);
+                            ent.ApplyDamage(new DamageInfo
                             {
-                                o.NoEntityLogged = true;
+                                damage = amt,
+                                owner =
+                                    o.Robot.gameObject,
+                                pos = ent.transform.position,
+                                type = DamageType.GENERIC,
+                                weapon = ProjPrefab.none
+                            });
+                            if (!o.DamageLogged)
+                            {
+                                o.DamageLogged = true;
                                 Debug.Log(kTag +
-                                    " spawned bot at " +
-                                    (o.TargetName ?? "?") +
-                                    ": no Destroyable " +
-                                    "entity at target; " +
-                                    "holding (damage not " +
-                                    "faked into store).");
-                            }
-                            bool blocked =
-                                o.TargetName != null &&
-                                s_store != null &&
-                                ScriptStateCore
-                                    .DamageBlocked(
-                                        s_store,
-                                        o.TargetName,
-                                        Now());
-                            if (ObjectiveDamageDue(true,
-                                    ent != null && !blocked,
-                                    Time.time,
-                                    o.NextDamageAt))
-                            {
-                                o.NextDamageAt = Time.time +
-                                    kObjectiveDamageSeconds;
-                                Vector3 toEnt =
-                                    ent.transform.position -
-                                    pos;
-                                if (toEnt.sqrMagnitude >
-                                    0.0001f)
-                                    o.Robot.transform
-                                        .rotation =
-                                        Quaternion
-                                            .LookRotation(
-                                                toEnt
-                                                    .normalized);
-                                ent.ApplyDamage(
-                                    new DamageInfo
-                                    {
-                                        damage =
-                                            ObjectiveDamageAmount(
-                                                o.ObjectiveDps),
-                                        owner = o.Robot
-                                            .gameObject,
-                                        pos = ent.transform
-                                            .position,
-                                        type =
-                                            DamageType.GENERIC,
-                                        weapon =
-                                            ProjPrefab.none
-                                    });
+                                    " objective damage " +
+                                    o.TargetName + " hit=" +
+                                    amt + " hp=" + ent.m_hp);
                             }
                         }
                         continue;
                     }
-                    float step = Math.Min(dist,
-                        8f * Time.deltaTime);
-                    o.Robot.transform.position = pos +
-                        delta / dist * step;
+                    // Destination: D3 path node, else
+                    // continuation plan, else target.
+                    if ((o.Nodes == null ||
+                         o.Index >= o.Nodes.Count) &&
+                        o.HasTarget &&
+                        !o.ContinuationPlanned)
+                        PlanObjectiveContinuation(o, pos);
+                    Vector3 dest;
+                    if (o.Nodes != null &&
+                        o.Index < o.Nodes.Count)
+                        dest = o.Nodes[o.Index];
+                    else if (o.HasTarget)
+                        dest = o.TargetPos;
+                    else
+                        continue;
+                    Vector3 delta = dest - pos;
+                    float dist = delta.magnitude;
+                    if (dist <= kObjectiveNodeRadiusM &&
+                        o.Nodes != null &&
+                        o.Index < o.Nodes.Count)
+                    {
+                        o.Index++;
+                        o.StuckSince = Time.time;
+                        o.StuckPos = pos;
+                        continue;
+                    }
+                    // Stuck: skip node / replan once.
+                    if (Time.time - o.StuckSince > 8f &&
+                        Vector3.Distance(pos, o.StuckPos) <
+                            2f)
+                    {
+                        Debug.Log(kTag + " objective bot " +
+                            "stuck near " + pos + " dest " +
+                            dest + " target " +
+                            o.TargetName +
+                            "; skipping/replanning.");
+                        if (o.Nodes != null &&
+                            o.Index < o.Nodes.Count - 1)
+                            o.Index++;
+                        else
+                        {
+                            o.ContinuationPlanned = false;
+                            o.Nodes = null;
+                        }
+                        o.StuckSince = Time.time;
+                        o.StuckPos = pos;
+                        continue;
+                    }
+                    if (Vector3.Distance(pos, o.StuckPos) >
+                            4f)
+                    {
+                        o.StuckSince = Time.time;
+                        o.StuckPos = pos;
+                    }
+                    if (dist < 0.01f)
+                        continue;
+                    Vector3 dir = delta / dist;
+                    Rigidbody rb = o.Robot.c_rigidbody;
+                    if (rb != null)
+                        rb.velocity = dir *
+                            Math.Min(kObjectiveSpeed,
+                                dist / Math.Max(dt, 0.01f));
+                    else
+                        o.Robot.transform.position = pos +
+                            dir * Math.Min(dist,
+                                kObjectiveSpeed * dt);
                     o.Robot.transform.rotation =
-                        Quaternion.LookRotation(
-                            delta / dist);
+                        Quaternion.LookRotation(dir);
                 }
-                catch (Exception)
+                catch (Exception ex)
                 {
+                    Debug.Log(kTag + " objective tick " +
+                        "failed (removing): " + ex.Message);
                     s_robotObjectives.RemoveAt(i);
                 }
             }
@@ -4325,7 +4603,7 @@ namespace GameMod
             }
         }
 
-        internal static void TickDriver()
+        internal static void TickDriver(float dt = 0.1f)
         {
             if (s_store == null)
                 return;
@@ -4345,7 +4623,8 @@ namespace GameMod
                 return;
             ObserveFired(false);
             TickSparks();
-            TickRobotObjectives();
+            TickRobotObjectives(dt);
+            D3Reactors.TickVisuals();
             TickReactors();
             LightningChain.TickGeneralBolts();
             s_pollTimer += 0.1f;
@@ -5633,6 +5912,11 @@ namespace GameMod
                             obj.Nodes = nodes;
                             obj.Index = 0;
                             obj.ArrivedLogged = false;
+                            obj.ContinuationPlanned = false;
+                            obj.StuckSince = Time.time;
+                            obj.StuckPos = pending
+                                .EventRobot.transform
+                                .position;
                             Debug.Log(kTag + " " + a.Op +
                                 " spawned bot -> path " +
                                 a.PathName + " (" +
@@ -6209,6 +6493,10 @@ namespace GameMod
                                 a.TargetGname, a.TargetPos,
                                 a.AnimStart, a.AnimEnd,
                                 a.AnimTimeS, loop);
+                        if (a.AnimCarrier == "building_graft")
+                            D3Reactors.SetAnimState(
+                                a.TargetName,
+                                played && loop);
                         Debug.Log(kTag + " play_anim physical " +
                             a.TargetName + " (" + a.TargetGname +
                             ") frames " + a.AnimStart + "->" +
@@ -6414,8 +6702,9 @@ namespace GameMod
                 m_timer += Time.deltaTime;
                 if (m_timer < 0.1f)
                     return;
+                float elapsed = m_timer;
                 m_timer = 0f;
-                ScriptState.TickDriver();
+                ScriptState.TickDriver(elapsed);
             }
             catch (Exception ex)
             {
