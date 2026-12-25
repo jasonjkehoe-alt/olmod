@@ -137,13 +137,18 @@ namespace GameMod
             if (!string.Equals(saveManifest ?? "",
                     liveManifest ?? "",
                     StringComparison.OrdinalIgnoreCase))
-                return "REFUSE_LOUD|compat_manifest " +
+                // Dec 25 2026 (Jason save/load priority):
+                // reconverted .sp/sidecar must heal, not
+                // refuse, existing mid-level saves (Slot 1
+                // class) when level/source/scale match.
+                // Per-entity degradation + migration shim
+                // re-derive segments/portals; loud log.
+                return "LOAD_MIGRATED_SOFT|compat_manifest " +
                     "changed (doors " + saveDoors + "->" +
                     liveDoors + ", goals " + saveGoals +
-                    "->" + liveGoals + ", structural " +
-                    "doors/props/scripts/goals/handles " +
-                    "differ) sp " + Short(saveSp) + " -> " +
-                    Short(liveSp);
+                    "->" + liveGoals + ") sp " +
+                    Short(saveSp) + " -> " + Short(liveSp) +
+                    "; soft migration, entities re-derived";
             bool topoSame = saveSeg == liveSeg &&
                 (saveChunk < 0 || liveChunk < 0 ||
                  saveChunk == liveChunk);
@@ -234,6 +239,15 @@ namespace GameMod
         {
             return s_pending == null
                 ? null : s_pending[key] as JObject;
+        }
+
+        internal static void ClearStalePending(
+            string levelTag)
+        {
+            if (s_pending != null &&
+                !string.Equals(s_pendingLevel, levelTag,
+                    StringComparison.OrdinalIgnoreCase))
+                ClearPending("stale-other-level");
         }
 
         internal static void ClearPending(string why)
@@ -997,7 +1011,8 @@ namespace GameMod
                 }
                 if (s_pending == null) return;
                 ApplyObjectMappingTags();
-                if (s_verdict == "LOAD_MIGRATED")
+                if (s_verdict == "LOAD_MIGRATED" ||
+                    s_verdict == "LOAD_MIGRATED_SOFT")
                     ApplyMigrationShim();
                 // Script/goal exact restore already ran in
                 // their StartLevel postfixes (pending gate);
@@ -1012,6 +1027,9 @@ namespace GameMod
                 Debug.Log(kTag + " D3State v2 restored " +
                     "verdict=" + s_verdict + " level=" +
                     s_pendingLevel);
+                // Dec 25: never leak a restored pending
+                // state into a later new game / level.
+                ClearPending("restore-complete");
             }
             catch (Exception ex)
             {
@@ -1132,7 +1150,8 @@ namespace GameMod
         // world position. Automap clamp is its own patch.
         internal static void SnapshotDoorPortals()
         {
-            if (s_verdict != "LOAD_MIGRATED") return;
+            if (s_verdict != "LOAD_MIGRATED" &&
+                s_verdict != "LOAD_MIGRATED_SOFT") return;
             s_doorPortals = new Dictionary<string, int>();
             DoorBase[] doors =
                 Resources.FindObjectsOfTypeAll<DoorBase>();
@@ -1202,7 +1221,13 @@ namespace GameMod
                                 .m_level_data
                                 .FindSegmentContainingWorldPosition(
                                     r.transform.position);
-                            if (seg >= 0) segs++;
+                            if (seg >= 0)
+                            {
+                                // Dec 25: was computed
+                                // and discarded; write it.
+                                r.m_current_segment = seg;
+                                segs++;
+                            }
                         }
                     if (GameManager.m_player_ship != null)
                     {
@@ -1210,6 +1235,9 @@ namespace GameMod
                             .FindSegmentContainingWorldPosition(
                                 GameManager.m_player_ship
                                     .transform.position);
+                        if (seg >= 0)
+                            GameManager.m_player_ship
+                                .SegmentIndex = seg;
                         Debug.Log(kTag + " migration: " +
                             "player segment re-derived=" +
                             seg + " robot segments ok=" +

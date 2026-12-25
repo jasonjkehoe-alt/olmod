@@ -2155,7 +2155,8 @@ namespace GameMod
                 .Replace("%25", "%");
         }
 
-        public static string Serialize(Store store)
+        public static string Serialize(Store store,
+            float now = 0f)
         {
             var sb = new StringBuilder();
             foreach (KeyValuePair<int, float> kv in store.Vars)
@@ -2249,9 +2250,12 @@ namespace GameMod
                   .Append('\n');
             foreach (KeyValuePair<int, float> kv in
                      store.MovieEndPending)
-                sb.Append("movieend ").Append(kv.Key)
+                // Dec 25 epoch fix: remaining seconds,
+                // never raw Now() (load resets epoch).
+                sb.Append("movieendrel ").Append(kv.Key)
                   .Append(' ')
-                  .Append(kv.Value.ToString("R",
+                  .Append(Math.Max(0f, kv.Value - now)
+                      .ToString("R",
                       System.Globalization.CultureInfo
                           .InvariantCulture)).Append('\n');
             if (store.ShownTimerId >= 0)
@@ -2263,9 +2267,10 @@ namespace GameMod
                   .Append('\n');
             foreach (KeyValuePair<string, float> kv in
                      store.InvulnerableUntil)
-                sb.Append("invuln ").Append(Enc(kv.Key))
+                sb.Append("invulnrel ").Append(Enc(kv.Key))
                   .Append(' ')
-                  .Append(kv.Value.ToString("R",
+                  .Append(Math.Max(0f, kv.Value - now)
+                      .ToString("R",
                       System.Globalization.CultureInfo
                           .InvariantCulture)).Append('\n');
             sb.Append("playershields ")
@@ -2436,6 +2441,7 @@ namespace GameMod
                         if (int.TryParse(parts[1], out idx))
                             store.MovieEndsScheduled.Add(idx);
                         break;
+                    case "movieendrel":
                     case "movieend":
                         float md;
                         if (parts.Length == 3 &&
@@ -2446,7 +2452,12 @@ namespace GameMod
                                 System.Globalization
                                     .CultureInfo
                                     .InvariantCulture, out md))
-                            store.MovieEndPending[idx] = md;
+                            // Legacy raw epoch: a movie
+                            // chain due >900 s out is the
+                            // epoch leak; clamp loud-heal.
+                            store.MovieEndPending[idx] =
+                                parts[0] == "movieend" &&
+                                md > 900f ? 900f : md;
                         break;
                     case "showntimer":
                         if (int.TryParse(parts[1], out idx))
@@ -2457,6 +2468,7 @@ namespace GameMod
                         store.ReactorDisplayLabel =
                             parts.Length > 1 ? Dec(parts[1]) : "";
                         break;
+                    case "invulnrel":
                     case "invuln":
                         float iu;
                         if (parts.Length == 3 &&
@@ -2466,8 +2478,15 @@ namespace GameMod
                                 System.Globalization
                                     .CultureInfo
                                     .InvariantCulture, out iu))
+                            // Legacy raw epoch finite
+                            // durations clamp to 1 h;
+                            // >=90000 is Dallas indefinite
+                            // (99999) and stays.
                             store.InvulnerableUntil[
-                                Dec(parts[1])] = iu;
+                                Dec(parts[1])] =
+                                parts[0] == "invuln" &&
+                                iu > 3600f && iu < 90000f
+                                ? 3600f : iu;
                         break;
                     case "playershields":
                         float ps;
@@ -3087,6 +3106,7 @@ namespace GameMod
             // no EVT_LEVELSTART re-fire, no fired-root
             // re-derivation (Dec 22 Antigravity report:
             // script 0/3 re-fired on every save load).
+            D3SaveState.ClearStalePending(data.LevelTag);
             bool v2Restore =
                 D3SaveState.HasPendingRestore(data.LevelTag);
             int active = 0;
@@ -3627,7 +3647,7 @@ namespace GameMod
                 if (s_store == null)
                     return o;
                 o["store_text"] =
-                    ScriptStateCore.Serialize(s_store);
+                    ScriptStateCore.Serialize(s_store, Now());
                 // Timers/pendings as remaining seconds so
                 // the absolute Now() epoch never leaks.
                 var timers = new JArray();
@@ -3906,6 +3926,40 @@ namespace GameMod
                      s_store.MatcenEnabled)
                 D3Vehicles.SetMatcenEnabled(kv.Key,
                     kv.Value);
+            // Dec 25 L4 spawner heal: pre-matcenstate
+            // saves (Slots 2/7/8 class) fired Script 0
+            // but recorded no matcenstate; v2 restore
+            // skips EVT_LEVELSTART, leaving trains/cars
+            // Active=false forever. Backfill from the
+            // fired level-start matcen_state ops.
+            if (s_store.MatcenStates.Count == 0)
+            {
+                int backfilled = 0;
+                foreach (D3Sidecar
+                             .ScriptStateActionRecord a
+                         in s_actions)
+                {
+                    if (a.Op != "matcen_state" ||
+                        a.Route != "level_start" ||
+                        a.MatcenName == null ||
+                        !s_firedRoots.Contains(
+                            a.RootScript))
+                        continue;
+                    bool on = a.Value != 0f;
+                    s_store.MatcenStates[a.MatcenName] = on;
+                    D3Vehicles.SetMatcenActive(
+                        a.MatcenName, on);
+                    MatcenD3Consumer.SetScriptState(
+                        a.MatcenName, Vector3.zero, false,
+                        on);
+                    backfilled++;
+                }
+                if (backfilled > 0)
+                    Debug.Log(kTag + " matcen backfill " +
+                        "heal: " + backfilled +
+                        " level-start matcen_state op(s) " +
+                        "re-applied (pre-matcenstate save).");
+            }
             MatcenD3Consumer.ReapplyRecordedStates();
             foreach (KeyValuePair<string, string> kv in
                      s_store.ObjectStates)
