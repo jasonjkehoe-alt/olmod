@@ -5155,14 +5155,24 @@ namespace GameMod
                     catch (Exception) { }
                 }
             }
+            // Dec 25 2026 L3: unghost enabled EVERY
+            // renderer, resurrecting the stock carrier
+            // globe under a D3 pickup graft (yellow globe
+            // beside the cartridge/holder). Graft
+            // renderers follow ghost state; stock carrier
+            // renderers under a graft stay hidden.
+            // D3StockHidden_* (superthief skin) likewise.
+            bool hasGraft =
+                D3PickupCoverage.HasAnyGraft(go.transform);
             foreach (Renderer r in
                      go.GetComponentsInChildren<Renderer>(true))
-                // D3StockHidden_* = carrier body under a D3
-                // skin graft (superthief): unghost must not
-                // resurrect it alongside the real model.
                 if (r != null && !r.gameObject.name.StartsWith(
                         ThiefSteal.kStockHiddenPrefix))
-                    r.enabled = visible;
+                    r.enabled =
+                        D3PickupCoverage.DecideRendererVisible(
+                            D3PickupCoverage.IsUnderGraft(
+                                r.transform, go.transform),
+                            hasGraft, visible);
             // ALL colliders, triggers included (Dec 22
             // 2026 cartridge/thief slice): ghost = not in
             // the world. Leaving trigger colliders live

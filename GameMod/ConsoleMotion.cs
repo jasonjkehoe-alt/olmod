@@ -95,6 +95,10 @@ namespace GameMod
                 if (t == null || t.name != "moving_sm1" || t.parent == null)
                     continue;
                 Transform carrier = t.parent;
+                if (!ConsoleGlow.IsConsoleCarrier(carrier.name,
+                        ConsoleGlow.NearSidecarConsole(
+                            carrier.position)))
+                    continue;
                 float d = Vector3.Distance(triggerPos, carrier.position);
                 if (d < bestDist)
                 {
@@ -151,6 +155,40 @@ namespace GameMod
 
     public static class ConsoleGlow
     {
+        // Dec 25 2026 L3: ApplySteadyGlow matched ANY
+        // moving_sm1 parent, so 11 non-console props in
+        // L3 (sidecar consoles=0) got console glow +
+        // steady lights -- "things that don't look like
+        // anything / key terminals unsure". A console is
+        // only the D3 consoleturnonswitch carrier
+        // (entity_mine_30) or a sidecar consoles[] spot.
+        internal static bool IsConsoleCarrier(
+            string carrierName, bool nearSidecarConsole)
+        {
+            if (nearSidecarConsole)
+                return true;
+            return carrierName != null &&
+                carrierName.IndexOf("mine_30",
+                    System.StringComparison.OrdinalIgnoreCase)
+                    >= 0;
+        }
+
+        internal static bool NearSidecarConsole(Vector3 pos)
+        {
+            try
+            {
+                D3Sidecar.SidecarData data = D3Sidecar.Get();
+                if (data == null || data.Consoles == null)
+                    return false;
+                foreach (D3Sidecar.ConsoleRecord c in
+                         data.Consoles)
+                    if (Vector3.Distance(c.Pos, pos) <= 3f)
+                        return true;
+            }
+            catch (System.Exception) { }
+            return false;
+        }
+
         // Steady: warm amber at room level -- the screen reads ON
         // without washing out the texture. Touch: brighter AND redder.
         // (Nov 22, route-resync fix: the 0.45/0.36/0.22 steady value
@@ -189,6 +227,9 @@ namespace GameMod
                 if (t == null || t.name != "moving_sm1" || t.parent == null)
                     continue;
                 Transform carrier = t.parent;
+                if (!IsConsoleCarrier(carrier.name,
+                        NearSidecarConsole(carrier.position)))
+                    continue;
                 int id = carrier.GetInstanceID();
                 if (s_glowByCarrier.ContainsKey(id))
                     continue;

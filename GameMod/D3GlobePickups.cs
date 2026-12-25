@@ -120,6 +120,35 @@ namespace GameMod
             return null;
         }
 
+        // Dec 25 2026 L3 cartridge: a scripted item moved
+        // by Dallas (clipboard_move to the thief death
+        // spot) leaves its sidecar record behind, so the
+        // by-type bot-drop rule re-grafted the cartridge
+        // carrier (POWERUP_ENERGY) as a yellow Energy
+        // globe and hid the cartridge graft. Any item
+        // already wearing a D3 graft keeps that identity
+        // wherever scripts move it; by-type grafting is
+        // only for ungrafted stock drops.
+        internal static GlobeSpec DecideSpecGuarded(
+            string itemType, string recordD3Name,
+            bool hasAnyGraft)
+        {
+            if (hasAnyGraft)
+                return null;
+            return DecideSpec(itemType, recordD3Name);
+        }
+
+        internal static bool HasAnyGraft(Transform root)
+        {
+            return root != null &&
+                (root.Find(kVisualChildName) != null ||
+                 root.Find("D3PickupVisual") != null ||
+                 root.Find("D3KeyVisual") != null ||
+                 root.Find("D3MissileVisual") != null ||
+                 root.Find("D3QuadLaserVisual") != null ||
+                 root.Find("D3AfterburnerVisual") != null);
+        }
+
         internal static float SpinDegreesPerSecond(
             float rotateSecondsPerRev)
         {
@@ -423,14 +452,15 @@ namespace GameMod
                         type != "POWERUP_AMMO" &&
                         type != "TEMP_RAPID")
                         continue;
-                    if (item.transform.Find(kVisualChildName) != null)
+                    if (HasAnyGraft(item.transform))
                         continue;
                     bool ambiguous;
                     string recordName = RecordD3NameAt(s_data,
                         item.transform.position, out ambiguous);
                     GlobeSpec spec = ambiguous
                         ? null
-                        : DecideSpec(type, recordName);
+                        : DecideSpecGuarded(type, recordName,
+                            HasAnyGraft(item.transform));
                     if (type == "TEMP_RAPID" &&
                         s_rapidLogged.Add(
                             item.GetInstanceID()))
@@ -527,7 +557,9 @@ namespace GameMod
             foreach (MeshRenderer mr in
                      item.GetComponentsInChildren<MeshRenderer>(true))
             {
-                if (mr != null && mr.enabled)
+                if (mr != null && mr.enabled &&
+                    !D3PickupCoverage.IsUnderGraft(
+                        mr.transform, root))
                 {
                     mr.enabled = false;
                     hiddenRenderers++;

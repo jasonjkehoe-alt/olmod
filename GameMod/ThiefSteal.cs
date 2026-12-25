@@ -445,6 +445,7 @@ namespace GameMod
 
         internal static void Tick()
         {
+            TickSpewCleanup();
             Player player = GameManager.m_local_player;
             if (player == null
                 || player.c_player_ship == null)
@@ -1115,19 +1116,105 @@ namespace GameMod
             }
         }
 
+        // Dec 25 2026 L3: D3 thief/superthief spews
+        // NOTHING but stolen loot (SpewEverything); the
+        // stock Overload robot death spew dropped
+        // shield+energy globes at the cartridge drop
+        // spot -- Jason's yellow globe masking the
+        // cartridge. Remove ungrafted, unplaced stock
+        // shield/energy items at the death spot shortly
+        // after death. Grafted scripted items (cartridge)
+        // and sidecar-placed pickups are protected.
+        internal static bool ShouldRemoveStockSpew(
+            string itemType, float dist, bool hasGraft,
+            bool hasSidecarRecord, bool isThiefLoot)
+        {
+            if (isThiefLoot || hasGraft || hasSidecarRecord)
+                return false;
+            if (dist > 3.5f)
+                return false;
+            return itemType == "POWERUP_SHIELD" ||
+                itemType == "POWERUP_ENERGY";
+        }
+
+        private static readonly List<KeyValuePair<Vector3,
+            float>> s_spewCleanup =
+            new List<KeyValuePair<Vector3, float>>();
+
+        internal static void TickSpewCleanup()
+        {
+            for (int i = s_spewCleanup.Count - 1; i >= 0; i--)
+            {
+                if (Time.time < s_spewCleanup[i].Value)
+                    continue;
+                Vector3 pos = s_spewCleanup[i].Key;
+                s_spewCleanup.RemoveAt(i);
+                try
+                {
+                    D3Sidecar.SidecarData data =
+                        D3Sidecar.Get();
+                    foreach (Item item in
+                             Item.m_ItemList.ToArray())
+                    {
+                        if (item == null ||
+                            item.transform == null)
+                            continue;
+                        float dist = Vector3.Distance(
+                            item.transform.position, pos);
+                        bool placed = false;
+                        if (data != null)
+                            foreach (D3Sidecar.PickupRecord
+                                         rec in data.Pickups)
+                                if (Vector3.Distance(rec.Pos,
+                                        item.transform
+                                            .position) <= 2f)
+                                {
+                                    placed = true;
+                                    break;
+                                }
+                        if (ShouldRemoveStockSpew(
+                                item.m_type.ToString(), dist,
+                                D3PickupCoverage.HasAnyGraft(
+                                    item.transform),
+                                placed,
+                                item.gameObject.name ==
+                                    "D3ThiefLoot"))
+                        {
+                            Debug.Log(kTag +
+                                " removed stock death-spew " +
+                                item.m_type + " at " +
+                                item.transform.position +
+                                " (D3 thief spews loot only)");
+                            UnityEngine.Object.Destroy(
+                                item.gameObject);
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Debug.Log(kTag + " spew cleanup failed" +
+                        " (fail open): " + ex.Message);
+                }
+            }
+        }
+
         private static void DropLoot(ThiefState state,
             Vector3 pos, string why)
         {
+            if (why.StartsWith("death"))
+                s_spewCleanup.Add(
+                    new KeyValuePair<Vector3, float>(
+                        pos, Time.time + 0.75f));
             PlayAt("RbtThiefOveracting", pos);
             if (state.Loot.Count == 0)
             {
                 // D3 truth (SpewEverything): a thief that
-                // stole nothing spews nothing on death.
-                // The stock robot shield/energy spew is
-                // separate and stands.
+                // stole nothing spews nothing on death;
+                // stock shield/energy spew is cleaned up
+                // above (Dec 25 2026).
                 Debug.Log(kTag + " thief " + why
                     + " with no loot (D3: spews nothing; "
-                    + "stock robot spew stands)");
+                    + "stock spew cleanup scheduled)");
                 return;
             }
             Debug.Log(kTag + " thief " + why

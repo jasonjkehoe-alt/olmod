@@ -945,7 +945,10 @@ namespace GameMod
             if (!LevelSession.InGameplay())
                 return;
             if (s_data != null)
+            {
                 ApplyAll("rescan");
+                ReassertGraftVisibility();
+            }
             TickConverter();
         }
 
@@ -965,6 +968,83 @@ namespace GameMod
                 return;
             player.m_energy = energy - spent;
             player.AddArmor(spent / kConverterScale);
+        }
+
+        // Dec 25 2026: graft identity + visibility.
+        // A grafted item's stock carrier renderers must
+        // stay hidden forever (ghost/unghost toggles the
+        // graft only); otherwise the stock energy globe
+        // resurrects beside/under the D3 model -- Jason's
+        // stray yellow globe at the cartridge/holder.
+        internal static bool IsUnderGraft(Transform t,
+            Transform root)
+        {
+            for (Transform c = t; c != null; c = c.parent)
+            {
+                if (c.name == kVisualChildName ||
+                    c.name == "D3GlobeVisual" ||
+                    c.name == "D3KeyVisual" ||
+                    c.name == "D3MissileVisual" ||
+                    c.name == "D3QuadLaserVisual" ||
+                    c.name == "D3AfterburnerVisual")
+                    return true;
+                if (c == root)
+                    break;
+            }
+            return false;
+        }
+
+        internal static bool HasAnyGraft(Transform root)
+        {
+            return root != null &&
+                (root.Find(kVisualChildName) != null ||
+                 root.Find("D3GlobeVisual") != null ||
+                 root.Find("D3KeyVisual") != null ||
+                 root.Find("D3MissileVisual") != null ||
+                 root.Find("D3QuadLaserVisual") != null ||
+                 root.Find("D3AfterburnerVisual") != null);
+        }
+
+        // Pure visibility decision (verifier-driven):
+        // graft renderers follow Dallas ghost state;
+        // stock carrier renderers under a graft never
+        // show; ungrafted items follow ghost state.
+        internal static bool DecideRendererVisible(
+            bool isGraftRenderer, bool hasGraft,
+            bool visible)
+        {
+            if (isGraftRenderer)
+                return visible;
+            if (hasGraft)
+                return false;
+            return visible;
+        }
+
+        // D3 $rotate seconds/rev per coverage identity
+        // (tools/coverage_items_manifest.json sub0;
+        // Dec 25 2026: pickup grafts had no spin driver,
+        // stock rotator only -- a moved/dropped scripted
+        // item read as a static placeholder).
+        internal static float RotateSecondsFor(string id)
+        {
+            switch (id)
+            {
+                case "datacartridge": return 1.5f;
+                case "cloak": return 2.0f;
+                case "invulnerability": return 3.0f;
+                case "converter": return 2.0f;
+                case "fullmap": return 2.0f;
+                case "chaff": return 4.0f;
+                case "headlight": return 2.5f;
+                case "buddyantivirus": return 8.0f;
+                case "buddyassist": return 1.5f;
+                case "buddycontrol": return 8.0f;
+                case "buddyextinguisher": return 8.0f;
+                case "buddyspeed": return 8.0f;
+                case "buddywingnut": return 1.5f;
+                case "invisiblepowerup": return 0f;
+                default: return 2.0f;
+            }
         }
 
         private static bool HasOtherGraft(Transform root)
@@ -1048,6 +1128,37 @@ namespace GameMod
             }
         }
 
+        // Re-assert every rescan: stock item updates /
+        // unghost resurrect carrier renderers (live L3:
+        // ghosted Final Cartridge/DataHolder showed 1/4
+        // renderers UNGRABBABLE-VISIBLE all flight).
+        private static void ReassertGraftVisibility()
+        {
+            if (Item.m_ItemList == null)
+                return;
+            foreach (Item item in Item.m_ItemList.ToArray())
+            {
+                if (item == null || item.transform == null ||
+                    !HasAnyGraft(item.transform))
+                    continue;
+                D3EntityTag tag =
+                    item.GetComponent<D3EntityTag>();
+                bool visible = tag == null || !tag.Ghosted;
+                foreach (Renderer r in item
+                             .GetComponentsInChildren<Renderer>(
+                                 true))
+                {
+                    if (r == null)
+                        continue;
+                    bool want = DecideRendererVisible(
+                        IsUnderGraft(r.transform,
+                            item.transform), true, visible);
+                    if (r.enabled != want)
+                        r.enabled = want;
+                }
+            }
+        }
+
         private static bool WearsMesh(Item item, string meshName)
         {
             foreach (MeshFilter mf in
@@ -1068,7 +1179,8 @@ namespace GameMod
                      item.GetComponentsInChildren<MeshRenderer>(
                          true))
             {
-                if (mr != null && mr.enabled)
+                if (mr != null && mr.enabled &&
+                    !IsUnderGraft(mr.transform, root))
                 {
                     mr.enabled = false;
                     hidden++;
@@ -1097,9 +1209,21 @@ namespace GameMod
                 sub.AddComponent<MeshRenderer>()
                     .sharedMaterials = loaded.Materials[s];
             }
-            // Stock rotator stands (keys precedent): the graft
-            // spins as the carrier spun; OOF $rotate not
-            // applied -- named earmark.
+            // D3 $rotate spin (Dec 25 2026): the graft
+            // spins at its D3 rate; stock whole-item
+            // rotator stands down so a scripted drop
+            // (cartridge at thief death) visibly animates
+            // as the D3 item, not a static placeholder.
+            float rotateS = RotateSecondsFor(loaded.Spec.Id);
+            if (rotateS > 0f)
+            {
+                D3GlobeSpinner spinner =
+                    visual.AddComponent<D3GlobeSpinner>();
+                spinner.DegreesPerSecond =
+                    D3GlobePickups.SpinDegreesPerSecond(
+                        rotateS);
+                item.m_rotate_speed = 0f;
+            }
             Debug.Log(kTag + " grafted " + recordName + " (" +
                 loaded.Spec.Id + " key=" + loaded.KeyUsed +
                 ") at " + item.transform.position +
