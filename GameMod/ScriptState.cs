@@ -108,16 +108,28 @@ namespace GameMod
     [HarmonyPatch(typeof(Robot), "SpawnRobotFromMatcen")]
     public class Robot_SpawnRobotFromMatcen_ScriptState
     {
-        static void Postfix(Robot __instance,
-            Vector3 spawn_position, RobotMatcen matcen)
+        // SpawnRobotFromMatcen is STATIC void (decompile
+        // L97150): Harmony __instance is always null, so
+        // the Dec 24 spawned-bot objective driver never
+        // received identity ("no identity; recorded
+        // only" x48 in Jason's L5 flight). Exact spawned
+        // robot = last master-list robot whose
+        // m_spawned_by_matcen is this matcen (the
+        // MatcenSkinFix.FindSpawnedRobot pattern every
+        // other identity consumer uses).
+        static void Postfix(Vector3 spawn_position,
+            RobotMatcen matcen)
         {
             try
             {
+                Robot spawned = matcen != null
+                    ? MatcenSkinFix.FindSpawnedRobot(matcen)
+                    : null;
                 ScriptState.OnMatcenSpawn(
                     matcen != null && matcen.transform != null
                         ? matcen.transform.position
                         : spawn_position,
-                    spawn_position, null, __instance);
+                    spawn_position, null, spawned);
             }
             catch (Exception ex)
             {
@@ -2047,6 +2059,17 @@ namespace GameMod
                 sb.Append("spewstate ").Append(Enc(kv.Key))
                   .Append(' ')
                   .Append(kv.Value ? '1' : '0').Append('\n');
+            // Dec 24 L5 save identity: vehicle matcen
+            // enable + Dallas-enabled goals were read on
+            // restore but never serialized.
+            foreach (KeyValuePair<string, bool> kv in
+                     store.MatcenEnabled)
+                sb.Append("matcenenabled ").Append(Enc(kv.Key))
+                  .Append(' ')
+                  .Append(kv.Value ? '1' : '0').Append('\n');
+            foreach (string g in store.GoalsEnabled)
+                sb.Append("goalenabled ").Append(Enc(g))
+                  .Append('\n');
             if (store.EndLevelFired)
                 sb.Append("endlevel 1\n");
             sb.Append("music ").Append(store.MusicRegion)
@@ -2222,6 +2245,14 @@ namespace GameMod
                         if (parts.Length == 3)
                             store.SpewStates[Dec(parts[1])] =
                                 parts[2] == "1";
+                        break;
+                    case "matcenenabled":
+                        if (parts.Length == 3)
+                            store.MatcenEnabled[Dec(parts[1])] =
+                                parts[2] == "1";
+                        break;
+                    case "goalenabled":
+                        store.GoalsEnabled.Add(Dec(parts[1]));
                         break;
                     case "endlevel":
                         store.EndLevelFired = parts[1] == "1";
@@ -3385,6 +3416,21 @@ namespace GameMod
                 {
                     if (p.Action == null) continue;
                     var e = new JObject();
+                    // Dec 24 L5 mid-timer save identity:
+                    // root+script+op+target cannot tell
+                    // duplicate actions apart (720 s
+                    // goal_enable x5 target=null all
+                    // restored as the first one). Carry
+                    // the exact action index, batch
+                    // grouping (guard else-if chains)
+                    // and event position.
+                    e["action_index"] =
+                        s_actions.IndexOf(p.Action);
+                    e["batch"] = p.Batch;
+                    if (p.HasEventPos)
+                        e["event_pos"] = new JArray(
+                            p.EventPos.x, p.EventPos.y,
+                            p.EventPos.z);
                     e["root"] = p.Action.RootScript;
                     e["script"] = p.Action.Script;
                     e["op"] = p.Action.Op;
@@ -3473,41 +3519,103 @@ namespace GameMod
                 JArray pend =
                     o["pending_actions"] as JArray;
                 int pendRestored = 0;
+                var batchMap = new Dictionary<int, int>();
+                var legacyUsed =
+                    new HashSet<D3Sidecar
+                        .ScriptStateActionRecord>();
                 if (pend != null)
                     foreach (JToken t in pend)
                     {
                         JObject e = t as JObject;
                         if (e == null) continue;
-                        int root = e["root"].Value<int>();
-                        int script = e["script"].Value<int>();
-                        string op = e["op"] == null
-                            ? null : e["op"].ToString();
-                        string target = e["target"] == null
-                            ? null : e["target"].ToString();
                         float rem =
                             e["remaining_s"].Value<float>();
-                        foreach (D3Sidecar
-                                 .ScriptStateActionRecord a
-                                 in s_actions)
+                        int batch = s_store.NextBatch++;
+                        if (e["batch"] != null)
                         {
-                            if (a.RootScript != root ||
-                                a.Script != script ||
-                                a.Op != op ||
-                                a.TargetName != target)
-                                continue;
-                            s_store.PendingList.Add(
-                                new ScriptStateCore.Pending
-                                {
-                                    Action = a,
-                                    Due = Now() +
-                                        Math.Max(0f, rem),
-                                    Seq = s_store.NextSeq++,
-                                    Batch =
-                                        s_store.NextBatch++,
-                                });
-                            pendRestored++;
-                            break;
+                            int oldBatch =
+                                e["batch"].Value<int>();
+                            if (!batchMap.TryGetValue(
+                                    oldBatch, out batch))
+                            {
+                                batch = s_store.NextBatch++;
+                                batchMap[oldBatch] = batch;
+                            }
                         }
+                        Vector3 evPos = Vector3.zero;
+                        bool hasEvPos = false;
+                        JArray evArr = e["event_pos"] as JArray;
+                        if (evArr != null && evArr.Count >= 3)
+                        {
+                            evPos = new Vector3(
+                                evArr[0].Value<float>(),
+                                evArr[1].Value<float>(),
+                                evArr[2].Value<float>());
+                            hasEvPos = true;
+                        }
+                        D3Sidecar.ScriptStateActionRecord
+                            chosen = null;
+                        if (e["action_index"] != null)
+                        {
+                            int ai =
+                                e["action_index"].Value<int>();
+                            if (ai >= 0 && ai < s_actions.Count)
+                                chosen = s_actions[ai];
+                        }
+                        if (chosen == null)
+                        {
+                            // Legacy save (no index): match
+                            // root+script+op+target+at_s,
+                            // consuming duplicates in
+                            // sidecar order so goal_enable
+                            // x5 restores five distinct
+                            // actions, not the first five
+                            // times.
+                            int root = e["root"].Value<int>();
+                            int script =
+                                e["script"].Value<int>();
+                            string op = e["op"] == null
+                                ? null : e["op"].ToString();
+                            string target =
+                                e["target"] == null
+                                ? null
+                                : e["target"].ToString();
+                            float atS = e["at_s"] == null
+                                ? -1f
+                                : e["at_s"].Value<float>();
+                            foreach (D3Sidecar
+                                     .ScriptStateActionRecord a
+                                     in s_actions)
+                            {
+                                if (a.RootScript != root ||
+                                    a.Script != script ||
+                                    a.Op != op ||
+                                    a.TargetName != target ||
+                                    legacyUsed.Contains(a))
+                                    continue;
+                                if (atS >= 0f &&
+                                    Math.Abs(a.AtS - atS) >
+                                        0.01f)
+                                    continue;
+                                chosen = a;
+                                legacyUsed.Add(a);
+                                break;
+                            }
+                        }
+                        if (chosen == null)
+                            continue;
+                        s_store.PendingList.Add(
+                            new ScriptStateCore.Pending
+                            {
+                                Action = chosen,
+                                Due = Now() +
+                                    Math.Max(0f, rem),
+                                Seq = s_store.NextSeq++,
+                                Batch = batch,
+                                EventPos = evPos,
+                                HasEventPos = hasEvPos,
+                            });
+                        pendRestored++;
                     }
                 JArray fired = o["fired_roots"] as JArray;
                 if (fired != null)
@@ -3885,6 +3993,7 @@ namespace GameMod
                      a.Op == "save_handle" ||
                      a.Op == "ai_follow_path_simple" ||
                      a.Op == "ai_follow_path" ||
+                     a.Op == "ai_set_target" ||
                      a.Op == "ai_goto_object" ||
                      a.Op == "delete" ||
                      a.Op == "matcen_enable" ||
@@ -3911,8 +4020,16 @@ namespace GameMod
         // assign ai_follow_path_simple (event_object) and
         // ai_set_target to the just-spawned bot. We move
         // it along the path to the target position and
-        // hold there. Reactor entity/shields/damage are
-        // NOT faked (named class); arrival only.
+        // hold there. On arrival the bot attacks the
+        // target entity through the Destroyable
+        // interface (reactor slice owns the entity/
+        // shields/thresholds; this driver only deals
+        // the spawned bot's damage to whatever
+        // Destroyable stands at the Dallas target --
+        // named target preferred, nearest within 10 m
+        // otherwise, never a robot/matcen). No entity
+        // = hold + one loud log, never fake damage
+        // into the store.
         private class RobotObjective
         {
             public Robot Robot;
@@ -3923,6 +4040,78 @@ namespace GameMod
             public string TargetName;
             public bool ArrivedLogged;
             public float ObjectiveDps;
+            public bool NoEntityLogged;
+            public float NextDamageAt;
+            public Destroyable TargetEntity;
+        }
+        // Spawned-bot objective damage cadence (integrated
+        // Dec 24 L5 closer): ONE damage path. The driver
+        // applies converter objective_dps (D3 battery,
+        // ~26.15/s L5) x cadence through the target
+        // Destroyable only; TickReactors folds hp into
+        // store shields + threshold roots, SyncFromStore
+        // mirrors back. No direct store subtraction and
+        // no second fixed hit (that would double-count).
+        // Fallback hit only when objective_dps absent.
+        internal const float kObjectiveDamage = 10f;
+        internal const float kObjectiveDamageSeconds = 1.2f;
+        // Pure (verifier): objective damage due?
+        internal static bool ObjectiveDamageDue(
+            bool arrived, bool hasEntity, float now,
+            float nextAt)
+        {
+            return arrived && hasEntity && now >= nextAt;
+        }
+        // Pure (verifier): integrated objective hit size.
+        internal static float ObjectiveDamageAmount(
+            float objectiveDps)
+        {
+            return objectiveDps > 0f
+                ? objectiveDps *
+                    kObjectiveDamageSeconds
+                : kObjectiveDamage;
+        }
+        private static Destroyable FindObjectiveEntity(
+            RobotObjective o)
+        {
+            if (o.TargetEntity != null &&
+                o.TargetEntity.m_alive)
+                return o.TargetEntity;
+            o.TargetEntity = null;
+            Destroyable best = null;
+            float bestDist = 10f;
+            foreach (Destroyable d in
+                     UnityEngine.Object
+                         .FindObjectsOfType<Destroyable>())
+            {
+                if (d == null || !d.m_alive ||
+                    d.transform == null)
+                    continue;
+                if (d.GetComponentInParent<Robot>() != null ||
+                    d.GetComponentInParent<RobotMatcen>() !=
+                        null)
+                    continue;
+                float dist = Vector3.Distance(
+                    d.transform.position, o.TargetPos);
+                bool named = o.TargetName != null &&
+                    d.gameObject.name != null &&
+                    d.gameObject.name.IndexOf(
+                        o.TargetName,
+                        StringComparison.OrdinalIgnoreCase)
+                        >= 0;
+                if (named && dist <= 15f)
+                {
+                    o.TargetEntity = d;
+                    return d;
+                }
+                if (dist < bestDist)
+                {
+                    bestDist = dist;
+                    best = d;
+                }
+            }
+            o.TargetEntity = best;
+            return best;
         }
         private static readonly List<RobotObjective>
             s_robotObjectives = new List<RobotObjective>();
@@ -3985,33 +4174,66 @@ namespace GameMod
                                     "objective " +
                                     (o.TargetName ?? "?") +
                                     " dps=" + o.ObjectiveDps +
-                                    " (D3 battery DPS applied " +
-                                    "at arrival; projectile " +
-                                    "visual earmark).");
+                                    " (D3 battery DPS via " +
+                                    "target Destroyable; " +
+                                    "projectile visual " +
+                                    "earmark).");
                             }
-                            // Objective damage (Dec 24 2026
-                            // reactor slice): converter
-                            // objective_dps from table.gam
-                            // battery; named approximation,
-                            // no projectile visual yet.
-                            if (o.ObjectiveDps > 0f &&
+                            Destroyable ent =
+                                FindObjectiveEntity(o);
+                            if (ent == null &&
+                                !o.NoEntityLogged)
+                            {
+                                o.NoEntityLogged = true;
+                                Debug.Log(kTag +
+                                    " spawned bot at " +
+                                    (o.TargetName ?? "?") +
+                                    ": no Destroyable " +
+                                    "entity at target; " +
+                                    "holding (damage not " +
+                                    "faked into store).");
+                            }
+                            bool blocked =
                                 o.TargetName != null &&
                                 s_store != null &&
-                                !ScriptStateCore.DamageBlocked(
-                                    s_store, o.TargetName,
-                                    Now()))
+                                ScriptStateCore
+                                    .DamageBlocked(
+                                        s_store,
+                                        o.TargetName,
+                                        Now());
+                            if (ObjectiveDamageDue(true,
+                                    ent != null && !blocked,
+                                    Time.time,
+                                    o.NextDamageAt))
                             {
-                                float cur;
-                                if (s_store.Shields
-                                        .TryGetValue(
-                                            o.TargetName,
-                                            out cur) &&
-                                    cur > 0f)
-                                    s_store.Shields[
-                                        o.TargetName] =
-                                        Math.Max(0f, cur -
-                                            o.ObjectiveDps *
-                                            Time.deltaTime);
+                                o.NextDamageAt = Time.time +
+                                    kObjectiveDamageSeconds;
+                                Vector3 toEnt =
+                                    ent.transform.position -
+                                    pos;
+                                if (toEnt.sqrMagnitude >
+                                    0.0001f)
+                                    o.Robot.transform
+                                        .rotation =
+                                        Quaternion
+                                            .LookRotation(
+                                                toEnt
+                                                    .normalized);
+                                ent.ApplyDamage(
+                                    new DamageInfo
+                                    {
+                                        damage =
+                                            ObjectiveDamageAmount(
+                                                o.ObjectiveDps),
+                                        owner = o.Robot
+                                            .gameObject,
+                                        pos = ent.transform
+                                            .position,
+                                        type =
+                                            DamageType.GENERIC,
+                                        weapon =
+                                            ProjPrefab.none
+                                    });
                             }
                         }
                         continue;

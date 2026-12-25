@@ -118,6 +118,7 @@ namespace GameMod
             public bool CapLogged;
             // Dec 24 L5: script-controlled production.
             public bool ScriptControlled;
+            public bool ProdFailLogged;
             public float NextScriptSpawnAt;
             public float LastSpawnAt = -1f;
         }
@@ -508,6 +509,14 @@ namespace GameMod
                         "production " + b.Record.Name +
                         " player " + distP.ToString("F0") +
                         "m beyond stock gate; spawning.");
+                    // Dec 24 L5 flight: SpawnRobot is
+                    // private SpawnRobot(Vector3,
+                    // Quaternion) -- invoking with null
+                    // args threw "parameters do not
+                    // match signature" 386x and beyond-
+                    // gate production never spawned.
+                    // Pass the stock spawn pos/rot
+                    // (MatcenFrame's own call shape).
                     typeof(RobotMatcen).GetMethod(
                         "SpawnRobot",
                         System.Reflection.BindingFlags
@@ -516,13 +525,21 @@ namespace GameMod
                             .Public |
                         System.Reflection.BindingFlags
                             .NonPublic).Invoke(b.Matcen,
-                                null);
+                                new object[] {
+                                    b.Matcen.m_spawn_pos,
+                                    b.Matcen.m_spawn_rot });
                     b.NextScriptSpawnAt = Time.time + wait;
                 }
                 catch (Exception ex)
                 {
-                    Debug.Log(kTag + " script production " +
-                        "failed (fail open): " + ex.Message);
+                    if (!b.ProdFailLogged)
+                    {
+                        b.ProdFailLogged = true;
+                        Debug.Log(kTag + " script " +
+                            "production failed (fail " +
+                            "open, logged once per " +
+                            "matcen): " + ex.Message);
+                    }
                     b.NextScriptSpawnAt = Time.time + 5f;
                 }
             }
