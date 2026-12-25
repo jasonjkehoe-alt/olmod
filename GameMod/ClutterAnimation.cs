@@ -81,6 +81,12 @@ namespace GameMod
                 if (rec.Playback != "general" || !rec.HasCycle ||
                     rec.Tracks.Count == 0)
                     continue;
+                // Dec 24 2026 L5 slice C: continuous-
+                // rotation records (fan blades) are driven
+                // by FanBlade; looping them here gave
+                // 59 deg/30 s with a snap back.
+                if (rec.CycleSource == "continuous_rotation")
+                    continue;
                 int boundHere = 0;
                 foreach (D3Sidecar.KeyframeInstanceRecord inst in
                          rec.Instances)
