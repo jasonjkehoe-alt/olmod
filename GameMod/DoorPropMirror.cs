@@ -1488,7 +1488,7 @@ namespace GameMod
 
         // Drop any registry entry for this door (re-setup safety --
         // a door is never registered twice).
-        private static void RemoveEntryFor(DoorBase door)
+        internal static void RemoveEntryFor(DoorBase door)
         {
             if (s_hiddenDoors == null || door == null)
                 return;
@@ -1692,7 +1692,7 @@ namespace GameMod
         // exactly those). The door's LIGHTS are hidden by
         // HideDoorLights (Dec 2, ALIEN2 glow -- see the file header),
         // not here; their count is logged by the caller.
-        private static Renderer[] HideDoorRenderers(GameObject root)
+        internal static Renderer[] HideDoorRenderers(GameObject root)
         {
             return HideDoorRenderers(root, false);
         }
@@ -1752,7 +1752,7 @@ namespace GameMod
         // On any exception mid-loop the lights modified by THIS call are
         // restored before the exception propagates (atomicity: a
         // half-disabled door is never left behind).
-        private static Light[] HideDoorLights(GameObject root, DoorAnimating door)
+        internal static Light[] HideDoorLights(GameObject root, DoorAnimating door)
         {
             List<Light> tracked = new List<Light>();
             List<Light> modified = new List<Light>();

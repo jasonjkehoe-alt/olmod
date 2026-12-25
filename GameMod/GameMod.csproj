@@ -194,6 +194,8 @@
     <Compile Include="SwitchGraft.cs" />
     <Compile Include="SwitchGraftData.cs" />
     <Compile Include="CircularDoor.cs" />
+    <Compile Include="DoorGraftMirror.cs" />
+    <Compile Include="FanBlade.cs" />
     <Compile Include="D3Graft.cs" />
     <Compile Include="DoorGraftData.cs" />
     <Compile Include="VehicleGraftData.cs" />
@@ -476,6 +478,8 @@
     <EmbeddedResource Include="Resources\graft_tex_ptmccorpdoorglass.png" />
     <EmbeddedResource Include="Resources\graft_tex_r3.png" />
     <EmbeddedResource Include="Resources\graft_tex_ra_a01.png" />
+    <EmbeddedResource Include="Resources\graft_tex_ra_b01.png" />
+    <EmbeddedResource Include="Resources\graft_tex_ra_b02.png" />
     <EmbeddedResource Include="Resources\graft_tex_ra_a02.png" />
     <EmbeddedResource Include="Resources\graft_tex_ra_bd.png" />
     <EmbeddedResource Include="Resources\graft_tex_securforcebutton.png" />
