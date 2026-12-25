@@ -44,6 +44,8 @@ namespace GameMod
         private static readonly Dictionary<string, Mesh>
             s_meshes = new Dictionary<string, Mesh>();
         private static bool s_indexed;
+        private static readonly HashSet<string>
+            s_censusLogged = new HashSet<string>();
 
         private static void Index()
         {
@@ -172,6 +174,21 @@ namespace GameMod
                 Debug.Log(kTag + " no graft model '" + modelName +
                     "' (named earmark; nothing built)");
                 return null;
+            }
+            // Material census, first build per model:
+            // every distinct texture -> resolved material
+            // (source logged per texture by MaterialFor).
+            if (!s_censusLogged.Contains(model.Name))
+            {
+                s_censusLogged.Add(model.Name);
+                int resolved = 0;
+                foreach (string t in model.Textures)
+                    if (SwitchGraft.MaterialFor(t) != null)
+                        resolved++;
+                Debug.Log(kTag + " model " + model.Name +
+                    " textures " + resolved + "/" +
+                    model.Textures.Length + " resolved [" +
+                    string.Join(",", model.Textures) + "]");
             }
             var root = new GameObject(rootName);
             var parts = new Transform[model.Parts.Length];

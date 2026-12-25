@@ -288,7 +288,57 @@ namespace GameMod
                         if (go != null && !string.IsNullOrEmpty(go.name))
                             s_prefabSnapshot[go.name] = go;
                     }
-                    Debug.Log(kTag + " prefab snapshot: " + s_prefabSnapshot.Count + " GameObjects");
+                    int levelRefs = s_prefabSnapshot.Count;
+                    // Dec 24 2026 L5 addendum (Jason: matcen
+                    // bots pushing out but stock, not D3):
+                    // m_assetDatabaseAssets only carries
+                    // prefabs the level .sp references (L5
+                    // snapshot 14, no entity_enemy_RecoilB
+                    // because no placed squid), while the
+                    // poc bundle itself HAS
+                    // entity_enemy_RecoilB (UnityPy census).
+                    // Same asset-reachability class as the
+                    // train hazard texture. Merge poc bundle
+                    // prefabs while the bundle is still
+                    // loaded (SwitchGraft.Preload precedent:
+                    // LoadAllAssets<GameObject> on poc).
+                    // Fail-open: any failure leaves the
+                    // level-ref snapshot standing.
+                    int bundleAdded = 0;
+                    try
+                    {
+                        foreach (AssetBundle bundle in
+                                 AssetBundle
+                                     .GetAllLoadedAssetBundles())
+                        {
+                            if (bundle == null ||
+                                bundle.name == null ||
+                                !bundle.name.ToLowerInvariant()
+                                    .Contains("poc"))
+                                continue;
+                            foreach (GameObject go in
+                                     bundle
+                                     .LoadAllAssets<GameObject>())
+                            {
+                                if (go == null ||
+                                    string.IsNullOrEmpty(go.name))
+                                    continue;
+                                if (!s_prefabSnapshot
+                                        .ContainsKey(go.name))
+                                {
+                                    s_prefabSnapshot[go.name] = go;
+                                    bundleAdded++;
+                                }
+                            }
+                        }
+                    }
+                    catch (Exception ex2)
+                    {
+                        Debug.Log(kTag + " poc prefab merge" +
+                            " failed (fail open): " +
+                            ex2.Message);
+                    }
+                    Debug.Log(kTag + " prefab snapshot: " + s_prefabSnapshot.Count + " GameObjects (level refs " + levelRefs + ", poc bundle +" + bundleAdded + ")");
                 }
                 catch (Exception ex)
                 {

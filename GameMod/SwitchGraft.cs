@@ -369,6 +369,69 @@ namespace GameMod
                 " in PostLoadCleanup prefix");
         }
 
+        // Dec 24 2026 train-texture fix (Jason flight on
+        // 6960430F: trains working, hazard texture across
+        // all of it). Mechanism: poc has no newtrainside/
+        // trainwindows/carcombo* (45 of 63 graft textures
+        // missing, census in converter
+        // tools/export_graft_textures_dec24.py) and the old
+        // MaterialFor cloned donor mat_prop_newswitch_0
+        // (main tex prop_tex_switchcautionstripe) WITHOUT
+        // clearing mainTexture, so every missing graft
+        // texture rendered as caution stripe while the log
+        // claimed "donor material untextured".
+        // Loader order now: poc harvested -> embedded real
+        // D3 texture (Resources/graft_tex_<key>.png, hog
+        // .ogf decode, ScriptedFaceSwaps precedent; no poc
+        // rebuild) -> donor with mainTexture CLEARED and a
+        // loud MISSING log. Never inherit donor texture.
+        private static Texture2D EmbeddedGraftTexture(
+            string key)
+        {
+            try
+            {
+                string resName = "GameMod.Resources.graft_tex_" +
+                    key + ".png";
+                using (System.IO.Stream stream =
+                    System.Reflection.Assembly
+                        .GetExecutingAssembly()
+                        .GetManifestResourceStream(resName))
+                {
+                    if (stream == null)
+                        return null;
+                    byte[] bytes = new byte[stream.Length];
+                    int read = 0;
+                    while (read < bytes.Length)
+                    {
+                        int n = stream.Read(bytes, read,
+                            bytes.Length - read);
+                        if (n <= 0) break;
+                        read += n;
+                    }
+                    if (read != bytes.Length)
+                        return null;
+                    var tex = new Texture2D(2, 2,
+                        TextureFormat.ARGB32, false);
+                    if (!ImageConversion.LoadImage(tex, bytes))
+                    {
+                        UnityEngine.Object.Destroy(tex);
+                        return null;
+                    }
+                    tex.name = "graft_tex_" + key;
+                    tex.wrapMode = TextureWrapMode.Repeat;
+                    tex.filterMode = FilterMode.Bilinear;
+                    return tex;
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " embedded graft texture " +
+                    key + " load failed (fail open): " +
+                    ex.Message);
+                return null;
+            }
+        }
+
         internal static Material MaterialFor(string texName,
             Material carrierDonor = null)
         {
@@ -378,10 +441,16 @@ namespace GameMod
             if (s_materials.TryGetValue(key, out mat))
                 return mat;
             Texture2D tex;
+            string source = "poc";
             if (!s_textures.TryGetValue("prop_tex_" + key,
                     out tex) &&
                 !s_textures.TryGetValue(key, out tex))
-                tex = null;
+            {
+                tex = EmbeddedGraftTexture(key);
+                source = tex != null ? "embedded" : "MISSING";
+                if (tex != null)
+                    s_textures["prop_tex_" + key] = tex;
+            }
             Material donor = key == "antlite000" &&
                 s_antliteDonor != null
                 ? s_antliteDonor : s_donor;
@@ -393,12 +462,27 @@ namespace GameMod
                 return null;
             mat = new Material(donor);
             mat.name = "mat_d3switch_" + key;
+            // Always assign, including null: a missing
+            // texture must never inherit the donor's
+            // caution-stripe mainTexture (Dec 24 hazard
+            // train). Emission/gloss slots cleared too.
+            mat.mainTexture = tex;
+            foreach (string prop in new[]
+                     { "_EmissionMap", "_MetallicGlossMap",
+                       "_BumpMap", "_OcclusionMap",
+                       "_ParallaxMap", "_DetailAlbedoMap",
+                       "_DetailMask", "_DetailNormalMap",
+                       "_SpecGlossMap" })
+                if (mat.HasProperty(prop))
+                    mat.SetTexture(prop, null);
             if (tex != null)
-                mat.mainTexture = tex;
+                Debug.Log(kTag + " graft texture " + texName +
+                    " source=" + source);
             else
-                Debug.Log(kTag + " texture " + texName +
-                    " not in poc; donor material untextured" +
-                    " (named earmark)");
+                Debug.Log(kTag + " graft texture " + texName +
+                    " MISSING (not in poc, not embedded);" +
+                    " donor material texture CLEARED," +
+                    " untextured (named earmark)");
             s_materials[key] = mat;
             return mat;
         }
