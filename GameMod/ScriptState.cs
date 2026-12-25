@@ -155,17 +155,59 @@ namespace GameMod
     [HarmonyPatch(typeof(Robot), "set_AI_mode")]
     public class Robot_set_AI_mode_GhostGate
     {
-        static void Prefix(Robot __instance,
-            ref AIModeType mode)
+        // Dec 25 2026 companion hazard (verified):
+        // rewriting mode=ASLEEP and letting stock run
+        // recurses MaybeExitAsleep -> set_AI_mode(wake)
+        // -> GhostGate(ASLEEP) -> stock tail
+        // MaybeExitAsleep forever on a still-ghosted
+        // robot with target visible / always-pathfind,
+        // any type, even submode NULL. Short-circuit:
+        // park directly, never run stock set_AI_mode.
+        static bool Prefix(Robot __instance,
+            ref AIModeType mode, ref bool __result)
         {
             try
             {
-                if (mode != AIModeType.ASLEEP &&
-                    mode != AIModeType.DYING &&
+                if (mode != AIModeType.DYING &&
                     ScriptState.IsGhostedRobot(__instance))
-                    mode = AIModeType.ASLEEP;
+                {
+                    __instance.AI_mode = AIModeType.ASLEEP;
+                    if (__instance.AI_submode ==
+                            AISubmodeType.LURKING)
+                        __instance.AI_submode =
+                            AISubmodeType.WANDER;
+                    __instance.target_visible = 0;
+                    __instance.prior_target_visible = 0;
+                    __result = false;
+                    return false;
+                }
             }
             catch (Exception) { }
+            return true;
+        }
+    }
+
+    // Dec 25 2026: UpdateVisibility was not ghost-gated
+    // (UpdateTargetInfo was), so a ghosted robot could
+    // acquire target_visible and feed MaybeExitAsleep.
+    [HarmonyPatch(typeof(Robot), "UpdateVisibility")]
+    public class Robot_UpdateVisibility_GhostGate
+    {
+        static bool Prefix(Robot __instance,
+            ref int __result)
+        {
+            try
+            {
+                if (ScriptState.IsGhostedRobot(__instance))
+                {
+                    __instance.target_visible = 0;
+                    __instance.prior_target_visible = 0;
+                    __result = 0;
+                    return false;
+                }
+            }
+            catch (Exception) { }
+            return true;
         }
     }
 
@@ -5538,6 +5580,11 @@ namespace GameMod
                                 AISubmodeType.LURKING)
                             parked.AI_submode =
                                 AISubmodeType.WANDER;
+                        parked.target_visible = 0;
+                        parked.prior_target_visible = 0;
+                        parked.m_recently_hit = false;
+                        parked.m_collided_with_player =
+                            false;
                         if (parked.c_rigidbody != null)
                             parked.c_rigidbody.velocity =
                                 Vector3.zero;
