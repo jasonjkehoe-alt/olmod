@@ -326,6 +326,42 @@ namespace GameMod
             s_currentProd = null;
         }
 
+        // Pure (verifier): a 2-slot enemy matcen needs
+        // rotation identity when the spawned stock type
+        // cannot disambiguate the prod -- different
+        // gnames sharing one EnemyType (L5 squid(CED)/
+        // Squidnew both RECOILB), or either sidecar
+        // enemy_type missing (matcen-only prods carry
+        // null; 22 matcens campaign-wide). Mixed-type
+        // pairs keep the stock probability + ChooseProd
+        // path untouched (L2 control).
+        internal static bool ShouldRotateAmbiguous(
+            string gname1, string gname2,
+            string type1, string type2)
+        {
+            if (string.IsNullOrEmpty(gname1) ||
+                string.IsNullOrEmpty(gname2) ||
+                gname1 == gname2)
+                return false;
+            return string.IsNullOrEmpty(type1) ||
+                   string.IsNullOrEmpty(type2) ||
+                   type1 == type2;
+        }
+
+        // Pure (verifier): slot carrier type -- sidecar
+        // enemy_type when carried, else the stock
+        // matcen spawnable slot the converter emitted
+        // for that prod (never a guessed type).
+        internal static int SlotEnemyTypeInt(
+            string sidecarType, int stockType)
+        {
+            int v;
+            if (!string.IsNullOrEmpty(sidecarType) &&
+                TryParseEnemyType(sidecarType, out v))
+                return v;
+            return stockType;
+        }
+
         internal static string RotationProdFor(RobotMatcen m)
         {
             if (m != null && m == s_currentMatcen)
@@ -458,19 +494,34 @@ namespace GameMod
                          rec.ProdSlots)
                     if (slot.Kind == "enemy")
                         enemy.Add(slot);
-                if (enemy.Count <= 2)
+                // Dec 24 L5: 2-slot ambiguous pairs rotate
+                // too (identity follows the chosen prod;
+                // BotWeapons/RobotHp/RobotAi/skin/graft
+                // all consult RotationProdFor first).
+                bool ambiguousPair = enemy.Count == 2 &&
+                    ShouldRotateAmbiguous(
+                        enemy[0].Name, enemy[1].Name,
+                        EnemyTypeFor(data, enemy[0].Name),
+                        EnemyTypeFor(data, enemy[1].Name));
+                if (enemy.Count <= 2 && !ambiguousPair)
                     return;
                 var rot = new Rotation
                 {
                     Record = rec,
                     Matcen = matcen,
                 };
-                foreach (D3Sidecar.ProdSlot slot in enemy)
+                for (int si = 0; si < enemy.Count; si++)
                 {
+                    D3Sidecar.ProdSlot slot = enemy[si];
                     string etype = EnemyTypeFor(data, slot.Name);
-                    int etypeInt;
-                    if (etype == null ||
-                        !TryParseEnemyType(etype, out etypeInt))
+                    int stockType = si == 0
+                        ? matcen.m_spawnable_robot_1
+                        : si == 1
+                            ? matcen.m_spawnable_robot_2
+                            : -1;
+                    int etypeInt = SlotEnemyTypeInt(
+                        etype, stockType);
+                    if (etypeInt < 0)
                     {
                         Debug.Log(kTag + " rotation " +
                             (rec.Name ?? "?") + " slot " +
@@ -481,7 +532,9 @@ namespace GameMod
                     rot.Slots.Add(slot);
                     rot.EnemyTypes.Add(etypeInt);
                 }
-                if (rot.Slots.Count <= 2)
+                if (rot.Slots.Count <= 2 && !ambiguousPair)
+                    return;
+                if (ambiguousPair && rot.Slots.Count != 2)
                     return;
                 // Alive cap: D3 max_alive_children when the
                 // data carries one, else the sum of per-slot

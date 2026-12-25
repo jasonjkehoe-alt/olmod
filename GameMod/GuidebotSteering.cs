@@ -626,6 +626,7 @@ namespace GameMod
         // Last destination-log key (change-only throttle for
         // LogDestination, below).
         private static string s_lastDestLog;
+        private static int s_lastDestLogFrame = -1000000;
 
         // Portal-crossing fix (Nov 22), part 4 -- the 803->41 velocity
         // question. m_collided_robot_stay_count (decompile L89394)
@@ -3921,6 +3922,14 @@ namespace GameMod
                     return;
                 }
                 s_lastDestLog = key;
+                // Dec 24 L5: dest flip-flop logged 41,780
+                // GuidebotSteering lines in one session.
+                // Rate-limit dest lines to 1 per 120
+                // frames; stuck-watch keeps its own 50.
+                if (Time.frameCount -
+                        s_lastDestLogFrame < 120)
+                    return;
+                s_lastDestLogFrame = Time.frameCount;
                 Vector3 vel2 = GetBotVelocity(bot);
                 int robotStay2 = GetCollidedRobotStayCount(bot);
                 int stay2 = GetCollidedStayCount(bot);

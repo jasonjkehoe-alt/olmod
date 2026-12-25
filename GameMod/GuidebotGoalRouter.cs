@@ -105,6 +105,28 @@ namespace GameMod
             return true;
         }
 
+        // Pure (verifier): may GuideBot fetch-route to a
+        // candidate goal when the top active goal is
+        // NOT_LOC_BASED? Dec 24 L5 flight: top goal
+        // Keep-3-Reactors (prio 2, defend/timer) was
+        // skipped and GuideBot led Jason to Escape
+        // (prio 3) for the whole defend phase, to an
+        // exit Dallas unlocks only at 720 s. A worse-
+        // priority location goal must not pre-empt a
+        // defend current goal; equal/ahead priority
+        // sub-goals still route (umbrella shape).
+        // Second cases: L10 NotLoc prio 2 sits behind
+        // prio 0/1 location goals (top is location,
+        // unaffected); L14 NotLoc prio 12 last.
+        internal static bool MayRoutePastNotLoc(
+            int topPriority, bool topNotLoc,
+            int candidatePriority)
+        {
+            if (!topNotLoc)
+                return true;
+            return candidatePriority <= topPriority;
+        }
+
         // Pure target-resolution core (reflection-driven by offline
         // verifier without Unity scene objects).
         internal static GoalTargetResolution ResolveGoalTargetCore(
@@ -125,15 +147,18 @@ namespace GameMod
             int topPriority = activeGoals[0].Priority;
             bool topSecondary = activeGoals[0].Secondary;
 
+            bool topNotLoc =
+                (activeGoals[0].Flags & kFlagNotLocBased) != 0;
             foreach (D3Sidecar.GoalRecord goal in activeGoals)
             {
                 if ((goal.Flags & kFlagNotLocBased) != 0)
                 {
                     sawNotLoc = true;
-                    // If this is the sole top-priority primary, keep scanning
-                    // for any sibling/sub-goal before concluding not-loc-based.
                     continue;
                 }
+                if (!MayRoutePastNotLoc(topPriority,
+                        topNotLoc, goal.Priority))
+                    continue;
                 if ((goal.Flags & kFlagGbDoesntKnowLoc) != 0)
                 {
                     sawNoNav = true;
