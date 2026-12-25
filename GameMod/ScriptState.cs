@@ -152,6 +152,35 @@ namespace GameMod
     // MaybeFire (BotWeapons) and evader steering carry
     // the same IsGhostedRobot read. Unghost clears the
     // tag first, then RevealRobot wakes it normally.
+    // Dec 25 2026: prior_target_visible /
+    // m_collided_with_player are private on Robot
+    // (reflection-verified); clear wake flags generally.
+    internal static class RobotWakeFlags
+    {
+        private static readonly FieldInfo s_prior =
+            AccessTools.Field(typeof(Robot),
+                "prior_target_visible");
+        private static readonly FieldInfo s_collided =
+            AccessTools.Field(typeof(Robot),
+                "m_collided_with_player");
+
+        internal static void Clear(Robot r)
+        {
+            if (r == null)
+                return;
+            r.target_visible = 0;
+            r.m_recently_hit = false;
+            try
+            {
+                if (s_prior != null)
+                    s_prior.SetValue(r, 0);
+                if (s_collided != null)
+                    s_collided.SetValue(r, false);
+            }
+            catch (Exception) { }
+        }
+    }
+
     [HarmonyPatch(typeof(Robot), "set_AI_mode")]
     public class Robot_set_AI_mode_GhostGate
     {
@@ -176,8 +205,7 @@ namespace GameMod
                             AISubmodeType.LURKING)
                         __instance.AI_submode =
                             AISubmodeType.WANDER;
-                    __instance.target_visible = 0;
-                    __instance.prior_target_visible = 0;
+                    RobotWakeFlags.Clear(__instance);
                     __result = false;
                     return false;
                 }
@@ -200,8 +228,7 @@ namespace GameMod
             {
                 if (ScriptState.IsGhostedRobot(__instance))
                 {
-                    __instance.target_visible = 0;
-                    __instance.prior_target_visible = 0;
+                    RobotWakeFlags.Clear(__instance);
                     __result = 0;
                     return false;
                 }
@@ -5580,11 +5607,7 @@ namespace GameMod
                                 AISubmodeType.LURKING)
                             parked.AI_submode =
                                 AISubmodeType.WANDER;
-                        parked.target_visible = 0;
-                        parked.prior_target_visible = 0;
-                        parked.m_recently_hit = false;
-                        parked.m_collided_with_player =
-                            false;
+                        RobotWakeFlags.Clear(parked);
                         if (parked.c_rigidbody != null)
                             parked.c_rigidbody.velocity =
                                 Vector3.zero;
