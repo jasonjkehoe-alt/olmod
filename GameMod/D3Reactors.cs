@@ -54,6 +54,10 @@ namespace GameMod
             public GameObject Go;
             public Destroyable Destroyable;
             public float LastHp;
+            public bool AnimOn;
+            public Light Glow;
+            public List<Material> GlowMats =
+                new List<Material>();
         }
 
         private static readonly List<Entity> s_entities =
@@ -290,6 +294,7 @@ namespace GameMod
                     dest.m_special_index = -1;
                     e.Go = go;
                     e.Destroyable = dest;
+                    BuildGlow(e, go, size);
                     e.LastHp = dest.m_hp;
                     s_entities.Add(e);
                     Debug.Log(kTag + " building entity " +
@@ -308,6 +313,126 @@ namespace GameMod
             {
                 s_driver = new GameObject("D3ReactorsDriver");
                 s_driver.AddComponent<D3ReactorsDriver>();
+            }
+        }
+
+        // Lit state (Dec 25 2026): graft materials clear
+        // emission (SwitchGraft.MaterialFor), so the real
+        // D3 blue-flare $facing rectangles rendered dark
+        // and no light existed -- reactors "not on".
+        // Clone flare/glow/matcen-textured materials per
+        // entity, drive emission from the same texture,
+        // add a point light coloured by texture name
+        // (blue flare -> blue). On/off follows Dallas
+        // play_anim (SetAnimState); pulse is presentation
+        // earmark, flight judges intensity.
+        private static void BuildGlow(Entity e, GameObject go,
+            Vector3 size)
+        {
+            try
+            {
+                Color col = Color.white;
+                bool any = false;
+                foreach (MeshRenderer mr in
+                         go.GetComponentsInChildren
+                             <MeshRenderer>(true))
+                {
+                    Material[] mats = mr.sharedMaterials;
+                    bool changed = false;
+                    for (int i = 0; i < mats.Length; i++)
+                    {
+                        Material m = mats[i];
+                        if (m == null || m.mainTexture == null)
+                            continue;
+                        string tn = (m.name + " " +
+                            m.mainTexture.name)
+                            .ToLowerInvariant();
+                        if (!tn.Contains("flare") &&
+                            !tn.Contains("glow") &&
+                            !tn.Contains("matcen"))
+                            continue;
+                        Material clone = new Material(m);
+                        clone.name = m.name + "_lit_" + e.Name;
+                        if (clone.HasProperty("_EmissionMap"))
+                            clone.SetTexture("_EmissionMap",
+                                m.mainTexture);
+                        if (clone.HasProperty("_EmissionColor"))
+                            clone.SetColor("_EmissionColor",
+                                Color.black);
+                        clone.EnableKeyword("_EMISSION");
+                        mats[i] = clone;
+                        e.GlowMats.Add(clone);
+                        changed = true;
+                        any = true;
+                        if (tn.Contains("blue"))
+                            col = new Color(0.35f, 0.6f, 1f);
+                        else if (tn.Contains("red"))
+                            col = new Color(1f, 0.35f, 0.25f);
+                        else if (tn.Contains("green"))
+                            col = new Color(0.35f, 1f, 0.5f);
+                    }
+                    if (changed)
+                        mr.sharedMaterials = mats;
+                }
+                if (!any)
+                    return;
+                var lightGo = new GameObject("D3BuildingGlow");
+                lightGo.transform.SetParent(go.transform, false);
+                lightGo.transform.localPosition =
+                    new Vector3(0f, size.y * 0.25f, 0f);
+                Light li = lightGo.AddComponent<Light>();
+                li.type = LightType.Point;
+                li.color = col;
+                li.range = Math.Max(size.x, size.z) * 2.2f;
+                li.intensity = 0f;
+                li.enabled = false;
+                e.Glow = li;
+                Debug.Log(kTag + " " + e.Name + " glow built: " +
+                    e.GlowMats.Count + " emission material(s), " +
+                    "light range=" + li.range + " (off until " +
+                    "Dallas play_anim).");
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " glow build " + e.Name +
+                    " failed (fail open): " + ex.Message);
+            }
+        }
+
+        internal static void SetAnimState(string name, bool on)
+        {
+            Entity e = ByName(name);
+            if (e == null)
+                return;
+            if (e.AnimOn != on)
+                Debug.Log(kTag + " " + name + " anim/lit " +
+                    (on ? "ON (Dallas play_anim loop)"
+                        : "OFF (Dallas play_anim stop)"));
+            e.AnimOn = on;
+        }
+
+        internal static void TickVisuals()
+        {
+            foreach (Entity e in s_entities)
+            {
+                bool alive = e.Destroyable != null &&
+                    e.Destroyable.m_alive;
+                bool on = e.AnimOn && alive;
+                float pulse = on
+                    ? 0.85f + 0.3f * Mathf.Sin(
+                        Time.time * 2.4f +
+                        e.Pos.x * 0.01f)
+                    : 0f;
+                if (e.Glow != null)
+                {
+                    e.Glow.enabled = on;
+                    e.Glow.intensity = 1.6f * pulse;
+                }
+                foreach (Material m in e.GlowMats)
+                    if (m != null &&
+                        m.HasProperty("_EmissionColor"))
+                        m.SetColor("_EmissionColor",
+                            Color.white * (1.4f * pulse));
             }
         }
 

@@ -351,6 +351,7 @@ namespace GameMod
         private Robot m_robot;
         private string m_gname;
         private bool m_goal;
+        private bool m_suppressGoal;
         private bool m_dodge;
         private float m_circleM;
         private float m_combatSpeed;
@@ -462,6 +463,16 @@ namespace GameMod
 
         internal bool GoalDriven { get { return m_goal; } }
 
+        // Dec 25 2026: Dallas persistent objective
+        // (aAIFlags 64 + ai_set_target building) owns
+        // steering; Evader player-circle must not fight
+        // it (L5 flight: bots clustered/died slowly,
+        // never reached reactors). Dodge still stands.
+        internal void SuppressGoal(bool suppress)
+        {
+            m_suppressGoal = suppress;
+        }
+
         internal bool DodgeDriven { get { return m_dodge; } }
 
         internal void SetTargetPos(Vector3 pos)
@@ -542,7 +553,7 @@ namespace GameMod
                 desired = m_dodgeDir;
                 speed = m_dodgeSpeed;
             }
-            else if (m_goal && m_hasTarget &&
+            else if (m_goal && !m_suppressGoal && m_hasTarget &&
                      Time.time - m_targetTime <= 0.5f)
             {
                 Vector3 pos = transform.position;
