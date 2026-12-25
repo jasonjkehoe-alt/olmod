@@ -169,6 +169,107 @@ namespace GameMod
         }
     }
 
+    // Dec 25 2026 L3 SuperThief hard crash: stock
+    // set_AI_mode never clears AI_submode LURKING for
+    // non-lurking modes, and its tail calls
+    // MaybeExitAsleep when ASLEEP or submode LURKING;
+    // MaybeExitAsleep (target visible) calls
+    // set_AI_mode(APPROACH/SEARCHING), whose tail
+    // recurses forever on the stale LURKING submode
+    // (stack overflow; stock counter only logs).
+    // Entry class is general: CLAW/AMBUSH/etc carrier
+    // parked ASLEEP by ghosting (submode untouched),
+    // then unghosted and seen; also AMBUSH re-entry
+    // while visible. Census: L1 EndSquids, L3
+    // SuperThief, L4 mercs, L10 ambush ghosts.
+    // Guard, two layers, all robots:
+    // 1) clear stale LURKING -> WANDER before stock
+    //    runs for a non-lurking requested mode
+    //    (lurking entries still get LURKING from the
+    //    stock switch). Low priority so GhostGate /
+    //    Evader / Relentless redirects are seen final.
+    // 2) per-robot re-entrancy depth cap: depth 0 and
+    //    the legitimate MaybeExit nested call (1) run;
+    //    depth >=2 is blocked (skip original), final
+    //    mode stays the depth-1 wake mode.
+    // Stock signatures reflection-verified Dec 25:
+    // Robot.set_AI_mode(AIModeType, Single) -> Boolean,
+    // AI_submode AISubmodeType {LURKING, WANDER}.
+    [HarmonyPatch(typeof(Robot), "set_AI_mode")]
+    [HarmonyPriority(100)]
+    public class Robot_set_AI_mode_LurkingGuard
+    {
+        private static readonly
+            Dictionary<Robot, int> s_depth =
+                new Dictionary<Robot, int>();
+        private static bool s_loggedBlock;
+
+        internal static bool IsLurkingMode(AIModeType mode)
+        {
+            return mode == AIModeType.AMBUSH ||
+                mode == AIModeType.SNIPER ||
+                mode == AIModeType.CLAW ||
+                mode == AIModeType.COWARD ||
+                mode == AIModeType.BOSS1 ||
+                mode == AIModeType.BOSS2 ||
+                mode == AIModeType.DETONATOR;
+        }
+
+        static bool Prefix(Robot __instance,
+            AIModeType mode, ref bool __state)
+        {
+            __state = false;
+            try
+            {
+                if (__instance == null)
+                    return true;
+                int depth;
+                s_depth.TryGetValue(__instance, out depth);
+                if (depth >= 2)
+                {
+                    if (!s_loggedBlock)
+                    {
+                        s_loggedBlock = true;
+                        Debug.Log("[D3LurkingGuard] blocked " +
+                            "set_AI_mode re-entrancy depth " +
+                            depth + " mode=" + mode +
+                            " (stale LURKING recursion cap)");
+                    }
+                    return false;
+                }
+                if (!IsLurkingMode(mode) &&
+                    __instance.AI_submode ==
+                        AISubmodeType.LURKING)
+                    __instance.AI_submode =
+                        AISubmodeType.WANDER;
+                s_depth[__instance] = depth + 1;
+                __state = true;
+                return true;
+            }
+            catch (Exception) { return true; }
+        }
+
+        static void Finalizer(Robot __instance,
+            bool __state)
+        {
+            try
+            {
+                if (!__state || __instance == null)
+                    return;
+                int depth;
+                if (s_depth.TryGetValue(__instance,
+                        out depth))
+                {
+                    if (depth <= 1)
+                        s_depth.Remove(__instance);
+                    else
+                        s_depth[__instance] = depth - 1;
+                }
+            }
+            catch (Exception) { }
+        }
+    }
+
     [HarmonyPatch(typeof(Robot), "UpdateTargetInfo")]
     public class Robot_UpdateTargetInfo_GhostGate
     {
@@ -5427,6 +5528,16 @@ namespace GameMod
                     {
                         parked.AI_mode =
                             AIModeType.ASLEEP;
+                        // Dec 25 2026 crash class: a
+                        // lurking carrier (CLAW SuperThief)
+                        // parked ASLEEP kept submode
+                        // LURKING; on unghost+seen stock
+                        // MaybeExitAsleep recursed to stack
+                        // overflow. Park clean.
+                        if (parked.AI_submode ==
+                                AISubmodeType.LURKING)
+                            parked.AI_submode =
+                                AISubmodeType.WANDER;
                         if (parked.c_rigidbody != null)
                             parked.c_rigidbody.velocity =
                                 Vector3.zero;
