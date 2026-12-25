@@ -8644,7 +8644,8 @@ namespace GameMod
                     // anim_carrier and keep the old derivation.
                     derivablePhysical = active &&
                         (action.AnimCarrier == "general" ||
-                         action.AnimCarrier == "moving_child");
+                         action.AnimCarrier == "moving_child" ||
+                         action.AnimCarrier == "building_graft");
                 if ((op == "ghost" || op == "hide" ||
                      op == "cloak" || op == "uncloak") &&
                     targetType != "ENEMY" && targetType != "ITEM")
@@ -9725,6 +9726,8 @@ namespace GameMod
                     ((playback == "general"
                       || playback == "hand_existing")
                      && carrier == "moving_sm")
+                    || (playback == "general"
+                        && carrier == "building_graft")
                     || (playback == "stock_fallback"
                         && carrier == "stock_rig")
                     || (playback == "no_carrier"
