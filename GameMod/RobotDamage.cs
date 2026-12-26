@@ -100,7 +100,7 @@ namespace GameMod
                     " at difficulty " + difficulty +
                     " (D3 bot tier " +
                     D3Difficulty.MapLevel(difficulty) +
-                    ", +1 shift Dec 17 2026)" +
+                    ", D3-true tiers Dec 26 2026)" +
                     " (correction x" + s_correction +
                     " over stock dl_hp_scale)");
             }

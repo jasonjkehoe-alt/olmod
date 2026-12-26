@@ -9,20 +9,21 @@ namespace GameMod
     // ladder plus Insane+ at 5 (NUM_DIFFICULTY_LEVELS=6 in
     // the real Assembly-CSharp.dll, ILSpy Dec 17 2026).
     //
-    // BOT TUNING SHIFT (Jason, Dec 17 2026: 07:23 CT
-    // "Hotshot feel on Trainee" +2 tiers, flight-judged too
-    // hard; 11:02 CT revised to +1 tier "Rookie feel"):
-    // the BOT-side mapping is shifted +1 tier --
-    // Overload Trainee(0) plays D3 Rookie(1) bot values,
-    // Rookie(1)->Hotshot(2), Hotshot(2)->Ace(3),
-    // Ace(3)/Insane(4)/Insane+(5)->Insane(4) capped, no
-    // invented beyond-Insane values. Monotonic
-    // non-decreasing. This
-    // covers damage-to-robots (effective HP), AI speed/
-    // dodge/circle/vis, bot weapon speed and homing -- every
-    // consumer of MapLevel below. Shield/energy PICKUP
-    // amounts are NOT bots and stay on the identity mapping
-    // (MapPickupLevel): Trainee pickups stay generous.
+    // BOT TUNING SHIFT REMOVED (Jason, Dec 26 2026 ~07:37 CT:
+    // "removing the special tuning to make trainee harder...
+    // It's always easier to play on a harder skill level as
+    // long as 'insane' is hard for any vet pilot"). The Dec 17
+    // +1 tier shift (Trainee played D3 Rookie bot values, etc.)
+    // is gone GLOBALLY, all levels: MapLevel is now the
+    // identity mapping, each Overload tier = the same D3 tier
+    // (Trainee 0 .. Insane 4; Insane+ 5 clamps to D3 Insane,
+    // no invented beyond-Insane values). This covers
+    // damage-to-robots (effective HP), AI speed/dodge/circle/
+    // vis, bot weapon speed and homing -- every consumer of
+    // MapLevel below. Shield/energy PICKUP amounts were never
+    // shifted and stay identity (MapPickupLevel). Reactor /
+    // objective damage stays difficulty-exempt (D3
+    // OIF_NO_DIFF_SCALE_DAMAGE; objective_dps unscaled).
     // Stock Overload dl_* scales that are not netted here
     // (dl_player_damage taken, dl_refire, dl_aim, dl_turn)
     // still read the player's chosen Overload difficulty,
@@ -141,21 +142,19 @@ namespace GameMod
         internal const float kShieldEnergyBonus = 12f;
 
         // Overload difficulty (0..5) -> D3 BOT difficulty
-        // (0..4), shifted +1 tier and capped at Insane
-        // (Jason Dec 17 2026 11:02 CT, header note):
-        // 0->1 Rookie, 1->2 Hotshot, 2->3 Ace,
-        // 3..5->4 Insane. Pure, offline-verifier driven.
+        // (0..4): identity, D3-true tiers (Dec 26 2026 shift
+        // removal, header note): 0 Trainee, 1 Rookie,
+        // 2 Hotshot, 3 Ace, 4 Insane, 5 Insane+ clamps to
+        // D3 Insane. Pure, offline-verifier driven.
         internal static int MapLevel(int overloadDifficulty)
         {
-            int d3 = overloadDifficulty + 1;
-            if (d3 < 1) return 1;
-            if (d3 > 4) return 4;
-            return d3;
+            if (overloadDifficulty < 0) return 0;
+            if (overloadDifficulty > 4) return 4;
+            return overloadDifficulty;
         }
 
         // Shield/energy pickup mapping: identity (pickups
-        // are not bots; the Dec 17 shift does not touch
-        // them), 5 clamped to 4. Pure.
+        // are not bots), 5 clamped to 4. Pure.
         internal static int MapPickupLevel(
             int overloadDifficulty)
         {
@@ -226,11 +225,11 @@ namespace GameMod
 
         // Multiplier applied to incoming robot damage so the
         // net scaling (stock dl_hp_scale hit-side x this)
-        // equals the shifted D3 Diff_robot_damage table
-        // (MapLevel +1, Dec 17 2026). Pure. Overload
-        // Trainee net 1.5 (correction 1.5/1.45), Rookie net
-        // 1.0 (1.0/1.2), Hotshot net 0.8, Ace and up net
-        // 0.6 capped.
+        // equals the D3 Diff_robot_damage table (identity
+        // MapLevel, Dec 26 2026). Pure. Overload Trainee
+        // net 2.75 (correction 2.75/1.45), Rookie net 1.5
+        // (1.5/1.2), Hotshot net 1.0, Ace net 0.8, Insane
+        // and Insane+ net 0.6.
         internal static float RobotDamageCorrection(
             int overloadDifficulty)
         {
@@ -249,7 +248,7 @@ namespace GameMod
             { 1.2f, 1.1f, 1.0f, 0.9f, 0.8f, 0.8f };
 
         // Multiplier applied to barrel-blast damage into a
-        // Destroyable so the net scaling equals the shifted D3
+        // Destroyable so the net scaling equals the D3
         // Diff_robot_damage table (D3 ApplyDamageToGeneric
         // scales clutter exactly like robots). Pure.
         internal static float DestroyableDamageCorrection(
@@ -303,8 +302,7 @@ namespace GameMod
         // Diff_ai_speed (AImain.cpp:3785-3786), so the
         // scalar on the raw dodge speed is the product.
         // D3 Trainee 0.14, Rookie 0.24, Hotshot 1.0,
-        // Insane 1.8; under the Dec 17 +1 shift Overload
-        // Trainee gets the Rookie 0.24. Pure.
+        // Ace 1.375, Insane 1.8 (identity tiers). Pure.
         internal static float DodgeGoalScalar(
             int overloadDifficulty)
         {
