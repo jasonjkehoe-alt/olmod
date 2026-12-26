@@ -355,8 +355,9 @@ namespace GameMod
         {
             try
             {
-                if (ScriptState.IsObjectiveRobot(robot))
+                if (ScriptState.IsRelevanceExempt(robot))
                 {
+                    ScriptState.HealPendingOutside(robot);
                     __result = true;
                     return false;
                 }
@@ -374,7 +375,7 @@ namespace GameMod
         {
             try
             {
-                if (ScriptState.IsObjectiveRobot(
+                if (ScriptState.IsRelevanceExempt(
                         cur_robot))
                     force_active = true;
             }
@@ -555,6 +556,12 @@ namespace GameMod
                 new Dictionary<string, bool>();
             public Dictionary<string, bool> SpewStates =
                 new Dictionary<string, bool>();
+            // Dec 26 save heals: forcefield gate state
+            // key -> "up,done" (additive store line;
+            // old DLLs ignore unknown lines).
+            public Dictionary<string, string>
+                ForcefieldStates =
+                    new Dictionary<string, string>();
             // Dec 24 2026 reactor/timer slice.
             public int ShownTimerId = -1;
             public bool ReactorDisplayInit;
@@ -2480,6 +2487,11 @@ namespace GameMod
                 sb.Append("spewstate ").Append(Enc(kv.Key))
                   .Append(' ')
                   .Append(kv.Value ? '1' : '0').Append('\n');
+            foreach (KeyValuePair<string, string> kv in
+                     store.ForcefieldStates)
+                sb.Append("ffgate ").Append(Enc(kv.Key))
+                  .Append(' ').Append(kv.Value)
+                  .Append('\n');
             // Dec 24 L5 save identity: vehicle matcen
             // enable + Dallas-enabled goals were read on
             // restore but never serialized.
@@ -2670,6 +2682,11 @@ namespace GameMod
                         if (parts.Length == 3)
                             store.SpewStates[Dec(parts[1])] =
                                 parts[2] == "1";
+                        break;
+                    case "ffgate":
+                        if (parts.Length == 3)
+                            store.ForcefieldStates[
+                                Dec(parts[1])] = parts[2];
                         break;
                     case "matcenenabled":
                         if (parts.Length == 3)
@@ -2998,6 +3015,13 @@ namespace GameMod
         private const float kRetrySeconds = 15f;
 
         private static ScriptStateCore.Store s_store;
+        // Dec 26 save heals: this level instance came
+        // from a v2 save restore (forcefield initial_down
+        // must not stomp; consumers built after
+        // ScriptState read this).
+        internal static bool V2RestoreThisLevel;
+        private static bool s_hasObjectiveData;
+        private static float s_orphanOutsideCheckAt;
         private static List<D3Sidecar.ScriptStateActionRecord>
             s_actions = new List<D3Sidecar.ScriptStateActionRecord>();
         private static GameObject s_driver;
@@ -3544,6 +3568,20 @@ namespace GameMod
             // (Dec 23 2026 level-skip latch; reset before
             // any root fires below).
             LevelSessionCore.ResetExit();
+            V2RestoreThisLevel = false;
+            s_hasObjectiveData = false;
+            // Dec 26 recorded-state clears: stale
+            // matcen ON/OFF from a previous level
+            // instance must never leak into a fresh
+            // start or an earlier save. Clear BEFORE
+            // level-start roots fire / restore reapplies
+            // (both re-record from Dallas/store truth).
+            try { D3Vehicles.ClearRecordedStates(); }
+            catch (Exception) { }
+            try { MatcenD3Consumer.ClearRecordedStates(); }
+            catch (Exception) { }
+            try { ForcefieldGates.ClearPendingRecorded(); }
+            catch (Exception) { }
             DoorRevision++;
             ScriptSounds.Reset();
             s_store = null;
@@ -3587,6 +3625,8 @@ namespace GameMod
             D3SaveState.ClearStalePending(data.LevelTag);
             bool v2Restore =
                 D3SaveState.HasPendingRestore(data.LevelTag);
+            V2RestoreThisLevel = v2Restore;
+            s_hasObjectiveData = ComputeHasObjectiveData();
             int active = 0;
             var roots = new HashSet<int>();
             foreach (D3Sidecar.ScriptStateActionRecord a in s_actions)
@@ -4149,6 +4189,17 @@ namespace GameMod
             {
                 if (s_store == null)
                     return o;
+                // Dec 26: forcefield gate truth rides
+                // store_text (additive ffgate lines).
+                try
+                {
+                    foreach (KeyValuePair<string, string>
+                                 kv in ForcefieldGates
+                                     .ExportRecorded())
+                        s_store.ForcefieldStates[kv.Key] =
+                            kv.Value;
+                }
+                catch (Exception) { }
                 o["store_text"] =
                     ScriptStateCore.Serialize(s_store, Now());
                 // Timers/pendings as remaining seconds so
@@ -4418,8 +4469,131 @@ namespace GameMod
             }
         }
 
+        // Pure (verifier): a restored pending op that
+        // targets a saved-handle vehicle slot with no
+        // bound vehicle and no template is an orphan --
+        // left queued it hijacks the next vehicle that
+        // binds the slot (Dec 25 save census I7).
+        internal static bool OrphanVehiclePending(
+            bool savedHandle, bool slotBound,
+            bool slotTemplate, string op)
+        {
+            if (!savedHandle || slotBound || slotTemplate)
+                return false;
+            return op == "ai_follow_path_simple" ||
+                   op == "ai_follow_path" ||
+                   op == "clipboard_move" ||
+                   op == "ghost" ||
+                   op == "delete" ||
+                   op == "ai_goto_object";
+        }
+
         private static void ReapplyPhysicalStates()
         {
+            // Dec 26 S2: vehicles/spawners exact restore
+            // FIRST (additive D3State vehicles section,
+            // schema stays 2; absent = legacy heal paths
+            // below). Idempotent inside D3Vehicles.
+            bool vehiclesRestored = false;
+            try
+            {
+                vehiclesRestored = D3Vehicles.RestoreJson(
+                    D3SaveState.PendingSection("vehicles"));
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " vehicles restore " +
+                    "failed (fail open): " + ex.Message);
+            }
+            // Orphan saved-handle pendings purge (I7):
+            // with exact restore their slot is bound and
+            // they survive; legacy saves drop them loud
+            // instead of hijacking the next spawn.
+            try
+            {
+                int purged = 0;
+                for (int i = s_store.PendingList.Count - 1;
+                     i >= 0; i--)
+                {
+                    var p = s_store.PendingList[i];
+                    if (p.Action == null) continue;
+                    int slot = p.Action.TargetSlot;
+                    bool bound = slot >= 0 &&
+                        D3Vehicles.BySlot(slot) != null;
+                    bool tmpl = slot >= 0 &&
+                        D3Vehicles.SlotIsTemplate(slot);
+                    if (OrphanVehiclePending(
+                            p.Action.TargetKind ==
+                                "saved_handle",
+                            bound, tmpl, p.Action.Op))
+                    {
+                        Debug.Log(kTag + " orphan vehicle " +
+                            "pending purged: " +
+                            p.Action.Op + " slot " + slot +
+                            " (no bound vehicle; would " +
+                            "hijack next spawn).");
+                        s_store.PendingList.RemoveAt(i);
+                        purged++;
+                    }
+                }
+                if (purged > 0)
+                    Debug.Log(kTag + " [D3Reconcile] " +
+                        "vehicles orphan pendings purged=" +
+                        purged + " restored=" +
+                        vehiclesRestored + ".");
+            }
+            catch (Exception) { }
+            // Dec 26 S1 spewers: SpewStates were recorded
+            // + serialized but never reapplied (initial
+            // state stomped script toggles on load).
+            try
+            {
+                int spewApplied = 0;
+                foreach (KeyValuePair<string, bool> kv in
+                         s_store.SpewStates)
+                {
+                    bool done = false;
+                    foreach (D3Sidecar
+                                 .ScriptStateActionRecord a
+                             in s_actions)
+                    {
+                        if ((a.Op != "spew_on" &&
+                             a.Op != "spew_off") ||
+                            ScriptStateCore.TargetKey(a) !=
+                                kv.Key)
+                            continue;
+                        SpewerState.SetScriptState(
+                            a.TargetName, a.TargetPos,
+                            a.HasTargetPos, kv.Value,
+                            a.SpewHandle);
+                        done = true;
+                        break;
+                    }
+                    if (!done)
+                        SpewerState.SetScriptState(kv.Key,
+                            Vector3.zero, false, kv.Value);
+                    spewApplied++;
+                }
+                if (spewApplied > 0)
+                    Debug.Log(kTag + " [D3Reconcile] " +
+                        "spewers restored=" + spewApplied +
+                        " degraded=0.");
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " spew reapply failed " +
+                    "(fail open): " + ex.Message);
+            }
+            // Dec 26 S1 forcefields: recorded gate state
+            // (ffgate store lines); gates build after
+            // ScriptState, so ForcefieldGates holds it
+            // pending and applies at its StartLevel.
+            try
+            {
+                ForcefieldGates.RestoreRecorded(
+                    s_store.ForcefieldStates);
+            }
+            catch (Exception) { }
             // Dec 24 L5: matcen toggles reapply on
             // save-load (robot + vehicle consumers).
             foreach (KeyValuePair<string, bool> kv in
@@ -4439,7 +4613,8 @@ namespace GameMod
             // skips EVT_LEVELSTART, leaving trains/cars
             // Active=false forever. Backfill from the
             // fired level-start matcen_state ops.
-            if (s_store.MatcenStates.Count == 0)
+            if (s_store.MatcenStates.Count == 0 &&
+                !vehiclesRestored)
             {
                 int backfilled = 0;
                 foreach (D3Sidecar
@@ -5523,6 +5698,140 @@ namespace GameMod
                 s_objectiveRobotIds.Contains(
                     r.GetInstanceID());
         }
+        // Dec 26 OOW A (iter4 log re-derived): all 156
+        // outside-world warnings were pre-assignment
+        // spawn bursts -- guard-skipped matcen bots
+        // outside every segment, not yet objective, so
+        // the assigned-only exemption never covered
+        // them and stock warned per relevance call
+        // until orphan adoption. Pure (verifier):
+        // pending-objective exemption is narrow --
+        // matcen-spawned, objective-data level, not
+        // done/ghosted, young (<15 s). Placed bots,
+        // old lost bots and non-objective levels still
+        // warn/deactivate normally.
+        internal const float kPendingObjectiveAgeS = 15f;
+        internal static bool PendingObjectiveExempt(
+            bool assigned, bool matcenSpawned,
+            bool objectiveData, bool done, bool ghosted,
+            float ageS)
+        {
+            if (assigned) return true;
+            return matcenSpawned && objectiveData &&
+                   !done && !ghosted && ageS >= 0f &&
+                   ageS < kPendingObjectiveAgeS;
+        }
+        private static bool ComputeHasObjectiveData()
+        {
+            foreach (D3Sidecar.ScriptStateActionRecord a
+                     in s_actions)
+                if (a.ConsumerActive &&
+                    a.Route == "matcen_create" &&
+                    (a.Op == "ai_set_target" ||
+                     a.Op == "ai_follow_path_simple" ||
+                     a.Op == "ai_follow_path"))
+                    return true;
+            return false;
+        }
+        // First relevance-seen time per robot: stock
+        // m_spawn_time is not on the Time.time clock
+        // (engine run2: pending exemption never fired,
+        // OOW burst 75 pre-adoption), so pending age is
+        // min(spawn age, first-seen age).
+        private static readonly Dictionary<int, float>
+            s_pendingFirstSeen =
+                new Dictionary<int, float>();
+        private static readonly HashSet<int>
+            s_pendingDiagIds = new HashSet<int>();
+        internal static bool IsRelevanceExempt(Robot r)
+        {
+            if (r == null) return false;
+            if (IsObjectiveRobot(r)) return true;
+            try
+            {
+                int id = r.GetInstanceID();
+                float firstSeen;
+                if (!s_pendingFirstSeen.TryGetValue(id,
+                        out firstSeen))
+                {
+                    firstSeen = Time.time;
+                    s_pendingFirstSeen[id] = firstSeen;
+                }
+                float spawnAge = Time.time -
+                    r.m_spawn_time;
+                float seenAge = Time.time - firstSeen;
+                float age = spawnAge >= 0f
+                    ? Math.Min(spawnAge, seenAge)
+                    : seenAge;
+                bool exempt = PendingObjectiveExempt(
+                    false,
+                    r.m_spawned_by_matcen != null,
+                    s_hasObjectiveData,
+                    s_objectiveDoneIds.Contains(id),
+                    IsGhostedRobot(r), age);
+                if (!exempt &&
+                    r.m_spawned_by_matcen != null &&
+                    s_pendingDiagIds.Add(id))
+                    Debug.Log(kTag + " pending-objective" +
+                        " NOT exempt bot=" + id +
+                        " spawnAge=" +
+                        spawnAge.ToString("F1") +
+                        " seenAge=" +
+                        seenAge.ToString("F1") +
+                        " objectiveData=" +
+                        s_hasObjectiveData +
+                        " ghosted=" +
+                        IsGhostedRobot(r) + ".");
+                return exempt;
+            }
+            catch (Exception) { return false; }
+        }
+        // Dec 26 OOW A+B: relevance prefix heal for
+        // pending (unassigned) matcen bots. Engine run1
+        // showed the stock outside-world warning fires
+        // per frame between guard-skipped spawn and
+        // orphan adoption, outside the relevance result
+        // itself; healing inside at the first relevance
+        // call stops the burst at the source. Once per
+        // bot per level.
+        private static readonly HashSet<int>
+            s_pendingHealIds = new HashSet<int>();
+        internal static void HealPendingOutside(Robot r)
+        {
+            try
+            {
+                if (r == null || IsObjectiveRobot(r))
+                    return;
+                if (!s_pendingHealIds.Add(
+                        r.GetInstanceID()))
+                    return;
+                bool healed = HealOutsideSpawn(r, null,
+                    "pending-relevance");
+                Debug.Log(kTag + " pending-objective" +
+                    " relevance exemption bot=" +
+                    r.GetInstanceID() + " healed=" +
+                    healed + ".");
+            }
+            catch (Exception) { }
+        }
+        // Pure (verifier) OOW D: outside-segment orphans
+        // adopt immediately (no 2 s age gate, no scan
+        // interval); inside orphans keep both gates.
+        internal static bool OrphanAdoptDue(bool outside,
+            float ageS, float scanDue)
+        {
+            if (outside) return true;
+            return scanDue > 0f && ageS >= 2f;
+        }
+        // Pure (verifier) OOW B: validated heal target
+        // kind -- 1 = inside nav node, 2 = nearest
+        // segment centre, 0 = no heal (already inside).
+        internal static int OutsideHealKind(bool outside,
+            bool insideNodeFound)
+        {
+            if (!outside) return 0;
+            return insideNodeFound ? 1 : 2;
+        }
         private static RobotObjective ObjectiveFor(Robot r)
         {
             foreach (RobotObjective o in s_robotObjectives)
@@ -5539,6 +5848,18 @@ namespace GameMod
             s_robotObjectives.Add(created);
             s_objectiveRobotIds.Add(r.GetInstanceID());
             s_objectiveDoneIds.Remove(r.GetInstanceID());
+            // Dec 26 OOW B: validated spawn heal at
+            // assignment for young matcen bots (before
+            // the first relevance tick can warn).
+            try
+            {
+                if (r.m_spawned_by_matcen != null &&
+                    Time.time - r.m_spawn_time <
+                        kPendingObjectiveAgeS)
+                    HealOutsideSpawn(r, created,
+                        "assignment");
+            }
+            catch (Exception) { }
             return created;
         }
         private static void RemoveObjectiveAt(int i,
@@ -5572,6 +5893,10 @@ namespace GameMod
             s_wakeLogAt.Clear();
             ResetD3ProbeCounters();
             s_segGraphLevel = null;
+            s_navNodeInside.Clear();
+            s_pendingHealIds.Clear();
+            s_pendingFirstSeen.Clear();
+            s_pendingDiagIds.Clear();
             s_doorCache = null;
             s_circDoorCache = null;
         }
@@ -6100,6 +6425,109 @@ namespace GameMod
                 }
             }
             catch (Exception) { }
+        }
+        // Dec 26 OOW B validated spawn heal: an
+        // objective bot outside every segment teleports
+        // to the nearest VALIDATED-INSIDE nav node
+        // within 15 m (the old heal used the nearest
+        // node unchecked -- Matcen34 node 16:5 is itself
+        // outside), else the nearest segment centre.
+        // AssignSegment always lands. Returns true when
+        // teleported. Node inside-ness cached per level.
+        private static readonly Dictionary<string, bool>
+            s_navNodeInside = new Dictionary<string, bool>();
+        private static bool HealOutsideSpawn(Robot robot,
+            RobotObjective o, string why)
+        {
+            try
+            {
+                if (robot == null ||
+                    robot.transform == null)
+                    return false;
+                LevelData ld = GameManager.m_level_data;
+                if (ld == null) return false;
+                Vector3 pos = robot.transform.position;
+                bool outside;
+                int seg = ResolveSegment(ld, pos,
+                    robot.m_current_segment, out outside);
+                if (seg >= 0) AssignSegment(robot, seg);
+                if (!outside) return false;
+                string bestKey = null;
+                Vector3 bestPos = Vector3.zero;
+                float bestDist = 15f;
+                GuidebotBnodes.BNodeGraph g =
+                    GuidebotBnodes.GetGraph();
+                if (g != null && g.Nodes != null)
+                    foreach (KeyValuePair<string, Vector3>
+                                 kv in g.Nodes)
+                    {
+                        float d = Vector3.Distance(pos,
+                            kv.Value);
+                        if (d > bestDist) continue;
+                        bool inside;
+                        if (!s_navNodeInside.TryGetValue(
+                                kv.Key, out inside))
+                        {
+                            bool nodeOutside;
+                            int nodeSeg = ResolveSegment(
+                                ld, kv.Value, -1,
+                                out nodeOutside);
+                            inside = !nodeOutside &&
+                                     nodeSeg >= 0;
+                            s_navNodeInside[kv.Key] =
+                                inside;
+                        }
+                        if (!inside) continue;
+                        bestDist = d;
+                        bestKey = kv.Key;
+                        bestPos = kv.Value;
+                    }
+                int kind = OutsideHealKind(true,
+                    bestKey != null);
+                Vector3 dest;
+                string destDesc;
+                if (kind == 1)
+                {
+                    dest = bestPos;
+                    destDesc = "validated nav node " +
+                        bestKey;
+                }
+                else
+                {
+                    EnsureSegmentGraph(ld);
+                    if (seg < 0 || s_segCenters == null ||
+                        seg >= s_segCenters.Length)
+                        return false;
+                    dest = s_segCenters[seg];
+                    destDesc = "segment " + seg +
+                        " centre (no inside nav node " +
+                        "within 15 m)";
+                }
+                robot.transform.position = dest;
+                if (robot.c_rigidbody != null)
+                    robot.c_rigidbody.velocity =
+                        Vector3.zero;
+                bool destOutside;
+                int destSeg = ResolveSegment(ld, dest,
+                    seg, out destOutside);
+                if (destSeg >= 0)
+                    AssignSegment(robot, destSeg);
+                if (o != null)
+                {
+                    o.HasRoute = false;
+                    o.NextPlanAt = 0f;
+                    o.OutsideHealDone = true;
+                    o.StuckSince = Time.time;
+                    o.StuckPos = dest;
+                }
+                Debug.Log(kTag + " objective bot " +
+                    "outside-spawn heal (" + why + ") to " +
+                    destDesc + " at " + dest +
+                    " validatedInside=" + !destOutside +
+                    " seg=" + destSeg + ".");
+                return true;
+            }
+            catch (Exception) { return false; }
         }
         private static readonly MethodInfo s_setAiMode =
             AccessTools.Method(typeof(Robot),
@@ -6820,47 +7248,19 @@ namespace GameMod
                     AssignSegment(robot, seg);
                 if (outside)
                 {
-                    // Spawn-validity heal on first tick,
-                    // not only after stuck: nudge to the
-                    // nearest D3 nav node (validated
-                    // route point) within 15 m.
+                    // Dec 26 OOW B: validated heal
+                    // (inside nav node else segment
+                    // centre), repeat-gated 10 s as
+                    // iter4 (heal-once was OOW 529).
                     bool healed = false;
                     if (Time.time >= o.NextOutsideHealAt)
                     {
                         o.NextOutsideHealAt =
                             Time.time + 10f;
-                        try
-                        {
-                            GuidebotBnodes.BNodeGraph g =
-                                GuidebotBnodes.GetGraph();
-                            string nk = g == null ? null
-                                : NearestNavNode(g, pos, o);
-                            if (nk != null &&
-                                Vector3.Distance(pos,
-                                    g.Nodes[nk]) <= 15f)
-                            {
-                                robot.transform.position =
-                                    g.Nodes[nk];
-                                pos = g.Nodes[nk];
-                                if (robot.c_rigidbody !=
-                                        null)
-                                    robot.c_rigidbody
-                                        .velocity =
-                                        Vector3.zero;
-                                o.HasRoute = false;
-                                o.NextPlanAt = 0f;
-                                healed = true;
-                                o.OutsideHealDone = true;
-                                Debug.Log(kTag +
-                                    " objective bot " +
-                                    "outside-spawn heal " +
-                                    "to nav node " + nk +
-                                    " at " + pos +
-                                    " target " +
-                                    o.TargetName + ".");
-                            }
-                        }
-                        catch (Exception) { }
+                        healed = HealOutsideSpawn(robot,
+                            o, "objective-tick");
+                        if (healed)
+                            pos = robot.transform.position;
                     }
                     if (!healed && !o.OutsideLogged)
                     {
@@ -7456,23 +7856,20 @@ namespace GameMod
         // bots (no matcen) are never assigned.
         private static void TickOrphanObjectiveScan()
         {
-            if (Time.time < s_orphanScanAt) return;
-            s_orphanScanAt = Time.time + 2f;
+            // Dec 26 OOW D: outside-segment orphans adopt
+            // immediately (checked every 0.25 s, no age
+            // gate); inside orphans keep the 2 s scan +
+            // 2 s age gates (normal assignment window).
+            bool fullScan = Time.time >= s_orphanScanAt;
+            if (fullScan)
+                s_orphanScanAt = Time.time + 2f;
+            else if (Time.time < s_orphanOutsideCheckAt)
+                return;
+            else
+                s_orphanOutsideCheckAt = Time.time + 0.25f;
             try
             {
-                bool hasObjectiveData = false;
-                foreach (D3Sidecar.ScriptStateActionRecord a
-                         in s_actions)
-                    if (a.ConsumerActive &&
-                        a.Route == "matcen_create" &&
-                        (a.Op == "ai_set_target" ||
-                         a.Op == "ai_follow_path_simple" ||
-                         a.Op == "ai_follow_path"))
-                    {
-                        hasObjectiveData = true;
-                        break;
-                    }
-                if (!hasObjectiveData) return;
+                if (!s_hasObjectiveData) return;
                 if (RobotManager.m_master_robot_list == null)
                     return;
                 foreach (Robot robot in
@@ -7486,8 +7883,25 @@ namespace GameMod
                             robot.GetInstanceID()) ||
                         IsGhostedRobot(robot))
                         continue;
-                    if (Time.time - robot.m_spawn_time <
-                        2f)
+                    float ageS = Time.time -
+                        robot.m_spawn_time;
+                    bool outside = false;
+                    if (!fullScan || ageS < 2f)
+                    {
+                        LevelData ld =
+                            GameManager.m_level_data;
+                        if (ld != null)
+                        {
+                            bool outFlag;
+                            ResolveSegment(ld,
+                                robot.transform.position,
+                                robot.m_current_segment,
+                                out outFlag);
+                            outside = outFlag;
+                        }
+                    }
+                    if (!OrphanAdoptDue(outside, ageS,
+                            fullScan ? 1f : 0f))
                         continue;
                     ReassignOrphanObjective(robot);
                 }

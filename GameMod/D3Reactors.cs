@@ -55,6 +55,7 @@ namespace GameMod
             public Destroyable Destroyable;
             public float LastHp;
             public bool AnimOn;
+            public bool DestroyedVisualApplied;
             public Light Glow;
             public List<Material> GlowMats =
                 new List<Material>();
@@ -297,6 +298,7 @@ namespace GameMod
                     BuildGlow(e, go, size);
                     e.LastHp = dest.m_hp;
                     s_entities.Add(e);
+                    ApplyDestroyedVisual(e, shields);
                     Debug.Log(kTag + " building entity " +
                         e.Name + " (" + e.Gname + ") model=" +
                         e.Model + " shields=" + shields + "/" +
@@ -399,6 +401,58 @@ namespace GameMod
             }
         }
 
+        // Pure (verifier) Dec 26 S1: a destroyed
+        // building/reactor (shields<=0) is neither
+        // solid nor visible. Before: load rebuilt mesh
+        // + solid BoxCollider with m_alive=false only
+        // -- a solid invisible-HP reactor.
+        internal static bool ReactorSolid(float shields)
+        {
+            return shields > 0f;
+        }
+        private static void ApplyDestroyedVisual(
+            Entity e, float shields)
+        {
+            bool solid = ReactorSolid(shields);
+            if (e.Go == null) return;
+            if (!solid && !e.DestroyedVisualApplied)
+            {
+                e.DestroyedVisualApplied = true;
+                foreach (Renderer r in e.Go
+                             .GetComponentsInChildren
+                                 <Renderer>(true))
+                    r.enabled = false;
+                foreach (Collider c in e.Go
+                             .GetComponentsInChildren
+                                 <Collider>(true))
+                    c.enabled = false;
+                if (e.Glow != null)
+                    e.Glow.enabled = false;
+                e.AnimOn = false;
+                Debug.Log(kTag + " " + e.Name +
+                    " destroyed (shields=" + shields +
+                    "): renderers+colliders OFF " +
+                    "(non-solid, invisible).");
+            }
+            else if (solid && e.DestroyedVisualApplied)
+            {
+                // Shields restored above zero (script
+                // revive): bring it back.
+                e.DestroyedVisualApplied = false;
+                foreach (Renderer r in e.Go
+                             .GetComponentsInChildren
+                                 <Renderer>(true))
+                    r.enabled = true;
+                foreach (Collider c in e.Go
+                             .GetComponentsInChildren
+                                 <Collider>(true))
+                    c.enabled = true;
+                Debug.Log(kTag + " " + e.Name +
+                    " shields back above zero: " +
+                    "renderers+colliders ON.");
+            }
+        }
+
         internal static void SetAnimState(string name, bool on)
         {
             Entity e = ByName(name);
@@ -457,6 +511,7 @@ namespace GameMod
                         now);
                 e.Destroyable.m_alive = shields > 0f;
                 e.LastHp = e.Destroyable.m_hp;
+                ApplyDestroyedVisual(e, shields);
             }
         }
 

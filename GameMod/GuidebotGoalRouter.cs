@@ -406,6 +406,50 @@ namespace GameMod
 
         internal static bool IsActive { get { return s_active; } }
         internal static FollowPhase Phase { get { return s_phase; } }
+        // Dec 26 S1 GuideBot phase restore: snapshot
+        // phase was write-only. Pending phase applies
+        // at the next goal activation when the goal
+        // matches (legacy snapshots have no goal_index:
+        // savedGoal=-1 applies to first activation,
+        // logged degraded).
+        private static FollowPhase s_pendingPhase =
+            FollowPhase.Idle;
+        private static int s_pendingPhaseGoal = -1;
+        internal static bool GuidebotRestorePhaseApplies(
+            string phase, int savedGoal,
+            int activatingGoal)
+        {
+            if (phase != "Waiting" &&
+                phase != "Returning" &&
+                phase != "Arrived")
+                return false;
+            return savedGoal < 0 ||
+                   savedGoal == activatingGoal;
+        }
+        internal static void RestorePhaseSnapshot(
+            string phase, int goalIndex)
+        {
+            FollowPhase parsed = FollowPhase.Idle;
+            if (phase == "Waiting")
+                parsed = FollowPhase.Waiting;
+            else if (phase == "Returning")
+                parsed = FollowPhase.Returning;
+            else if (phase == "Arrived")
+                parsed = FollowPhase.Arrived;
+            if (parsed == FollowPhase.Idle)
+            {
+                s_pendingPhase = FollowPhase.Idle;
+                s_pendingPhaseGoal = -1;
+                return;
+            }
+            s_pendingPhase = parsed;
+            s_pendingPhaseGoal = goalIndex;
+            Debug.Log(kTag + " guidebot phase restore " +
+                "pending: " + parsed + " goal=" +
+                goalIndex + (goalIndex < 0
+                    ? " (legacy snapshot, no goal_index)"
+                    : "") + ".");
+        }
         internal static bool IsHoldingForPlayer
         {
             get { return s_active && s_phase == FollowPhase.Waiting; }
@@ -456,6 +500,8 @@ namespace GameMod
             s_lastDoorRev = ScriptState.DoorRevision;
             s_nextTargetRefreshTime = 0f;
             AppliedRouteCount = 0;
+            s_pendingPhase = FollowPhase.Idle;
+            s_pendingPhaseGoal = -1;
             GuidebotBnodeNav.Clear("level reset");
             GuidebotBnodes.ClearCache();
         }
@@ -1056,6 +1102,30 @@ namespace GameMod
                 s_appliedRouteSeg = routeSeg;
                 s_phase = FollowPhase.Leading;
                 s_phaseEnteredTime = now;
+                if (s_pendingPhase != FollowPhase.Idle)
+                {
+                    if (GuidebotRestorePhaseApplies(
+                            s_pendingPhase.ToString(),
+                            s_pendingPhaseGoal, goalIndex))
+                    {
+                        s_phase = s_pendingPhase;
+                        Debug.Log(kTag + " [D3Reconcile] " +
+                            "guidebot phase restored=" +
+                            s_phase + " goal=" +
+                            goalIndex + " degraded=" +
+                            (s_pendingPhaseGoal < 0
+                                ? 1 : 0) + ".");
+                    }
+                    else
+                        Debug.Log(kTag + " guidebot phase" +
+                            " restore dropped: saved " +
+                            s_pendingPhase + " goal=" +
+                            s_pendingPhaseGoal +
+                            " != activating goal " +
+                            goalIndex + " (Idle/Leading).");
+                    s_pendingPhase = FollowPhase.Idle;
+                    s_pendingPhaseGoal = -1;
+                }
                 s_lastPlayerVisibleTime = now;
                 s_fetchedAfterArrive = false;
                 AppliedRouteCount++;

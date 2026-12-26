@@ -198,6 +198,7 @@ namespace GameMod
             s_templates.Clear();
             s_slots.Clear();
             s_slotTemplates.Clear();
+            s_restoreDone = false;
             if (s_driver != null)
             {
                 UnityEngine.Object.Destroy(s_driver);
@@ -977,6 +978,436 @@ namespace GameMod
         internal static int VehicleCount
         {
             get { return s_vehicles.Count; }
+        }
+
+        // ---- Dec 26 S2 vehicles/spawners persistence ----
+        // Additive D3State "vehicles" section {v:1};
+        // schema stays 2, old DLLs ignore the unknown
+        // key (GateLoad reads named keys only). Times
+        // relative, identities by spawner/prod/path
+        // name + slot, never instanceID. Missing
+        // section = legacy heal (Slice-0 backfill).
+        private static bool s_restoreDone;
+        internal static void ClearRecordedStates()
+        {
+            if (s_recordedActive.Count > 0 ||
+                s_recordedDisabled.Count > 0)
+                Debug.Log(kTag + " recorded matcen states" +
+                    " cleared (active=" +
+                    s_recordedActive.Count + " disabled=" +
+                    s_recordedDisabled.Count +
+                    ") at level start.");
+            s_recordedActive.Clear();
+            s_recordedDisabled.Clear();
+        }
+        internal static bool SlotIsTemplate(int slot)
+        {
+            return s_slotTemplates.ContainsKey(slot);
+        }
+        // Pure (verifier): phase index clamp.
+        internal static int VehicleRestorePhase(int phase)
+        {
+            if (phase < 0) return 0;
+            if (phase > 2) return 2;
+            return phase;
+        }
+        // Pure (verifier): relative remain clamp (a
+        // saved remain can never exceed a sane FSM
+        // window; negative = due now).
+        internal static float VehicleRemainS(float rem)
+        {
+            if (float.IsNaN(rem) || rem < 0f) return 0f;
+            return Math.Min(rem, 3600f);
+        }
+        // Pure (verifier): slot binding index valid.
+        internal static bool VehicleSlotBindingValid(
+            int liveIndex, int liveCount)
+        {
+            return liveIndex >= 0 &&
+                   liveIndex < liveCount;
+        }
+        // Pure (verifier): alive truth is the rebuilt
+        // live count, never the saved counter alone.
+        internal static int SpawnerAliveReconcile(
+            int savedAlive, int liveCount)
+        {
+            return liveCount >= 0 ? liveCount
+                                  : Math.Max(0, savedAlive);
+        }
+
+        internal static JObject SnapshotJson()
+        {
+            if (s_spawners.Count == 0) return null;
+            float now = Time.time;
+            var o = new JObject();
+            o["v"] = 1;
+            var spawners = new JArray();
+            foreach (Spawner sp in s_spawners)
+            {
+                var e = new JObject();
+                e["name"] = sp.Name;
+                e["active"] = sp.Active;
+                e["disabled"] = sp.Disabled;
+                e["phase"] = (int)sp.Phase;
+                e["phase_rem_s"] = VehicleRemainS(
+                    sp.PhaseUntil - now);
+                e["prod_rem_s"] = VehicleRemainS(
+                    sp.CachedProdAt - now);
+                e["alive"] = sp.Alive;
+                e["spawned_total"] = sp.SpawnedTotal;
+                e["cursor"] = sp.ProdCursor;
+                spawners.Add(e);
+            }
+            o["spawners"] = spawners;
+            var live = new JArray();
+            var liveIndex = new Dictionary<Vehicle, int>();
+            foreach (Vehicle v in s_vehicles)
+            {
+                if (v.Deleted || v.Root == null) continue;
+                liveIndex[v] = live.Count;
+                Vector3 pos = v.Root.transform.position;
+                Quaternion rot = v.Root.transform.rotation;
+                var e = new JObject();
+                e["prod"] = v.ProdName;
+                e["spawner"] = v.SpawnerName;
+                e["pos"] = new JArray(pos.x, pos.y, pos.z);
+                e["rot"] = new JArray(rot.x, rot.y, rot.z,
+                    rot.w);
+                e["ghosted"] = v.Ghosted;
+                e["slot"] = v.SavedSlot;
+                e["path"] = v.Path != null
+                    ? v.Path.Name : null;
+                e["node"] = v.NodeIndex;
+                e["gid"] = v.Gid;
+                e["speed"] = v.SpeedNow;
+                e["following"] = v.Following;
+                e["goto"] = v.HasGoto
+                    ? (JToken)new JArray(v.GotoTarget.x,
+                        v.GotoTarget.y, v.GotoTarget.z)
+                    : null;
+                e["goto_gid"] = v.GotoGid;
+                e["goal_fired"] = v.GoalFired;
+                live.Add(e);
+            }
+            o["live"] = live;
+            var slots = new JArray();
+            foreach (KeyValuePair<int, Vehicle> kv in
+                     s_slots)
+            {
+                int idx;
+                if (kv.Value == null ||
+                    !liveIndex.TryGetValue(kv.Value,
+                        out idx))
+                    continue;
+                var e = new JObject();
+                e["slot"] = kv.Key;
+                e["live_index"] = idx;
+                slots.Add(e);
+            }
+            o["slots"] = slots;
+            var tmpls = new JArray();
+            foreach (KeyValuePair<int, string> kv in
+                     s_slotTemplates)
+            {
+                var e = new JObject();
+                e["slot"] = kv.Key;
+                e["name"] = kv.Value;
+                tmpls.Add(e);
+            }
+            o["slot_templates"] = tmpls;
+            return o;
+        }
+
+        // Returns true when a vehicles section was
+        // present and applied (exact state; caller
+        // skips legacy backfill). Idempotent per level
+        // instance: RestoreStateJson runs at StartLevel
+        // and again at CompleteGameLoad.
+        internal static bool RestoreJson(JObject o)
+        {
+            if (o == null) return false;
+            if (s_restoreDone)
+            {
+                Debug.Log(kTag + " [D3Reconcile] vehicles" +
+                    " restore already applied this level;" +
+                    " second call skipped (idempotent).");
+                return true;
+            }
+            if (s_spawners.Count == 0)
+            {
+                Debug.Log(kTag + " [D3Reconcile] vehicles" +
+                    " section present but no spawners" +
+                    " bound; degraded, legacy heal stands.");
+                return false;
+            }
+            s_restoreDone = true;
+            float now = Time.time;
+            int restored = 0, degraded = 0;
+            try
+            {
+                var spawners = o["spawners"] as JArray;
+                if (spawners != null)
+                    foreach (JToken tok in spawners)
+                    {
+                        JObject e = tok as JObject;
+                        if (e == null) continue;
+                        string name = (string)e["name"];
+                        Spawner sp = null;
+                        foreach (Spawner cand in s_spawners)
+                            if (cand.Name == name)
+                                sp = cand;
+                        if (sp == null)
+                        {
+                            degraded++;
+                            continue;
+                        }
+                        sp.Active = e["active"] != null &&
+                            e["active"].Value<bool>();
+                        sp.Disabled =
+                            e["disabled"] != null &&
+                            e["disabled"].Value<bool>();
+                        sp.Phase = (MatcenPhase)
+                            VehicleRestorePhase(
+                                e["phase"] == null ? 0
+                                    : e["phase"]
+                                        .Value<int>());
+                        sp.PhaseUntil = now + VehicleRemainS(
+                            e["phase_rem_s"] == null ? 0f
+                                : e["phase_rem_s"]
+                                    .Value<float>());
+                        sp.CachedProdAt = now +
+                            VehicleRemainS(
+                                e["prod_rem_s"] == null
+                                    ? 0f
+                                    : e["prod_rem_s"]
+                                        .Value<float>());
+                        sp.SpawnedTotal =
+                            e["spawned_total"] == null ? 0
+                                : e["spawned_total"]
+                                    .Value<int>();
+                        sp.ProdCursor =
+                            e["cursor"] == null ? 0
+                                : e["cursor"].Value<int>();
+                        if (sp.Name != null)
+                        {
+                            s_recordedActive[sp.Name] =
+                                sp.Active;
+                            s_recordedDisabled[sp.Name] =
+                                sp.Disabled;
+                        }
+                        restored++;
+                    }
+                // Live vehicles rebuild (ghosted slot
+                // trains + following trains + cars).
+                var rebuilt = new List<Vehicle>();
+                var live = o["live"] as JArray;
+                if (live != null)
+                    foreach (JToken tok in live)
+                    {
+                        JObject e = tok as JObject;
+                        if (e == null)
+                        {
+                            rebuilt.Add(null);
+                            degraded++;
+                            continue;
+                        }
+                        string prodName =
+                            (string)e["prod"];
+                        string spawnerName =
+                            (string)e["spawner"];
+                        Spawner sp = null;
+                        ProdDef prod = null;
+                        foreach (Spawner cand in s_spawners)
+                        {
+                            if (cand.Name != spawnerName)
+                                continue;
+                            sp = cand;
+                            foreach (ProdDef pr in
+                                     cand.Prods)
+                                if (pr.Name == prodName)
+                                    prod = pr;
+                        }
+                        if (sp == null || prod == null)
+                        {
+                            rebuilt.Add(null);
+                            degraded++;
+                            Debug.Log(kTag + " vehicle" +
+                                " restore degraded: prod " +
+                                prodName + " spawner " +
+                                spawnerName +
+                                " unresolved; skipped.");
+                            continue;
+                        }
+                        GameObject root = D3Graft.Build(
+                            prod.Model,
+                            "D3Vehicle_" + prod.Name +
+                            "_restored" + rebuilt.Count);
+                        if (root == null)
+                        {
+                            rebuilt.Add(null);
+                            degraded++;
+                            continue;
+                        }
+                        root.transform.position =
+                            JPos(e["pos"]);
+                        var rotArr = e["rot"] as JArray;
+                        if (rotArr != null &&
+                            rotArr.Count >= 4)
+                            root.transform.rotation =
+                                new Quaternion(
+                                    rotArr[0].Value<float>(),
+                                    rotArr[1].Value<float>(),
+                                    rotArr[2].Value<float>(),
+                                    rotArr[3].Value<float>());
+                        var v = new Vehicle
+                        {
+                            Root = root,
+                            ProdName = prod.Name,
+                            SpawnerName = sp.Name,
+                            Prod = prod,
+                            Ghosted = e["ghosted"] != null &&
+                                e["ghosted"].Value<bool>(),
+                            SavedSlot =
+                                e["slot"] == null ? -1
+                                    : e["slot"].Value<int>(),
+                            NodeIndex =
+                                e["node"] == null ? 0
+                                    : e["node"].Value<int>(),
+                            Gid = e["gid"] == null ? -1
+                                : e["gid"].Value<int>(),
+                            SpeedNow =
+                                e["speed"] == null ? 0f
+                                    : e["speed"]
+                                        .Value<float>(),
+                            Following =
+                                e["following"] != null &&
+                                e["following"]
+                                    .Value<bool>(),
+                            GotoGid =
+                                e["goto_gid"] == null ? -1
+                                    : e["goto_gid"]
+                                        .Value<int>(),
+                            GoalFired =
+                                e["goal_fired"] != null &&
+                                e["goal_fired"]
+                                    .Value<bool>(),
+                        };
+                        string pathName =
+                            (string)e["path"];
+                        PathDef path;
+                        if (pathName != null &&
+                            s_paths.TryGetValue(pathName,
+                                out path))
+                        {
+                            v.Path = path;
+                            if (v.NodeIndex < 0)
+                                v.NodeIndex = 0;
+                            if (v.NodeIndex >
+                                path.Nodes.Length)
+                                v.NodeIndex =
+                                    path.Nodes.Length;
+                        }
+                        else if (v.Following)
+                        {
+                            v.Following = false;
+                            degraded++;
+                        }
+                        var gotoArr = e["goto"] as JArray;
+                        if (gotoArr != null &&
+                            gotoArr.Count >= 3)
+                        {
+                            v.GotoTarget = JPos(gotoArr);
+                            v.HasGoto = true;
+                        }
+                        root.SetActive(!v.Ghosted);
+                        s_vehicles.Add(v);
+                        rebuilt.Add(v);
+                        restored++;
+                        Debug.Log(kTag + " vehicle restored" +
+                            " " + v.ProdName + " from " +
+                            v.SpawnerName + " pos=" +
+                            root.transform.position +
+                            " ghosted=" + v.Ghosted +
+                            " slot=" + v.SavedSlot +
+                            " following=" + v.Following +
+                            " node=" + v.NodeIndex +
+                            " speed=" +
+                            v.SpeedNow.ToString("F1") +
+                            ".");
+                    }
+                // Slot bindings (incl. aliases).
+                s_slots.Clear();
+                var slots = o["slots"] as JArray;
+                if (slots != null)
+                    foreach (JToken tok in slots)
+                    {
+                        JObject e = tok as JObject;
+                        if (e == null) continue;
+                        int slot = e["slot"].Value<int>();
+                        int idx = e["live_index"]
+                            .Value<int>();
+                        if (!VehicleSlotBindingValid(idx,
+                                rebuilt.Count) ||
+                            rebuilt[idx] == null)
+                        {
+                            degraded++;
+                            continue;
+                        }
+                        s_slots[slot] = rebuilt[idx];
+                    }
+                // Primary SavedSlot fallback binding.
+                foreach (Vehicle v in rebuilt)
+                    if (v != null && v.SavedSlot >= 0 &&
+                        !s_slots.ContainsKey(v.SavedSlot))
+                        s_slots[v.SavedSlot] = v;
+                s_slotTemplates.Clear();
+                var tmpls = o["slot_templates"] as JArray;
+                if (tmpls != null)
+                    foreach (JToken tok in tmpls)
+                    {
+                        JObject e = tok as JObject;
+                        if (e == null) continue;
+                        string name = (string)e["name"];
+                        if (name != null &&
+                            s_templates.ContainsKey(name))
+                            s_slotTemplates[
+                                e["slot"].Value<int>()] =
+                                name;
+                        else
+                            degraded++;
+                    }
+                // Alive = rebuilt live truth.
+                foreach (Spawner sp in s_spawners)
+                {
+                    int liveCount = 0;
+                    foreach (Vehicle v in s_vehicles)
+                        if (!v.Deleted &&
+                            v.SpawnerName == sp.Name)
+                            liveCount++;
+                    int reconciled =
+                        SpawnerAliveReconcile(sp.Alive,
+                            liveCount);
+                    if (reconciled != sp.Alive)
+                        Debug.Log(kTag + " spawner " +
+                            sp.Name + " alive reconciled " +
+                            sp.Alive + " -> " +
+                            reconciled + ".");
+                    sp.Alive = reconciled;
+                }
+                Debug.Log(kTag + " [D3Reconcile] vehicles" +
+                    " restored=" + restored +
+                    " degraded=" + degraded +
+                    " live=" + s_vehicles.Count +
+                    " slots=" + s_slots.Count +
+                    " templates=" +
+                    s_slotTemplates.Count + ".");
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " vehicles restore" +
+                    " failed (fail open): " + ex);
+            }
+            return true;
         }
         internal static int SpawnerCount
         {

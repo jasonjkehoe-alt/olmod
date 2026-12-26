@@ -446,6 +446,11 @@ namespace GameMod
                 state["script_state"] =
                     ScriptState.SnapshotStateJson();
                 state["guidebot"] = SnapshotGuidebot();
+                // Dec 26 S2 additive section (schema
+                // stays 2; old DLL ignores unknown key).
+                JObject vehicles = D3Vehicles.SnapshotJson();
+                if (vehicles != null)
+                    state["vehicles"] = vehicles;
                 JObject ss = state["script_state"] as JObject;
                 var world = new JObject();
                 if (ss != null)
@@ -630,6 +635,10 @@ namespace GameMod
             {
                 g["phase"] =
                     GuidebotGoalRouter.Phase.ToString();
+                g["goal_index"] =
+                    GuidebotGoalRouter.ActiveGoalIndex;
+                g["router_active"] =
+                    GuidebotGoalRouter.IsActive;
                 Robot[] robots =
                     Resources.FindObjectsOfTypeAll<Robot>();
                 foreach (Robot r in robots)
@@ -1024,6 +1033,17 @@ namespace GameMod
                     "complete-load");
                 LevelGoals.RestoreJson(
                     s_pending["goals"] as JObject);
+                // Dec 26 S1: GuideBot phase snapshot was
+                // write-only; consume it (goal match
+                // enforced at activation).
+                JObject gb = s_pending["guidebot"]
+                    as JObject;
+                if (gb != null)
+                    GuidebotGoalRouter.RestorePhaseSnapshot(
+                        gb["phase"] == null ? null
+                            : gb["phase"].ToString(),
+                        gb["goal_index"] == null ? -1
+                            : gb["goal_index"].Value<int>());
                 Debug.Log(kTag + " D3State v2 restored " +
                     "verdict=" + s_verdict + " level=" +
                     s_pendingLevel);

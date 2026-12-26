@@ -63,7 +63,13 @@ namespace GameMod
             public GameObject Go;
             public bool Done;
             public bool Warned;
+            // Dec 26: v2-restore initial_down with no
+            // recorded state -- reconcile from stock
+            // m_active until this time.
+            public float RestoreCheckUntil;
         }
+        private static Dictionary<string, string>
+            s_pendingRecorded;
 
         private static bool s_active;
         private static GameObject s_driver;
@@ -185,6 +191,96 @@ namespace GameMod
             }
         }
 
+        // Pure (verifier): stable gate identity.
+        internal static string GateKey(string room,
+            int portal, float x, float y, float z)
+        {
+            return (room ?? "?") + "|" + portal + "|" +
+                x.ToString("0.0") + "," +
+                y.ToString("0.0") + "," +
+                z.ToString("0.0");
+        }
+        // Pure (verifier) Dec 26 S1: initial_down action
+        // at StartLevel. 0=down, 1=up, 2=leave+reconcile
+        // from stock m_active (v2 restore, no recorded
+        // state: stomping down lost a raised field;
+        // stock PropBase m_active is the only witness
+        // in old saves). Recorded state always wins.
+        internal static int InitialDownAction(
+            bool v2Restore, bool hasRecorded,
+            bool recordedUp)
+        {
+            if (hasRecorded) return recordedUp ? 1 : 0;
+            if (v2Restore) return 2;
+            return 0;
+        }
+        // Recorded gate state for store_text ffgate
+        // lines: key -> "up,done".
+        internal static Dictionary<string, string>
+            ExportRecorded()
+        {
+            var outDict = new Dictionary<string, string>();
+            foreach (Gate gate in s_gates)
+            {
+                if (gate.Rec == null || gate.Go == null)
+                    continue;
+                string key = GateKey(gate.Rec.Room,
+                    gate.Rec.Portal, gate.Rec.Pos.x,
+                    gate.Rec.Pos.y, gate.Rec.Pos.z);
+                outDict[key] =
+                    (gate.Go.activeSelf ? "1" : "0") + "," +
+                    (gate.Done ? "1" : "0");
+            }
+            return outDict;
+        }
+        internal static void ClearPendingRecorded()
+        {
+            s_pendingRecorded = null;
+        }
+        internal static void RestoreRecorded(
+            Dictionary<string, string> recorded)
+        {
+            if (recorded == null || recorded.Count == 0)
+                return;
+            s_pendingRecorded =
+                new Dictionary<string, string>(recorded);
+            if (s_gates.Count > 0)
+                ApplyRecorded("restore-reapply");
+        }
+        private static int ApplyRecorded(string why)
+        {
+            if (s_pendingRecorded == null) return 0;
+            int applied = 0;
+            foreach (Gate gate in s_gates)
+            {
+                if (gate.Rec == null || gate.Go == null)
+                    continue;
+                string key = GateKey(gate.Rec.Room,
+                    gate.Rec.Portal, gate.Rec.Pos.x,
+                    gate.Rec.Pos.y, gate.Rec.Pos.z);
+                string val;
+                if (!s_pendingRecorded.TryGetValue(key,
+                        out val) || val == null)
+                    continue;
+                string[] parts = val.Split(',');
+                bool up = parts.Length > 0 &&
+                          parts[0] == "1";
+                gate.Done = parts.Length > 1 &&
+                            parts[1] == "1";
+                gate.RestoreCheckUntil = 0f;
+                SetField(gate, up,
+                    "recorded gate state (" + why + ")");
+                applied++;
+            }
+            if (applied > 0)
+                Debug.Log(kTag + " [D3Reconcile] " +
+                    "forcefields restored=" + applied +
+                    " degraded=" +
+                    (s_pendingRecorded.Count - applied) +
+                    " (" + why + ").");
+            return applied;
+        }
+
         internal static void StartLevel()
         {
             StateRevision++;
@@ -223,13 +319,43 @@ namespace GameMod
             ScaleAllFields(data);
             RefreshSegments();
             MatchGates(data);
+            // Dec 26 S1: recorded gate state wins; on a
+            // v2 restore with no recorded state an
+            // initial_down field is NOT stomped (a field
+            // raised mid-level dropped on every reload)
+            // -- reconcile from stock m_active in Tick.
+            int recordedApplied =
+                ApplyRecorded("startlevel");
             foreach (Gate gate in s_gates)
             {
-                if (gate.Rec.Kind == "initial_down" &&
-                    gate.Go != null)
+                if (gate.Rec.Kind != "initial_down" ||
+                    gate.Go == null)
+                    continue;
+                string key = GateKey(gate.Rec.Room,
+                    gate.Rec.Portal, gate.Rec.Pos.x,
+                    gate.Rec.Pos.y, gate.Rec.Pos.z);
+                bool hasRec = s_pendingRecorded != null &&
+                    s_pendingRecorded.ContainsKey(key);
+                int action = InitialDownAction(
+                    ScriptState.V2RestoreThisLevel,
+                    hasRec, gate.Go.activeSelf);
+                if (action == 0)
                     SetField(gate, false,
                         "initial_down at StartLevel");
+                else if (action == 2)
+                {
+                    gate.RestoreCheckUntil =
+                        Time.time + 5f;
+                    Debug.Log(kTag + " initial_down " +
+                        (gate.Rec.Room ?? "?") +
+                        " v2-restore no recorded state; " +
+                        "not stomped, reconciling from " +
+                        "stock m_active (activeSelf=" +
+                        gate.Go.activeSelf + ").");
+                }
             }
+            if (recordedApplied > 0)
+                s_pendingRecorded = null;
             s_active = s_gates.Count > 0;
             Debug.Log(kTag + " active gates=" + s_gates.Count +
                 " ownedPasses=" +
@@ -541,6 +667,17 @@ namespace GameMod
         {
             if (gate.Go == null)
                 return;
+            // Dec 26: stock PropBase.Serialize carries
+            // m_active; keep it truthful so stock save
+            // state agrees with the gate (it never did:
+            // SetActive alone left m_active=true).
+            try
+            {
+                Forcefield ff =
+                    gate.Go.GetComponent<Forcefield>();
+                if (ff != null) ff.m_active = up;
+            }
+            catch (Exception) { }
             if (gate.Go.activeSelf != up)
             {
                 gate.Go.SetActive(up);
@@ -722,6 +859,46 @@ namespace GameMod
             bool allDone = true;
             foreach (Gate gate in s_gates)
             {
+                // Dec 26 restore reconcile: stock
+                // Deserialize sets m_active after
+                // StartLevel; if it says down, drop.
+                if (gate.RestoreCheckUntil > 0f &&
+                    gate.Go != null)
+                {
+                    allDone = false;
+                    try
+                    {
+                        Forcefield ff = gate.Go
+                            .GetComponent<Forcefield>();
+                        if (ff != null && !ff.m_active &&
+                            gate.Go.activeSelf)
+                        {
+                            SetField(gate, false,
+                                "stock m_active=false " +
+                                "on restore");
+                            gate.RestoreCheckUntil = 0f;
+                        }
+                        else if (Time.time >
+                                 gate.RestoreCheckUntil)
+                        {
+                            gate.RestoreCheckUntil = 0f;
+                            Debug.Log(kTag +
+                                " initial_down " +
+                                (gate.Rec.Room ?? "?") +
+                                " restore reconcile: " +
+                                "stock m_active up/absent;" +
+                                " field left " +
+                                (gate.Go.activeSelf
+                                    ? "UP" : "DOWN") +
+                                " (old-save ambiguity, " +
+                                "named).");
+                        }
+                    }
+                    catch (Exception)
+                    {
+                        gate.RestoreCheckUntil = 0f;
+                    }
+                }
                 if (gate.Done || gate.Rec.Kind == "timer")
                     continue;
                 allDone = false;
