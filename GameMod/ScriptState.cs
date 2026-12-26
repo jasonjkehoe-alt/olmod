@@ -503,6 +503,9 @@ namespace GameMod
                 new List<string>();
             public List<string> SpareRobotTypes =
                 new List<string>();
+            // Two-track music (Dec 26 2026): combat state
+            // rides the same store serialize line as region.
+            public bool MusicCombat;
             public Dictionary<string, string> ObjectSounds =
                 new Dictionary<string, string>();
             // L3 completion class: player outside test,
@@ -2449,7 +2452,7 @@ namespace GameMod
                 case "music_region_all":
                     store.MusicRegion = a.Index;
                     return "music region " + a.Index +
-                        " (OMS sequencer gap; recorded)";
+                        " (two-track ambient/combat consumer)";
                 default:
                     // object_state family + attach/detach/
                     // clipboard_move: last-op state per target.
@@ -2592,6 +2595,8 @@ namespace GameMod
             if (store.EndLevelFired)
                 sb.Append("endlevel 1\n");
             sb.Append("music ").Append(store.MusicRegion)
+              .Append(' ')
+              .Append(store.MusicCombat ? '1' : '0')
               .Append('\n');
             foreach (int root in store.MovieEndsScheduled)
                 sb.Append("movieenddone ").Append(root)
@@ -2789,6 +2794,10 @@ namespace GameMod
                         int mv;
                         if (int.TryParse(parts[1], out mv))
                             store.MusicRegion = mv;
+                        // Older saves: region only, combat
+                        // defaults ambient (soft-compat).
+                        store.MusicCombat = parts.Length >= 3 &&
+                            parts[2] == "1";
                         break;
                     case "movieenddone":
                         if (int.TryParse(parts[1], out idx))
@@ -3601,6 +3610,28 @@ namespace GameMod
         }
 
         internal static float NowExternal() { return Now(); }
+
+        // Two-track music store access (Dec 26 2026): D3Music
+        // driver syncs region/combat from the store (save/load
+        // restore truth) and writes combat transitions back so
+        // the next save carries them.
+        internal static bool MusicState(out int region,
+            out bool combat)
+        {
+            region = -1;
+            combat = false;
+            if (s_store == null)
+                return false;
+            region = s_store.MusicRegion;
+            combat = s_store.MusicCombat;
+            return true;
+        }
+
+        internal static void SetMusicCombat(bool combat)
+        {
+            if (s_store != null)
+                s_store.MusicCombat = combat;
+        }
         internal static ScriptStateCore.Store StoreExternal()
         {
             return s_store;
@@ -10864,6 +10895,9 @@ namespace GameMod
                     case "play_streaming_obj_sound":
                         ScriptSounds.Play(a, effPos, hasEffPos);
                         return true;
+                    case "music_region":
+                    case "music_region_all":
+                        return D3Music.SetRegion(a.Index);
                     case "stop_object_sound":
                         ScriptSounds.StopForTarget(a);
                         return true;

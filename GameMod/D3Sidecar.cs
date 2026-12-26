@@ -2033,6 +2033,31 @@ namespace GameMod
             public int RejectedCount;
         }
 
+        // music section (Dec 26 2026 two-track): region table
+        // from the level .omf; full section/stream detail stays
+        // in the sidecar JSON for a future OMS sequencer, the
+        // consumer needs tracks + contract numbers only.
+        internal class MusicRegionRecord
+        {
+            public int Index;
+            public string Name;
+            public string AmbientTrack;
+        }
+        internal class MusicRecord
+        {
+            public List<MusicRegionRecord> Regions =
+                new List<MusicRegionRecord>();
+            public string CombatTrack;
+            public int CombatSourceRegion = -1;
+            public string CombatSourceName;
+            public float CrossfadeS = 2.5f;
+            public float CombatEnterS = 0.75f;
+            public float CombatExitPeaceS = 8.0f;
+            public float CommsDuckGain = 0.35f;
+            public float AmbientGain = 0.8f;
+            public float CombatGain = 0.9f;
+        }
+
         internal class SidecarData
         {
             public string LevelTag;
@@ -2112,6 +2137,10 @@ namespace GameMod
                 new List<SpewerRecord>();
             public List<RoomAmbientRecord> RoomAmbient =
                 new List<RoomAmbientRecord>();
+            // Two-track music (Dec 26 2026): null on older
+            // sidecars / levels with no .omf; stock mission
+            // music stands then. D3Music consumer.
+            public MusicRecord Music;
             public List<TerrainSoundRecord> TerrainSounds =
                 new List<TerrainSoundRecord>();
             public List<RoomReverbRecord> RoomReverb =
@@ -5927,6 +5956,7 @@ namespace GameMod
                         out wave2aRefusal) ||
                     !ParseGeometryRooms(root, data,
                         out wave2aRefusal) ||
+                    !ParseMusic(root, data) ||
                     !ParseScriptState(root, data,
                         out wave2aRefusal) ||
                     !ParseSpewers(root, data, out wave2aRefusal) ||
@@ -8188,6 +8218,8 @@ namespace GameMod
                 "destroy_robots_spare",
                 "destroy_robots_spare_type",
                 "destroy_robots_end",
+                // Dec 26 2026 two-track music consumer.
+                "music_region", "music_region_all",
             };
         private static readonly HashSet<string> kTargetlessOps =
             new HashSet<string>
@@ -8947,6 +8979,15 @@ namespace GameMod
                 // actor props execute the op).
                 if (!string.IsNullOrEmpty(action.BespokeActor))
                     derivablePhysical = active;
+                // Two-track music soft-compat (Dec 26 2026):
+                // physical iff this sidecar carries a music
+                // section. Old sidecars (no section, physical
+                // false) and new (section, true) both derive
+                // clean; a lie either way skips fail-open.
+                if (op == "music_region" ||
+                    op == "music_region_all")
+                    derivablePhysical = active &&
+                        data.Music != null;
                 if (physical != derivablePhysical)
                 {
                     Log("[D3Sidecar] script_state record " + i + " skipped (fail-open, rest of sidecar loads): " + ("script_state.actions[" + i +
@@ -9291,6 +9332,97 @@ namespace GameMod
                     return false;
                 }
                 data.Spewers.Add(spewer);
+            }
+            return true;
+        }
+
+        // music section: fail-open whole-section (absent =
+        // older sidecar, stock music; malformed = logged,
+        // music OFF, rest of sidecar loads).
+        private static bool ParseMusic(JObject root,
+            SidecarData data)
+        {
+            JToken token = root["music"];
+            if (token == null ||
+                token.Type == JTokenType.Null)
+                return true;
+            try
+            {
+                JObject obj = token as JObject;
+                JArray regions = obj != null
+                    ? obj["regions"] as JArray : null;
+                JObject combat = obj != null
+                    ? obj["combat"] as JObject : null;
+                if (obj == null || regions == null ||
+                    regions.Count == 0 || combat == null ||
+                    string.IsNullOrEmpty(
+                        GetString(combat, "track")))
+                {
+                    Debug.Log("[D3Sidecar] FAIL-OPEN music " +
+                        "section malformed; music OFF, rest " +
+                        "of sidecar loads");
+                    return true;
+                }
+                var rec = new MusicRecord
+                {
+                    CombatTrack = GetString(combat, "track"),
+                    CombatSourceName = GetString(combat,
+                        "source_region_name"),
+                };
+                int srcRegion;
+                if (GetInt(combat, "source_region",
+                        out srcRegion))
+                    rec.CombatSourceRegion = srcRegion;
+                float fv;
+                if (GetNonNegativeFloat(obj, "crossfade_s",
+                        out fv) && fv > 0f)
+                    rec.CrossfadeS = fv;
+                if (GetNonNegativeFloat(obj, "combat_enter_s",
+                        out fv))
+                    rec.CombatEnterS = fv;
+                if (GetNonNegativeFloat(obj,
+                        "combat_exit_peace_s", out fv))
+                    rec.CombatExitPeaceS = fv;
+                if (GetNonNegativeFloat(obj, "comms_duck_gain",
+                        out fv))
+                    rec.CommsDuckGain = fv;
+                if (GetNonNegativeFloat(obj, "ambient_gain",
+                        out fv))
+                    rec.AmbientGain = fv;
+                if (GetNonNegativeFloat(obj, "combat_gain",
+                        out fv))
+                    rec.CombatGain = fv;
+                for (int i = 0; i < regions.Count; i++)
+                {
+                    JObject r = regions[i] as JObject;
+                    int idx;
+                    if (r == null ||
+                        !GetInt(r, "index", out idx) ||
+                        string.IsNullOrEmpty(GetString(r,
+                            "ambient_track")))
+                    {
+                        Debug.Log("[D3Sidecar] FAIL-OPEN " +
+                            "music regions[" + i +
+                            "] malformed; music OFF");
+                        return true;
+                    }
+                    rec.Regions.Add(new MusicRegionRecord
+                    {
+                        Index = idx,
+                        Name = GetString(r, "name"),
+                        AmbientTrack = GetString(r,
+                            "ambient_track"),
+                    });
+                }
+                rec.Regions.Sort((a, b) =>
+                    a.Index.CompareTo(b.Index));
+                data.Music = rec;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[D3Sidecar] FAIL-OPEN music parse " +
+                    "failed: " + ex.Message);
+                data.Music = null;
             }
             return true;
         }
