@@ -4445,6 +4445,22 @@ namespace GameMod
             public int Replans;
             public Dictionary<int, float> BlockedPortals =
                 new Dictionary<int, float>();
+            // Dec 25 2026 L5 fix: D3 nav-graph route keys
+            // parallel to Route, learned blocked nav edges
+            // (infinite cost until expiry), previous
+            // waypoint for the retreat escape, and the
+            // last real-progress position (AnchorStuckCount
+            // resets only on progress, never on node
+            // advance, so every escape rung is reachable).
+            public List<string> RouteKeys;
+            public bool RouteIsNav;
+            public Dictionary<string, float>
+                BlockedNavEdges =
+                    new Dictionary<string, float>();
+            public Vector3 PrevWaypoint;
+            public bool HasPrevWaypoint;
+            public Vector3 ProgressPos;
+            public bool HasProgressPos;
             // Dec 25 2026 L5 probe (instrumentation
             // only): last probe position for 5 s
             // displacement, last steering destination,
@@ -4504,14 +4520,64 @@ namespace GameMod
         {
             return current < 2f ? 5f : current;
         }
-        // Pure (verifier): stuck = barely moved for the
-        // full window while still far from destination.
+        // Pure (verifier): stuck = displacement-based.
+        // Barely moved for the full window, regardless of
+        // dest distance (the old destDist>4 gate was blind
+        // to bots wedged 3.9 m from a portal centre --
+        // Dec 25 bad control stuck=246 at t=181.7).
+        // destDist<=1 is arrival, not stuck.
         internal static bool ObjectiveIsStuck(
             float movedM, float elapsedS, float destDistM)
         {
             return elapsedS >= kObjectiveStuckSeconds &&
                 movedM < kObjectiveStuckMoveM &&
-                destDistM > kObjectiveNodeRadiusM;
+                destDistM > 1f;
+        }
+        // Pure (verifier): passability. A blocked edge
+        // (learned wedge, locked door, active forcefield,
+        // unbroken glass) is IMPASSABLE -- infinite cost,
+        // never a finite penalty Dijkstra can re-choose
+        // (old +1000/+500 re-chose portal 34 183 times).
+        internal static bool ObjectiveEdgePassable(
+            bool learnedBlocked, bool lockedDoor,
+            bool forcefield, bool glass)
+        {
+            return !learnedBlocked && !lockedDoor &&
+                !forcefield && !glass;
+        }
+        internal static float ObjectiveEdgeCost(
+            float baseCost, bool learnedBlocked,
+            bool lockedDoor, bool forcefield, bool glass,
+            bool closedUnlockedDoor)
+        {
+            if (!ObjectiveEdgePassable(learnedBlocked,
+                    lockedDoor, forcefield, glass))
+                return float.PositiveInfinity;
+            return baseCost +
+                (closedUnlockedDoor ? 5f : 0f);
+        }
+        // Pure (verifier): waypoint reached by radius or
+        // by passing its plane toward the next waypoint
+        // (portal/nav centres can sit inside geometry a
+        // bot radius away; radius-only advance wedged).
+        internal static bool ObjectiveWaypointReached(
+            float distM, bool passedPlane)
+        {
+            return distM <= 4f || passedPlane;
+        }
+        // Pure (verifier): escape ladder rung for the
+        // Nth stuck on one anchor. 1=block edge+replan,
+        // 2=retreat to previous waypoint+replan,
+        // 3=advance anchor / replan to target,
+        // >=4=validated nudge to next route waypoint.
+        // Every rung reachable: the counter resets only
+        // on real progress (>12 m travelled).
+        internal static int ObjectiveEscapeLevel(
+            int anchorStuckCount)
+        {
+            if (anchorStuckCount < 1) return 1;
+            return anchorStuckCount > 4
+                ? 4 : anchorStuckCount;
         }
         // Pure (verifier): plan-failure backoff seconds.
         internal static float ObjectivePlanBackoff(
@@ -4544,9 +4610,11 @@ namespace GameMod
         // Pure (verifier): Dijkstra over a segment graph.
         // adjacency[i] = neighbour segment ids,
         // costs[i][k] = edge cost to adjacency[i][k]
-        // (locked/blocked portals carry a large penalty,
-        // never infinity, so a route still exists when
-        // it is the only way). Returns segment chain
+        // (locked/blocked portals carry INFINITE cost
+        // and are never traversed; no passable route
+        // returns null and the caller holds/escapes
+        // instead of driving into the blocker).
+        // Returns segment chain
         // from->to inclusive, or null when unreachable.
         internal static int[] ObjectiveSegmentRoute(
             int[][] adjacency, float[][] costs,
@@ -4591,6 +4659,11 @@ namespace GameMod
                         costs[cur] != null &&
                         k < costs[cur].Length
                         ? costs[cur][k] : 1f;
+                    // Blocked = infinite = impassable:
+                    // never relax through it.
+                    if (float.IsInfinity(c) ||
+                        float.IsNaN(c))
+                        continue;
                     if (c < 0f) c = 0f;
                     float nd = dist[cur] + c;
                     if (nd < dist[nxt])
@@ -4623,7 +4696,14 @@ namespace GameMod
             bool isGuideBot, float distM, float awakenM,
             bool losClear, float velMps)
         {
-            return asleepOrCoward && activeSelf && alive &&
+            // activeSelf deliberately NOT required: a
+            // stock-deactivated placed bot (irrelevant
+            // segment) with the player inside awaken
+            // range + LOS is exactly the bot that must
+            // wake; the caller SetActive(true)s it.
+            // (Dec 25: wake fired 0x; stingers sat
+            // COWARD at 6.2 m LOS-clear.)
+            return asleepOrCoward && alive &&
                 !ghosted && !isObjective && !isGuideBot &&
                 awakenM > 0f && distM <= awakenM &&
                 losClear && velMps < 0.5f;
@@ -5080,6 +5160,17 @@ namespace GameMod
         private static float s_doorCacheAt;
         private static Dictionary<int, DoorBase>
             s_portalDoor;
+        // Dec 25 2026 L5 fix passability caches,
+        // refreshed with the door cache: active
+        // forcefield positions/segments and unbroken
+        // glass pane positions (sidecar records).
+        private static List<Vector3> s_forcefieldPos =
+            new List<Vector3>();
+        private static HashSet<int> s_forcefieldSegs =
+            new HashSet<int>();
+        private static List<Vector3> s_glassPos =
+            new List<Vector3>();
+        private static string s_doorBindSignature;
         private static float[][] s_segBaseCosts;
         private static bool PortalCentre(LevelData ld,
             int seg, int portalId, out Vector3 centre)
@@ -5237,21 +5328,204 @@ namespace GameMod
                         c.gameObject.scene.name != null)
                         circs.Add(c);
                 s_circDoorCache = circs.ToArray();
+                // Door binding (Dec 25: attempts=45
+                // refused=0 yet wedged -- binding was
+                // unlogged). Bind by Portal first, then
+                // by position: a door whose Portal is
+                // unbound/duplicate binds to the nearest
+                // portal centre within 6 m. Log the
+                // census whenever it changes.
                 s_portalDoor =
                     new Dictionary<int, DoorBase>();
+                int portalBound = 0, posBound = 0,
+                    unbound = 0, locked = 0;
                 if (s_doorCache != null)
+                {
                     foreach (DoorBase d in s_doorCache)
                         if (d != null && d.Portal >= 0 &&
                             !s_portalDoor.ContainsKey(
                                 d.Portal))
+                        {
                             s_portalDoor[d.Portal] = d;
+                            portalBound++;
+                        }
+                    foreach (DoorBase d in s_doorCache)
+                    {
+                        if (d == null) continue;
+                        if (d.LockType != DoorLock.NONE)
+                            locked++;
+                        bool bound = d.Portal >= 0 &&
+                            s_portalDoor.ContainsKey(
+                                d.Portal) &&
+                            s_portalDoor[d.Portal] == d;
+                        if (bound) continue;
+                        int bestPid = -1;
+                        float bestDist = 6f;
+                        if (s_portalCenters != null &&
+                            d.transform != null)
+                            foreach (KeyValuePair<int,
+                                         Vector3> kv in
+                                     s_portalCenters)
+                            {
+                                if (s_portalDoor
+                                        .ContainsKey(kv.Key))
+                                    continue;
+                                float dist = Vector3
+                                    .Distance(
+                                        d.transform
+                                            .position,
+                                        kv.Value);
+                                if (dist < bestDist)
+                                {
+                                    bestDist = dist;
+                                    bestPid = kv.Key;
+                                }
+                            }
+                        if (bestPid >= 0)
+                        {
+                            s_portalDoor[bestPid] = d;
+                            posBound++;
+                        }
+                        else unbound++;
+                    }
+                }
+                // Active forcefields (live scene).
+                s_forcefieldPos = new List<Vector3>();
+                s_forcefieldSegs = new HashSet<int>();
+                try
+                {
+                    foreach (Forcefield ff in
+                             UnityEngine.Object
+                                 .FindObjectsOfType
+                                     <Forcefield>())
+                    {
+                        if (ff == null ||
+                            ff.gameObject == null ||
+                            !ff.gameObject.activeSelf)
+                            continue;
+                        s_forcefieldPos.Add(
+                            ff.transform.position);
+                        if (ff.SegmentIndex >= 0)
+                            s_forcefieldSegs.Add(
+                                ff.SegmentIndex);
+                    }
+                }
+                catch (Exception) { }
+                // Unbroken glass panes (sidecar).
+                s_glassPos = new List<Vector3>();
+                try
+                {
+                    D3Sidecar.SidecarData sc =
+                        D3Sidecar.Get();
+                    if (sc != null && sc.Glass != null)
+                        foreach (D3Sidecar.GlassRecord g
+                                 in sc.Glass)
+                            if (g != null &&
+                                !GlassGuard
+                                    .IsBrokenPaneNear(
+                                        g.Pos, 3f))
+                                s_glassPos.Add(g.Pos);
+                }
+                catch (Exception) { }
+                string sig = "doors=" +
+                    (s_doorCache == null
+                        ? 0 : s_doorCache.Length) +
+                    " portalBound=" + portalBound +
+                    " posBound=" + posBound +
+                    " unbound=" + unbound +
+                    " locked=" + locked +
+                    " circ=" +
+                    (s_circDoorCache == null
+                        ? 0 : s_circDoorCache.Length) +
+                    " forcefields=" +
+                    s_forcefieldPos.Count +
+                    " glass=" + s_glassPos.Count;
+                if (sig != s_doorBindSignature)
+                {
+                    s_doorBindSignature = sig;
+                    Debug.Log(kTag + " objective door " +
+                        "binding census: " + sig +
+                        " portalDoor=" +
+                        s_portalDoor.Count + ".");
+                }
             }
-            catch (Exception)
+            catch (Exception ex)
             {
+                Debug.Log(kTag + " objective door cache " +
+                    "refresh failed (fail open): " +
+                    ex.Message);
                 s_doorCache = null;
                 s_circDoorCache = null;
                 s_portalDoor = null;
             }
+        }
+        // Passability of a straight edge a->b against
+        // locked doors / active forcefields / unbroken
+        // glass. A blocker within 3 m of the edge line
+        // (D3 nav edges pass <=0.31 m from their door
+        // on L5) makes the edge impassable. Closed
+        // UNLOCKED doors are passable (opened on
+        // approach) and reported via closedDoor.
+        private static bool EdgeBlocker(Vector3 a,
+            Vector3 b, out string kind,
+            out bool closedDoor)
+        {
+            kind = null;
+            closedDoor = false;
+            try
+            {
+                if (s_doorCache != null)
+                    foreach (DoorBase door in s_doorCache)
+                    {
+                        if (door == null ||
+                            door.transform == null)
+                            continue;
+                        if (PointSegmentDist(
+                                door.transform.position,
+                                a, b) > 3f)
+                            continue;
+                        if (door.LockType !=
+                                DoorLock.NONE &&
+                            !door.RobotCanUse)
+                        {
+                            kind = "locked-door";
+                            return true;
+                        }
+                        if (!DoorIsOpen(door))
+                            closedDoor = true;
+                    }
+                if (s_circDoorCache != null)
+                    foreach (CircularDoorController circ
+                             in s_circDoorCache)
+                    {
+                        if (circ == null)
+                            continue;
+                        if (PointSegmentDist(
+                                circ.ClosedPosition,
+                                a, b) > 3f)
+                            continue;
+                        if (circ.Locked)
+                        {
+                            kind = "locked-prop-door";
+                            return true;
+                        }
+                        closedDoor = true;
+                    }
+                foreach (Vector3 fp in s_forcefieldPos)
+                    if (PointSegmentDist(fp, a, b) <= 3f)
+                    {
+                        kind = "forcefield";
+                        return true;
+                    }
+                foreach (Vector3 gp in s_glassPos)
+                    if (PointSegmentDist(gp, a, b) <= 3f)
+                    {
+                        kind = "glass";
+                        return true;
+                    }
+            }
+            catch (Exception) { }
+            return false;
         }
         // Containing segment, else nearest-centre
         // fallback (outside-spawn assignment). Returns
@@ -5402,20 +5676,53 @@ namespace GameMod
                     s_segCenters[fromSeg],
                     s_segCenters[toSeg]);
             float expiry;
-            if (o.BlockedPortals.TryGetValue(portalId,
-                    out expiry) && Time.time < expiry)
-                cost += 1000f;
+            bool learned = o.BlockedPortals
+                .TryGetValue(portalId, out expiry) &&
+                Time.time < expiry;
+            bool lockedDoor = false;
+            bool closedDoor = false;
             DoorBase door;
             if (s_portalDoor != null &&
                 s_portalDoor.TryGetValue(portalId,
                     out door) && door != null)
             {
-                if (door.LockType != DoorLock.NONE)
-                    cost += 500f;
+                if (door.LockType != DoorLock.NONE &&
+                    !door.RobotCanUse)
+                    lockedDoor = true;
                 else if (!DoorIsOpen(door))
-                    cost += 5f;
+                    closedDoor = true;
             }
-            return cost;
+            // Forcefield segment / glass at the portal
+            // centre blocks the portal outright.
+            bool forcefield =
+                s_forcefieldSegs.Contains(fromSeg) ||
+                s_forcefieldSegs.Contains(toSeg);
+            bool glass = false;
+            Vector3 pc2;
+            if (s_portalCenters != null &&
+                s_portalCenters.TryGetValue(portalId,
+                    out pc2))
+            {
+                string kind;
+                bool cd;
+                // Edge through the portal centre: any
+                // blocker on either half blocks it.
+                if (EdgeBlocker(s_segCenters[fromSeg],
+                        pc2, out kind, out cd) ||
+                    EdgeBlocker(pc2,
+                        s_segCenters[toSeg],
+                        out kind, out cd))
+                {
+                    if (kind == "glass") glass = true;
+                    else if (kind == "forcefield")
+                        forcefield = true;
+                    else lockedDoor = true;
+                }
+                if (cd) closedDoor = true;
+            }
+            return ObjectiveEdgeCost(cost, learned,
+                lockedDoor, forcefield, glass,
+                closedDoor);
         }
         private static readonly MethodInfo s_doorIsOpen =
             AccessTools.Method(typeof(DoorBase), "IsOpen");
@@ -5441,14 +5748,25 @@ namespace GameMod
             if (!D3ProbeEnabled() || door == null)
                 return;
             int id = door.GetInstanceID();
+            // Separate rate-limit key per outcome: the
+            // old per-door key let open-attempt suppress
+            // open-invoked/REFUSED for 5 s, so attempts=45
+            // refused=0 could not bind why bots wedged.
+            int key = id * 31 +
+                (what == null ? 0 : what.GetHashCode());
             float next;
-            if (s_probeDoorLogAt.TryGetValue(id,
+            if (s_probeDoorLogAt.TryGetValue(key,
                     out next) && Time.time < next)
                 return;
-            s_probeDoorLogAt[id] = Time.time + 5f;
+            s_probeDoorLogAt[key] = Time.time + 5f;
             Debug.Log(kTag + " [D3PROBE] door " + what +
                 " door=" + door.gameObject.name +
                 " id=" + id +
+                " portal=" + door.Portal +
+                " bound=" + (s_portalDoor != null &&
+                    door.Portal >= 0 &&
+                    s_portalDoor.ContainsKey(
+                        door.Portal)) +
                 " lock=" + door.LockType +
                 " robotCanUse=" + door.RobotCanUse +
                 " activeSelf=" +
@@ -5526,7 +5844,10 @@ namespace GameMod
                         door.transform == null)
                         continue;
                     Vector3 dp = door.transform.position;
-                    if (Vector3.Distance(pos, dp) <= 7f ||
+                    // Open early (14 m / on steering
+                    // line): a bot at 8 m/s reaches a
+                    // 7 m door in <1 s, before it opens.
+                    if (Vector3.Distance(pos, dp) <= 14f ||
                         PointSegmentDist(dp, pos, dest) <=
                             4f)
                         TryOpenDoor(door, o);
@@ -5535,11 +5856,17 @@ namespace GameMod
                 foreach (CircularDoorController circ in
                          s_circDoorCache)
                 {
-                    if (circ == null ||
-                        circ.transform == null)
+                    if (circ == null)
                         continue;
+                    // Activate() bypasses the lock
+                    // (script authority); objective bots
+                    // must never open a locked prop door.
+                    if (circ.Locked) continue;
                     if (Vector3.Distance(pos,
-                            circ.transform.position) <= 7f)
+                            circ.ClosedPosition) <= 14f ||
+                        PointSegmentDist(
+                            circ.ClosedPosition,
+                            pos, dest) <= 4f)
                     {
                         try { circ.Activate(); }
                         catch (Exception) { }
@@ -5562,7 +5889,210 @@ namespace GameMod
         // are portal centres + anchor; segment centres
         // are never steering targets (they can be
         // buried in geometry).
+        // D3 nav-graph route (primary): the authored
+        // B-node graph GuideBot already flies, with
+        // passability-infinite edges. The segment-portal
+        // graph is fallback only: its portal centres sit
+        // behind covered openings the physics body
+        // cannot traverse (Dec 25 bad control: portal
+        // 34 blocked 183x, arrived=0 at t=181.7).
+        private static string NavEdgeKey(string a,
+            string b)
+        {
+            return a + ">" + b;
+        }
+        private static bool NavEdgeLearnedBlocked(
+            RobotObjective o, string a, string b)
+        {
+            float expiry;
+            return (o.BlockedNavEdges.TryGetValue(
+                        NavEdgeKey(a, b), out expiry) &&
+                    Time.time < expiry) ||
+                   (o.BlockedNavEdges.TryGetValue(
+                        NavEdgeKey(b, a), out expiry) &&
+                    Time.time < expiry);
+        }
+        private static string NearestNavNode(
+            GuidebotBnodes.BNodeGraph graph, Vector3 pos,
+            RobotObjective o)
+        {
+            string best = null;
+            float bestScore = float.MaxValue;
+            foreach (KeyValuePair<string, Vector3> kv in
+                     graph.Nodes)
+            {
+                float d = Vector3.Distance(pos, kv.Value);
+                if (d > 60f) continue;
+                string kind;
+                bool closedDoor;
+                // Isolated singleton nodes (L6 Nomad
+                // matcen rooms: 11:0 etc. have no edges)
+                // can never route; penalize them out.
+                List<GuidebotBnodes.BNodeEdge> nodeEdges;
+                bool isolated =
+                    !graph.Edges.TryGetValue(kv.Key,
+                        out nodeEdges) ||
+                    nodeEdges == null ||
+                    nodeEdges.Count == 0;
+                float score = d + (EdgeBlocker(pos,
+                    kv.Value, out kind, out closedDoor)
+                    ? 1000f : 0f) +
+                    (isolated ? 10000f : 0f);
+                if (score < bestScore)
+                {
+                    bestScore = score;
+                    best = kv.Key;
+                }
+            }
+            return best;
+        }
+        private static bool PlanObjectiveNavRoute(
+            RobotObjective o, Vector3 pos, Vector3 anchor,
+            bool anchorIsTarget)
+        {
+            try
+            {
+                GuidebotBnodes.BNodeGraph graph =
+                    GuidebotBnodes.GetGraph();
+                if (graph == null || graph.Nodes == null ||
+                    graph.Nodes.Count == 0)
+                    return false;
+                string from = NearestNavNode(graph, pos, o);
+                string to = NearestNavNode(graph, anchor, o);
+                if (from == null || to == null)
+                    return false;
+                // Entry/exit leg gate: nav graph sparse
+                // or absent here (L6 NomadMainRoom
+                // nearest connected node 34 m) -- the
+                // passability segment graph is the
+                // better route, not a 34 m blind leg.
+                if (Vector3.Distance(pos,
+                        graph.Nodes[from]) > 25f ||
+                    Vector3.Distance(anchor,
+                        graph.Nodes[to]) > 25f)
+                    return false;
+                // Dijkstra over nav edges, blocked =
+                // infinite (never relaxed through).
+                var dist = new Dictionary<string, float>();
+                var prev = new Dictionary<string, string>();
+                var done = new HashSet<string>();
+                dist[from] = 0f;
+                while (true)
+                {
+                    string cur = null;
+                    float best = float.MaxValue;
+                    foreach (KeyValuePair<string, float> kv
+                             in dist)
+                        if (!done.Contains(kv.Key) &&
+                            kv.Value < best)
+                        {
+                            best = kv.Value;
+                            cur = kv.Key;
+                        }
+                    if (cur == null || cur == to) break;
+                    done.Add(cur);
+                    List<GuidebotBnodes.BNodeEdge> edges;
+                    if (!graph.Edges.TryGetValue(cur,
+                            out edges) || edges == null)
+                        continue;
+                    Vector3 curPos = graph.Nodes[cur];
+                    foreach (GuidebotBnodes.BNodeEdge e in
+                             edges)
+                    {
+                        if (e == null || e.To == null ||
+                            done.Contains(e.To) ||
+                            !graph.Nodes.ContainsKey(e.To))
+                            continue;
+                        Vector3 toPos = graph.Nodes[e.To];
+                        string kind;
+                        bool closedDoor;
+                        bool blocked = EdgeBlocker(curPos,
+                            toPos, out kind, out closedDoor);
+                        float c = ObjectiveEdgeCost(
+                            Math.Max(1f, e.Cost * 0.2f),
+                            NavEdgeLearnedBlocked(o, cur,
+                                e.To),
+                            blocked && kind != null &&
+                                kind.IndexOf("locked") >= 0,
+                            blocked && kind == "forcefield",
+                            blocked && kind == "glass",
+                            closedDoor);
+                        if (float.IsInfinity(c) ||
+                            float.IsNaN(c))
+                            continue;
+                        float nd = best + c;
+                        float oldDist;
+                        if (!dist.TryGetValue(e.To,
+                                out oldDist) ||
+                            nd < oldDist)
+                        {
+                            dist[e.To] = nd;
+                            prev[e.To] = cur;
+                        }
+                    }
+                }
+                if (!dist.ContainsKey(to)) return false;
+                var keys = new List<string>();
+                for (string cur = to; cur != null;
+                     cur = prev.ContainsKey(cur)
+                         ? prev[cur] : null)
+                {
+                    keys.Add(cur);
+                    if (cur == from) break;
+                }
+                keys.Reverse();
+                if (keys.Count == 0 || keys[0] != from)
+                    return false;
+                var route = new List<Vector3>();
+                var routeKeys = new List<string>();
+                for (int i = 0; i < keys.Count; i++)
+                {
+                    Vector3 wp = graph.Nodes[keys[i]];
+                    if (i == 0 &&
+                        Vector3.Distance(pos, wp) <= 4f &&
+                        keys.Count > 1)
+                        continue;
+                    route.Add(wp);
+                    routeKeys.Add(keys[i]);
+                }
+                route.Add(anchor);
+                routeKeys.Add(null);
+                o.Route = route;
+                o.RouteKeys = routeKeys;
+                o.RoutePortals = new List<int>();
+                o.RouteIsNav = true;
+                o.RouteIndex = 0;
+                o.RouteAnchor = anchor;
+                o.RouteAnchorIsTarget = anchorIsTarget;
+                o.HasRoute = true;
+                o.PlanFailures = 0;
+                o.Replans++;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                if (ObjectiveLogDue(Time.time,
+                        o.NextPlanLogAt))
+                {
+                    o.NextPlanLogAt = Time.time + 30f;
+                    Debug.Log(kTag + " objective nav " +
+                        "route plan failed (segment " +
+                        "fallback): " + ex.Message);
+                }
+                return false;
+            }
+        }
         private static bool PlanObjectiveRoute(
+            RobotObjective o, Vector3 pos, Vector3 anchor,
+            bool anchorIsTarget)
+        {
+            if (PlanObjectiveNavRoute(o, pos, anchor,
+                    anchorIsTarget))
+                return true;
+            return PlanObjectiveSegmentRoute(o, pos,
+                anchor, anchorIsTarget);
+        }
+        private static bool PlanObjectiveSegmentRoute(
             RobotObjective o, Vector3 pos, Vector3 anchor,
             bool anchorIsTarget)
         {
@@ -5610,7 +6140,10 @@ namespace GameMod
                                  door != null &&
                                  (door.LockType !=
                                       DoorLock.NONE ||
-                                  !DoorIsOpen(door))))
+                                  !DoorIsOpen(door))) ||
+                                s_forcefieldSegs
+                                    .Contains(i) ||
+                                s_glassPos.Count > 0)
                                 dirty = true;
                         }
                         if (!dirty)
@@ -5659,6 +6192,8 @@ namespace GameMod
                     route.Add(anchor);
                 }
                 o.Route = route;
+                o.RouteKeys = null;
+                o.RouteIsNav = false;
                 o.RoutePortals = portals;
                 o.RouteIndex = 0;
                 o.RouteAnchor = anchor;
@@ -5822,14 +6357,40 @@ namespace GameMod
             {
                 o.Index++;
                 o.HasRoute = false;
-                o.AnchorStuckCount = 0;
+                // AnchorStuckCount NOT reset here: node
+                // advance resetting it made the escape
+                // ladder unreachable (Dec 25). Only
+                // real progress resets it (below).
                 o.StuckSince = Time.time;
                 o.StuckPos = pos;
+            }
+            // Real-progress reset for the escape ladder.
+            if (!o.HasProgressPos ||
+                Vector3.Distance(pos, o.ProgressPos) >
+                    12f)
+            {
+                o.ProgressPos = pos;
+                o.HasProgressPos = true;
+                o.AnchorStuckCount = 0;
             }
             bool hasAnchor;
             bool anchorIsTarget;
             Vector3 anchor;
-            if (o.Nodes != null && o.Index < o.Nodes.Count)
+            // With a Dallas target, route nav-direct to
+            // the target: D3 path nodes are route
+            // guidance, not mandatory anchors (sequential
+            // node anchors re-aimed through the same
+            // blocked crossing 52x in flight 3). Follow-
+            // path-only objectives (L6 Nomad route-in)
+            // keep sequential node anchors.
+            if (o.HasTarget)
+            {
+                anchor = o.TargetPos;
+                anchorIsTarget = true;
+                hasAnchor = true;
+            }
+            else if (o.Nodes != null &&
+                     o.Index < o.Nodes.Count)
             {
                 anchor = o.Nodes[o.Index];
                 anchorIsTarget = false;
@@ -5871,12 +6432,27 @@ namespace GameMod
                 dest = o.Route[o.RouteIndex];
             else
                 dest = anchor;
-            // Advance route waypoints reached.
-            if (o.HasRoute && o.Route != null &&
-                o.RouteIndex < o.Route.Count &&
-                Vector3.Distance(pos, dest) <= 2.5f &&
-                o.RouteIndex < o.Route.Count - 1)
+            // Advance route waypoints reached: radius
+            // 4 m OR passed the waypoint plane toward
+            // the next waypoint (centres inside geometry
+            // a bot-radius away wedged radius-only
+            // advance at 2.5 m).
+            while (o.HasRoute && o.Route != null &&
+                   o.RouteIndex < o.Route.Count - 1)
             {
+                Vector3 wp = o.Route[o.RouteIndex];
+                Vector3 next =
+                    o.Route[o.RouteIndex + 1];
+                bool passedPlane =
+                    Vector3.Distance(pos, wp) <= 8f &&
+                    Vector3.Dot(pos - wp,
+                        next - wp) > 0f;
+                if (!ObjectiveWaypointReached(
+                        Vector3.Distance(pos, wp),
+                        passedPlane))
+                    break;
+                o.PrevWaypoint = wp;
+                o.HasPrevWaypoint = true;
                 o.RouteIndex++;
                 dest = o.Route[o.RouteIndex];
                 o.StuckSince = Time.time;
@@ -5912,6 +6488,27 @@ namespace GameMod
             }
             if (destDist < 0.01f) return;
             Vector3 dir = (dest - pos) / destDist;
+            // Separation: objective bots funnel through
+            // the same nav nodes/doors; without it they
+            // pile into a static queue (bad control
+            // pos cluster span ~5 m, vel>=3, no motion).
+            Vector3 separation = Vector3.zero;
+            foreach (RobotObjective other in
+                     s_robotObjectives)
+            {
+                if (other == o || other.Robot == null)
+                    continue;
+                Vector3 op =
+                    other.Robot.transform.position;
+                float od = Vector3.Distance(pos, op);
+                if (od > 0.01f && od < 4f)
+                    separation += (pos - op) / od *
+                        (4f - od) * 0.35f;
+            }
+            if (separation.sqrMagnitude > 0.0001f)
+            {
+                dir = (dir + separation).normalized;
+            }
             float speed = destDist < 3f
                 ? Math.Max(3f, destDist * 2f)
                 : kObjectiveSpeed;
@@ -5950,16 +6547,37 @@ namespace GameMod
         {
             o.AnchorStuckCount++;
             s_probeStuck++;
+            int escape = ObjectiveEscapeLevel(
+                o.AnchorStuckCount);
+            // Stuck raycast discriminator: name the
+            // first collider toward dest (wall / door /
+            // glass / forcefield / another bot).
+            string blocker = "none";
+            try
+            {
+                Vector3 toDest = dest - pos;
+                float d = toDest.magnitude;
+                RaycastHit hit;
+                if (d > 0.01f && Physics.Raycast(pos,
+                        toDest / d, out hit, d,
+                        67256320) && hit.collider != null)
+                    blocker = hit.collider.gameObject.name +
+                        " layer=" +
+                        hit.collider.gameObject.layer +
+                        " dist=" +
+                        hit.distance.ToString("F1");
+            }
+            catch (Exception) { }
             Debug.Log(kTag + " objective bot stuck " +
                 ObjectiveProbe(o, pos, dest) +
                 " anchorStuck=" + o.AnchorStuckCount +
-                "; replanning via segment graph.");
+                " escape=" + escape +
+                " blocker=" + blocker +
+                " routeIsNav=" + o.RouteIsNav + ".");
             o.StuckSince = Time.time;
             o.StuckPos = pos;
             // Outside geometry and wedged: validated
-            // nudge into the nearest segment (centre if
-            // contained, else a portal centre, else the
-            // D3 anchor). General spawn-validity heal.
+            // nudge into the nearest segment / anchor.
             if (outside && seg >= 0 &&
                 s_segCenters != null &&
                 seg < s_segCenters.Length)
@@ -5989,71 +6607,116 @@ namespace GameMod
                     }
                 }
             }
-            // Block the portal we were steering through
-            // and replan around it (door/glass/forcefield
-            // the graph cannot see).
+            // Rung 1+: block the current edge/portal at
+            // INFINITE cost and replan around it. The
+            // learned block is per-bot, 60 s.
+            if (o.RouteIsNav && o.RouteKeys != null &&
+                o.RouteIndex < o.RouteKeys.Count &&
+                o.RouteKeys[o.RouteIndex] != null)
+            {
+                string toKey =
+                    o.RouteKeys[o.RouteIndex];
+                string fromKey = o.RouteIndex > 0
+                    ? o.RouteKeys[o.RouteIndex - 1]
+                    : null;
+                if (fromKey != null)
+                {
+                    o.BlockedNavEdges[NavEdgeKey(
+                        fromKey, toKey)] =
+                        Time.time + 60f;
+                    Debug.Log(kTag + " objective nav " +
+                        "edge " + fromKey + ">" + toKey +
+                        " blocked-infinite 60s; " +
+                        "replanning around it.");
+                }
+            }
             if (o.RoutePortals != null &&
                 o.RouteIndex < o.RoutePortals.Count)
             {
                 int pid = o.RoutePortals[o.RouteIndex];
-                o.BlockedPortals[pid] = Time.time + 30f;
+                o.BlockedPortals[pid] = Time.time + 60f;
                 Debug.Log(kTag + " objective portal " +
-                    pid + " blocked 30s; replanning " +
-                    "around it.");
+                    pid + " blocked-infinite 60s; " +
+                    "replanning around it.");
             }
             o.HasRoute = false;
             o.NextPlanAt = 0f;
-            // Repeated failure on one D3 anchor: the node
-            // itself is unreachable (in geometry); advance
-            // to the next node / Dallas target. This is
-            // anchor abandonment after graph replans, not
-            // stuck-skip through the wall.
-            if (o.AnchorStuckCount >= 3 &&
-                !anchorIsTarget && o.Nodes != null &&
+            if (escape == 2 && o.HasPrevWaypoint &&
+                Vector3.Distance(pos, o.PrevWaypoint) >
+                    2f)
+            {
+                // Rung 2: retreat to the previous
+                // waypoint (validated route point the
+                // bot already traversed), then replan
+                // with the wedged edge blocked.
+                o.Robot.transform.position =
+                    o.PrevWaypoint;
+                if (o.Robot.c_rigidbody != null)
+                    o.Robot.c_rigidbody.velocity =
+                        Vector3.zero;
+                Debug.Log(kTag + " objective bot " +
+                    "escape-retreat to previous " +
+                    "waypoint " + o.PrevWaypoint + ".");
+                return;
+            }
+            if (escape == 3 && !anchorIsTarget &&
+                o.Nodes != null &&
                 o.Index < o.Nodes.Count)
             {
+                // Rung 3: anchor node unreachable;
+                // advance it. Counter NOT reset, so
+                // rung 4 stays reachable.
                 Debug.Log(kTag + " objective D3 node " +
                     o.Index + " unreachable after " +
                     o.AnchorStuckCount +
-                    " graph replans; advancing anchor.");
+                    " replans; advancing anchor.");
                 o.Index++;
-                o.AnchorStuckCount = 0;
+                return;
             }
-            else if (o.AnchorStuckCount >= 4 &&
-                     anchorIsTarget)
+            if (escape >= 4)
             {
-                // Last-resort unstick toward the target
-                // segment portal: validated segment
-                // position, loud log. A wedged objective
-                // bot must never sit forever.
+                // Rung 4 (reachable: counter resets
+                // only on >12 m progress): validated
+                // nudge to the next route waypoint /
+                // anchor segment centre. Loud log; a
+                // wedged objective bot must never sit
+                // forever. Destination is a route
+                // point, never through a locked door /
+                // forcefield / glass edge (those edges
+                // are infinite-cost and unrouted).
                 LevelData ld = GameManager.m_level_data;
-                bool anchorOutside;
-                int anchorSeg = ResolveSegment(ld, anchor,
-                    -1, out anchorOutside);
-                if (anchorSeg >= 0 &&
-                    s_segCenters != null &&
-                    anchorSeg < s_segCenters.Length)
+                Vector3 cand = dest;
+                bool candOutside;
+                int candSeg = ResolveSegment(ld, cand,
+                    -1, out candOutside);
+                if (candOutside || candSeg < 0)
                 {
-                    Vector3 cand = s_segCenters[anchorSeg];
-                    bool candOutside;
-                    int candSeg = ResolveSegment(ld, cand,
-                        -1, out candOutside);
-                    if (!candOutside && candSeg >= 0 &&
-                        Vector3.Distance(pos, cand) > 10f)
+                    int anchorSeg = ResolveSegment(ld,
+                        anchor, -1, out candOutside);
+                    if (anchorSeg >= 0 &&
+                        s_segCenters != null &&
+                        anchorSeg < s_segCenters.Length)
                     {
-                        o.Robot.transform.position = cand;
-                        AssignSegment(o.Robot, candSeg);
-                        if (o.Robot.c_rigidbody != null)
-                            o.Robot.c_rigidbody.velocity =
-                                Vector3.zero;
-                        Debug.Log(kTag + " objective bot " +
-                            "last-resort unstick to " +
-                            "target segment " + candSeg +
-                            " at " + cand + ".");
-                        o.AnchorStuckCount = 0;
-                        o.HasRoute = false;
-                        o.NextPlanAt = 0f;
+                        cand = s_segCenters[anchorSeg];
+                        candSeg = ResolveSegment(ld, cand,
+                            -1, out candOutside);
                     }
+                }
+                if (!candOutside && candSeg >= 0)
+                {
+                    o.Robot.transform.position = cand;
+                    AssignSegment(o.Robot, candSeg);
+                    if (o.Robot.c_rigidbody != null)
+                        o.Robot.c_rigidbody.velocity =
+                            Vector3.zero;
+                    Debug.Log(kTag + " objective bot " +
+                        "last-resort unstick to route " +
+                        "waypoint segment " + candSeg +
+                        " at " + cand + ".");
+                    o.AnchorStuckCount = 0;
+                    o.HasProgressPos = false;
+                    o.HasRoute = false;
+                    o.NextPlanAt = 0f;
                 }
             }
         }
@@ -6404,6 +7067,24 @@ namespace GameMod
                             dist, robot.AI_awaken_dist,
                             los, vel))
                         continue;
+                    // Wake on player range+LOS even when
+                    // stock-deactivated: relevance cannot
+                    // be the gate when the player is
+                    // inside awaken distance.
+                    bool wasInactive =
+                        !robot.gameObject.activeSelf;
+                    if (wasInactive)
+                    {
+                        robot.gameObject.SetActive(true);
+                        try
+                        {
+                            if (s_activateRobot != null)
+                                s_activateRobot.Invoke(
+                                    null, new object[] {
+                                        robot, true });
+                        }
+                        catch (Exception) { }
+                    }
                     if (robot.AI_submode ==
                             AISubmodeType.LURKING)
                         robot.AI_submode =
@@ -6446,6 +7127,8 @@ namespace GameMod
                             " awaken=" +
                             robot.AI_awaken_dist +
                             " pos=" + pos +
+                            " wasInactive=" +
+                            wasInactive +
                             " -> APPROACH");
                     }
                 }

@@ -880,6 +880,28 @@ namespace GameMod
         // MeshGlass1-retextured at level start, so no weapon
         // breaks them; only the script does). Returns true when
         // a bound pane matched (already-broken counts as done).
+        // Dec 25 2026 objective passability: is the
+        // pane near pos already broken (edge through it
+        // is passable again)? Unknown pane = not broken
+        // (safe: edge stays impassable).
+        internal static bool IsBrokenPaneNear(
+            Vector3 pos, float radiusM)
+        {
+            try
+            {
+                foreach (Pane pane in s_panes)
+                {
+                    if (pane == null || pane.Record == null)
+                        continue;
+                    if (Vector3.Distance(pane.Record.Pos,
+                            pos) <= radiusM)
+                        return pane.Broken;
+                }
+            }
+            catch (System.Exception) { }
+            return false;
+        }
+
         internal static bool BreakPaneByRoomPortal(int room,
             int portal)
         {
