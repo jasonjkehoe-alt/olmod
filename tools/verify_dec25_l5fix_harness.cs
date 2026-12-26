@@ -110,6 +110,10 @@ class V
         // Probe + damage controls still hold.
         Check(B(Call(t, "ProbeEnabledDecision", true, null)), "probe arg enables");
         Check(B(Call(t, "ObjectiveDamageDue", true, true, 10f, 5f)), "damage due");
+        Check(B(Call(t, "ObjectiveQueueBlocked", 3f, 0.9f)), "queue blocked ahead");
+        Check(!B(Call(t, "ObjectiveQueueBlocked", 3f, 0.1f)), "queue side bot not blocked");
+        Check(B(Call(t, "ObjectiveInAttackRange", 7f)), "attack range 8m surface");
+        Check(!B(Call(t, "ObjectiveInAttackRange", 9f)), "attack range beyond 8m");
         Console.WriteLine("L5FIX HARNESS FAILS " + fails);
         return fails == 0 ? 0 : 1;
     }

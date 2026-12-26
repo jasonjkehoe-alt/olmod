@@ -4461,6 +4461,9 @@ namespace GameMod
             public bool HasPrevWaypoint;
             public Vector3 ProgressPos;
             public bool HasProgressPos;
+            public float QueuedUntil;
+            public float NextOutsideHealAt;
+            public bool OutsideLogged;
             // Dec 25 2026 L5 probe (instrumentation
             // only): last probe position for 5 s
             // displacement, last steering destination,
@@ -4474,7 +4477,11 @@ namespace GameMod
         internal const float kObjectiveDamage = 10f;
         internal const float kObjectiveDamageSeconds = 1.2f;
         internal const float kObjectiveSpeed = 8f;
-        internal const float kObjectiveAttackSurfaceM = 4f;
+        // Weapon-range attack surface (D3 objective bots
+        // shoot the target; contact-only 4 m made later
+        // bots queue-wedge behind the arrived pile --
+        // fixed-proof run1 stuck=84, arrived=24).
+        internal const float kObjectiveAttackSurfaceM = 8f;
         internal const float kObjectiveNodeRadiusM = 4f;
         internal const float kObjectiveStuckSeconds = 4f;
         internal const float kObjectiveStuckMoveM = 1.5f;
@@ -4707,6 +4714,17 @@ namespace GameMod
                 !ghosted && !isObjective && !isGuideBot &&
                 awakenM > 0f && distM <= awakenM &&
                 losClear && velMps < 0.5f;
+        }
+        // Pure (verifier): queue-blocked = another
+        // objective bot directly ahead within 6 m.
+        // A queued bot is waiting, not stuck; firing
+        // displacement-stuck into a friendly queue
+        // churned replans/escapes (run1 stuck=84).
+        internal static bool ObjectiveQueueBlocked(
+            float otherDistM, float aheadDot)
+        {
+            return otherDistM > 0.01f &&
+                otherDistM < 6f && aheadDot > 0.7f;
         }
         private static readonly List<RobotObjective>
             s_robotObjectives = new List<RobotObjective>();
@@ -6309,16 +6327,59 @@ namespace GameMod
                     robot.m_current_segment, out outside);
                 if (seg >= 0)
                     AssignSegment(robot, seg);
-                if (outside &&
-                    ObjectiveLogDue(Time.time,
-                        o.NextOutsideLogAt))
+                if (outside)
                 {
-                    o.NextOutsideLogAt = Time.time + 30f;
-                    Debug.Log(kTag + " objective bot " +
-                        "outside every segment at " + pos +
-                        " target " + o.TargetName +
-                        " assigned nearest segment " + seg +
-                        " (rate-limited).");
+                    // Spawn-validity heal on first tick,
+                    // not only after stuck: nudge to the
+                    // nearest D3 nav node (validated
+                    // route point) within 15 m.
+                    bool healed = false;
+                    if (Time.time >= o.NextOutsideHealAt)
+                    {
+                        o.NextOutsideHealAt =
+                            Time.time + 10f;
+                        try
+                        {
+                            GuidebotBnodes.BNodeGraph g =
+                                GuidebotBnodes.GetGraph();
+                            string nk = g == null ? null
+                                : NearestNavNode(g, pos, o);
+                            if (nk != null &&
+                                Vector3.Distance(pos,
+                                    g.Nodes[nk]) <= 15f)
+                            {
+                                robot.transform.position =
+                                    g.Nodes[nk];
+                                pos = g.Nodes[nk];
+                                if (robot.c_rigidbody !=
+                                        null)
+                                    robot.c_rigidbody
+                                        .velocity =
+                                        Vector3.zero;
+                                o.HasRoute = false;
+                                o.NextPlanAt = 0f;
+                                healed = true;
+                                Debug.Log(kTag +
+                                    " objective bot " +
+                                    "outside-spawn heal " +
+                                    "to nav node " + nk +
+                                    " at " + pos +
+                                    " target " +
+                                    o.TargetName + ".");
+                            }
+                        }
+                        catch (Exception) { }
+                    }
+                    if (!healed && !o.OutsideLogged)
+                    {
+                        o.OutsideLogged = true;
+                        Debug.Log(kTag + " objective bot " +
+                            "outside every segment at " +
+                            pos + " target " +
+                            o.TargetName +
+                            " assigned nearest segment " +
+                            seg + " (once per bot).");
+                    }
                 }
             }
             // Target dead: release to stock AI.
@@ -6459,8 +6520,32 @@ namespace GameMod
                 o.StuckPos = pos;
             }
             float destDist = Vector3.Distance(pos, dest);
-            // Stuck: block next portal + replan via
-            // segment graph. Never skip through the wall.
+            // Queue-aware: friendly objective bot ahead
+            // = waiting in queue, not stuck.
+            if (destDist > 1f)
+            {
+                Vector3 toDest = (dest - pos) / destDist;
+                foreach (RobotObjective other in
+                         s_robotObjectives)
+                {
+                    if (other == o ||
+                        other.Robot == null)
+                        continue;
+                    Vector3 op = other.Robot
+                        .transform.position;
+                    float od = Vector3.Distance(pos, op);
+                    float ahead = od > 0.01f
+                        ? Vector3.Dot((op - pos) / od,
+                              toDest) : 0f;
+                    if (ObjectiveQueueBlocked(od, ahead))
+                    {
+                        o.QueuedUntil = Time.time + 2f;
+                        o.StuckSince = Time.time;
+                        o.StuckPos = pos;
+                        break;
+                    }
+                }
+            }
             float moved = Vector3.Distance(pos,
                 o.StuckPos);
             if (moved > 4f)
@@ -6723,6 +6808,8 @@ namespace GameMod
         private static void TickObjectiveAttack(
             RobotObjective o, Vector3 pos)
         {
+            o.StuckSince = Time.time;
+            o.StuckPos = pos;
             o.ProbeDest = o.TargetPos;
             o.HasProbeDest = true;
             if (!o.ArrivedLogged)
@@ -6822,7 +6909,12 @@ namespace GameMod
                 if (o.Robot.gameObject.activeSelf)
                     active++;
                 if (o.ArrivedLogged) arrived++;
-                if (Time.time - o.StuckSince >
+                // Arrived/queued bots are not stuck
+                // (old summary counted arrived pile:
+                // run1 summary stuck=19, arrived=24).
+                if (!o.ArrivedLogged &&
+                    Time.time >= o.QueuedUntil &&
+                    Time.time - o.StuckSince >
                     kObjectiveStuckSeconds)
                     stuck++;
                 string key = o.TargetName ?? o.PathName ??
