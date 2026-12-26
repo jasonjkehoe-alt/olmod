@@ -356,6 +356,28 @@ namespace GameMod
                        StockIndex(overloadDifficulty)];
         }
 
+        // Objective-driver path speed (Dec 26 2026): the
+        // script-state objective driver sets velocity
+        // directly, so no stock dl_path scale applies in
+        // that path -- net = sidecar path_speed (D3
+        // max_vel x SCALE) x Diff_ai_speed, exactly the
+        // net stock path movement applies to the
+        // PathFieldSpeed field. Squid raw 8 m/s gives
+        // Trainee 5.6 / Rookie 6.4 / Hotshot 8.0 / Ace
+        // 8.8 / Insane 9.6 (D3 28/32/40/44/48 u/s x 0.20).
+        // Before this the driver used a fixed 8 m/s at
+        // every tier (Hotshot speed on Trainee). A raw
+        // 0/missing path speed stays 0 here; the driver
+        // falls back to its legacy constant. Pure.
+        internal static float ObjectivePathSpeed(
+            float rawPathSpeedMps, int overloadDifficulty)
+        {
+            if (rawPathSpeedMps <= 0f)
+                return 0f;
+            return rawPathSpeedMps *
+                   AiSpeed(overloadDifficulty);
+        }
+
         // Stock dodge impulse = m_dodge_speed x
         // dl_dodge_speed_scale; net impulse = D3 dodge
         // goal velocity. A raw 0 (never-dodge) stays 0.

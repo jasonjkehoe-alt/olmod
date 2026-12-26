@@ -5288,8 +5288,31 @@ namespace GameMod
             return surfaceDistM <=
                 kObjectiveAttackSurfaceM;
         }
-        internal static float ObjectiveSpeedMps()
+        // Pure (verifier): objective speed for a bot whose
+        // difficulty-netted D3 path speed is netPathSpeedMps
+        // (<=0 / absent sidecar record = legacy fixed
+        // speed, fail-open for unmatched bots).
+        internal static float ObjectiveSpeedMps(
+            float netPathSpeedMps)
         {
+            return netPathSpeedMps > 0f
+                ? netPathSpeedMps : kObjectiveSpeed;
+        }
+        // Objective speed for this bot: reads the latched
+        // sidecar AI record RobotAi applied (matcen prods
+        // latch at spawn) and nets its path_speed by
+        // Diff_ai_speed -- general, any objective bot type
+        // or level, no per-level constants.
+        private static float ObjectiveSpeedMps(Robot robot)
+        {
+            D3Sidecar.RobotAiRecord ai;
+            if (robot != null &&
+                RobotAi.TryGetAi(robot, out ai) &&
+                ai.PathSpeed.HasValue)
+                return ObjectiveSpeedMps(
+                    D3Difficulty.ObjectivePathSpeed(
+                        ai.PathSpeed.Value,
+                        D3Difficulty.CurrentDifficulty()));
             return kObjectiveSpeed;
         }
         // Pure (verifier): driver must revive an inactive
@@ -7649,9 +7672,11 @@ namespace GameMod
             {
                 dir = (dir + separation).normalized;
             }
+            float cruise = ObjectiveSpeedMps(robot);
             float speed = destDist < 3f
-                ? Math.Max(3f, destDist * 2f)
-                : kObjectiveSpeed;
+                ? Math.Min(cruise,
+                      Math.Max(3f, destDist * 2f))
+                : cruise;
             Rigidbody rb = robot.c_rigidbody;
             if (rb != null)
             {
@@ -7662,7 +7687,7 @@ namespace GameMod
             else
                 robot.transform.position = pos +
                     dir * Math.Min(destDist,
-                        kObjectiveSpeed * dt);
+                        speed * dt);
             robot.transform.rotation =
                 Quaternion.LookRotation(dir);
         }
