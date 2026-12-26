@@ -61,6 +61,7 @@ namespace GameMod
         {
             public string TargetKey;
             public string Clip;
+            public string Op;
             public GameObject Go;
             public AudioSource Source;
         }
@@ -135,6 +136,25 @@ namespace GameMod
             bool interleavedMono)
         {
             return interleavedMono ? 2f : 1f;
+        }
+
+        // Comms/VOX playing query for music ducking (Dec 26
+        // 2026 two-track): streaming ops are VOX voice; Vox*
+        // clips on any op count too.
+        internal static bool CommsPlaying()
+        {
+            Prune();
+            foreach (Voice v in s_voices)
+            {
+                if (v.Source == null || !v.Source.isPlaying)
+                    continue;
+                if (v.Op == "play_streaming_sound" ||
+                    v.Op == "play_streaming_obj_sound" ||
+                    (v.Clip != null && v.Clip.StartsWith(
+                        "Vox", StringComparison.OrdinalIgnoreCase)))
+                    return true;
+            }
+            return false;
         }
 
         internal static void Reset()
@@ -441,6 +461,7 @@ namespace GameMod
                 {
                     TargetKey = targetKey,
                     Clip = a.SoundClip,
+                    Op = a.Op,
                     Go = go,
                     Source = src,
                 });
