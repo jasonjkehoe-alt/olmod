@@ -4445,6 +4445,15 @@ namespace GameMod
             public int Replans;
             public Dictionary<int, float> BlockedPortals =
                 new Dictionary<int, float>();
+            // Dec 25 2026 L5 probe (instrumentation
+            // only): last probe position for 5 s
+            // displacement, last steering destination,
+            // damage-skip log rate limit.
+            public Vector3 ProbeLastPos;
+            public bool HasProbePos;
+            public Vector3 ProbeDest;
+            public bool HasProbeDest;
+            public float NextDamageSkipLogAt;
         }
         internal const float kObjectiveDamage = 10f;
         internal const float kObjectiveDamageSeconds = 1.2f;
@@ -4627,6 +4636,283 @@ namespace GameMod
             s_objectiveDoneIds = new HashSet<int>();
         private static float s_objectiveSummaryAt;
         private static float s_orphanScanAt;
+        // Dec 25 2026 L5 instrumented proof (Phase A,
+        // Jason approved): arg-gated -d3probe (env
+        // D3PROBE=1 fallback; args DO reach GameMod --
+        // Core.GameMod.FindArg reads
+        // Environment.GetCommandLineArgs, same path as
+        // -modded). Instrumentation ONLY: no steering,
+        // door, damage or activation behaviour change;
+        // counters are plain increments and every new
+        // log line is probe-gated except the loud
+        // invulnerable damage-skip (rate-limited).
+        private static bool? s_d3Probe;
+        private static float s_d3ProbeAt;
+        private static int s_probeArrived;
+        private static int s_probeDamage;
+        private static int s_probeStuck;
+        private static int s_probeDoorAttempt;
+        private static int s_probeDoorRefused;
+        private static int s_probeDamageSkip;
+        private static int s_probePlayerDeaths;
+        private static bool s_probePlayerWasAlive;
+        private static readonly Dictionary<int, float>
+            s_probeDoorLogAt =
+                new Dictionary<int, float>();
+        // Pure (verifier): probe enable decision.
+        internal static bool ProbeEnabledDecision(
+            bool argPresent, string envValue)
+        {
+            if (argPresent) return true;
+            if (envValue == null) return false;
+            string v = envValue.Trim();
+            return v == "1" ||
+                string.Equals(v, "true",
+                    StringComparison.OrdinalIgnoreCase);
+        }
+        internal static bool D3ProbeEnabled()
+        {
+            if (!s_d3Probe.HasValue)
+            {
+                bool arg = false;
+                string env = null;
+                try
+                {
+                    arg = Core.GameMod.FindArg(
+                        "-d3probe");
+                }
+                catch (Exception) { }
+                try
+                {
+                    env = Environment
+                        .GetEnvironmentVariable(
+                            "D3PROBE");
+                }
+                catch (Exception) { }
+                s_d3Probe = ProbeEnabledDecision(
+                    arg, env);
+                if (s_d3Probe.Value)
+                    Debug.Log(kTag + " [D3PROBE] " +
+                        "enabled (arg=" + arg +
+                        " env=" + (env ?? "null") +
+                        "); 5s objective probe, " +
+                        "instrumentation only.");
+            }
+            return s_d3Probe.Value;
+        }
+        private static void ResetD3ProbeCounters()
+        {
+            s_d3ProbeAt = 0f;
+            s_probeArrived = 0;
+            s_probeDamage = 0;
+            s_probeStuck = 0;
+            s_probeDoorAttempt = 0;
+            s_probeDoorRefused = 0;
+            s_probeDamageSkip = 0;
+            s_probePlayerDeaths = 0;
+            s_probePlayerWasAlive = false;
+            s_probeDoorLogAt.Clear();
+        }
+        private static string ProbePlayerState(
+            out Vector3 pos, out float armor)
+        {
+            pos = Vector3.zero;
+            armor = -1f;
+            try
+            {
+                PlayerShip ship =
+                    GameManager.m_player_ship;
+                if (ship == null) return "null";
+                pos = ship.transform.position;
+                try
+                {
+                    FieldInfo af = ship.GetType()
+                        .GetField("m_armor");
+                    if (af != null)
+                        armor = (float)af.GetValue(ship);
+                }
+                catch (Exception) { }
+                int seg = -1;
+                try { seg = ship.SegmentIndex; }
+                catch (Exception) { }
+                bool alive = armor > 0f;
+                if (s_probePlayerWasAlive && !alive &&
+                    armor >= 0f)
+                {
+                    s_probePlayerDeaths++;
+                    Debug.Log(kTag + " [D3PROBE] " +
+                        "PLAYER DEATH observed deaths=" +
+                        s_probePlayerDeaths +
+                        " armor=" + armor +
+                        " pos=" + pos);
+                }
+                if (armor >= 0f)
+                    s_probePlayerWasAlive = alive;
+                return (alive ? "alive" : "dead") +
+                    " seg=" + seg;
+            }
+            catch (Exception ex)
+            {
+                return "error:" + ex.Message;
+            }
+        }
+        private static void TickD3Probe()
+        {
+            if (!D3ProbeEnabled()) return;
+            if (Time.time < s_d3ProbeAt) return;
+            s_d3ProbeAt = Time.time + 5f;
+            try
+            {
+                Vector3 playerPos;
+                float playerArmor;
+                string playerState = ProbePlayerState(
+                    out playerPos, out playerArmor);
+                int active = 0;
+                var targets =
+                    new Dictionary<string,
+                        RobotObjective>();
+                foreach (RobotObjective o in
+                         s_robotObjectives)
+                {
+                    if (o.Robot != null &&
+                        o.Robot.gameObject != null &&
+                        o.Robot.gameObject.activeSelf)
+                        active++;
+                    if (o.TargetName != null &&
+                        !targets.ContainsKey(
+                            o.TargetName))
+                        targets[o.TargetName] = o;
+                }
+                if (s_store != null)
+                    foreach (string key in
+                             s_store.Shields.Keys)
+                        if (key != null &&
+                            key.IndexOf("Reactor",
+                                StringComparison
+                                    .OrdinalIgnoreCase) >= 0 &&
+                            !targets.ContainsKey(key))
+                            targets[key] = null;
+                var rb = new StringBuilder();
+                var names =
+                    new List<string>(targets.Keys);
+                names.Sort();
+                foreach (string name in names)
+                {
+                    float shields = -1f;
+                    bool hasShields = s_store != null &&
+                        s_store.Shields.TryGetValue(
+                            name, out shields);
+                    if (!hasShields) shields = -1f;
+                    float hp = -1f;
+                    RobotObjective rep = targets[name];
+                    if (rep != null)
+                    {
+                        Destroyable ent =
+                            FindObjectiveEntity(rep);
+                        if (ent != null) hp = ent.m_hp;
+                    }
+                    rb.Append(name).Append(" hp=")
+                        .Append(hp.ToString("F0"))
+                        .Append(" shields=")
+                        .Append(shields.ToString("F0"))
+                        .Append("; ");
+                }
+                Debug.Log(kTag + " [D3PROBE] t=" +
+                    Now().ToString("F1") +
+                    " bots=" + s_robotObjectives.Count +
+                    " active=" + active +
+                    " arrived=" + s_probeArrived +
+                    " damage=" + s_probeDamage +
+                    " stuck=" + s_probeStuck +
+                    " door_attempt=" +
+                        s_probeDoorAttempt +
+                    " door_refused=" +
+                        s_probeDoorRefused +
+                    " damage_skip_invuln=" +
+                        s_probeDamageSkip +
+                    " player_pos=" + playerPos +
+                    " player_armor=" +
+                        playerArmor.ToString("F0") +
+                    " player_state=" + playerState +
+                    " deaths=" + s_probePlayerDeaths +
+                    " reactors: " +
+                    (rb.Length == 0
+                        ? "none-yet" : rb.ToString()));
+                foreach (RobotObjective o in
+                         s_robotObjectives)
+                {
+                    if (o.Robot == null ||
+                        o.Robot.transform == null)
+                        continue;
+                    Vector3 pos =
+                        o.Robot.transform.position;
+                    float disp = o.HasProbePos
+                        ? Vector3.Distance(pos,
+                            o.ProbeLastPos)
+                        : 0f;
+                    o.ProbeLastPos = pos;
+                    o.HasProbePos = true;
+                    float distTarget = o.HasTarget
+                        ? Vector3.Distance(pos,
+                            o.TargetPos)
+                        : -1f;
+                    float distSurface = o.HasTarget
+                        ? ObjectiveSurfaceDist(o, pos)
+                        : -1f;
+                    Rigidbody body =
+                        o.Robot.c_rigidbody;
+                    Debug.Log(kTag + " [D3PROBE] bot" +
+                        " id=" +
+                            o.Robot.GetInstanceID() +
+                        " name=" +
+                            o.Robot.gameObject.name +
+                        " matcen=" +
+                            (o.MatcenName ?? "?") +
+                        " path=" +
+                            (o.PathName ?? "?") +
+                        " target=" +
+                            (o.TargetName ?? "?") +
+                        " dist_target=" +
+                            distTarget.ToString("F1") +
+                        " dist_surface=" +
+                            distSurface.ToString("F1") +
+                        " disp5s=" +
+                            disp.ToString("F2") +
+                        " mode=" + o.Robot.AI_mode +
+                        " segment=" +
+                            o.Robot.m_current_segment +
+                        " pos=" + pos +
+                        " dest=" + (o.HasProbeDest
+                            ? o.ProbeDest.ToString()
+                            : "none") +
+                        " node=" + o.Index + "/" +
+                            (o.Nodes == null
+                                ? 0 : o.Nodes.Count) +
+                        " route=" + o.RouteIndex +
+                            "/" + (o.Route == null
+                                ? 0 : o.Route.Count) +
+                        " arrived=" + o.ArrivedLogged +
+                        " stuck_age=" +
+                            (Time.time - o.StuckSince)
+                                .ToString("F1") +
+                        " vel=" + (body != null
+                            ? body.velocity.magnitude
+                                .ToString("F1")
+                            : "norb") +
+                        " hp=" +
+                            o.Robot.m_hp.ToString("F0") +
+                        " activeSelf=" +
+                            o.Robot.gameObject
+                                .activeSelf);
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " [D3PROBE] probe " +
+                    "failed (fail open): " +
+                    ex.Message);
+            }
+        }
         private static float s_wakeScanAt;
         private static readonly Dictionary<int, float>
             s_wakeLogAt = new Dictionary<int, float>();
@@ -4683,6 +4969,7 @@ namespace GameMod
                 RemoveObjectiveAt(i, false);
             s_objectiveDoneIds.Clear();
             s_wakeLogAt.Clear();
+            ResetD3ProbeCounters();
             s_segGraphLevel = null;
             s_doorCache = null;
             s_circDoorCache = null;
@@ -5135,15 +5422,51 @@ namespace GameMod
             catch (Exception) { }
             return false;
         }
-        private static void TryOpenDoor(DoorBase door)
+        private static void ProbeDoorLog(
+            DoorBase door, RobotObjective o,
+            string what)
+        {
+            if (!D3ProbeEnabled() || door == null)
+                return;
+            int id = door.GetInstanceID();
+            float next;
+            if (s_probeDoorLogAt.TryGetValue(id,
+                    out next) && Time.time < next)
+                return;
+            s_probeDoorLogAt[id] = Time.time + 5f;
+            Debug.Log(kTag + " [D3PROBE] door " + what +
+                " door=" + door.gameObject.name +
+                " id=" + id +
+                " lock=" + door.LockType +
+                " robotCanUse=" + door.RobotCanUse +
+                " activeSelf=" +
+                    door.gameObject.activeSelf +
+                " pos=" + door.transform.position +
+                " bot=" + (o != null && o.Robot != null
+                    ? o.Robot.GetInstanceID().ToString()
+                    : "?") +
+                " target=" + (o != null
+                    ? (o.TargetName ?? "?") : "?") +
+                " (rate-limited per door 5s)");
+        }
+        private static void TryOpenDoor(DoorBase door,
+            RobotObjective o = null)
         {
             try
             {
                 if (door == null || DoorIsOpen(door))
                     return;
+                s_probeDoorAttempt++;
+                ProbeDoorLog(door, o, "open-attempt");
                 if (door.LockType != DoorLock.NONE &&
                     !door.RobotCanUse)
+                {
+                    s_probeDoorRefused++;
+                    ProbeDoorLog(door, o,
+                        "open-REFUSED locked+" +
+                        "!RobotCanUse");
                     return;
+                }
                 if (!door.gameObject.activeSelf)
                     door.gameObject.SetActive(true);
                 MethodInfo open = door.GetType().GetMethod(
@@ -5152,10 +5475,29 @@ namespace GameMod
                         typeof(bool), typeof(bool),
                         typeof(float) });
                 if (open != null)
+                {
                     open.Invoke(door, new object[] {
                         false, false, false, 1f });
+                    ProbeDoorLog(door, o,
+                        "open-invoked result_open=" +
+                        DoorIsOpen(door));
+                }
+                else
+                {
+                    s_probeDoorRefused++;
+                    ProbeDoorLog(door, o,
+                        "open-REFUSED no OpenDoor " +
+                        "method on " +
+                        door.GetType().Name);
+                }
             }
-            catch (Exception) { }
+            catch (Exception ex)
+            {
+                s_probeDoorRefused++;
+                ProbeDoorLog(door, o,
+                    "open-REFUSED exception " +
+                    ex.Message);
+            }
         }
         // Door proximity handling: open unlocked doors
         // near the bot or on its steering line, and
@@ -5175,7 +5517,7 @@ namespace GameMod
                     if (Vector3.Distance(pos, dp) <= 7f ||
                         PointSegmentDist(dp, pos, dest) <=
                             4f)
-                        TryOpenDoor(door);
+                        TryOpenDoor(door, o);
                 }
             if (s_circDoorCache != null)
                 foreach (CircularDoorController circ in
@@ -5394,6 +5736,7 @@ namespace GameMod
                 }
             }
             TickObjectiveSummary();
+            TickD3Probe();
             TickOrphanObjectiveScan();
             TickPlacedWakeHeal();
         }
@@ -5545,6 +5888,8 @@ namespace GameMod
                     seg, anchor, anchorIsTarget);
                 return;
             }
+            o.ProbeDest = dest;
+            o.HasProbeDest = true;
             TickObjectiveDoors(o, pos, dest);
             if (ObjectiveLogDue(Time.time, o.NextProbeAt))
             {
@@ -5592,6 +5937,7 @@ namespace GameMod
             bool anchorIsTarget)
         {
             o.AnchorStuckCount++;
+            s_probeStuck++;
             Debug.Log(kTag + " objective bot stuck " +
                 ObjectiveProbe(o, pos, dest) +
                 " anchorStuck=" + o.AnchorStuckCount +
@@ -5702,9 +6048,12 @@ namespace GameMod
         private static void TickObjectiveAttack(
             RobotObjective o, Vector3 pos)
         {
+            o.ProbeDest = o.TargetPos;
+            o.HasProbeDest = true;
             if (!o.ArrivedLogged)
             {
                 o.ArrivedLogged = true;
+                s_probeArrived++;
                 Debug.Log(kTag + " spawned bot arrived at " +
                     "objective " + o.TargetName +
                     " surface_dist=" +
@@ -5724,6 +6073,30 @@ namespace GameMod
                 s_store != null &&
                 ScriptStateCore.DamageBlocked(
                     s_store, o.TargetName, Now());
+            if (blocked && ent != null &&
+                Time.time >= o.NextDamageAt)
+            {
+                // Loud, rate-limited per bot: arrival
+                // with damage silently skipped by the
+                // Dallas invulnerable state must never
+                // read as "damage path works".
+                s_probeDamageSkip++;
+                if (Time.time >=
+                    o.NextDamageSkipLogAt)
+                {
+                    o.NextDamageSkipLogAt =
+                        Time.time + 5f;
+                    Debug.Log(kTag +
+                        " objective DAMAGE-SKIP " +
+                        "invulnerable target=" +
+                        o.TargetName + " bot=" +
+                        o.Robot.GetInstanceID() +
+                        " hp=" + ent.m_hp +
+                        " skip_count=" +
+                        s_probeDamageSkip +
+                        " (rate-limited per bot 5s)");
+                }
+            }
             Rigidbody rb0 = o.Robot.c_rigidbody;
             if (rb0 != null)
                 rb0.velocity = Vector3.zero;
@@ -5741,6 +6114,7 @@ namespace GameMod
                             toEnt.normalized);
                 float amt = ObjectiveDamageAmount(
                     o.ObjectiveDps);
+                s_probeDamage++;
                 ent.ApplyDamage(new DamageInfo
                 {
                     damage = amt,
