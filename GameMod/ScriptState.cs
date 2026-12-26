@@ -357,6 +357,7 @@ namespace GameMod
             {
                 if (ScriptState.IsRelevanceExempt(robot))
                 {
+                    ScriptState.HealPendingOutside(robot);
                     __result = true;
                     return false;
                 }
@@ -5273,6 +5274,34 @@ namespace GameMod
             }
             catch (Exception) { return false; }
         }
+        // Dec 26 OOW A+B: relevance prefix heal for
+        // pending (unassigned) matcen bots. Engine run1
+        // showed the stock outside-world warning fires
+        // per frame between guard-skipped spawn and
+        // orphan adoption, outside the relevance result
+        // itself; healing inside at the first relevance
+        // call stops the burst at the source. Once per
+        // bot per level.
+        private static readonly HashSet<int>
+            s_pendingHealIds = new HashSet<int>();
+        internal static void HealPendingOutside(Robot r)
+        {
+            try
+            {
+                if (r == null || IsObjectiveRobot(r))
+                    return;
+                if (!s_pendingHealIds.Add(
+                        r.GetInstanceID()))
+                    return;
+                bool healed = HealOutsideSpawn(r, null,
+                    "pending-relevance");
+                Debug.Log(kTag + " pending-objective" +
+                    " relevance exemption bot=" +
+                    r.GetInstanceID() + " healed=" +
+                    healed + ".");
+            }
+            catch (Exception) { }
+        }
         // Pure (verifier) OOW D: outside-segment orphans
         // adopt immediately (no 2 s age gate, no scan
         // interval); inside orphans keep both gates.
@@ -5353,6 +5382,7 @@ namespace GameMod
             ResetD3ProbeCounters();
             s_segGraphLevel = null;
             s_navNodeInside.Clear();
+            s_pendingHealIds.Clear();
             s_doorCache = null;
             s_circDoorCache = null;
         }
