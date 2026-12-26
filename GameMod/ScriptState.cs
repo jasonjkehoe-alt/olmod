@@ -4462,7 +4462,9 @@ namespace GameMod
             public Vector3 ProgressPos;
             public bool HasProgressPos;
             public float QueuedUntil;
+            public float QueuedSince;
             public float NextOutsideHealAt;
+            public bool OutsideHealDone;
             public bool OutsideLogged;
             // Dec 25 2026 L5 probe (instrumentation
             // only): last probe position for 5 s
@@ -4725,6 +4727,20 @@ namespace GameMod
         {
             return otherDistM > 0.01f &&
                 otherDistM < 6f && aheadDot > 0.7f;
+        }
+        // Pure (verifier): queue exemption is capped.
+        // Iter2 idle proof: Matcen34 trio wedged at
+        // segment 76 mutually queue-blocked, StuckSince
+        // reset forever, escape never fired, Reactor4
+        // stayed 100% (arrived 22, R4 0). After 8 s
+        // queued, displacement-stuck must fire.
+        internal const float kObjectiveQueueCapSeconds = 8f;
+        internal static bool ObjectiveQueueExempts(
+            float queuedSeconds)
+        {
+            return queuedSeconds >= 0f &&
+                queuedSeconds <
+                    kObjectiveQueueCapSeconds;
         }
         private static readonly List<RobotObjective>
             s_robotObjectives = new List<RobotObjective>();
@@ -6334,7 +6350,8 @@ namespace GameMod
                     // nearest D3 nav node (validated
                     // route point) within 15 m.
                     bool healed = false;
-                    if (Time.time >= o.NextOutsideHealAt)
+                    if (!o.OutsideHealDone &&
+                        Time.time >= o.NextOutsideHealAt)
                     {
                         o.NextOutsideHealAt =
                             Time.time + 10f;
@@ -6359,6 +6376,7 @@ namespace GameMod
                                 o.HasRoute = false;
                                 o.NextPlanAt = 0f;
                                 healed = true;
+                                o.OutsideHealDone = true;
                                 Debug.Log(kTag +
                                     " objective bot " +
                                     "outside-spawn heal " +
@@ -6522,6 +6540,7 @@ namespace GameMod
             float destDist = Vector3.Distance(pos, dest);
             // Queue-aware: friendly objective bot ahead
             // = waiting in queue, not stuck.
+            bool queueBlockedNow = false;
             if (destDist > 1f)
             {
                 Vector3 toDest = (dest - pos) / destDist;
@@ -6539,19 +6558,30 @@ namespace GameMod
                               toDest) : 0f;
                     if (ObjectiveQueueBlocked(od, ahead))
                     {
-                        o.QueuedUntil = Time.time + 2f;
-                        o.StuckSince = Time.time;
-                        o.StuckPos = pos;
+                        queueBlockedNow = true;
+                        if (o.QueuedSince <= 0f)
+                            o.QueuedSince = Time.time;
+                        if (ObjectiveQueueExempts(
+                                Time.time - o.QueuedSince))
+                        {
+                            o.QueuedUntil =
+                                Time.time + 2f;
+                            o.StuckSince = Time.time;
+                            o.StuckPos = pos;
+                        }
                         break;
                     }
                 }
             }
+            if (!queueBlockedNow)
+                o.QueuedSince = 0f;
             float moved = Vector3.Distance(pos,
                 o.StuckPos);
             if (moved > 4f)
             {
                 o.StuckSince = Time.time;
                 o.StuckPos = pos;
+                o.QueuedSince = 0f;
             }
             else if (ObjectiveIsStuck(moved,
                          Time.time - o.StuckSince,

@@ -112,6 +112,8 @@ class V
         Check(B(Call(t, "ObjectiveDamageDue", true, true, 10f, 5f)), "damage due");
         Check(B(Call(t, "ObjectiveQueueBlocked", 3f, 0.9f)), "queue blocked ahead");
         Check(!B(Call(t, "ObjectiveQueueBlocked", 3f, 0.1f)), "queue side bot not blocked");
+        Check(B(Call(t, "ObjectiveQueueExempts", 4f)), "queue exemption under cap");
+        Check(!B(Call(t, "ObjectiveQueueExempts", 166f)), "queue exemption capped (iter2 R4 wedge)");
         Check(B(Call(t, "ObjectiveInAttackRange", 7f)), "attack range 8m surface");
         Check(!B(Call(t, "ObjectiveInAttackRange", 9f)), "attack range beyond 8m");
         Console.WriteLine("L5FIX HARNESS FAILS " + fails);
