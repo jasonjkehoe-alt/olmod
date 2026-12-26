@@ -6350,8 +6350,7 @@ namespace GameMod
                     // nearest D3 nav node (validated
                     // route point) within 15 m.
                     bool healed = false;
-                    if (!o.OutsideHealDone &&
-                        Time.time >= o.NextOutsideHealAt)
+                    if (Time.time >= o.NextOutsideHealAt)
                     {
                         o.NextOutsideHealAt =
                             Time.time + 10f;
