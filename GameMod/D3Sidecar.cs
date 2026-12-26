@@ -1230,6 +1230,13 @@ namespace GameMod
             public float MinDistM;
             public float MaxDistM;
             public float ImportVolume;
+            // Dec 26 2026 script-set anchor sound (level-
+            // start Dallas aSoundPlayObject on a named
+            // anchor with empty embedded sound).
+            public string ScriptSoundName;
+            public string ScriptClip;
+            public bool ScriptClipStaged;
+            public float ScriptVolume;
         }
 
         // goals[] records (Wave 2A, Dec 13, 2026): the LVLG
@@ -1823,6 +1830,61 @@ namespace GameMod
             public float ObjectiveDps;
             public string GameMessageName;
             public string GameMessageText;
+            // Dec 26 2026 room/misc class (L1/L2 census):
+            // face/fog/pulse/wind room identity + bounds,
+            // sibling-record proof, waypoint respawn pos,
+            // shake, spare type, bespoke-actor credit.
+            public string TextureName;
+            public int Face = -1;
+            public bool SiblingActive;
+            public bool FaceRecord;
+            public Vector3 RoomBoundsMin;
+            public Vector3 RoomBoundsMax;
+            public bool HasRoomBounds;
+            public float[] FogRgb;
+            public float FogDepth;
+            public float FogTimeS;
+            public float PulseTimeS;
+            public Vector3 WindVec;
+            public float WindSpeed;
+            public float WindTimeS;
+            public float[] LightRgb;
+            public Vector3 WaypointPos;
+            public bool HasWaypointPos;
+            public float ShakeDist;
+            public string SpareType;
+            public string BespokeActor;
+        }
+
+        // Dec 26 2026 door-prop / actor-prop records: DOOR
+        // objects with no stock/circular/prop record (grate/
+        // trap/Baldur class, placed prop already in .sp) and
+        // omitted corpse/set-piece/wreck placed actors
+        // (graft mesh spawned by DoorActorProps).
+        internal class DoorPropRecord
+        {
+            public string Name;
+            public string Gname;
+            public int Handle;
+            public Vector3 Pos;
+            public bool HasPos;
+            public bool Seethrough;
+            public bool Blastable;
+            public float Hp;
+            public string Route;
+            public bool ConsumerActive;
+        }
+
+        internal class ActorPropRecord
+        {
+            public string Gname;
+            public string Name;
+            public int Handle;
+            public Vector3 Pos;
+            public bool HasPos;
+            public float[] Rotation; // D3 matrix rows, may null
+            public string Model;
+            public bool ConsumerActive;
         }
 
         // Universal GuideBot legs, crossings & nav records (Dec 21 2026).
@@ -2041,6 +2103,10 @@ namespace GameMod
                 new List<GeometryRoomRecord>();
             public List<ScriptStateActionRecord> ScriptStateActions =
                 new List<ScriptStateActionRecord>();
+            public List<DoorPropRecord> DoorProps =
+                new List<DoorPropRecord>();
+            public List<ActorPropRecord> ActorProps =
+                new List<ActorPropRecord>();
             public List<SpewerRecord> Spewers =
                 new List<SpewerRecord>();
             public List<RoomAmbientRecord> RoomAmbient =
@@ -5795,11 +5861,34 @@ namespace GameMod
                             ssRecord.MaxDistM = maxDistM;
                             ssRecord.ImportVolume = importVolume;
                         }
+                        string scriptSoundName, scriptClip;
+                        GetNullableString(rec,
+                            "script_sound_name",
+                            out scriptSoundName);
+                        GetNullableString(rec, "script_clip",
+                            out scriptClip);
+                        bool scriptStaged;
+                        GetBool(rec, "script_clip_staged",
+                            out scriptStaged);
+                        float scriptVolume;
+                        GetNonNegativeFloat(rec,
+                            "script_volume", out scriptVolume);
+                        ssRecord.ScriptSoundName =
+                            scriptSoundName;
+                        ssRecord.ScriptClip = scriptClip;
+                        ssRecord.ScriptClipStaged =
+                            scriptStaged;
+                        ssRecord.ScriptVolume = scriptVolume;
                         bool derivable =
-                            !string.IsNullOrEmpty(soundName) &&
-                            !string.IsNullOrEmpty(clip) &&
-                            clipStaged && ssRecord.HasSoundPage &&
-                            volume > 0f;
+                            (!string.IsNullOrEmpty(soundName) &&
+                             !string.IsNullOrEmpty(clip) &&
+                             clipStaged &&
+                             ssRecord.HasSoundPage &&
+                             volume > 0f) ||
+                            (!string.IsNullOrEmpty(
+                                 scriptSoundName) &&
+                             !string.IsNullOrEmpty(scriptClip) &&
+                             scriptStaged && scriptVolume > 0f);
                         if (active != derivable)
                         {
                             refusalReason = "soundsources[" + i +
@@ -5851,6 +5940,7 @@ namespace GameMod
                 // per-record FAIL-OPEN so one malformed leg/crossing/nav
                 // record logs and degrades only that record, never the
                 // whole sidecar.
+                ParseDoorActorProps(root, data);
                 ParseGuidebotLegs(root, data);
                 ParseGuidebotCrossings(root, data);
                 ParseGuidebotLegsAb(root, data);
@@ -8023,6 +8113,16 @@ namespace GameMod
                 "matcen_enable", "matcen_state",
                 "reactor_display_init", "reactor_display_update",
                 "game_message",
+                // Dec 26 2026 room/misc class.
+                "face_texture", "room_fog_set",
+                "room_fog_change", "room_fog_state",
+                "room_fog_toggle", "room_lighting_pulse",
+                "obj_lighting_dist", "obj_lighting_color",
+                "room_wind", "set_waypoint", "viewer_shake",
+                "shake_area", "destroy_robots_init",
+                "destroy_robots_spare",
+                "destroy_robots_spare_type",
+                "destroy_robots_end",
             };
         private static readonly HashSet<string> kPhysicalOps =
             new HashSet<string>
@@ -8063,6 +8163,17 @@ namespace GameMod
                 "timer_show", "reactor_display_init",
                 "reactor_display_update", "game_message",
                 "apply_damage",
+                // Dec 26 2026 room/misc class + destroy
+                // (narrowed below by sibling/target proof).
+                "destroy", "face_texture", "room_fog_set",
+                "room_fog_change", "room_fog_state",
+                "room_fog_toggle", "room_lighting_pulse",
+                "obj_lighting_dist", "obj_lighting_color",
+                "room_wind", "set_waypoint", "viewer_shake",
+                "shake_area", "destroy_robots_init",
+                "destroy_robots_spare",
+                "destroy_robots_spare_type",
+                "destroy_robots_end",
             };
         private static readonly HashSet<string> kTargetlessOps =
             new HashSet<string>
@@ -8084,6 +8195,14 @@ namespace GameMod
                 "matcen_enable", "matcen_state",
                 "reactor_display_init", "reactor_display_update",
                 "game_message",
+                // Dec 26 2026 room/misc: room-indexed or
+                // player/global by signature.
+                "face_texture", "room_fog_set",
+                "room_fog_change", "room_fog_state",
+                "room_fog_toggle", "room_lighting_pulse",
+                "room_wind", "set_waypoint", "viewer_shake",
+                "destroy_robots_init", "destroy_robots_end",
+                "destroy_robots_spare_type",
             };
 
 
@@ -8104,6 +8223,21 @@ namespace GameMod
             rec.A = ParseDelayExpr(obj["a"] as JObject);
             rec.B = ParseDelayExpr(obj["b"] as JObject);
             return rec;
+        }
+
+        private static float[] ParseRgb(JToken token)
+        {
+            JArray arr = token as JArray;
+            if (arr == null || arr.Count != 3)
+                return null;
+            float[] rgb = new float[3];
+            for (int i = 0; i < 3; i++)
+            {
+                if (arr[i].Type == JTokenType.Null)
+                    return null;
+                rgb[i] = (float)arr[i];
+            }
+            return rgb;
         }
 
         private static bool ParseScriptState(JObject root,
@@ -8439,6 +8573,68 @@ namespace GameMod
                     if (GetNullableString(extra,
                             "game_message_text", out gmText))
                         action.GameMessageText = gmText;
+                    // Dec 26 2026 room/misc extra.
+                    string texName, spareType, bespoke;
+                    if (GetNullableString(extra,
+                            "texture_name", out texName))
+                        action.TextureName = texName;
+                    if (GetNullableString(extra,
+                            "spare_type", out spareType))
+                        action.SpareType = spareType;
+                    if (GetNullableString(extra,
+                            "bespoke_actor", out bespoke))
+                        action.BespokeActor = bespoke;
+                    int faceIdx;
+                    if (GetNullableInt(extra, "face",
+                            out faceIdx))
+                        action.Face = faceIdx;
+                    bool sib, faceRec;
+                    if (GetBool(extra, "sibling_active",
+                            out sib))
+                        action.SiblingActive = sib;
+                    if (GetBool(extra, "face_record",
+                            out faceRec))
+                        action.FaceRecord = faceRec;
+                    JArray bounds = extra["room_bounds"]
+                        as JArray;
+                    if (bounds != null && bounds.Count == 6)
+                    {
+                        action.RoomBoundsMin = new Vector3(
+                            (float)bounds[0], (float)bounds[1],
+                            (float)bounds[2]);
+                        action.RoomBoundsMax = new Vector3(
+                            (float)bounds[3], (float)bounds[4],
+                            (float)bounds[5]);
+                        action.HasRoomBounds = true;
+                    }
+                    action.FogRgb = ParseRgb(extra["fog_rgb"]);
+                    action.LightRgb =
+                        ParseRgb(extra["light_rgb"]);
+                    float rv;
+                    if (GetFloat(extra, "fog_depth", out rv))
+                        action.FogDepth = rv;
+                    if (GetFloat(extra, "fog_time_s", out rv))
+                        action.FogTimeS = rv;
+                    if (GetFloat(extra, "pulse_time_s",
+                            out rv))
+                        action.PulseTimeS = rv;
+                    Vector3 windVec;
+                    if (GetPosArray(extra["wind_vec"],
+                            out windVec))
+                        action.WindVec = windVec;
+                    if (GetFloat(extra, "wind_speed", out rv))
+                        action.WindSpeed = rv;
+                    if (GetFloat(extra, "wind_time_s", out rv))
+                        action.WindTimeS = rv;
+                    Vector3 wpPos;
+                    if (GetPosArray(extra["waypoint_pos"],
+                            out wpPos))
+                    {
+                        action.WaypointPos = wpPos;
+                        action.HasWaypointPos = true;
+                    }
+                    if (GetFloat(extra, "shake_dist", out rv))
+                        action.ShakeDist = rv;
                 }
                 string guardGroup;
                 if (GetNullableString(rec, "guard_group",
@@ -8576,6 +8772,28 @@ namespace GameMod
                     action.FxSourceKind == "object" &&
                     !action.HasFxSourcePos)
                     derivableActive = false;
+                // Dec 26 2026 room/misc mirror: room ops
+                // need a resolved room; waypoint needs its
+                // PlayerStart pos.
+                if (family == "room" &&
+                    op != "obj_lighting_dist" &&
+                    op != "obj_lighting_color" &&
+                    action.RoomNum < 0)
+                    derivableActive = false;
+                if (op == "set_waypoint" &&
+                    (index < 0 || !action.HasWaypointPos))
+                    derivableActive = false;
+                // Routed belt mirror: face/fog with sibling
+                // proof execute through the sibling section's
+                // observation; only room-unresolved inactivates.
+                if ((op == "face_texture" ||
+                     op == "room_fog_set" ||
+                     op == "room_fog_change" ||
+                     op == "room_fog_state" ||
+                     op == "room_fog_toggle") &&
+                    (action.SiblingActive ||
+                     action.FaceRecord))
+                    derivableActive = action.RoomNum >= 0;
                 // timer_id -1 is a real D3 object timer (the
                 // object's own EVT_TIMER, e.g. Octa switch
                 // re-arm); only a null timer_id is unparsed.
@@ -8645,7 +8863,9 @@ namespace GameMod
                     derivablePhysical = active &&
                         (action.AnimCarrier == "general" ||
                          action.AnimCarrier == "moving_child" ||
-                         action.AnimCarrier == "building_graft");
+                         action.AnimCarrier == "building_graft" ||
+                         action.AnimCarrier == "switch_graft" ||
+                         action.AnimCarrier == "prop_transform");
                 // Object-state all target kinds (Dec 26
                 // 2026), mirror of converter derivation:
                 // ghost binds robot/item/vehicle/saved/
@@ -8690,6 +8910,28 @@ namespace GameMod
                 if (op == "ai_set_target" &&
                     route != "matcen_create")
                     derivablePhysical = false;
+                // Dec 26 2026 narrowing mirror: face needs
+                // overlay record, fog needs active carrier,
+                // destroy needs placed prop/door target.
+                if (op == "face_texture" && !action.FaceRecord)
+                    derivablePhysical = false;
+                if ((op == "room_fog_set" ||
+                     op == "room_fog_change" ||
+                     op == "room_fog_state" ||
+                     op == "room_fog_toggle") &&
+                    !action.SiblingActive)
+                    derivablePhysical = false;
+                if (op == "destroy" &&
+                    targetType != "DOOR" &&
+                    targetType != "PROP_CLUTTER" &&
+                    targetType != "CLUTTER" &&
+                    targetType != "SWITCH" &&
+                    targetType != "BUILDING")
+                    derivablePhysical = false;
+                // Bespoke-actor credit mirror (rescue chain /
+                // actor props execute the op).
+                if (!string.IsNullOrEmpty(action.BespokeActor))
+                    derivablePhysical = active;
                 if (physical != derivablePhysical)
                 {
                     Log("[D3Sidecar] script_state record " + i + " skipped (fail-open, rest of sidecar loads): " + ("script_state.actions[" + i +
@@ -8753,6 +8995,101 @@ namespace GameMod
                 return false;
             }
             return true;
+        }
+
+        // door_props[] / actor_props[] (Dec 26 2026):
+        // fail-open per record, absent = empty (older
+        // sidecars).
+        private static void ParseDoorActorProps(JObject root,
+            SidecarData data)
+        {
+            JArray doors = root["door_props"] as JArray;
+            if (doors != null)
+            {
+                for (int i = 0; i < doors.Count; i++)
+                {
+                    JObject rec = doors[i] as JObject;
+                    if (rec == null)
+                        continue;
+                    var r = new DoorPropRecord();
+                    string nm, gn, route;
+                    GetNullableString(rec, "d3_name", out nm);
+                    GetNullableString(rec, "d3_type", out gn);
+                    GetNullableString(rec, "route", out route);
+                    r.Name = nm; r.Gname = gn; r.Route = route;
+                    int handle;
+                    if (GetNullableInt(rec, "d3_handle",
+                            out handle))
+                        r.Handle = handle;
+                    Vector3 pos;
+                    if (GetPosArray(rec["pos"], out pos))
+                    {
+                        r.Pos = pos; r.HasPos = true;
+                    }
+                    bool b;
+                    JObject snd = rec["sounds"] as JObject;
+                    if (snd != null)
+                    {
+                        if (GetBool(snd, "seethrough", out b))
+                            r.Seethrough = b;
+                        if (GetBool(snd, "blastable", out b))
+                            r.Blastable = b;
+                        float hp;
+                        if (GetFloat(snd, "hit_points",
+                                out hp))
+                            r.Hp = hp;
+                    }
+                    if (GetBool(rec, "consumer_active",
+                            out b))
+                        r.ConsumerActive = b;
+                    if (r.HasPos && r.ConsumerActive)
+                        data.DoorProps.Add(r);
+                }
+            }
+            JArray actors = root["actor_props"] as JArray;
+            if (actors != null)
+            {
+                for (int i = 0; i < actors.Count; i++)
+                {
+                    JObject rec = actors[i] as JObject;
+                    if (rec == null)
+                        continue;
+                    var r = new ActorPropRecord();
+                    string nm, gn, model;
+                    GetNullableString(rec, "name", out nm);
+                    GetNullableString(rec, "gname", out gn);
+                    GetNullableString(rec, "model", out model);
+                    r.Name = nm; r.Gname = gn; r.Model = model;
+                    int handle;
+                    if (GetNullableInt(rec, "handle",
+                            out handle))
+                        r.Handle = handle;
+                    Vector3 pos;
+                    if (GetPosArray(rec["pos"], out pos))
+                    {
+                        r.Pos = pos; r.HasPos = true;
+                    }
+                    JArray rot = rec["rotation"] as JArray;
+                    if (rot != null && rot.Count == 9)
+                    {
+                        r.Rotation = new float[9];
+                        for (int k = 0; k < 9; k++)
+                            r.Rotation[k] = (float)rot[k];
+                    }
+                    bool b;
+                    if (GetBool(rec, "consumer_active",
+                            out b))
+                        r.ConsumerActive = b;
+                    if (r.HasPos && r.ConsumerActive &&
+                        !string.IsNullOrEmpty(r.Gname))
+                        data.ActorProps.Add(r);
+                }
+            }
+            if (data.DoorProps.Count > 0 ||
+                data.ActorProps.Count > 0)
+                Log("[D3Sidecar] door_props " +
+                    data.DoorProps.Count + " actor_props " +
+                    data.ActorProps.Count + ".");
         }
 
         // objects[] parse (class 10): fail-open per record.

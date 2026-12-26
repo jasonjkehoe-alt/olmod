@@ -1129,6 +1129,114 @@ namespace GameMod
             }
         }
 
+        // Dallas aRoomSetFaceTexture direct dispatch
+        // (Dec 26 2026): script-state observed the root
+        // (toggle hit / trigger / timer), so apply the exact
+        // texture now. Builds the overlay on demand for
+        // records whose own trigger route never fires (L3
+        // EVT_COLLIDE toggles); idempotent for active
+        // schedules (same stage texture the schedule would
+        // apply).
+        internal static bool ApplyDallas(int roomNum, int face,
+            string texture)
+        {
+            if (roomNum < 0 || face < 0 ||
+                string.IsNullOrEmpty(texture))
+                return false;
+            ActiveSchedule sched = null;
+            foreach (ActiveSchedule s in s_schedules)
+                if (s.Record.RoomNum == roomNum &&
+                    s.Record.Face == face)
+                {
+                    sched = s;
+                    break;
+                }
+            if (sched == null)
+            {
+                D3Sidecar.SidecarData data = D3Sidecar.Get();
+                if (data == null)
+                    return false;
+                foreach (D3Sidecar.ScriptedLightingRecord rec
+                         in data.ScriptedLighting)
+                {
+                    if (rec.Kind != "face_texture_swap" ||
+                        rec.RoomNum != roomNum ||
+                        rec.Face != face)
+                        continue;
+                    try
+                    {
+                        sched = BuildOverlay(rec);
+                    }
+                    catch (Exception ex)
+                    {
+                        Debug.Log("[ScriptedFaceSwaps] " +
+                            "ApplyDallas overlay failed room " +
+                            roomNum + " face " + face + ": " +
+                            ex.Message);
+                        return false;
+                    }
+                    if (sched != null)
+                    {
+                        s_schedules.Add(sched);
+                        if (s_driver == null)
+                        {
+                            s_driver = new GameObject(
+                                "ScriptedFaceSwapsDriver");
+                            s_driver.AddComponent<
+                                ScriptedFaceSwapsDriver>();
+                        }
+                    }
+                    break;
+                }
+            }
+            if (sched == null)
+            {
+                Debug.Log("[ScriptedFaceSwaps] ApplyDallas " +
+                    "no overlay record room " + roomNum +
+                    " face " + face + " tex " + texture +
+                    "; stock stands.");
+                return false;
+            }
+            int idx = -1;
+            for (int i = 0; i < sched.Record.Stages.Count; i++)
+                if (string.Equals(
+                        sched.Record.Stages[i].Texture,
+                        texture,
+                        StringComparison.OrdinalIgnoreCase))
+                    idx = i;
+            sched.Started = true;
+            if (idx >= 0)
+            {
+                ApplyStage(sched, idx);
+            }
+            else
+            {
+                Texture2D tex = LoadStageTexture(texture);
+                if (tex == null)
+                {
+                    Debug.Log("[ScriptedFaceSwaps] " +
+                        "ApplyDallas texture '" + texture +
+                        "' unavailable; keeping previous.");
+                    return false;
+                }
+                sched.Material.mainTexture = tex;
+                sched.Material.mainTextureOffset =
+                    Vector2.zero;
+                if (sched.Material.HasProperty(
+                        "_EmissionMap"))
+                {
+                    sched.Material.SetTexture(
+                        "_EmissionMap", tex);
+                    sched.Material.EnableKeyword(
+                        "_EMISSION");
+                }
+                Debug.Log("[ScriptedFaceSwaps] ApplyDallas " +
+                    "room " + roomNum + " face " + face +
+                    " -> " + texture + " (no stage row).");
+            }
+            return true;
+        }
+
         private static void ApplyStage(ActiveSchedule sched, int idx)
         {
             D3Sidecar.FaceSwapStage stage = sched.Record.Stages[idx];

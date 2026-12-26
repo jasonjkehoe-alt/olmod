@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <Project ToolsVersion="15.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <Import Project="$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props" Condition="Exists('$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props')" />
   <PropertyGroup>
@@ -176,6 +176,19 @@
     <Compile Include="RobotDamage.cs" />
     <Compile Include="RobotGraftData.cs" />
     <Compile Include="RotatingLights.cs" />
+    <Compile Include="DoorActorProps.cs" />
+    <EmbeddedResource Include="Resources\graft_tex_advgunbarrel.png" />
+    <EmbeddedResource Include="Resources\graft_tex_advgunport.png" />
+    <EmbeddedResource Include="Resources\graft_tex_advgunrecoiler.png" />
+    <EmbeddedResource Include="Resources\graft_tex_advmetalpanel.png" />
+    <EmbeddedResource Include="Resources\graft_tex_advmetalpanelgrey.png" />
+    <EmbeddedResource Include="Resources\graft_tex_advthrustpanel.png" />
+    <EmbeddedResource Include="Resources\graft_tex_crashbottomsides.png" />
+    <EmbeddedResource Include="Resources\graft_tex_crashglassetc.png" />
+    <EmbeddedResource Include="Resources\graft_tex_multicolor.png" />
+    <EmbeddedResource Include="Resources\graft_tex_raptorbacksidearmsandhead.png" />
+    <EmbeddedResource Include="Resources\graft_tex_raptorbacktopandlegs.png" />
+    <EmbeddedResource Include="Resources\graft_tex_raptorheadtop.png" />
     <Compile Include="Room79PokeFix.cs" />
     <Compile Include="BlackSteamDouble.cs" />
     <Compile Include="TrapdoorMotion.cs" />

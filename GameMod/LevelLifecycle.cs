@@ -169,6 +169,9 @@ namespace GameMod
         internal const int PrioStartLevelSwitchGraft = 811;
         internal const int PrioStartLevelFireDamage = 820;
         internal const int PrioStartLevelBlackSteam = 810;
+        // DoorActorProps (Dec 26 2026): bind door_props /
+        // spawn actor_props after switch grafts settle.
+        internal const int PrioStartLevelDoorActorProps = 809;
         internal const int PrioStartLevelTextureMotion = 800;
         internal const int PrioStartLevelSkyboxFix = 790;
         internal const int PrioStartLevelSkyFarClip = 780;

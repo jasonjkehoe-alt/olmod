@@ -330,7 +330,13 @@ namespace GameMod
                     return;
                 }
                 m_time += Time.deltaTime;
-                transform.Rotate(Vector3.up * kDegreesPerSecond * Time.deltaTime);
+                // Dec 26 2026: Dallas aObjPlayAnim drives the
+                // fixture at the D3 rate (0-64 frames / 1 s)
+                // via KeyframePlayer prop-transform; the hand
+                // 120 deg/s sweep stands only until that
+                // dispatch lands.
+                if (!KeyframePlayer.IsDriven(transform))
+                    transform.Rotate(Vector3.up * kDegreesPerSecond * Time.deltaTime);
                 if (m_light != null)
                 {
                     // Pulse: indoor fixtures breathe 0 -> full -> 0 over
@@ -354,6 +360,50 @@ namespace GameMod
                 Debug.Log("[RotatingLights] Update failed: " + ex.ToString());
                 enabled = false;
             }
+        }
+
+        // Dallas aObjSetLightingDist (Dec 26 2026): D3
+        // light_distance in D3 units; 70 = the table.gam
+        // generic value (14 m at 0.20 scale), 0 = dark.
+        // ScriptState binds the fixture at the target pos.
+        internal void SetLightingDist(float distD3)
+        {
+            float rangeM = distD3 * 0.2f;
+            if (m_light != null)
+            {
+                m_light.range = rangeM > 0f
+                    ? rangeM : 0.01f;
+                if (distD3 <= 0f)
+                    m_light.intensity = 0f;
+            }
+            Debug.Log("[RotatingLights] lighting dist " +
+                distD3 + " -> range " + rangeM + "m at " +
+                transform.position + ".");
+        }
+
+        internal static bool ApplyLightingDist(Vector3 pos,
+            float distD3)
+        {
+            RotatingLight best = null;
+            float bestDist = 3.5f;
+            foreach (RotatingLight rl in
+                     UnityEngine.Object
+                         .FindObjectsOfType<RotatingLight>())
+            {
+                if (rl == null)
+                    continue;
+                float d = Vector3.Distance(
+                    rl.transform.position, pos);
+                if (d <= bestDist)
+                {
+                    bestDist = d;
+                    best = rl;
+                }
+            }
+            if (best == null)
+                return false;
+            best.SetLightingDist(distD3);
+            return true;
         }
 
         // Is this fixture's light on right now? Outdoor: always (it is

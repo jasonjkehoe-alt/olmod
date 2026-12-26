@@ -424,6 +424,98 @@ namespace GameMod
             return true;
         }
 
+        // Prop-transform carrier (Dec 26 2026 L1 rotating
+        // lights): the placed prop itself is the moving
+        // part -- D3 model has a single sm0 root track and
+        // no poc hierarchy (fixedrotatinglight02). Drive the
+        // whole prop transform with that track; RotatingLight
+        // yields its hand rotation while driven. Refuses
+        // (logs, stock stands) when the record has no sm0
+        // track -- switch levers (sm1+) never take this route.
+        private static readonly HashSet<int> s_driven =
+            new HashSet<int>();
+
+        internal static bool IsDriven(Transform t)
+        {
+            return t != null &&
+                s_driven.Contains(t.GetInstanceID());
+        }
+
+        internal static bool PlayPropTransform(
+            D3Sidecar.SidecarData data, string gname,
+            Vector3 pos, float from, float to, float cycleS,
+            bool loop)
+        {
+            D3Sidecar.KeyframeRecord rec =
+                RecordForGname(data, gname);
+            int trackIndex = -1;
+            if (rec != null)
+                for (int i = 0; i < rec.Tracks.Count; i++)
+                    if (rec.Tracks[i].Sm == 0)
+                        trackIndex = i;
+            if (rec == null || trackIndex < 0)
+            {
+                LogOnce("proptransform:" + gname,
+                    "PlayPropTransform " + gname +
+                    " no sm0 track; stock stands");
+                return false;
+            }
+            Transform best = null;
+            float bestDist = 3.5f;
+            foreach (Destroyable d in
+                     UnityEngine.Object
+                         .FindObjectsOfType<Destroyable>())
+            {
+                if (d == null)
+                    continue;
+                float dist = Vector3.Distance(
+                    d.transform.position, pos);
+                if (dist <= bestDist)
+                {
+                    bestDist = dist;
+                    best = d.transform;
+                }
+            }
+            if (best == null)
+                foreach (RotatingLight rl in
+                         UnityEngine.Object
+                             .FindObjectsOfType<RotatingLight>())
+                {
+                    if (rl == null)
+                        continue;
+                    float dist = Vector3.Distance(
+                        rl.transform.position, pos);
+                    if (dist <= bestDist)
+                    {
+                        bestDist = dist;
+                        best = rl.transform;
+                    }
+                }
+            if (best == null)
+            {
+                LogOnce("proptransform-carrier:" + gname,
+                    "PlayPropTransform " + gname +
+                    " no prop carrier near " + pos +
+                    "; stock stands");
+                return false;
+            }
+            KeyframeMotion motion =
+                best.gameObject.GetComponent<KeyframeMotion>();
+            if (motion == null)
+                motion = best.gameObject
+                    .AddComponent<KeyframeMotion>();
+            if (!motion.BindSelf(rec, trackIndex))
+                return false;
+            s_driven.Add(best.GetInstanceID());
+            motion.Play(from, to, cycleS, loop);
+            Debug.Log(kTag + " playing " + gname +
+                " prop-transform sm0 frames " + from + "->" +
+                to + " over " + cycleS + "s" +
+                (loop ? " looping" : "") + " on prop at " +
+                best.position);
+            return true;
+        }
+
         // Level census: what the data says vs what can play.
         // No auto-play here -- triggers belong to the owning
         // consumers (TrapdoorMotion, script-state aObjPlayAnim,
@@ -537,6 +629,33 @@ namespace GameMod
         }
 
         private int m_trackOnly = -1;
+        private bool m_selfDrive;
+        private Quaternion m_baseRot = Quaternion.identity;
+
+        // Whole-prop drive (Dec 26 2026): the carrier
+        // transform itself follows the sm0 track, composed
+        // on its placed rotation.
+        internal bool BindSelf(D3Sidecar.KeyframeRecord rec,
+            int trackIndex)
+        {
+            if (rec == null || trackIndex < 0 ||
+                trackIndex >= rec.Tracks.Count)
+                return false;
+            if (!m_selfDrive)
+                m_baseRot = transform.localRotation;
+            m_rec = rec;
+            m_children = new Transform[rec.Tracks.Count];
+            m_basePos = new Vector3[rec.Tracks.Count];
+            for (int i = 0; i < rec.Tracks.Count; i++)
+            {
+                m_children[i] = i == trackIndex
+                    ? transform : null;
+                m_basePos[i] = transform.localPosition;
+            }
+            m_trackOnly = trackIndex;
+            m_selfDrive = true;
+            return true;
+        }
 
         internal void Play(float from, float to, float cycleS,
             bool loop)
@@ -570,7 +689,8 @@ namespace GameMod
                 Vector3 pos;
                 KeyframePlayer.SampleTrack(m_rec.Tracks[i], frame,
                                            out rot, out pos);
-                m_children[i].localRotation = rot;
+                m_children[i].localRotation = m_selfDrive
+                    ? m_baseRot * rot : rot;
                 if (m_rec.Tracks[i].Pani.Count > 0)
                     m_children[i].localPosition =
                         m_basePos[i] + pos;

@@ -720,6 +720,57 @@ namespace GameMod
             }
         }
 
+        // Dallas aRoomSetFog/aRoomChangeFog/
+        // aRoomFogSetState direct dispatch (Dec 26 2026):
+        // script-state observed the root; transition the
+        // room group to the exact Dallas target. The fog
+        // carrier group is the sibling proof the converter
+        // credited; no group = log + stock stands.
+        internal static bool ApplyDallas(int roomNum,
+            float[] rgb, float depth, float durationS,
+            int enabledTarget)
+        {
+            FogGroup group = null;
+            foreach (FogGroup g in s_groups)
+                if (g.RoomNum == roomNum)
+                {
+                    group = g;
+                    break;
+                }
+            if (group == null)
+            {
+                Debug.Log("[RoomFog] ApplyDallas no carrier " +
+                    "group room " + roomNum +
+                    "; stock stands.");
+                return false;
+            }
+            if (enabledTarget >= 0)
+                group.Enabled = enabledTarget != 0;
+            if (rgb != null && rgb.Length == 3)
+            {
+                group.From = (float[])group.Current.Clone();
+                group.To = new float[]
+                    { rgb[0], rgb[1], rgb[2], depth };
+                group.Elapsed = 0f;
+                group.Duration = Math.Max(0f, durationS);
+                group.Transitioning = group.Duration > 0f;
+                if (!group.Transitioning)
+                    group.Current =
+                        (float[])group.To.Clone();
+                if (group.ReferenceDepth <= 0f ||
+                    depth < group.ReferenceDepth)
+                    group.ReferenceDepth = depth;
+            }
+            ApplyGroup(group, true);
+            Debug.Log("[RoomFog] ApplyDallas room " + roomNum +
+                " enabled=" + group.Enabled +
+                (rgb != null
+                    ? " depth=" + depth + " over " +
+                      durationS + "s"
+                    : " (state only)") + ".");
+            return true;
+        }
+
         internal static void TickAll(float dt)
         {
             s_rescanTimer += dt;

@@ -489,6 +489,20 @@ namespace GameMod
             // Sounds class (Dec 21 2026): current D3 music
             // region (-1 = none set) + last sound per target.
             public int MusicRegion = -1;
+            // Dec 26 2026 room/misc class state.
+            public Dictionary<string, string> RoomFaceTex =
+                new Dictionary<string, string>();
+            public Dictionary<int, string> RoomFogState =
+                new Dictionary<int, string>();
+            public Dictionary<int, string> RoomWindState =
+                new Dictionary<int, string>();
+            public int WaypointIndex = -1;
+            public Vector3 WaypointPos;
+            public bool HasWaypointPos;
+            public List<string> SpareRobotKeys =
+                new List<string>();
+            public List<string> SpareRobotTypes =
+                new List<string>();
             public Dictionary<string, string> ObjectSounds =
                 new Dictionary<string, string>();
             // L3 completion class: player outside test,
@@ -2359,6 +2373,78 @@ namespace GameMod
                         (a.HasValue ? a.Value : 5f) +
                         "s (no movie plays; movie_end chain " +
                         "scheduled)";
+                case "face_texture":
+                    store.RoomFaceTex[a.RoomNum + "|" +
+                        a.Face] = a.TextureName;
+                    return "face room " + a.RoomNum +
+                        " face " + a.Face + " -> " +
+                        a.TextureName;
+                case "room_fog_set":
+                case "room_fog_change":
+                    store.RoomFogState[a.RoomNum] =
+                        "depth=" + a.FogDepth + " time=" +
+                        a.FogTimeS;
+                    return "room fog " + a.RoomNum + " " +
+                        store.RoomFogState[a.RoomNum];
+                case "room_fog_state":
+                case "room_fog_toggle":
+                    store.RoomFogState[a.RoomNum] =
+                        a.Op == "room_fog_toggle"
+                            ? "toggle"
+                            : "state=" + a.Value;
+                    return "room fog " + a.RoomNum + " " +
+                        store.RoomFogState[a.RoomNum];
+                case "room_lighting_pulse":
+                    return "room lighting pulse " +
+                        a.RoomNum + " period=" +
+                        a.PulseTimeS + "s";
+                case "obj_lighting_dist":
+                    store.ObjectStates[key] =
+                        "lighting_dist:" + a.Value;
+                    return "lighting dist " + key + "=" +
+                        a.Value;
+                case "obj_lighting_color":
+                    store.ObjectStates[key] =
+                        "lighting_color";
+                    return "lighting color " + key;
+                case "room_wind":
+                    store.RoomWindState[a.RoomNum] =
+                        "vec=" + a.WindVec + " speed=" +
+                        a.WindSpeed;
+                    return "room wind " + a.RoomNum + " " +
+                        store.RoomWindState[a.RoomNum];
+                case "set_waypoint":
+                    store.WaypointIndex = a.Index;
+                    store.WaypointPos = a.WaypointPos;
+                    store.HasWaypointPos = a.HasWaypointPos;
+                    return "waypoint " + a.Index + " pos=" +
+                        a.WaypointPos;
+                case "viewer_shake":
+                    return "viewer shake amount=" + a.Value;
+                case "shake_area":
+                    return "shake area " + key + " amount=" +
+                        a.Value + " dist=" + a.ShakeDist;
+                case "destroy_robots_init":
+                    store.SpareRobotKeys.Clear();
+                    store.SpareRobotTypes.Clear();
+                    return "destroy-robots spare list cleared";
+                case "destroy_robots_spare":
+                    if (!store.SpareRobotKeys.Contains(key))
+                        store.SpareRobotKeys.Add(key);
+                    return "destroy-robots spare " + key;
+                case "destroy_robots_spare_type":
+                    if (a.SpareType != null &&
+                        !store.SpareRobotTypes.Contains(
+                            a.SpareType))
+                        store.SpareRobotTypes.Add(a.SpareType);
+                    return "destroy-robots spare type " +
+                        a.SpareType;
+                case "destroy_robots_end":
+                    return "destroy all robots except " +
+                        store.SpareRobotKeys.Count +
+                        " spared + " +
+                        store.SpareRobotTypes.Count +
+                        " spared type(s)";
                 case "music_region":
                 case "music_region_all":
                     store.MusicRegion = a.Index;
@@ -8422,6 +8508,7 @@ namespace GameMod
             }
             ObserveFired(false);
             TickSparks();
+            TickRoomMisc(dt);
             TickRobotObjectives(dt);
             D3Reactors.TickVisuals();
             TickReactors();
@@ -9472,6 +9559,291 @@ namespace GameMod
         // Physical subset. Returns false when the target entity
         // is not present yet (retry), true when applied or when
         // the op has no physical step to retry.
+
+        // ---- Dec 26 2026 room/misc consumers ----
+        private class RoomWind
+        {
+            public Vector3 Min, Max, Vec;
+            public float Speed;
+            public bool Logged;
+        }
+        private class RoomPulse
+        {
+            public Vector3 Min, Max;
+            public float PeriodS;
+            public float StartAt;
+            public Dictionary<Light, float> Base =
+                new Dictionary<Light, float>();
+        }
+        private static readonly List<RoomWind> s_winds =
+            new List<RoomWind>();
+        private static readonly List<RoomPulse> s_pulses =
+            new List<RoomPulse>();
+        private static readonly List<Vector3> s_sparePos =
+            new List<Vector3>();
+        private static readonly HashSet<string> s_spareNames =
+            new HashSet<string>();
+        private static readonly HashSet<string> s_spareTypes =
+            new HashSet<string>();
+        private static int s_waypointIndex = -1;
+        private static Vector3 s_waypointPos;
+        private static bool s_hasWaypoint;
+        private static float s_shakeAmp;
+        private static float s_shakeUntil;
+        private static float s_lastArmor = -1f;
+        private static bool s_playerWasDead;
+
+        private static bool StartRoomWind(
+            D3Sidecar.ScriptStateActionRecord a)
+        {
+            if (!a.HasRoomBounds)
+            {
+                Debug.Log(kTag + " room_wind " + a.RoomName +
+                    " no bounds; recorded.");
+                return true;
+            }
+            s_winds.RemoveAll(w =>
+                w.Min == a.RoomBoundsMin &&
+                w.Max == a.RoomBoundsMax);
+            if (a.WindSpeed > 0f)
+                s_winds.Add(new RoomWind
+                {
+                    Min = a.RoomBoundsMin,
+                    Max = a.RoomBoundsMax,
+                    Vec = a.WindVec,
+                    Speed = a.WindSpeed,
+                });
+            Debug.Log(kTag + " room wind " + a.RoomName +
+                " vec=" + a.WindVec + " speed=" +
+                a.WindSpeed + " (script " + a.Script + ").");
+            return true;
+        }
+
+        private static bool StartRoomPulse(
+            D3Sidecar.ScriptStateActionRecord a)
+        {
+            if (!a.HasRoomBounds || a.PulseTimeS <= 0f)
+            {
+                Debug.Log(kTag + " room pulse " +
+                    a.RoomName + " no bounds/period; " +
+                    "recorded.");
+                return true;
+            }
+            var pulse = new RoomPulse
+            {
+                Min = a.RoomBoundsMin,
+                Max = a.RoomBoundsMax,
+                PeriodS = a.PulseTimeS,
+                StartAt = Time.time,
+            };
+            foreach (Light light in
+                     UnityEngine.Object
+                         .FindObjectsOfType<Light>())
+            {
+                if (light == null)
+                    continue;
+                Vector3 pos = light.transform.position;
+                if (pos.x >= pulse.Min.x &&
+                    pos.x <= pulse.Max.x &&
+                    pos.y >= pulse.Min.y &&
+                    pos.y <= pulse.Max.y &&
+                    pos.z >= pulse.Min.z &&
+                    pos.z <= pulse.Max.z)
+                    pulse.Base[light] = light.intensity;
+            }
+            s_pulses.RemoveAll(x =>
+                x.Min == pulse.Min && x.Max == pulse.Max);
+            s_pulses.Add(pulse);
+            Debug.Log(kTag + " room lighting pulse " +
+                a.RoomName + " period=" + a.PulseTimeS +
+                "s lights=" + pulse.Base.Count +
+                " (script " + a.Script + ").");
+            return true;
+        }
+
+        private static void StartShake(float amount)
+        {
+            // D3 amount 0-100 (aMiscViewerShake).
+            s_shakeAmp = Math.Max(s_shakeAmp,
+                Math.Min(100f, Math.Max(0f, amount)));
+            s_shakeUntil = Time.time + 1.5f;
+            Debug.Log(kTag + " viewer shake amount=" +
+                amount + ".");
+        }
+
+        private static bool DestroyAllRobots(
+            D3Sidecar.ScriptStateActionRecord a)
+        {
+            int killed = 0, spared = 0;
+            if (RobotManager.m_master_robot_list != null)
+            {
+                var bots = new List<Robot>(
+                    RobotManager.m_master_robot_list);
+                foreach (Robot robot in bots)
+                {
+                    if (robot == null || robot.m_hp <= 0f)
+                        continue;
+                    if (robot.m_is_guide_bot)
+                    {
+                        spared++;
+                        continue;
+                    }
+                    D3EntityTag tag = robot.gameObject
+                        .GetComponent<D3EntityTag>();
+                    bool spare = tag != null &&
+                        ((tag.CustomName != null &&
+                          s_spareNames.Contains(
+                              tag.CustomName)) ||
+                         (tag.Gname != null &&
+                          s_spareTypes.Contains(tag.Gname)));
+                    if (!spare)
+                        foreach (Vector3 pos in s_sparePos)
+                            if (Vector3.Distance(
+                                    robot.transform.position,
+                                    pos) <= kTargetRadius)
+                            {
+                                spare = true;
+                                break;
+                            }
+                    if (spare)
+                    {
+                        spared++;
+                        continue;
+                    }
+                    robot.ApplyDamage(new DamageInfo
+                    {
+                        damage = 99999f,
+                        owner = robot.gameObject,
+                        pos = robot.transform.position,
+                        type = DamageType.GENERIC,
+                        weapon = ProjPrefab.none
+                    });
+                    killed++;
+                }
+            }
+            Debug.Log(kTag + " destroy all robots: killed=" +
+                killed + " spared=" + spared +
+                " (script " + a.Script + ").");
+            return true;
+        }
+
+        // Wind drift / pulse / shake / waypoint respawn.
+        // Wind: D3 room wind pushes the ship; Overload has
+        // no room-wind force, so drift the ship transform
+        // at speed*0.20 m/s while inside the room AABB
+        // (named physics approximation, earmarked).
+        private static void TickRoomMisc(float dt)
+        {
+            try
+            {
+                PlayerShip ship = GameManager.m_player_ship;
+                if (ship != null)
+                {
+                    Vector3 pos = ship.transform.position;
+                    foreach (RoomWind wind in s_winds)
+                    {
+                        if (pos.x < wind.Min.x ||
+                            pos.x > wind.Max.x ||
+                            pos.y < wind.Min.y ||
+                            pos.y > wind.Max.y ||
+                            pos.z < wind.Min.z ||
+                            pos.z > wind.Max.z)
+                            continue;
+                        Vector3 dir = wind.Vec;
+                        if (dir.sqrMagnitude > 0.0001f)
+                        {
+                            ship.transform.position +=
+                                dir.normalized *
+                                (wind.Speed * 0.2f * dt);
+                            if (!wind.Logged)
+                            {
+                                wind.Logged = true;
+                                Debug.Log(kTag +
+                                    " room wind drift " +
+                                    "active speed=" +
+                                    wind.Speed + ".");
+                            }
+                        }
+                    }
+                    // Waypoint respawn: armor 0 -> >0 edge
+                    // is death->respawn; D3 respawns at the
+                    // current waypoint start pos.
+                    try
+                    {
+                        System.Reflection.FieldInfo af =
+                            ship.GetType().GetField(
+                                "m_armor");
+                        if (af != null)
+                        {
+                            float armor =
+                                (float)af.GetValue(ship);
+                            if (armor <= 0f)
+                                s_playerWasDead = true;
+                            else if (s_playerWasDead &&
+                                     s_hasWaypoint)
+                            {
+                                s_playerWasDead = false;
+                                if (Vector3.Distance(
+                                        ship.transform
+                                            .position,
+                                        s_waypointPos) > 5f)
+                                {
+                                    ship.transform.position =
+                                        s_waypointPos;
+                                    Debug.Log(kTag +
+                                        " respawn at " +
+                                        "waypoint " +
+                                        s_waypointIndex +
+                                        " pos " +
+                                        s_waypointPos + ".");
+                                }
+                            }
+                            else if (armor > 0f)
+                                s_playerWasDead = false;
+                            s_lastArmor = armor;
+                        }
+                    }
+                    catch (Exception) { }
+                }
+                foreach (RoomPulse pulse in s_pulses)
+                {
+                    float phase = (Time.time -
+                        pulse.StartAt) / pulse.PeriodS;
+                    float scalar = 0.5f + 0.5f *
+                        (float)Math.Sin(phase *
+                            2.0 * Math.PI);
+                    foreach (KeyValuePair<Light, float> kv
+                             in pulse.Base)
+                        if (kv.Key != null)
+                            kv.Key.intensity =
+                                kv.Value * scalar;
+                }
+                if (Time.time < s_shakeUntil &&
+                    s_shakeAmp > 0f)
+                {
+                    Camera cam = Camera.main;
+                    if (cam != null)
+                    {
+                        float deg = s_shakeAmp * 0.02f;
+                        cam.transform.Rotate(
+                            UnityEngine.Random.Range(
+                                -deg, deg),
+                            UnityEngine.Random.Range(
+                                -deg, deg),
+                            UnityEngine.Random.Range(
+                                -deg, deg));
+                    }
+                }
+                else
+                    s_shakeAmp = 0f;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " TickRoomMisc failed: " +
+                    ex.Message);
+            }
+        }
+
         private static bool ApplyPhysical(
             D3Sidecar.ScriptStateActionRecord a,
             Vector3 eventPos, bool hasEventPos,
@@ -10411,7 +10783,8 @@ namespace GameMod
                             D3Sidecar.Get();
                         bool loop = ((int)a.AnimFlags & 1) != 0;
                         bool played;
-                        if (a.AnimCarrier == "no_carrier")
+                        if (a.AnimCarrier == "switch_graft" ||
+                            a.AnimCarrier == "no_carrier")
                             // Dec 22 2026 switch graft: the
                             // exact D3 model grafted onto the
                             // stock carrier is the carrier.
@@ -10419,6 +10792,13 @@ namespace GameMod
                                 a.TargetName, a.TargetPos,
                                 a.TargetGname, a.AnimStart,
                                 a.AnimEnd, a.AnimTimeS, loop);
+                        else if (a.AnimCarrier ==
+                                 "prop_transform")
+                            played = KeyframePlayer
+                                .PlayPropTransform(data,
+                                    a.TargetGname, a.TargetPos,
+                                    a.AnimStart, a.AnimEnd,
+                                    a.AnimTimeS, loop);
                         else if (a.AnimCarrier == "moving_child")
                             played = KeyframePlayer
                                 .PlayMovingChild(data,
@@ -10613,6 +10993,145 @@ namespace GameMod
                             "script " + a.Script + " " +
                             a.FxSourceName + "->" +
                             a.TargetName);
+                        return true;
+                    }
+                    case "face_texture":
+                        return ScriptedFaceSwaps.ApplyDallas(
+                            a.RoomNum, a.Face,
+                            a.TextureName);
+                    case "room_fog_set":
+                    case "room_fog_change":
+                        return RoomFog.ApplyDallas(a.RoomNum,
+                            a.FogRgb, a.FogDepth,
+                            a.FogTimeS, -1);
+                    case "room_fog_state":
+                        return RoomFog.ApplyDallas(a.RoomNum,
+                            null, 0f, 0f,
+                            a.Value != 0f ? 1 : 0);
+                    case "room_fog_toggle":
+                        return RoomFog.ApplyDallas(a.RoomNum,
+                            null, 0f, 0f, -1);
+                    case "room_lighting_pulse":
+                        return StartRoomPulse(a);
+                    case "obj_lighting_dist":
+                    {
+                        if (!hasEffPos)
+                            return true;
+                        if (RotatingLight.ApplyLightingDist(
+                                effPos, a.Value))
+                            return true;
+                        // Generic placed light: nearest
+                        // Light within bind radius.
+                        Light light = Nearest<Light>(effPos,
+                            kTargetRadius);
+                        if (light != null)
+                        {
+                            light.range = a.Value > 0f
+                                ? a.Value * 0.2f : 0.01f;
+                            if (a.Value <= 0f)
+                                light.intensity = 0f;
+                            Debug.Log(kTag +
+                                " lighting_dist " +
+                                a.TargetName + "=" + a.Value +
+                                " range=" + light.range +
+                                "m (script " + a.Script +
+                                ").");
+                            return true;
+                        }
+                        Debug.Log(kTag + " lighting_dist " +
+                            a.TargetName + "=" + a.Value +
+                            " no light bound near " +
+                            effPos + " (script " +
+                            a.Script + "); recorded.");
+                        return true;
+                    }
+                    case "obj_lighting_color":
+                    {
+                        if (hasEffPos && a.LightRgb != null &&
+                            a.LightRgb.Length == 3)
+                        {
+                            Light light = Nearest<Light>(
+                                effPos, kTargetRadius);
+                            if (light != null)
+                                light.color = new Color(
+                                    a.LightRgb[0],
+                                    a.LightRgb[1],
+                                    a.LightRgb[2]);
+                        }
+                        return true;
+                    }
+                    case "room_wind":
+                        return StartRoomWind(a);
+                    case "set_waypoint":
+                        s_waypointIndex = a.Index;
+                        s_waypointPos = a.WaypointPos;
+                        s_hasWaypoint = a.HasWaypointPos;
+                        Debug.Log(kTag + " waypoint " +
+                            a.Index + " respawn pos " +
+                            a.WaypointPos + " (script " +
+                            a.Script + ").");
+                        return true;
+                    case "viewer_shake":
+                        StartShake(a.Value);
+                        return true;
+                    case "shake_area":
+                    {
+                        PlayerShip ship =
+                            GameManager.m_player_ship;
+                        if (ship != null && hasEffPos &&
+                            Vector3.Distance(
+                                ship.transform.position,
+                                effPos) <=
+                                Math.Max(0f, a.ShakeDist) *
+                                    0.2f)
+                            StartShake(a.Value);
+                        return true;
+                    }
+                    case "destroy_robots_init":
+                        s_sparePos.Clear();
+                        s_spareTypes.Clear();
+                        return true;
+                    case "destroy_robots_spare":
+                        if (hasEffPos)
+                            s_sparePos.Add(effPos);
+                        if (a.TargetName != null)
+                            s_spareNames.Add(a.TargetName);
+                        return true;
+                    case "destroy_robots_spare_type":
+                        if (a.SpareType != null)
+                            s_spareTypes.Add(a.SpareType);
+                        return true;
+                    case "destroy_robots_end":
+                        return DestroyAllRobots(a);
+                    case "destroy":
+                    {
+                        if (!hasEffPos)
+                            return true;
+                        Destroyable prop =
+                            Nearest<Destroyable>(effPos,
+                                kTargetRadius);
+                        if (prop != null)
+                        {
+                            prop.ApplyDamage(new DamageInfo
+                            {
+                                damage = 99999f,
+                                owner = prop.gameObject,
+                                pos = prop.transform.position,
+                                type = DamageType.GENERIC,
+                                weapon = ProjPrefab.none
+                            });
+                            Debug.Log(kTag + " destroy " +
+                                a.TargetName + " (" +
+                                a.TargetGname + ") prop at " +
+                                effPos + " (script " +
+                                a.Script + ").");
+                            return true;
+                        }
+                        Debug.Log(kTag + " destroy " +
+                            a.TargetName +
+                            " no Destroyable bound near " +
+                            effPos + " (script " +
+                            a.Script + "); recorded.");
                         return true;
                     }
                     default:
