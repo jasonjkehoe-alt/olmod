@@ -173,6 +173,18 @@ namespace GameMod
             return name != null && isEmittedRecord &&
                    !isVehicleMatcen;
         }
+        // Dec 26 recorded clear: called by
+        // ScriptState.StartLevel before roots fire /
+        // restore reapplies, so a previous instance's
+        // ON/OFF never leaks into fresh/earlier load.
+        internal static void ClearRecordedStates()
+        {
+            if (s_recorded.Count > 0)
+                Debug.Log(kTag + " recorded matcen states" +
+                    " cleared (" + s_recorded.Count +
+                    ") at level start.");
+            s_recorded.Clear();
+        }
         internal static bool IsEmittedMatcenName(string name)
         {
             try

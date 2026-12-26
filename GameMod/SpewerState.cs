@@ -22,8 +22,9 @@ namespace GameMod
     //
     // Honest limits: Dallas guards are not evaluated (same
     // limit as LevelGoals -- an event fires on its route
-    // observation); save/load reapplies initial state only,
-    // event toggles are not restored. Fail-open: no bound
+    // observation). Dec 26 S1: save/load reapplies the
+    // recorded SpewStates (ScriptState.ReapplyPhysicalStates)
+    // over the initial state. Fail-open: no bound
     // sidecar / no active spewers / no carrier found leaves
     // the always-on carriers exactly as today and logs why.
     [HarmonyPatch(typeof(GameplayManager), "StartLevel")]
