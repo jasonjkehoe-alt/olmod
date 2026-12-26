@@ -5482,6 +5482,22 @@ namespace GameMod
             bool isGuideBot, float distM, float awakenM,
             bool losClear, float velMps)
         {
+            return PlacedWakeShouldHeal(
+                asleepOrCoward, activeSelf, alive, ghosted,
+                isObjective, isGuideBot, distM, awakenM,
+                losClear, velMps, false);
+        }
+        // Dec 26 2026: noMove bots (turret class locked
+        // by RobotAi data / .sp prefab) never wake into
+        // APPROACH -- with placed enumeration fixed, a
+        // COWARD Lance would otherwise be healed into
+        // flight. Turrets track/fire from their mode.
+        internal static bool PlacedWakeShouldHeal(
+            bool asleepOrCoward, bool activeSelf,
+            bool alive, bool ghosted, bool isObjective,
+            bool isGuideBot, float distM, float awakenM,
+            bool losClear, float velMps, bool noMove)
+        {
             // activeSelf deliberately NOT required: a
             // stock-deactivated placed bot (irrelevant
             // segment) with the player inside awaken
@@ -5489,7 +5505,7 @@ namespace GameMod
             // wake; the caller SetActive(true)s it.
             // (Dec 25: wake fired 0x; stingers sat
             // COWARD at 6.2 m LOS-clear.)
-            return asleepOrCoward && alive &&
+            return asleepOrCoward && alive && !noMove &&
                 !ghosted && !isObjective && !isGuideBot &&
                 awakenM > 0f && distM <= awakenM &&
                 losClear && velMps < 0.5f;
@@ -7997,10 +8013,12 @@ namespace GameMod
             try
             {
                 if (!s_hasObjectiveData) return;
-                if (RobotManager.m_master_robot_list == null)
-                    return;
-                foreach (Robot robot in
-                         RobotManager.m_master_robot_list)
+                // Dec 26 2026: placed+matcen enumeration
+                // (master list is matcen-only in SP; a
+                // save-load respawned orphan may not be
+                // on it). Matcen filter below stands.
+                foreach (Robot robot in RobotAi
+                             .AllRobotsIncludingInactive())
                 {
                     if (robot == null || robot.m_hp <= 0f ||
                         robot.m_is_guide_bot ||
@@ -8175,13 +8193,24 @@ namespace GameMod
             try
             {
                 PlayerShip ship = GameManager.m_player_ship;
-                if (ship == null ||
-                    RobotManager.m_master_robot_list == null)
+                if (ship == null)
                     return;
                 Vector3 playerPos =
                     ship.transform.position;
-                foreach (Robot robot in
-                         RobotManager.m_master_robot_list)
+                // Dec 26 2026: THE placed-wake bug. This
+                // iterated m_master_robot_list, which in
+                // SP holds only the matcen/objective
+                // population (L5: masterList=25 vs 37
+                // active; L1 masterList=0 in 59/98
+                // censuses) -- placed bots were invisible
+                // and the heal fired 0x in every Dec 26
+                // log, COWARD stinger at 3.8 m included.
+                // Enumerate placed+matcen incl. inactive
+                // (D3BotProbe FindObjectsOfType pattern,
+                // scene-filtered All variant so the
+                // wasInactive wake branch can fire).
+                foreach (Robot robot in RobotAi
+                             .AllRobotsIncludingInactive())
                 {
                     if (robot == null || robot.m_hp <= 0f)
                         continue;
@@ -8210,7 +8239,8 @@ namespace GameMod
                             IsObjectiveRobot(robot),
                             robot.m_is_guide_bot,
                             dist, robot.AI_awaken_dist,
-                            los, vel))
+                            los, vel,
+                            robot.AI_robot_no_move))
                         continue;
                     // Wake on player range+LOS even when
                     // stock-deactivated: relevance cannot
@@ -8327,8 +8357,6 @@ namespace GameMod
             if (arr == null || arr.Count == 0) return;
             try
             {
-                if (RobotManager.m_master_robot_list == null)
-                    return;
                 int restored = 0;
                 foreach (JToken t in arr)
                 {
@@ -8345,9 +8373,11 @@ namespace GameMod
                         ? null : e["robot_type"].ToString();
                     Robot best = null;
                     float bestDist = 6f;
-                    foreach (Robot robot in
-                             RobotManager
-                                 .m_master_robot_list)
+                    // Dec 26 2026: placed+matcen (master
+                    // list is matcen-only in SP; restored
+                    // objective bots must be findable).
+                    foreach (Robot robot in RobotAi
+                                 .AllRobotsIncludingInactive())
                     {
                         if (robot == null ||
                             robot.m_hp <= 0f ||

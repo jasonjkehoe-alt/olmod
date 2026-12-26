@@ -899,13 +899,15 @@ namespace GameMod
             Vector3 pos = d.Go.transform.position;
             Robot best = null;
             float bestDist = kGunboyRangeM;
-            if (RobotManager.m_master_robot_list != null)
-                foreach (Robot robot in
-                         RobotManager.m_master_robot_list)
-                {
-                    if (robot == null || robot.m_dying ||
-                        robot.m_is_guide_bot ||
-                        robot.m_cloaked_robot)
+            // Dec 26 2026: placed+matcen (master list
+            // is matcen-only in SP; Gunboy never targeted
+            // placed bots).
+            foreach (Robot robot in
+                     RobotAi.AllRobotsCached())
+            {
+                if (robot == null || robot.m_dying ||
+                    robot.m_is_guide_bot ||
+                    robot.m_cloaked_robot)
                         continue;
                     float dist = Vector3.Distance(pos,
                         robot.c_transform.position);
@@ -1098,10 +1100,10 @@ namespace GameMod
         {
             Robot best = null;
             bestDist = maxDist;
-            if (RobotManager.m_master_robot_list == null)
-                return null;
+            // Dec 26 2026: placed+matcen (mine/chaff
+            // proximity was blind to placed bots).
             foreach (Robot robot in
-                     RobotManager.m_master_robot_list)
+                     RobotAi.AllRobotsCached())
             {
                 if (robot == null || robot.m_dying ||
                     robot.m_is_guide_bot)
@@ -1330,9 +1332,10 @@ namespace GameMod
             GameObject owner = ship != null
                 ? ship.gameObject : null;
             int victims = 0;
-            if (RobotManager.m_master_robot_list != null)
-                foreach (Robot robot in
-                         RobotManager.m_master_robot_list)
+            // Dec 26 2026: placed+matcen (blast victims
+            // were matcen-only; BarrelBlast precedent).
+            foreach (Robot robot in
+                     RobotAi.AllRobotsCached())
                 {
                     if (robot == null || robot.m_dying ||
                         robot.m_is_guide_bot)

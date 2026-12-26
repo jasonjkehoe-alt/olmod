@@ -3444,8 +3444,10 @@ namespace GameMod
             Robot best = null;
             float bestDist = float.MaxValue;
             Vector3 bestPos = origin + forward * rec.ElecRangeM;
+            // Dec 26 2026: placed+matcen (Omega cone
+            // target was blind to placed bots).
             foreach (Robot robot in
-                     RobotManager.m_master_robot_list)
+                     RobotAi.AllRobotsCached())
             {
                 if (robot == null || robot.m_dying ||
                     robot.m_is_guide_bot)

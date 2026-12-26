@@ -87,6 +87,19 @@ namespace GameMod
     // (move-relative + get-around at 0.55 x circle,
     // D3 dodge-probability roll); walkers excluded so
     // SurfaceWalker always owns them.
+    // Dec 26 2026 bot-AI movement: ranged AIS flyers
+    // (ai_type 5) route to the same Evader-style goal
+    // as a named earmark (D3 AIT_AIS has no type goals;
+    // per-type Dallas/AIGame script classes own them
+    // and are unbuilt -- see EvaderDriver header).
+    // Turret class (ai_type 4 / movement 0) is locked
+    // AI_robot_no_move here by data, closing the
+    // Lance/cons monitr droid gap (no .sp prefab lock).
+    // AllRobots* below is the one placed+matcen robot
+    // enumeration: RobotManager.m_master_robot_list
+    // holds only the matcen/objective population in SP
+    // (Dec 17 D3BotProbe, Dec 26 wake-heal census), so
+    // any consumer that must see placed bots uses it.
     internal static class RobotAi
     {
         private const string kTag = "[D3RobotAi]";
@@ -123,6 +136,51 @@ namespace GameMod
             return (aiType.HasValue && aiType.Value == 4) ||
                    (movementType.HasValue &&
                     movementType.Value == 0);
+        }
+
+        // Placed+matcen robot enumeration (Dec 26 2026).
+        // m_master_robot_list is matcen/objective-only in
+        // SP; placed bots are invisible to it. Cached
+        // active set for per-frame consumers (membership
+        // refresh 0.5 s; positions read live off the
+        // Robot objects; destroyed entries read as Unity
+        // null and every consumer null-checks first).
+        private static Robot[] s_allRobotsCache;
+        private static float s_allRobotsCacheAt = -100f;
+        internal const float kAllRobotsCacheS = 0.5f;
+        internal static Robot[] AllRobotsCached()
+        {
+            if (s_allRobotsCache == null ||
+                Time.time - s_allRobotsCacheAt >=
+                    kAllRobotsCacheS)
+            {
+                s_allRobotsCache = UnityEngine.Object
+                    .FindObjectsOfType<Robot>();
+                s_allRobotsCacheAt = Time.time;
+            }
+            return s_allRobotsCache ??
+                   new Robot[0];
+        }
+
+        // Including stock-deactivated (irrelevant-segment)
+        // placed bots, scene-filtered so prefabs/assets
+        // never enter (HealGhostedRobots precedent).
+        // Fresh scan: callers throttle (wake heal 0.5 s,
+        // orphan scan, save-load restore once).
+        internal static List<Robot>
+            AllRobotsIncludingInactive()
+        {
+            var outList = new List<Robot>();
+            foreach (Robot robot in Resources
+                         .FindObjectsOfTypeAll<Robot>())
+            {
+                if (robot == null ||
+                    robot.gameObject == null ||
+                    robot.gameObject.scene.name == null)
+                    continue;
+                outList.Add(robot);
+            }
+            return outList;
         }
 
         // Pure decisions (offline-verifier driven).
@@ -227,6 +285,23 @@ namespace GameMod
             // scrubs. Stock awaken stands for walkers.
             bool turret = IsTurretClass(ai.AiType,
                                         ai.MovementType);
+            if (turret)
+            {
+                // Dec 26 2026: data-driven stationary
+                // lock. The .sp prefab lock covers 6 of
+                // 8 turret types; Lance (HULKA donor)
+                // and cons monitr droid (DRONEA donor)
+                // had no lock and null derived speeds,
+                // so only stock carrier behaviour stood
+                // between them and flight. D3 data says
+                // ai_type 4 / movement 0 / max_vel 0:
+                // pin it here for every turret type.
+                robot.AI_robot_no_move = true;
+                robot.AI_max_combat_speed = 0f;
+                robot.AI_approach_max_speed = 0f;
+                robot.AI_path_move_speed = 0f;
+                robot.m_dodge_speed = 0f;
+            }
             if (turret && ai.SightM.HasValue &&
                 ai.TrackM.HasValue)
             {

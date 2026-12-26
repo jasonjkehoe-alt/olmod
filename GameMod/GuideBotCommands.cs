@@ -431,16 +431,19 @@ namespace GameMod
         {
             pos = Vector3.zero; seg = -1; label = null;
             Robot bot = Bot();
-            if (bot == null || RobotManager.m_master_robot_list == null)
+            if (bot == null)
                 return false;
             Vector3 from = bot.transform.position;
             float best = float.MaxValue;
             float bestThief = float.MaxValue;
             Vector3 thiefPos = Vector3.zero;
             int thiefSeg = -1;
-            for (int i = 0; i < RobotManager.m_master_robot_list.Count; i++)
+            // Dec 26 2026: placed+matcen (Find Robot /
+            // thief was blind to placed bots).
+            Robot[] allRobots = RobotAi.AllRobotsCached();
+            for (int i = 0; i < allRobots.Length; i++)
             {
-                Robot r = RobotManager.m_master_robot_list[i];
+                Robot r = allRobots[i];
                 if (r == null || r.m_is_guide_bot || r.c_go == null ||
                     !r.c_go.activeInHierarchy || r.m_hp <= 0f)
                     continue;

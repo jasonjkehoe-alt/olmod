@@ -575,11 +575,15 @@ namespace GameMod
             // near pos. Fail-open (return false) if scene lists are absent.
             try
             {
-                if (RobotManager.m_master_robot_list != null)
+                // Dec 26 2026: placed+matcen (dynamic
+                // destroy-target check was blind to
+                // placed bots).
                 {
-                    for (int i = 0; i < RobotManager.m_master_robot_list.Count; i++)
+                    Robot[] allRobots =
+                        RobotAi.AllRobotsCached();
+                    for (int i = 0; i < allRobots.Length; i++)
                     {
-                        Robot r = RobotManager.m_master_robot_list[i];
+                        Robot r = allRobots[i];
                         if (r != null && !r.m_is_guide_bot &&
                             r.c_go != null && r.c_go.activeInHierarchy &&
                             r.m_hp > 0f &&
@@ -613,13 +617,17 @@ namespace GameMod
                 return staticPos;
             try
             {
-                if (RobotManager.m_master_robot_list != null)
+                // Dec 26 2026: placed+matcen (live
+                // destroy-target position was blind to
+                // placed bots).
                 {
                     Robot best = null;
                     float bestD = kDynamicTargetMatchRadiusM;
-                    for (int i = 0; i < RobotManager.m_master_robot_list.Count; i++)
+                    Robot[] allRobots =
+                        RobotAi.AllRobotsCached();
+                    for (int i = 0; i < allRobots.Length; i++)
                     {
-                        Robot r = RobotManager.m_master_robot_list[i];
+                        Robot r = allRobots[i];
                         if (r == null || r.m_is_guide_bot || r.c_go == null ||
                             !r.c_go.activeInHierarchy || r.m_hp <= 0f)
                             continue;
