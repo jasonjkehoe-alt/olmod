@@ -416,6 +416,16 @@ namespace GameMod
             // when the event instance is known.
             public D3Vehicles.Vehicle EventVehicle;
             public Robot EventRobot;
+            // Dec 26 2026 guard atoms: event-object context
+            // captured at schedule time (delayed actions
+            // evaluate their guard against the firing
+            // event, not whatever fired since).
+            public int EventObjType = -1;
+            public int EventParentType = -1;
+            public string EventIdentity;
+            public int GoalUid = -1;
+            public int LevelGoalIndex = -1;
+            public string LevelGoalTitle;
         }
 
         public class Store
@@ -554,6 +564,48 @@ namespace GameMod
             public float PlayerShields = 100f;
             public List<string> GameMessages =
                 new List<string>();
+            // Dec 26 2026 guard atoms. EventObjType is the
+            // D3 otype of event_data->it_handle for the
+            // firing context (player 4, weapon 5 parent 4,
+            // robot/vehicle 2, clutter 11; -1 = no event
+            // object, type guards fail closed).
+            // EventIdentity is the save-handle key space
+            // ("player", robot/vehicle/external identity).
+            // LevelGoalIndex/Title: EVT_LEVEL_GOAL_COMPLETE
+            // event data. CanSeeKeys: Unity LOS feed keys
+            // (CanSeeKey) currently true. ObjectLivePos:
+            // guard-object live positions by Dallas name
+            // (Unity binding feed; placed pos otherwise).
+            public int EventObjType = -1;
+            public int EventParentType = -1;
+            public string EventIdentity;
+            public int LevelGoalIndex = -1;
+            public string LevelGoalTitle;
+            public HashSet<string> CanSeeKeys =
+                new HashSet<string>();
+            public Dictionary<string, float[]> ObjectLivePos =
+                new Dictionary<string, float[]>();
+        }
+
+        // LOS feed key for a can_see condition: observer
+        // pos + fov + dist (+ placed target pos when
+        // bounds[5]==1). Unity layer and core must agree.
+        public static string CanSeeKey(
+            D3Sidecar.GuardConditionRecord c)
+        {
+            float fov = c.Bounds != null && c.Bounds.Length > 0
+                ? c.Bounds[0] : 360f;
+            float dist = c.Bounds != null && c.Bounds.Length > 1
+                ? c.Bounds[1] : 0f;
+            string key = PosKey(c.Pos) + "|" +
+                fov.ToString("0") + "|" +
+                dist.ToString("0.0");
+            if (c.Kind == "can_see_obj" && c.Bounds != null &&
+                c.Bounds.Length > 5 && c.Bounds[5] != 0f)
+                key += "|t" + c.Bounds[2].ToString("0.0") +
+                    "," + c.Bounds[3].ToString("0.0") + "," +
+                    c.Bounds[4].ToString("0.0");
+            return key;
         }
 
         public static string TargetKey(
@@ -835,6 +887,90 @@ namespace GameMod
                     lhs = c.Name != null &&
                         (store.GoalsFailed.Contains(c.Name) ||
                          LevelGoals.IsFailedExternal(c.Name))
+                        ? 1f : 0f;
+                }
+                else if (c.Kind == "event_obj_type" ||
+                         c.Kind == "event_parent_type")
+                {
+                    // Dec 26 2026: qObjType/qObjIsType on
+                    // it_handle / its parent. Unknown event
+                    // type fails closed (never guess).
+                    int t = c.Kind == "event_obj_type"
+                        ? store.EventObjType
+                        : store.EventParentType;
+                    if (t < 0)
+                        return false;
+                    lhs = t;
+                }
+                else if (c.Kind == "level_goal_index")
+                {
+                    if (store.LevelGoalIndex < 0 &&
+                        store.LevelGoalTitle == null)
+                        return false;
+                    lhs = store.LevelGoalIndex >= 0
+                        ? store.LevelGoalIndex
+                        : (c.Name != null &&
+                           store.LevelGoalTitle == c.Name
+                           ? c.Index : -1);
+                }
+                else if (c.Kind == "can_see_player" ||
+                         c.Kind == "can_see_obj")
+                {
+                    // Unity LOS feed (UpdateGuardFeeds):
+                    // distance + linecast, facing earmark.
+                    lhs = store.CanSeeKeys.Contains(
+                        CanSeeKey(c)) ? 1f : 0f;
+                }
+                else if (c.Kind == "object_in_room")
+                {
+                    // Carried object reads the player pos;
+                    // bound live entity reads its live pos;
+                    // otherwise the placed pos stands.
+                    float[] p = null;
+                    if (c.Name != null &&
+                        store.Inventory.Contains(c.Name) &&
+                        store.HasPlayerPos)
+                        p = store.PlayerPos;
+                    else if (c.Name == null ||
+                             !store.ObjectLivePos.TryGetValue(
+                                 c.Name, out p))
+                        p = c.HasPos
+                            ? new float[] { c.Pos.x, c.Pos.y,
+                                            c.Pos.z }
+                            : null;
+                    lhs = 0f;
+                    if (p != null && p.Length == 3 &&
+                        c.Bounds != null &&
+                        c.Bounds.Length == 6 &&
+                        p[0] >= c.Bounds[0] &&
+                        p[1] >= c.Bounds[1] &&
+                        p[2] >= c.Bounds[2] &&
+                        p[0] <= c.Bounds[3] &&
+                        p[1] <= c.Bounds[4] &&
+                        p[2] <= c.Bounds[5])
+                        lhs = 1f;
+                }
+                else if (c.Kind == "inventory_has")
+                {
+                    lhs = c.Name != null &&
+                        store.Inventory.Contains(c.Name)
+                        ? 1f : 0f;
+                }
+                else if (c.Kind == "goal_enabled")
+                {
+                    lhs = c.Name != null &&
+                        (store.GoalsEnabled.Contains(c.Name) ||
+                         LevelGoals.IsEnabledExternal(c.Name))
+                        ? 1f : 0f;
+                }
+                else if (c.Kind == "event_saved_identity")
+                {
+                    string saved;
+                    if (store.EventIdentity == null ||
+                        !store.SavedHandles.TryGetValue(
+                            c.Index, out saved))
+                        return false;
+                    lhs = saved == store.EventIdentity
                         ? 1f : 0f;
                 }
                 else if (c.Kind == "random_chance")
@@ -1754,8 +1890,37 @@ namespace GameMod
                 if (deferred.Contains(cacheKey))
                     continue;
                 if (!store.GuardCache.ContainsKey(cacheKey))
-                    store.GuardCache[cacheKey] =
-                        GuardPasses(store, p.Action);
+                {
+                    int pt = store.EventObjType;
+                    int pp = store.EventParentType;
+                    string pi = store.EventIdentity;
+                    int pg = store.GoalUid;
+                    int pl = store.LevelGoalIndex;
+                    string plt = store.LevelGoalTitle;
+                    store.EventObjType = p.EventObjType;
+                    store.EventParentType =
+                        p.EventParentType;
+                    store.EventIdentity = p.EventIdentity;
+                    store.GoalUid = p.GoalUid;
+                    store.LevelGoalIndex =
+                        p.LevelGoalIndex;
+                    store.LevelGoalTitle =
+                        p.LevelGoalTitle;
+                    try
+                    {
+                        store.GuardCache[cacheKey] =
+                            GuardPasses(store, p.Action);
+                    }
+                    finally
+                    {
+                        store.EventObjType = pt;
+                        store.EventParentType = pp;
+                        store.EventIdentity = pi;
+                        store.GoalUid = pg;
+                        store.LevelGoalIndex = pl;
+                        store.LevelGoalTitle = plt;
+                    }
+                }
             }
         }
 
@@ -1819,8 +1984,18 @@ namespace GameMod
                     Batch = batch,
                     EventPos = store.CurrentEventPos,
                     HasEventPos = store.HasCurrentEventPos,
-                    EventVehicle = store.CurrentEventVehicle,
+                    EventVehicle =
+                        store.CurrentEventVehicle,
                     EventRobot = store.CurrentEventRobot,
+                    EventObjType = store.EventObjType,
+                    EventParentType =
+                        store.EventParentType,
+                    EventIdentity = store.EventIdentity,
+                    GoalUid = store.GoalUid,
+                    LevelGoalIndex =
+                        store.LevelGoalIndex,
+                    LevelGoalTitle =
+                        store.LevelGoalTitle,
                 });
                 scheduled++;
             }
@@ -1875,7 +2050,36 @@ namespace GameMod
             if (!store.GuardCache.TryGetValue(cacheKey,
                     out guardResult))
             {
-                guardResult = GuardPasses(store, a);
+                // Delayed guard reads the firing event
+                // context captured at schedule time.
+                int pt = store.EventObjType;
+                int pp = store.EventParentType;
+                string pi = store.EventIdentity;
+                int pg = store.GoalUid;
+                int pl = store.LevelGoalIndex;
+                string plt = store.LevelGoalTitle;
+                store.EventObjType = pending.EventObjType;
+                store.EventParentType =
+                    pending.EventParentType;
+                store.EventIdentity = pending.EventIdentity;
+                store.GoalUid = pending.GoalUid;
+                store.LevelGoalIndex =
+                    pending.LevelGoalIndex;
+                store.LevelGoalTitle =
+                    pending.LevelGoalTitle;
+                try
+                {
+                    guardResult = GuardPasses(store, a);
+                }
+                finally
+                {
+                    store.EventObjType = pt;
+                    store.EventParentType = pp;
+                    store.EventIdentity = pi;
+                    store.GoalUid = pg;
+                    store.LevelGoalIndex = pl;
+                    store.LevelGoalTitle = plt;
+                }
                 store.GuardCache[cacheKey] = guardResult;
             }
             if (!guardResult)
@@ -1886,6 +2090,9 @@ namespace GameMod
             store.Applied++;
             string key = TargetKey(a);
             if (a.TargetKind == "event_object" &&
+                pending.EventIdentity != null)
+                key = pending.EventIdentity;
+            else if (a.TargetKind == "event_object" &&
                 pending.HasEventPos)
                 key = "event@" + PosKey(pending.EventPos);
             switch (a.Op)
@@ -3043,6 +3250,232 @@ namespace GameMod
             new Dictionary<string, SparkEmitter>();
         private static List<RobotBinding> s_robotBindings =
             new List<RobotBinding>();
+        // Dec 26 2026 guard atoms: live-entity bindings
+        // for guard objects (name -> GO), queued level-
+        // goal dispatches (EVT_LEVEL_GOAL_COMPLETE), and
+        // the LOS layer mask (stock robot LOS precedent).
+        private static readonly Dictionary<string, GameObject>
+            s_guardBindings =
+                new Dictionary<string, GameObject>();
+        private static readonly List<KeyValuePair<int, string>>
+            s_pendingLevelGoals =
+                new List<KeyValuePair<int, string>>();
+        private const int kLosMask = 67256320;
+        // Original hp captured before invulnerable so
+        // vulnerable restores the real value (Dec 26
+        // 2026 object-state all target kinds).
+        private static readonly Dictionary<int, float>
+            s_origHp = new Dictionary<int, float>();
+
+        private static void SetEventContext(int objType,
+            int parentType, string identity)
+        {
+            if (s_store == null) return;
+            s_store.EventObjType = objType;
+            s_store.EventParentType = parentType;
+            s_store.EventIdentity = identity;
+        }
+        private static void ClearEventContext()
+        {
+            SetEventContext(-1, -1, null);
+        }
+        private static bool LosClear(Vector3 from, Vector3 to)
+        {
+            try
+            {
+                return !Physics.Linecast(from, to, kLosMask,
+                    QueryTriggerInteraction.Ignore);
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+        // Unity guard feed (Dec 26 2026): can_see LOS keys
+        // + guard-object live positions, refreshed before
+        // guard evaluation. FOV facing is NOT modelled
+        // (observer orientation is not carried in the
+        // sidecar; LOS + Dallas distance only) -- named
+        // earmark, flight verdict owed.
+        private static void UpdateGuardFeeds()
+        {
+            if (s_store == null || s_actions == null)
+                return;
+            UpdatePlayerPos();
+            if (!s_store.HasPlayerPos)
+                return;
+            Vector3 player = new Vector3(
+                s_store.PlayerPos[0], s_store.PlayerPos[1],
+                s_store.PlayerPos[2]);
+            s_store.CanSeeKeys.Clear();
+            var seen = new HashSet<string>();
+            foreach (D3Sidecar.ScriptStateActionRecord a in
+                     s_actions)
+            {
+                if (a.GuardConditions == null)
+                    continue;
+                foreach (D3Sidecar.GuardConditionRecord c in
+                         a.GuardConditions)
+                {
+                    if (c.Kind == "can_see_player" ||
+                        c.Kind == "can_see_obj")
+                    {
+                        string key =
+                            ScriptStateCore.CanSeeKey(c);
+                        if (!seen.Add(key) || !c.HasPos)
+                            continue;
+                        Vector3 obs = c.Pos;
+                        GameObject bound;
+                        if (c.Name != null &&
+                            s_guardBindings.TryGetValue(
+                                c.Name, out bound) &&
+                            bound != null)
+                            obs = bound.transform.position;
+                        Vector3 target = player;
+                        if (c.Kind == "can_see_obj" &&
+                            c.Bounds != null &&
+                            c.Bounds.Length > 5 &&
+                            c.Bounds[5] != 0f)
+                            target = new Vector3(
+                                c.Bounds[2], c.Bounds[3],
+                                c.Bounds[4]);
+                        float dist = c.Bounds != null &&
+                            c.Bounds.Length > 1
+                            ? c.Bounds[1] : 0f;
+                        if ((dist <= 0f ||
+                             Vector3.Distance(obs, target) <=
+                                 dist) &&
+                            LosClear(obs, target))
+                            s_store.CanSeeKeys.Add(key);
+                    }
+                    else if (c.Kind == "object_in_room" &&
+                             c.Name != null && c.HasPos &&
+                             !s_store.Inventory.Contains(
+                                 c.Name))
+                    {
+                        GameObject go;
+                        if (!s_guardBindings.TryGetValue(
+                                c.Name, out go) || go == null)
+                        {
+                            go = BindGuardObject(c.Pos);
+                            if (go != null)
+                                s_guardBindings[c.Name] = go;
+                        }
+                        if (go != null)
+                        {
+                            Vector3 gp =
+                                go.transform.position;
+                            s_store.ObjectLivePos[c.Name] =
+                                new float[] { gp.x, gp.y,
+                                              gp.z };
+                        }
+                    }
+                }
+            }
+        }
+        private static GameObject BindGuardObject(Vector3 pos)
+        {
+            Destroyable d = Nearest<Destroyable>(pos, 4f);
+            if (d != null) return d.gameObject;
+            Robot r = Nearest<Robot>(pos, 4f);
+            if (r != null) return r.gameObject;
+            Item it = Nearest<Item>(pos, 4f);
+            if (it != null) return it.gameObject;
+            return null;
+        }
+        // EVT_LEVEL_GOAL_COMPLETE dispatch queue: goal
+        // completion can happen inside ApplyDue (script
+        // goal_complete op), so dispatch drains in the
+        // driver tick, never nested in the apply loop.
+        internal static void OnLevelGoalComplete(int index,
+            string title)
+        {
+            if (s_store == null)
+                return;
+            s_pendingLevelGoals.Add(
+                new KeyValuePair<int, string>(index, title));
+        }
+        private static void DrainLevelGoals()
+        {
+            if (s_store == null ||
+                s_pendingLevelGoals.Count == 0)
+                return;
+            var pending = new List<KeyValuePair<int, string>>(
+                s_pendingLevelGoals);
+            s_pendingLevelGoals.Clear();
+            foreach (KeyValuePair<int, string> kv in pending)
+            {
+                s_store.LevelGoalIndex = kv.Key;
+                s_store.LevelGoalTitle = kv.Value;
+                SetEventContext(-1, -1, null);
+                var roots = new HashSet<int>();
+                foreach (D3Sidecar.ScriptStateActionRecord a in
+                         s_actions)
+                    if (a.ConsumerActive &&
+                        a.Route == "level_goal_complete")
+                        roots.Add(a.RootScript);
+                try
+                {
+                    foreach (int root in roots)
+                    {
+                        UpdatePlayerPos();
+                        int n = ScriptStateCore.ScheduleRoot(
+                            s_store, s_actions, root, Now(),
+                            false, true);
+                        if (n > 0)
+                            Debug.Log(kTag +
+                                " level-goal-complete root " +
+                                root + " goal " + kv.Key +
+                                " fired; " + n +
+                                " action(s) scheduled.");
+                    }
+                }
+                finally
+                {
+                    s_store.LevelGoalIndex = -1;
+                    s_store.LevelGoalTitle = null;
+                }
+                ApplyDue();
+            }
+        }
+        // Goal-complete dispatch for bespoke/objective
+        // actors (VatChain, RescueChain, objective-driver
+        // robots): same roots/guards as vehicle dispatch.
+        internal static void OnGoalCompleteExternal(int gid,
+            string identity, int objType)
+        {
+            if (s_store == null) return;
+            s_store.GoalUid = gid;
+            SetEventContext(objType, -1, identity);
+            var roots = new HashSet<int>();
+            foreach (D3Sidecar.ScriptStateActionRecord a in
+                     s_actions)
+                if (a.ConsumerActive &&
+                    a.Route == "goal_complete")
+                    roots.Add(a.RootScript);
+            try
+            {
+                foreach (int root in roots)
+                {
+                    UpdatePlayerPos();
+                    int n = ScriptStateCore.ScheduleRoot(
+                        s_store, s_actions, root, Now(), false,
+                        true);
+                    if (n > 0)
+                        Debug.Log(kTag +
+                            " goal-complete root " + root +
+                            " gid " + gid + " (" + identity +
+                            ") fired; " + n +
+                            " action(s) scheduled.");
+                }
+                ApplyDue();
+            }
+            finally
+            {
+                s_store.GoalUid = -1;
+                ClearEventContext();
+            }
+        }
 
         private static float Now()
         {
@@ -3121,6 +3554,8 @@ namespace GameMod
             s_pollTimer = 0f;
             s_ghostedItems.Clear();
             ClearRobotObjectives();
+            s_guardBindings.Clear();
+            s_pendingLevelGoals.Clear();
             foreach (SparkEmitter em in s_sparks.Values)
                 if (em.Go != null)
                     UnityEngine.Object.Destroy(em.Go);
@@ -3324,6 +3759,31 @@ namespace GameMod
             s_firedRoots.Remove(root);
             FireRoot(root, false);
             ApplyDue();
+        }
+
+        // External root with a known event object (Dec 26
+        // 2026: VatChain capsule is a type-11 clutter
+        // object; script 28's qObjType guard reads it).
+        internal static void FireRootExternal(int root,
+            int objType, string identity)
+        {
+            if (s_store == null)
+            {
+                Debug.Log(kTag + " external root " + root +
+                    " skipped: no store.");
+                return;
+            }
+            SetEventContext(objType, -1, identity);
+            try
+            {
+                s_firedRoots.Remove(root);
+                FireRoot(root, false);
+                ApplyDue();
+            }
+            finally
+            {
+                ClearEventContext();
+            }
         }
 
         internal static bool GetFlagExternal(int index)
@@ -4127,6 +4587,12 @@ namespace GameMod
             s_store.HasCurrentEventPos = true;
             s_store.CurrentEventVehicle = vehicle;
             s_store.CurrentEventRobot = robot;
+            SetEventContext(2, -1,
+                robot != null
+                    ? "robot:" + robot.GetInstanceID()
+                    : vehicle != null
+                        ? "vehicle:" + vehicle.ProdName
+                        : null);
             try
             {
                 foreach (int root in roots)
@@ -4146,6 +4612,7 @@ namespace GameMod
                 s_store.HasCurrentEventPos = false;
                 s_store.CurrentEventVehicle = null;
                 s_store.CurrentEventRobot = null;
+                ClearEventContext();
             }
             ApplyDue();
         }
@@ -4159,6 +4626,9 @@ namespace GameMod
             if (s_store == null) return;
             s_store.GoalUid = gid;
             s_store.CurrentEventVehicle = vehicle;
+            SetEventContext(2, -1,
+                vehicle != null
+                    ? "vehicle:" + vehicle.ProdName : null);
             if (vehicle != null && vehicle.Root != null)
             {
                 s_store.CurrentEventPos =
@@ -4198,6 +4668,7 @@ namespace GameMod
                 s_store.GoalUid = -1;
                 s_store.HasCurrentEventPos = false;
                 s_store.CurrentEventVehicle = null;
+                ClearEventContext();
             }
         }
 
@@ -4221,7 +4692,7 @@ namespace GameMod
         {
             if (s_store == null)
                 return;
-            UpdatePlayerPos();
+            UpdateGuardFeeds();
             List<ScriptStateCore.Pending> due =
                 ScriptStateCore.Tick(s_store, Now());
             var timerRootsSeen = new HashSet<string>();
@@ -4416,6 +4887,10 @@ namespace GameMod
             public int Index;
             public string PathName;
             public string MatcenName;
+            // Dec 26 2026: Dallas goal_uid of the
+            // follow-path assignment; completion fires
+            // EVT_AIN_GOALCOMPLETE roots with it.
+            public int GoalUid = -1;
             public Vector3 TargetPos;
             public bool HasTarget;
             public string TargetName;
@@ -6488,7 +6963,15 @@ namespace GameMod
                 Debug.Log(kTag + " follow-path objective " +
                     "complete path " + o.PathName +
                     "; bot released to stock AI.");
+                int doneGid = o.GoalUid;
+                Robot doneBot = o.Robot;
                 ReleaseObjective(o, index);
+                if (doneGid >= 0)
+                    OnGoalCompleteExternal(doneGid,
+                        doneBot != null
+                            ? "robot:" +
+                              doneBot.GetInstanceID()
+                            : null, 2);
                 return;
             }
             if (!hasAnchor) return;
@@ -7503,6 +7986,7 @@ namespace GameMod
                 PollRoots();
             }
             ApplyDue();
+            DrainLevelGoals();
             for (int i = s_retries.Count - 1; i >= 0; i--)
             {
                 if (ApplyPhysical(s_retries[i].Action,
@@ -7695,7 +8179,7 @@ namespace GameMod
         {
             try
             {
-                UpdatePlayerPos();
+                UpdateGuardFeeds();
                 if (!s_store.HasPlayerPos)
                     return;
                 Vector3 pos = new Vector3(s_store.PlayerPos[0],
@@ -7773,13 +8257,16 @@ namespace GameMod
                     Debug.Log(kTag + " robot " + bind.Name +
                         " destroyed; firing root " + bind.Root +
                         ".");
+                    SetEventContext(2, -1, bind.Name);
                     FireRoot(bind.Root, false);
+                    ClearEventContext();
                 }
                 HealSoftLockedUseRoots();
                 HealEatenGoalOps();
                 var roots = new HashSet<int>();
                 var useRoots = new HashSet<int>();
                 var intervalRoots = new HashSet<int>();
+                var seeRoots = new Dictionary<int, Vector3>();
                 foreach (D3Sidecar.ScriptStateActionRecord a in
                          s_actions)
                 {
@@ -7789,6 +8276,23 @@ namespace GameMod
                     if (a.Route == "interval")
                     {
                         intervalRoots.Add(a.RootScript);
+                        continue;
+                    }
+                    if (a.Route == "see_player" &&
+                        a.HasRootPos &&
+                        !s_firedRoots.Contains(a.RootScript))
+                    {
+                        // EVT_AIN_SEEPLAYER (Dec 26 2026):
+                        // LOS + range poll from the placed
+                        // actor pos; guard (aware/ctr)
+                        // decides. 60 m cap: D3 sight range
+                        // is room/portal based, no distance
+                        // arg in the event -- named earmark.
+                        if (Vector3.Distance(pos, a.RootPos) <=
+                                60f &&
+                            LosClear(a.RootPos, pos))
+                            seeRoots[a.RootScript] =
+                                a.RootPos;
                         continue;
                     }
                     if (s_firedRoots.Contains(a.RootScript))
@@ -7822,6 +8326,10 @@ namespace GameMod
                         Vector3.Distance(pos, a.RootPos) <= radius)
                         roots.Add(a.RootScript);
                 }
+                // Player-collide/use/see contexts: the
+                // event object is the player (otype 4).
+                // Interval roots have no event object.
+                SetEventContext(4, -1, "player");
                 foreach (int root in roots)
                     if (ScriptStateCore.RootGuardPasses(s_store,
                             s_actions, root))
@@ -7830,6 +8338,15 @@ namespace GameMod
                     if (ScriptStateCore.RootGuardPassesUse(
                             s_store, s_actions, root))
                         FireRoot(root, false);
+                foreach (int root in seeRoots.Keys)
+                    if (ScriptStateCore.RootGuardPasses(s_store,
+                            s_actions, root))
+                    {
+                        Debug.Log(kTag + " see-player root " +
+                            root + " firing (LOS).");
+                        FireRoot(root, false);
+                    }
+                ClearEventContext();
                 foreach (int root in intervalRoots)
                     if (ScriptStateCore.RootGuardPasses(s_store,
                             s_actions, root))
@@ -7916,8 +8433,10 @@ namespace GameMod
                             roots.Add(a.RootScript);
                     }
                 }
+                SetEventContext(4, -1, "player");
                 foreach (int root in roots)
                     FireRoot(root, restore);
+                ClearEventContext();
             }
             catch (Exception ex)
             {
@@ -8002,6 +8521,9 @@ namespace GameMod
                 prevBump = s_store.EventIsBump;
                 s_store.EventIsWeapon = isWeapon;
                 s_store.EventIsBump = !isWeapon;
+                SetEventContext(isWeapon ? 5 : 4,
+                    isWeapon ? 4 : -1,
+                    isWeapon ? "player_weapon" : "player");
                 List<int> roots = ScriptStateCore.SelectSwitchRoots(
                     s_actions, switchName, pos, kRootRadius);
                 int fired = 0;
@@ -8053,6 +8575,7 @@ namespace GameMod
                 {
                     s_store.EventIsWeapon = prevWeapon;
                     s_store.EventIsBump = prevBump;
+                    ClearEventContext();
                 }
             }
         }
@@ -8767,9 +9290,20 @@ namespace GameMod
                         if (a.TargetKind == "saved_handle")
                             return D3Vehicles.FollowPath(
                                 a.TargetSlot, a.PathName, gid);
+                        Robot followBot = null;
                         if (a.TargetKind == "event_object" &&
-                            pending != null &&
-                            pending.EventRobot != null)
+                            pending != null)
+                            followBot = pending.EventRobot;
+                        else if (a.TargetKind == "object" &&
+                                 a.TargetType == "ENEMY" &&
+                                 a.HasTargetPos)
+                            // Placed robot follow-path
+                            // (Dec 26 2026): gname/pos
+                            // identity bind, same objective
+                            // driver as spawned bots.
+                            followBot = BoundRobot(a,
+                                a.TargetPos, true);
+                        if (followBot != null)
                         {
                             Vector3[] nodeArr =
                                 D3Vehicles.PathNodes(
@@ -8787,20 +9321,19 @@ namespace GameMod
                                 return true;
                             }
                             RobotObjective obj =
-                                ObjectiveFor(
-                                    pending.EventRobot);
+                                ObjectiveFor(followBot);
                             obj.Nodes = nodes;
                             obj.Index = 0;
                             obj.PathName = a.PathName;
+                            obj.GoalUid = gid;
                             obj.MatcenName = a.MatcenName;
                             obj.ArrivedLogged = false;
                             obj.HasRoute = false;
                             obj.NextPlanAt = 0f;
                             obj.AnchorStuckCount = 0;
                             obj.StuckSince = Time.time;
-                            obj.StuckPos = pending
-                                .EventRobot.transform
-                                .position;
+                            obj.StuckPos = followBot
+                                .transform.position;
                             Debug.Log(kTag + " " + a.Op +
                                 " spawned bot -> path " +
                                 a.PathName + " (" +
@@ -8973,20 +9506,81 @@ namespace GameMod
                         }
                         if (!hasEffPos)
                             return true;
-                        Robot robot = Nearest<Robot>(effPos,
-                            kTargetRadius);
-                        if (robot == null)
+                        Robot robot = pending != null &&
+                                pending.EventRobot != null
+                            ? pending.EventRobot
+                            : Nearest<Robot>(effPos,
+                                kTargetRadius);
+                        if (robot != null &&
+                            (a.TargetType == "ENEMY" ||
+                             a.TargetKind == "event_object" ||
+                             a.TargetType == null))
+                        {
+                            int rid = robot.GetInstanceID();
+                            if (a.Op == "set_shields")
+                                robot.m_hp = Math.Min(a.Value,
+                                    100000f);
+                            else if (a.Op == "invulnerable")
+                            {
+                                if (!s_origHp.ContainsKey(rid))
+                                    s_origHp[rid] = robot.m_hp;
+                                robot.m_hp = Math.Max(
+                                    robot.m_hp, 100000f);
+                            }
+                            else if (a.Op == "vulnerable")
+                            {
+                                float orig;
+                                if (s_origHp.TryGetValue(rid,
+                                        out orig))
+                                {
+                                    robot.m_hp = Math.Min(
+                                        robot.m_hp, orig);
+                                    s_origHp.Remove(rid);
+                                }
+                            }
+                            else if (a.Op == "apply_damage")
+                                robot.m_hp = Math.Max(0f,
+                                    robot.m_hp - a.Value);
+                            return true;
+                        }
+                        // Destroyable prop consumer (Dec 26
+                        // 2026): PROP_CLUTTER/CLUTTER/SWITCH/
+                        // DOOR pipes and clutter read
+                        // invulnerable/vulnerable/set_shields
+                        // on the placed prop, not a robot.
+                        Destroyable prop =
+                            Nearest<Destroyable>(effPos,
+                                kTargetRadius);
+                        if (prop == null)
                             return a.Op == "apply_damage";
+                        int pid = prop.GetInstanceID();
                         if (a.Op == "set_shields")
-                            robot.m_hp = Math.Min(a.Value, 100000f);
-                        else if (a.Op == "invulnerable")
-                            robot.m_hp = Math.Max(robot.m_hp,
+                            prop.m_hp = Math.Min(a.Value,
                                 100000f);
+                        else if (a.Op == "invulnerable")
+                        {
+                            if (!s_origHp.ContainsKey(pid))
+                                s_origHp[pid] = prop.m_hp;
+                            prop.m_hp = Math.Max(prop.m_hp,
+                                100000f);
+                        }
+                        else if (a.Op == "vulnerable")
+                        {
+                            float orig;
+                            if (s_origHp.TryGetValue(pid,
+                                    out orig))
+                            {
+                                prop.m_hp = Math.Min(
+                                    prop.m_hp, orig);
+                                s_origHp.Remove(pid);
+                            }
+                        }
                         else if (a.Op == "apply_damage")
-                            robot.m_hp = Math.Max(0f,
-                                robot.m_hp - a.Value);
-                        // vulnerable: no stock invuln flag to
-                        // clear; the store state stands.
+                            prop.m_hp = Math.Max(0f,
+                                prop.m_hp - a.Value);
+                        Debug.Log(kTag + " " + a.Op + " prop " +
+                            a.TargetName + " hp=" + prop.m_hp +
+                            " (script " + a.Script + ").");
                         return true;
                     }
                     case "timer_show":

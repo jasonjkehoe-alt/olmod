@@ -8646,9 +8646,22 @@ namespace GameMod
                         (action.AnimCarrier == "general" ||
                          action.AnimCarrier == "moving_child" ||
                          action.AnimCarrier == "building_graft");
+                // Object-state all target kinds (Dec 26
+                // 2026), mirror of converter derivation:
+                // ghost binds robot/item/vehicle/saved/
+                // event/prop-fallback; shields binds
+                // robot/item/building/prop/event robot.
                 if ((op == "ghost" || op == "hide" ||
                      op == "cloak" || op == "uncloak") &&
-                    targetType != "ENEMY" && targetType != "ITEM")
+                    targetType != "ENEMY" &&
+                    targetType != "ITEM" &&
+                    targetType != "PROP_CLUTTER" &&
+                    targetType != "CLUTTER" &&
+                    targetType != "BUILDING" &&
+                    targetType != "SWITCH" &&
+                    targetType != "DOOR" &&
+                    action.TargetKind != "saved_handle" &&
+                    action.TargetKind != "event_object")
                     derivablePhysical = false;
                 if ((op == "set_shields" ||
                      op == "invulnerable" ||
@@ -8656,7 +8669,12 @@ namespace GameMod
                      op == "apply_damage") &&
                     targetType != "ENEMY" &&
                     targetType != "ITEM" &&
-                    targetType != "BUILDING")
+                    targetType != "BUILDING" &&
+                    targetType != "PROP_CLUTTER" &&
+                    targetType != "CLUTTER" &&
+                    targetType != "SWITCH" &&
+                    targetType != "DOOR" &&
+                    action.TargetKind != "event_object")
                     derivablePhysical = false;
                 // Physical honesty mirror (Dec 24 L5):
                 // follow_path physical only saved-handle
@@ -8665,7 +8683,9 @@ namespace GameMod
                 if ((op == "ai_follow_path" ||
                      op == "ai_follow_path_simple") &&
                     action.TargetKind != "saved_handle" &&
-                    action.TargetKind != "event_object")
+                    action.TargetKind != "event_object" &&
+                    !(action.TargetKind == "object" &&
+                      targetType == "ENEMY"))
                     derivablePhysical = false;
                 if (op == "ai_set_target" &&
                     route != "matcen_create")

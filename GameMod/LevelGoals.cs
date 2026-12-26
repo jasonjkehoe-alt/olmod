@@ -589,6 +589,12 @@ namespace GameMod
                     ex.Message);
             }
             AnnounceCurrent(false);
+            // EVT_LEVEL_GOAL_COMPLETE (Dec 26 2026):
+            // Dallas scripts keyed on the completed
+            // goal index; queued in ScriptState so a
+            // script-driven completion never nests.
+            ScriptState.OnLevelGoalComplete(goal.Index,
+                goal.Title);
         }
 
         private static void CompleteByEvent(
@@ -858,6 +864,20 @@ namespace GameMod
                         return true;
                     }
                     return false;
+                }
+            return false;
+        }
+
+        internal static bool IsEnabledExternal(string title)
+        {
+            if (s_tracker == null || title == null)
+                return false;
+            foreach (D3Sidecar.GoalRecord goal in s_goals)
+                if (MatchesTitleOrAlias(goal, title))
+                {
+                    GoalTracker.GoalState st =
+                        s_tracker.ByIndex(goal.Index);
+                    return st != null && st.Enabled;
                 }
             return false;
         }

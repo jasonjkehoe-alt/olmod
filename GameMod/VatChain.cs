@@ -640,6 +640,10 @@ namespace GameMod
                         Hud("GUIDEBOT: \"Capsule picked up. " +
                             "Shoot the KILL switch while " +
                             "it is over the acid.\"");
+                        // Dallas pickup goal uid 0
+                        // (scripts 24/25 assign, 26 reads).
+                        ScriptState.OnGoalCompleteExternal(
+                            0, "vat_spud", 2);
                         s_phase = Phase.Carry;
                         Debug.Log(kTag + " SPUD picked up capsule; " +
                             "crossing the vat. Shoot KILL over " +
@@ -687,6 +691,12 @@ namespace GameMod
                             new Vector3(0f, -0.9f, 0f);
                     if (done && s_crossed)
                     {
+                        // Dallas goto-room goal uid 1
+                        // (script 26 assigns, 27 reads:
+                        // delete drone/capsule, matcens
+                        // off, flag/HUD).
+                        ScriptState.OnGoalCompleteExternal(
+                            1, "vat_spud", 2);
                         Hud(s_spec.MsgLeft);
                         Hud("GUIDEBOT: \"Too late -- shoot " +
                             "KILL while the capsule is " +
@@ -768,8 +778,11 @@ namespace GameMod
             if (s_spec.ContaminationScript >= 0)
             {
                 ScriptState.SetFlagExternal(7, 1f);
+                // Capsule is the type-11 clutter object
+                // AcidVat's qObjType guard tests.
                 ScriptState.FireRootExternal(
-                    s_spec.ContaminationScript);
+                    s_spec.ContaminationScript, 11,
+                    "vat_capsule");
             }
         }
     }

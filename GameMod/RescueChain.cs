@@ -929,6 +929,13 @@ namespace GameMod
                     if (FollowPath(s_shuttle, s_spec.StartPath,
                             kStartSpeed, dt, false))
                     {
+                        // Dallas start-path goal uid 2
+                        // (script 29 reads: impatient
+                        // path). Uids 3/5/6 dispatch is
+                        // NOT proven against bespoke
+                        // phases -- named gap, not guessed.
+                        ScriptState.OnGoalCompleteExternal(
+                            2, "rescue_shuttle", 2);
                         s_phase = Phase.Impatient;
                         Debug.Log(kTag + " shuttle holding " +
                             "at tower (impatient).");
