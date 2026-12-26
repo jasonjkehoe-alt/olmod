@@ -59,11 +59,34 @@ namespace GameMod
     // block has carried these fields since Wave 3.
     //
     // Scope guards:
-    //   - Goal driver only for ai_type 2 (Evader 1).
-    //     Non-Evader bots keep stock mode selection whole
-    //     (control). Evader 2 / Stalker / AIS / Melee keep
-    //     stock goals too -- named not-done, Jason chose
-    //     the Evader 1 driver.
+    //   - Goal driver for ai_type 2 (Evader 1, D3-true
+    //     type goals above) and, since Dec 26 2026, for
+    //     ranged AIS flyers (ai_type 5) as a NAMED
+    //     EARMARK: D3 GoalInitTypeGoals AIT_AIS adds no
+    //     goals at all (AIGoal.cpp:1397-1398, verified
+    //     Descent3-src f5ba8c2) -- each AIS type's
+    //     Dallas/AIGame script class owns its movement
+    //     and those classes are unbuilt (SuperThief is
+    //     the one bespoke consumer, ThiefSteal). Placed
+    //     stinger(CED) therefore sat COWARD firing
+    //     Concussions at 3.8 m (Dec 26 L5 log: 24
+    //     declined-fire probes / 3 positions, wake heal
+    //     0). Until per-type script classes land, a
+    //     ranged AIS flyer with a real D3 standoff
+    //     (circle_distance >= 20) flies the Evader-style
+    //     move-relative + get-around goal from its own
+    //     raw data (circle/combat/flee/accel), which is
+    //     what its D3 script class approximates in
+    //     combat. Objective assignment suppresses the
+    //     goal (SuppressGoal, matcen reactor bots);
+    //     superthief/Thiefbot are excluded (bespoke
+    //     drivers would fight this velocity). Unarmed
+    //     or small-circle AIS (Sickle family circle 16,
+    //     Barnswallow 10, Nomadskiffgreen 5, Seeker 0)
+    //     keep stock + placed wake heal: claw/ferry/
+    //     script positioning, not circle-strafe.
+    //     Evader 2 / Stalker / Melee keep stock goals
+    //     -- named not-done.
     //   - movement_type 3 (MC_WALKING) never attaches:
     //     SurfaceWalker owns those bots (tangent crawl,
     //     Dec 16 2026; Scrubber is ai_type 2 in D3 data
@@ -128,6 +151,14 @@ namespace GameMod
         internal const string kTag = "[D3Evader]";
         // aistruct_external.h AIT_EVADER1.
         internal const int kAiTypeEvader1 = 2;
+        // aistruct_external.h AIT_AIS (script-driven).
+        internal const int kAiTypeAis = 5;
+        // Dec 26 2026 AIS earmark gate: raw D3
+        // circle_distance floor for a circle-strafe
+        // standoff (20 units = 4 m at level scale).
+        // Below it the type's D3 positioning is
+        // claw/ferry/script, not standoff circling.
+        internal const float kAisMinCircleRaw = 20f;
         // aistruct_external.h AIF_DODGE.
         internal const int kAifDodge = 0x00000080;
         // AIGoal.cpp Evader 1 get-around radius factor.
@@ -149,6 +180,35 @@ namespace GameMod
                    ai.AiType.Value == kAiTypeEvader1 &&
                    !SurfaceWalker.IsSurfaceBound(
                        ai.MovementType);
+        }
+
+        // Pure decision (offline-verifier driven):
+        // ranged AIS flyer generic goal (Dec 26 2026
+        // earmark, header). Data gates only, plus the
+        // two bespoke-driver gnames whose own velocity
+        // drivers must never fight this one
+        // (ThiefSteal identity precedent).
+        internal static bool IsAisGenericGoal(
+            D3Sidecar.RobotAiRecord ai, string gname)
+        {
+            return ai != null && ai.AiType.HasValue &&
+                   ai.AiType.Value == kAiTypeAis &&
+                   ai.MovementType.HasValue &&
+                   ai.MovementType.Value == 1 &&
+                   ai.CircleDistanceRaw.HasValue &&
+                   ai.CircleDistanceRaw.Value >=
+                       kAisMinCircleRaw &&
+                   ai.WeaponRangeM.HasValue &&
+                   ai.WeaponRangeM.Value > 0f &&
+                   gname != "superthief" &&
+                   gname != "Thiefbot";
+        }
+
+        internal static bool IsGoalDriven(
+            D3Sidecar.RobotAiRecord ai, string gname)
+        {
+            return IsEvaderGoal(ai) ||
+                   IsAisGenericGoal(ai, gname);
         }
 
         internal static bool IsDodgeEligible(
@@ -265,7 +325,7 @@ namespace GameMod
             if (robot == null || robot.m_is_guide_bot ||
                 ai == null)
                 return;
-            bool goal = IsEvaderGoal(ai);
+            bool goal = IsGoalDriven(ai, gname);
             bool dodge = IsDodgeEligible(ai);
             if (!goal && !dodge)
                 return;
@@ -277,7 +337,7 @@ namespace GameMod
                 // bands, so stock stands (loud, once per
                 // attach) unless dodge alone applies.
                 Debug.Log(kTag + " " + gname +
-                    " Evader with no circle distance;" +
+                    " goal bot with no circle distance;" +
                     " goal driver off (stock stands)" +
                     (dodge ? ", dodge on" : ""));
                 goal = false;
@@ -287,7 +347,7 @@ namespace GameMod
             if (goal && !AccelMps2(ai).HasValue)
             {
                 Debug.Log(kTag + " " + gname +
-                    " Evader with no proven accel cap;" +
+                    " goal bot with no proven accel cap;" +
                     " goal driver off (stock stands)" +
                     (dodge ? ", dodge on" : ""));
                 goal = false;
@@ -434,7 +494,10 @@ namespace GameMod
                 // static global and is never touched.
             }
             Debug.Log(EvaderDriver.kTag + " " + m_gname +
-                " attached goal=" + m_goal +
+                " attached ai_type=" +
+                (ai.AiType.HasValue
+                    ? ai.AiType.Value.ToString() : "?") +
+                " goal=" + m_goal +
                 " dodge=" + m_dodge +
                 " circle_m=" + m_circleM +
                 " getaround_m=" +
