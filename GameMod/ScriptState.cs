@@ -4724,18 +4724,28 @@ namespace GameMod
                     GameManager.m_player_ship;
                 if (ship == null) return "null";
                 pos = ship.transform.position;
+                // Armor is Player.m_hitpoints (there is
+                // no PlayerShip.m_armor; run1 probe read
+                // -1/dead at spawn with HUD 100).
+                // Death state is PlayerShip.m_dead /
+                // m_dying. Direct access, proven pattern
+                // (D3Hud/CampaignCarry).
+                bool deadFlag = false;
+                bool dyingFlag = false;
                 try
                 {
-                    FieldInfo af = ship.GetType()
-                        .GetField("m_armor");
-                    if (af != null)
-                        armor = (float)af.GetValue(ship);
+                    if (ship.c_player != null)
+                        armor = (float)ship.c_player
+                            .m_hitpoints;
+                    deadFlag = ship.m_dead;
+                    dyingFlag = ship.m_dying;
                 }
                 catch (Exception) { }
                 int seg = -1;
                 try { seg = ship.SegmentIndex; }
                 catch (Exception) { }
-                bool alive = armor > 0f;
+                bool alive = armor > 0f &&
+                    !deadFlag && !dyingFlag;
                 if (s_probePlayerWasAlive && !alive &&
                     armor >= 0f)
                 {
@@ -4749,7 +4759,9 @@ namespace GameMod
                 if (armor >= 0f)
                     s_probePlayerWasAlive = alive;
                 return (alive ? "alive" : "dead") +
-                    " seg=" + seg;
+                    " seg=" + seg +
+                    " m_dead=" + deadFlag +
+                    " m_dying=" + dyingFlag;
             }
             catch (Exception ex)
             {
