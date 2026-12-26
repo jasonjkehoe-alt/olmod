@@ -7762,6 +7762,105 @@ namespace GameMod
         // within one call.
         internal static bool s_createPathSkipped = false;
 
+        // Dec 25 Leap 0 (L3 save-load flood, log
+        // output_log_20261225_184741_17bd846e.txt): stock
+        // GuideBotLeadPlayer trusts a true CreatePathToSegment /
+        // CreatePathToPlayer result and immediately indexes
+        // Segments[Global_path[0]] and
+        // Global_path[Global_path_length - 1] with no bounds check
+        // (decompile GuideBotLeadPlayer, all four lead branches).
+        // The BnodeNav skip below returned true without building a
+        // stock path while Global_path_length was 0 (the stock BFS
+        // 347 -> 323 had just found no path, and stock failure sets
+        // length 0; a fresh/save-loaded bot starts at -1), so the
+        // caller read Global_path[-1], threw before
+        // sub_move_timer = 3f, and re-threw every FixedUpdate
+        // (1,583 exceptions) until Escort deactivated the router.
+        // Contract for every skip that reports success: the stock
+        // path invariant must hold first -- 1 <= length <= array
+        // length, both end segments valid in the loaded level.
+        // When it does not, seed a one-segment path at the bot's
+        // own segment (the unified navigator / steering override
+        // owns the real destination every frame; the seed only
+        // satisfies the stock caller's indexing and its
+        // destination-to-origin-centre write). If no valid seed
+        // segment exists, report failure instead of success so
+        // the stock caller never indexes. Pure helpers first so
+        // the regression harness can execute the exact decision
+        // offline (tools/verify_dec25_leap0_guidebot_harness.cs).
+        internal static bool StockPathInvariantHolds(int[] path,
+            int len, int numSegments)
+        {
+            return path != null && numSegments > 0 &&
+                len >= 1 && len <= path.Length &&
+                path[0] >= 0 && path[0] < numSegments &&
+                path[len - 1] >= 0 && path[len - 1] < numSegments;
+        }
+
+        internal static int StockPathSeedSegment(int botSeg,
+            int endSeg, int numSegments)
+        {
+            if (numSegments <= 0)
+                return -1;
+            if (botSeg >= 0 && botSeg < numSegments)
+                return botSeg;
+            if (endSeg >= 0 && endSeg < numSegments)
+                return endSeg;
+            return -1;
+        }
+
+        private static int s_pathSeedLogCount;
+
+        internal static bool EnsureStockPathInvariant(Robot bot,
+            int end_seg, string why)
+        {
+            try
+            {
+                if (bot == null)
+                    return false;
+                int numSegments = -1;
+                try
+                {
+                    LevelData ld = GameManager.m_level_data;
+                    if (ld != null && ld.Segments != null)
+                        numSegments = ld.Segments.Length;
+                }
+                catch (System.Exception) { }
+                int[] path = bot.Global_path;
+                int len = bot.Global_path_length;
+                if (StockPathInvariantHolds(path, len, numSegments))
+                    return true;
+                int botSeg = -1;
+                try { botSeg = bot.SegmentIndex; }
+                catch (System.Exception) { }
+                int seed = StockPathSeedSegment(botSeg,
+                    end_seg, numSegments);
+                if (seed < 0)
+                    return false;
+                if (path == null || path.Length < 1)
+                {
+                    path = new int[1000];
+                    bot.Global_path = path;
+                }
+                if (++s_pathSeedLogCount % 300 == 1)
+                    Debug.Log("[GuidebotSteering] stock path " +
+                        "invariant seeded (" + why + "): was " +
+                        "length " + len + ", seeded 1-seg path " +
+                        "at seg " + seed + " (seed #" +
+                        s_pathSeedLogCount + ", rate-limited)");
+                path[0] = seed;
+                bot.Global_path_length = 1;
+                bot.Global_path_index = 0;
+                return true;
+            }
+            catch (System.Exception ex)
+            {
+                Debug.Log("[GuidebotSteering] " +
+                    "EnsureStockPathInvariant failed: " + ex.Message);
+                return false;
+            }
+        }
+
         static bool Prefix(Robot __instance, int end_seg,
             out float actual_distance, ref bool __result)
         {
@@ -7789,7 +7888,10 @@ namespace GameMod
             // early-returned every rescue for 8 minutes.
             if (GuidebotBnodeNav.OwnsTravel())
             {
-                __result = true;
+                // Leap 0: success only with the stock path
+                // invariant ensured (see EnsureStockPathInvariant).
+                __result = EnsureStockPathInvariant(
+                    __instance, end_seg, "bnode-nav skip");
                 s_createPathSkipped = true;
                 if (LevelSessionCore.ShouldLog(
                         "guidebot-bnode-nav-skip-bfs", Time.time, 30f))
@@ -7831,6 +7933,8 @@ namespace GameMod
             if (__instance.Global_path == null || __instance.Global_path_length <= 0)
                 return true; // No path yet: build it.
             int len = __instance.Global_path_length;
+            if (len > __instance.Global_path.Length)
+                return true; // Stale length past the array: rebuild.
             int goal = __instance.Global_path[len - 1];
             if (end_seg != goal)
             {
@@ -7854,8 +7958,10 @@ namespace GameMod
             }
             // Valid path to the same goal, bot on it: keep it. The index
             // is preserved (the resync already points it at/after the
-            // bot's position); the caller sees success.
-            __result = true;
+            // bot's position); the caller sees success -- Leap 0:
+            // only with the stock path invariant ensured.
+            __result = EnsureStockPathInvariant(
+                __instance, end_seg, "kept-path skip");
             s_createPathSkipped = true;
             Debug.Log("[GuidebotSteering] kept path to " + end_seg +
                 " (bot seg " + cur + " at path pos " + pos +
@@ -8649,6 +8755,62 @@ namespace GameMod
             {
                 Debug.Log("[GuidebotSteering] GuideBotLeadPlayer dest-restore postfix failed: " + ex.ToString());
             }
+        }
+
+        // Dec 25 Leap 0 backstop. The primary fix is the stock
+        // path invariant at every CreatePathToSegment skip that
+        // reports success (EnsureStockPathInvariant above); this
+        // finalizer is the belt for any other stale-path state
+        // reaching the stock body's unchecked indexing (save
+        // load, level transition, a future skip site). It
+        // swallows ONLY IndexOutOfRangeException, heals the
+        // invariant, restores the hold inputs the postfix may
+        // not have run to restore (Harmony skips postfixes when
+        // the original throws, finalizers always run), and sets
+        // sub_move_timer = 3f -- the assignment the throw
+        // skipped, whose absence made the flood repeat every
+        // FixedUpdate. Logging is rate-limited (1st, then every
+        // 300th) so a residual case can never flood the log
+        // again. Every other exception passes through untouched.
+        private static int s_leadFinalizerLogCount;
+
+        static System.Exception Finalizer(Robot __instance,
+            System.Exception __exception)
+        {
+            if (__exception == null)
+                return null;
+            if (!(__exception is System.IndexOutOfRangeException))
+                return __exception;
+            try
+            {
+                if (s_holdActive)
+                {
+                    s_holdActive = false;
+                    if (__instance != null)
+                    {
+                        __instance.m_target_dist = s_savedTargetDist;
+                        __instance.target_visible =
+                            s_savedTargetVisible;
+                    }
+                }
+                s_savedDestValid = false;
+                if (__instance != null)
+                {
+                    Robot_CreatePathToSegment_GuidebotSteering
+                        .EnsureStockPathInvariant(__instance,
+                            Robot.m_guidebot_special_goal_segment,
+                            "lead-player finalizer");
+                    __instance.sub_move_timer = 3f;
+                }
+                if (++s_leadFinalizerLogCount % 300 == 1)
+                    Debug.Log("[GuidebotSteering] " +
+                        "GuideBotLeadPlayer IndexOutOfRange " +
+                        "swallowed, path invariant healed, " +
+                        "sub_move_timer reset (occurrence #" +
+                        s_leadFinalizerLogCount + ", rate-limited)");
+            }
+            catch (System.Exception) { }
+            return null;
         }
     }
 
