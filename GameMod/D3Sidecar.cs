@@ -1314,6 +1314,7 @@ namespace GameMod
             public bool InitialOn;
             public bool SteamCarrier;
             public bool Fire; // Dec 24 2026 flame spewer
+            public bool Spark; // Dec 26 COOL_SPARK spewer
             public bool ConsumerActive;
             // Dallas aTurnOnSpew tuning (Dec 20 steam vents):
             // additive sidecar fields, all-or-nothing. HasTuning
@@ -5292,15 +5293,28 @@ namespace GameMod
                             refusalReason = meleeRefusal;
                             goto NextBotWeapon;
                         }
-                        if (claimedActive != allMapped)
+                        // Dec 26 fixall slice B: partial
+                        // batteries drive (superthief homing
+                        // representable, Laser L5 not).
+                        // consumer_active = any battery mapped
+                        // (or unarmed); unmapped batteries are
+                        // skipped by BotWeapons.MakeState.
+                        bool anyMapped = unarmed || allMapped ||
+                            bwRecord.Batteries.Exists(
+                                b => b.HasOverload ||
+                                    (b.Steps != null &&
+                                     b.Steps.Exists(
+                                         s => s.HasOverload)));
+                        if (claimedActive != anyMapped)
                         {
                             refusalReason = "bot_weapons[" + i +
                                 "] consumer_active " + claimedActive +
-                                " disagrees with its recipes (" +
+                                " disagrees with its recipes (any=" +
+                                anyMapped + ", all=" +
                                 allMapped + ")";
                             goto NextBotWeapon;
                         }
-                        bwRecord.ConsumerActive = allMapped;
+                        bwRecord.ConsumerActive = anyMapped;
                         data.BotWeapons.Add(bwRecord);
                     NextBotWeapon:
                         if (refusalReason != null)
@@ -8845,7 +8859,8 @@ namespace GameMod
                     action.SpewEffect != 13f &&
                     !(action.SpewEffect >= 0f &&
                       action.SpewEffect <= 6f) &&
-                    action.SpewEffect != 41f)
+                    action.SpewEffect != 41f &&
+                    action.SpewEffect != 16f)
                     // Smoke (7/8/10/13) + fire (0-6/41)
                     // effects: SpewerState carrier class
                     // (Dec 24 integrated: L4 fire carrier
@@ -9251,7 +9266,20 @@ namespace GameMod
                 bool fireFlag;
                 spewer.Fire = GetBool(rec, "fire",
                     out fireFlag) && fireFlag;
-                bool derivable = (steam || spewer.Fire) &&
+                // Dec 26 fixall slice B: COOL_SPARK class.
+                // Older sidecars carry no spark field; derive
+                // from effect_type so they parse consistently
+                // (consumer_active stays false there).
+                bool sparkFlag;
+                bool sparkCarried = GetBool(rec, "spark",
+                    out sparkFlag);
+                spewer.Spark = (sparkCarried && sparkFlag) ||
+                    spewer.EffectType == 16;
+                // Old sidecars (no spark field) keep their
+                // census verdict derivable; only a carried
+                // spark=true flips the derivation.
+                bool derivable = (steam || spewer.Fire ||
+                    (sparkCarried && sparkFlag)) &&
                     spewer.HasPos &&
                     (initialOn || hasRoute);
                 if (active != derivable)

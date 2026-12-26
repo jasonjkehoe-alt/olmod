@@ -236,6 +236,19 @@ namespace GameMod
                     return;
                 foreach (JObject v in vehicles)
                 {
+                    // Dec 26 fixall slice B: owner-attributed
+                    // makers (Chemical -> VatChain) are
+                    // consumer_active but not ours to spawn.
+                    string vOwner =
+                        (string)v["consumer_owner"];
+                    if (!string.IsNullOrEmpty(vOwner) &&
+                        vOwner != "vehicles")
+                    {
+                        Debug.Log(kTag + " vehicle matcen " +
+                            (string)v["name"] + " owned by " +
+                            vOwner + "; spawner skipped.");
+                        continue;
+                    }
                     if (v["consumer_active"] == null ||
                         !(bool)v["consumer_active"])
                     {

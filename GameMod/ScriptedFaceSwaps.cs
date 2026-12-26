@@ -731,6 +731,76 @@ namespace GameMod
             }
         }
 
+        // Dec 26 fixall slice B: switch-collide screens
+        // (EVT_COLLIDE on a SWITCH root). ScriptState calls
+        // this from OnSwitchHit BEFORE scheduling the root
+        // actions, so stage guards read pre-toggle user vars
+        // exactly as Dallas evaluated them; EventIsWeapon is
+        // already set by the caller. Schedules re-arm on
+        // every activation (toggle screens flip repeatedly).
+        // Pure match rule, verifier-driven.
+        internal static bool CollideScheduleMatches(
+            string triggerKind, string triggerEvent,
+            string triggerName, Vector3 triggerPos,
+            string switchName, Vector3 switchPos)
+        {
+            if (triggerKind != "object" ||
+                triggerEvent != "EVT_COLLIDE")
+                return false;
+            if (!string.IsNullOrEmpty(switchName) &&
+                string.Equals(triggerName, switchName,
+                    StringComparison.OrdinalIgnoreCase))
+                return true;
+            return Vector3.Distance(triggerPos, switchPos) <=
+                kGateRadius;
+        }
+
+        internal static int OnObjectActivated(
+            string switchName, Vector3 switchPos)
+        {
+            int started = 0;
+            try
+            {
+                foreach (ActiveSchedule sched in s_schedules)
+                {
+                    if (!CollideScheduleMatches(
+                            sched.Record.TriggerKind,
+                            sched.Record.TriggerEvent,
+                            sched.Record.TriggerName,
+                            sched.Record.TriggerPos,
+                            switchName, switchPos))
+                        continue;
+                    // Reactor shield screens also match
+                    // EVT_COLLIDE but start at level start and
+                    // tick guards; never re-arm those here.
+                    if (sched.Record.Stages.Count > 0 &&
+                        sched.Record.Stages[0].GuardConditions
+                            .Exists(c => c.Kind ==
+                                "object_shields"))
+                        continue;
+                    sched.Started = true;
+                    sched.Finished = false;
+                    sched.Elapsed = 0f;
+                    sched.AppliedStage = -1;
+                    sched.HeldStage = -1;
+                    started++;
+                    Debug.Log("[ScriptedFaceSwaps] collide " +
+                        "schedule (re)started: " +
+                        sched.Record.TriggerName + " (" +
+                        sched.Record.Stages.Count +
+                        " stages).");
+                    TickSchedule(sched, 0f);
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[ScriptedFaceSwaps] collide " +
+                    "activation failed (fail open): " +
+                    ex.Message);
+            }
+            return started;
+        }
+
         private static Transform FindConsoleCarrier(Vector3 triggerPos)
         {
             Transform[] all = UnityEngine.Object.FindObjectsOfType<Transform>();
