@@ -1054,7 +1054,12 @@ namespace GameMod
         // Clip names come from the sidecar recipes themselves
         // (laser1, WpnRbtMicrowave, plasmaNEW, ...), never a
         // hardcoded list: a new mapped weapon needs only its
-        // poc clip + converter recipe.
+        // poc clip + converter recipe. Dec 26 L4 slice: when
+        // the poc bundle has no such clip, fall back to an
+        // embedded real D3 .wav (Resources/botclip_<lower>.wav,
+        // graft_tex precedent, no poc rebuild) -- Declas4 /
+        // Laser04 / RbtSixShot for the Laser 5/4-step/6 rows.
+        // Still fail-open: no clip anywhere = stock cue.
         private static bool LoadClip(string name)
         {
             if (string.IsNullOrEmpty(name))
@@ -1074,6 +1079,14 @@ namespace GameMod
                         return true;
                     }
                 }
+                AudioClip embedded = LoadEmbeddedClip(name);
+                if (embedded != null)
+                {
+                    s_clips[name] = embedded;
+                    Debug.Log(kTag + " clip " + name +
+                        " from embedded D3 wav");
+                    return true;
+                }
             }
             catch (Exception ex)
             {
@@ -1081,6 +1094,101 @@ namespace GameMod
                     " failed (fail open): " + ex.Message);
             }
             return false;
+        }
+
+        private static AudioClip LoadEmbeddedClip(string name)
+        {
+            string res = "GameMod.Resources.botclip_" +
+                name.ToLowerInvariant() + ".wav";
+            using (System.IO.Stream stream = Assembly
+                .GetExecutingAssembly()
+                .GetManifestResourceStream(res))
+            {
+                if (stream == null)
+                    return null;
+                byte[] raw = new byte[stream.Length];
+                int read = 0;
+                while (read < raw.Length)
+                {
+                    int n = stream.Read(raw, read,
+                        raw.Length - read);
+                    if (n <= 0)
+                        break;
+                    read += n;
+                }
+                int channels, rate;
+                float[] samples = ParseWavPcm16(raw,
+                    out channels, out rate);
+                if (samples == null || channels <= 0 ||
+                    rate <= 0)
+                    return null;
+                AudioClip clip = AudioClip.Create(name,
+                    samples.Length / channels, channels,
+                    rate, false);
+                clip.SetData(samples, 0);
+                return clip;
+            }
+        }
+
+        // Pure RIFF/WAVE PCM16 decode (offline-verifier
+        // driven): walks chunks (D3 wavs carry a PAD chunk
+        // before data), returns interleaved samples in
+        // -1..1, or null on anything that is not PCM16.
+        internal static float[] ParseWavPcm16(byte[] raw,
+            out int channels, out int rate)
+        {
+            channels = 0;
+            rate = 0;
+            if (raw == null || raw.Length < 44 ||
+                raw[0] != (byte)'R' || raw[1] != (byte)'I' ||
+                raw[2] != (byte)'F' || raw[3] != (byte)'F' ||
+                raw[8] != (byte)'W' || raw[9] != (byte)'A' ||
+                raw[10] != (byte)'V' || raw[11] != (byte)'E')
+                return null;
+            int pos = 12;
+            int fmtChannels = 0, fmtRate = 0;
+            bool fmtPcm16 = false;
+            while (pos + 8 <= raw.Length)
+            {
+                string id = System.Text.Encoding.ASCII
+                    .GetString(raw, pos, 4);
+                long size = BitConverter.ToUInt32(raw,
+                    pos + 4);
+                long body = pos + 8;
+                if (body + size > raw.Length)
+                    return null;
+                if (id == "fmt " && size >= 16)
+                {
+                    int audioFmt = BitConverter.ToUInt16(
+                        raw, (int)body);
+                    fmtChannels = BitConverter.ToUInt16(
+                        raw, (int)body + 2);
+                    fmtRate = (int)BitConverter.ToUInt32(
+                        raw, (int)body + 4);
+                    int bits = BitConverter.ToUInt16(raw,
+                        (int)body + 14);
+                    fmtPcm16 = audioFmt == 1 && bits == 16;
+                }
+                else if (id == "data")
+                {
+                    if (!fmtPcm16 || fmtChannels <= 0 ||
+                        fmtRate <= 0)
+                        return null;
+                    int count = (int)(size / 2);
+                    float[] samples = new float[count];
+                    for (int i = 0; i < count; i++)
+                    {
+                        short v = BitConverter.ToInt16(raw,
+                            (int)body + i * 2);
+                        samples[i] = v / 32768f;
+                    }
+                    channels = fmtChannels;
+                    rate = fmtRate;
+                    return samples;
+                }
+                pos = (int)(body + size + (size & 1));
+            }
+            return null;
         }
 
         private static void LoadClips()
