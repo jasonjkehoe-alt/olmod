@@ -55,6 +55,7 @@ namespace GameMod
             public Destroyable Destroyable;
             public float LastHp;
             public bool AnimOn;
+            public bool Damageable = true;
             public bool DestroyedVisualApplied;
             public Light Glow;
             public List<Material> GlowMats =
@@ -109,6 +110,14 @@ namespace GameMod
                             JTokenType.Boolean &&
                         rec["consumer_active"].Value<bool>();
                     if (!active) continue;
+                    // Dec 26 fixall slice B: owner-attributed
+                    // buildings (LT poc composite / subway
+                    // vehicles) already render elsewhere; a
+                    // graft here would double them.
+                    string owner = (string)rec["consumer_owner"];
+                    if (!string.IsNullOrEmpty(owner) &&
+                        owner != "building_graft")
+                        continue;
                     string name = (string)rec["name"];
                     string model = (string)rec["model"];
                     float hp = rec["initial_shields"] != null
@@ -183,6 +192,31 @@ namespace GameMod
             {
                 return Quaternion.identity;
             }
+        }
+
+        private static bool recDamageable(
+            D3Sidecar.SidecarData data, string name)
+        {
+            try
+            {
+                JArray arr = data != null && data.Root != null
+                    ? data.Root["building_objects"] as JArray
+                    : null;
+                if (arr == null) return true;
+                foreach (JToken tok in arr)
+                {
+                    JObject rec = tok as JObject;
+                    if (rec == null ||
+                        (string)rec["name"] != name)
+                        continue;
+                    JToken d = rec["damageable"];
+                    return d == null ||
+                        d.Type != JTokenType.Boolean ||
+                        d.Value<bool>();
+                }
+            }
+            catch (Exception) { }
+            return true;
         }
 
         // Build entities. Called by ScriptState.StartLevel
@@ -288,7 +322,16 @@ namespace GameMod
                         Destroyable.ExplodeType.NONE;
                     dest.m_hp_starting = e.InitialShields;
                     dest.m_hp = Math.Max(0f, shields);
-                    dest.m_invulnerable =
+                    // Dec 26 fixall slice B: unaddressed
+                    // scenery buildings (rockpile, commtower,
+                    // lava planes) are solid + invulnerable;
+                    // only Dallas/goal-addressed buildings
+                    // (damageable=true, absent = legacy true)
+                    // take weapon damage.
+                    bool damageable =
+                        recDamageable(data, e.Name);
+                    e.Damageable = damageable;
+                    dest.m_invulnerable = !damageable ||
                         ScriptStateCore.DamageBlocked(store,
                             e.Name, ScriptState.NowExternal());
                     dest.m_alive = shields > 0f;
@@ -507,6 +550,7 @@ namespace GameMod
                     shields = e.InitialShields;
                 e.Destroyable.m_hp = Math.Max(0f, shields);
                 e.Destroyable.m_invulnerable =
+                    !e.Damageable ||
                     ScriptStateCore.DamageBlocked(store, e.Name,
                         now);
                 e.Destroyable.m_alive = shields > 0f;

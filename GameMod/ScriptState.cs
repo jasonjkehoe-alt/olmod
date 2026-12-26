@@ -8971,6 +8971,11 @@ namespace GameMod
                 SetEventContext(isWeapon ? 5 : 4,
                     isWeapon ? 4 : -1,
                     isWeapon ? "player_weapon" : "player");
+                // Dec 26 fixall slice B: face-swap collide
+                // screens evaluate guards pre-toggle, before
+                // the root actions mutate user vars.
+                ScriptedFaceSwaps.OnObjectActivated(
+                    switchName, pos);
                 List<int> roots = ScriptStateCore.SelectSwitchRoots(
                     s_actions, switchName, pos, kRootRadius);
                 int fired = 0;
@@ -10411,7 +10416,8 @@ namespace GameMod
                             D3Sidecar.Get();
                         bool loop = ((int)a.AnimFlags & 1) != 0;
                         bool played;
-                        if (a.AnimCarrier == "no_carrier")
+                        if (a.AnimCarrier == "no_carrier" ||
+                            a.AnimCarrier == "switch_graft")
                             // Dec 22 2026 switch graft: the
                             // exact D3 model grafted onto the
                             // stock carrier is the carrier.

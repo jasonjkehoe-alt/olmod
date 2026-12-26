@@ -310,6 +310,23 @@ namespace GameMod
                         bestDist.ToString("F2") + " m, " +
                         "initial " + (state.On ? "ON" : "OFF"));
                 }
+                else if (rec.Spark)
+                {
+                    // Dec 26 fixall slice B: COOL_SPARK has
+                    // no .sp carrier; spawn a spark particle
+                    // system at the Dallas position.
+                    ParticleSystem ps = SpawnSpark(rec);
+                    if (ps != null)
+                    {
+                        state.Carriers.Add(ps);
+                        tuned++;
+                        Debug.Log("[SpewerState] spawned " +
+                            "spark spewer " + rec.ObjectName +
+                            " effect " + rec.EffectType +
+                            " initial " +
+                            (state.On ? "ON" : "OFF") + ".");
+                    }
+                }
                 else if (rec.Fire)
                 {
                     // Dec 24 2026: flame spewer has no .sp
@@ -361,6 +378,76 @@ namespace GameMod
                 s_driver = new GameObject("SpewerStateDriver");
                 s_driver.AddComponent<SpewerStateDriver>();
             }
+        }
+
+        // COOL_SPARK carrier: small blue-white sparks with
+        // gravity, Dallas tuning when carried. Material is
+        // the poc particle material tinted blue (the D3
+        // bluespark frame sheet is poc-resident; named
+        // earmark until a sheet carrier exists).
+        internal static bool IsSparkEffect(int effectType)
+        {
+            return effectType == 16;
+        }
+
+        private static ParticleSystem SpawnSpark(
+            D3Sidecar.SpewerRecord rec)
+        {
+            var go = new GameObject(
+                "D3SparkSpewer_" + (rec.ObjectName ?? "?"));
+            go.transform.position = rec.Pos;
+            Vector3 axis = FireAxisFor(rec);
+            Vector3 upHint = Mathf.Abs(axis.y) > 0.99f
+                ? Vector3.forward : Vector3.up;
+            go.transform.rotation =
+                Quaternion.LookRotation(axis, upHint);
+            ParticleSystem ps =
+                go.AddComponent<ParticleSystem>();
+            var main = ps.main;
+            main.loop = true;
+            main.playOnAwake = false;
+            main.simulationSpace =
+                ParticleSystemSimulationSpace.World;
+            float rate = 12f, sizeM = 0.12f, speedM = 2f;
+            float life = 0.6f;
+            if (rec.HasTuning)
+            {
+                int cap;
+                TuningFor(rec, out rate, out cap,
+                    out sizeM, out speedM);
+                main.maxParticles = Math.Max(cap, 16);
+                life = Math.Max(0.1f, rec.BlobLifetimeS);
+                sizeM = Math.Min(sizeM, 0.35f);
+            }
+            else main.maxParticles = 48;
+            var emission = ps.emission;
+            emission.rateOverTime = rate;
+            main.startLifetime =
+                new ParticleSystem.MinMaxCurve(
+                    life * 0.6f, life * 1.2f);
+            main.startSpeed =
+                new ParticleSystem.MinMaxCurve(
+                    speedM * 0.5f, speedM * 1.3f);
+            main.startSize =
+                new ParticleSystem.MinMaxCurve(
+                    sizeM * 0.6f, sizeM * 1.2f);
+            main.gravityModifier = 0.9f;
+            main.startColor =
+                new ParticleSystem.MinMaxGradient(
+                    new Color(0.45f, 0.75f, 1.0f, 0.95f),
+                    new Color(0.9f, 0.97f, 1.0f, 0.95f));
+            var shape = ps.shape;
+            shape.shapeType =
+                ParticleSystemShapeType.Cone;
+            shape.angle = 32f;
+            shape.radius = 0.08f;
+            ParticleSystemRenderer renderer =
+                ps.GetComponent<ParticleSystemRenderer>();
+            Material mat = s_matPocParticle ??
+                s_matSteamWhite;
+            if (renderer != null && mat != null)
+                renderer.material = mat;
+            return ps;
         }
 
         private static ParticleSystem SpawnFire(
