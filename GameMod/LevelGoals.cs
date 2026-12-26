@@ -228,7 +228,7 @@ namespace GameMod
                 // completes by observation (Dec 22 L3 G8
                 // completed disabled on proximity). Dallas
                 // aGoalCompleted uses ForceComplete.
-                if (g == null || g.Completed ||
+                if (g == null || g.Completed || g.Failed ||
                     !g.ConsumerActive || !g.Enabled)
                     return false;
                 g.EventPositionsFired.Add(positionKey);
@@ -246,7 +246,7 @@ namespace GameMod
             public bool FireItem(int index, int item)
             {
                 GoalState g = ByIndex(index);
-                if (g == null || g.Completed ||
+                if (g == null || g.Completed || g.Failed ||
                     !g.ConsumerActive || !g.Enabled)
                     return false;
                 g.ItemsDone.Add(item);
@@ -260,11 +260,16 @@ namespace GameMod
             }
 
             // Dallas aGoalCompleted force (Dec 21 2026):
-            // script-state guard already decided.
+            // script-state guard already decided. A failed
+            // goal never completes after (Dec 26 2026
+            // fail-state: the tracker comment promised
+            // this, ForceComplete did not enforce it, so a
+            // later aGoalCompleted presented OBJECTIVE
+            // COMPLETE for a failed keep-alive goal).
             public bool ForceComplete(int index)
             {
                 GoalState g = ByIndex(index);
-                if (g == null || g.Completed)
+                if (g == null || g.Completed || g.Failed)
                     return false;
                 g.Completed = true;
                 g.Enabled = true;
@@ -319,7 +324,24 @@ namespace GameMod
         private static GameObject s_driver;
         private static int s_announcedIndex = -2;
         private static int s_announcedAlive = -1;
+        // Dallas aFailLevel fired (Dec 26 2026): the
+        // level is ending as a failure. No objective
+        // announce/complete presentation after this --
+        // the next-current objective and any late
+        // completion in the fail window read as
+        // progress. Reset per level instance in
+        // StartLevel.
+        private static bool s_levelFailed;
         internal static int StateRevision;
+
+        internal static bool LevelFailedPresentation
+        { get { return s_levelFailed; } }
+
+        internal static void MarkLevelFailed()
+        {
+            s_levelFailed = true;
+            StateRevision++;
+        }
 
         internal static bool HasGoals()
         {
@@ -431,6 +453,7 @@ namespace GameMod
         internal static void StartLevel()
         {
             StateRevision++;
+            s_levelFailed = false;
             s_tracker = null;
             s_goals = new List<D3Sidecar.GoalRecord>();
             s_announcedIndex = -2;
@@ -539,7 +562,7 @@ namespace GameMod
 
         private static void AnnounceCurrent(bool force)
         {
-            if (s_tracker == null)
+            if (s_tracker == null || s_levelFailed)
                 return;
             GoalTracker.GoalState current = s_tracker.Current();
             int index = current != null ? current.Index : -1;
@@ -573,6 +596,16 @@ namespace GameMod
         private static void OnGoalCompleted(
             D3Sidecar.GoalRecord goal)
         {
+            if (s_levelFailed)
+            {
+                // Recorded in the tracker/store; never
+                // presented as progress after aFailLevel.
+                Debug.Log("[LevelGoals] goal " + goal.Index +
+                    " completed after level fail; " +
+                    "OBJECTIVE COMPLETE suppressed: " +
+                    goal.Title);
+                return;
+            }
             StateRevision++;
             string message = goal.CompletionMessage ?? goal.Title;
             Debug.Log("[LevelGoals] goal " + goal.Index +

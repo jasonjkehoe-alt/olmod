@@ -91,6 +91,17 @@ namespace GameMod
         // transition is still in flight.
         private static bool s_exitStarted;
         private static bool s_advanceStarted;
+        // Dallas aFailLevel latch (Dec 26 2026 L5
+        // fail-state): the level is ending as a
+        // FAILURE. Claiming the fail also claims the
+        // exit latch, so a late end_level / stock exit
+        // door cannot re-enter ExitSequenceStart, and
+        // the AdvanceLevel gate refuses campaign
+        // advance while it stands. Reset per level
+        // instance (fresh Begin / StartLevel / new
+        // game), never by SwitchToMenu: the pause menu
+        // calls it with the failed level still loaded.
+        private static bool s_levelFailed;
         // Set by every TryAdvance call: Harmony still
         // runs the other AdvanceLevel prefixes when the
         // gate refuses the stock original, so the carry
@@ -109,6 +120,8 @@ namespace GameMod
         { get { return s_exitStarted; } }
         public static bool AdvanceStarted
         { get { return s_advanceStarted; } }
+        public static bool LevelFailed
+        { get { return s_levelFailed; } }
         public static bool LastAdvanceRefused
         { get { return s_lastAdvanceRefused; } }
 
@@ -128,6 +141,42 @@ namespace GameMod
         public static void ResetExit()
         {
             s_exitStarted = false;
+        }
+
+        // True exactly once per level instance: the
+        // caller may present the mission failure and
+        // restart the level. Refused when a success
+        // exit already started (first ending wins,
+        // either kind) or the fail already claimed.
+        // On success the exit latch is claimed too:
+        // no success presentation after a fail.
+        public static bool TryBeginFail()
+        {
+            if (s_levelFailed || s_exitStarted)
+                return false;
+            s_levelFailed = true;
+            s_exitStarted = true;
+            return true;
+        }
+
+        public static void ResetFail()
+        {
+            s_levelFailed = false;
+        }
+
+        // Pure fail-ending decision (harness-driven):
+        // a Dallas fail restarts the same level; it
+        // never advances the campaign. "reload" is
+        // GameplayManager.ReloadLevel (KillLevel-
+        // Entities + CreateRestartGame), the stock
+        // same-level restart -- D3's aFailLevel sits
+        // in a script named RestartLevel. The Dec 24
+        // consumer routed fail through the success
+        // ExitSequenceStart, which presents level
+        // complete and advances: that was the bug.
+        public static string FailEndAction()
+        {
+            return "reload";
         }
 
         // True exactly once per transition: the caller may
@@ -173,6 +222,7 @@ namespace GameMod
             // PostLoadCleanup and StartLevel stands.
             s_exitStarted = false;
             s_advanceStarted = false;
+            s_levelFailed = false;
             s_lastAdvanceRefused = false;
             return true;
         }
@@ -291,6 +341,7 @@ namespace GameMod
             s_endTotal = 0;
             s_exitStarted = false;
             s_advanceStarted = false;
+            s_levelFailed = false;
             s_lastAdvanceRefused = false;
         }
     }
@@ -490,6 +541,21 @@ namespace GameMod
             {
                 try
                 {
+                    if (LevelSessionCore.LevelFailed)
+                    {
+                        // aFailLevel claimed this level
+                        // instance: a stock exit door /
+                        // late end-level reaching
+                        // AdvanceLevel must not present
+                        // level complete or advance the
+                        // campaign past a failed level.
+                        Debug.Log(kTag +
+                            " AdvanceLevel REFUSED:" +
+                            " level failed (aFailLevel);" +
+                            " campaign does not advance" +
+                            " on a failure.");
+                        return false;
+                    }
                     if (!LevelSessionCore.TryAdvance())
                     {
                         Debug.Log(kTag +
@@ -552,6 +618,7 @@ namespace GameMod
                 {
                     LevelSessionCore.ResetAdvance();
                     LevelSessionCore.ResetExit();
+                    LevelSessionCore.ResetFail();
                 }
                 catch (Exception) { }
             }

@@ -3199,6 +3199,14 @@ namespace GameMod
         internal static int DoorRevision;
         // L3 completion class poll state.
         private static float s_pollTimer;
+        // aFailLevel presentation window (Dec 26 2026):
+        // Now() time at which the same-level restart
+        // fires, -1 = none pending. The MISSION FAILED
+        // HUD gets read time before ReloadLevel; the
+        // fail latch already blocks every success
+        // presentation in the window.
+        private static float s_failReloadAt = -1f;
+        private const float kFailPresentSeconds = 3f;
         private static HashSet<int> s_intervalLogged =
             new HashSet<int>();
         private class RobotBinding
@@ -3568,6 +3576,8 @@ namespace GameMod
             // (Dec 23 2026 level-skip latch; reset before
             // any root fires below).
             LevelSessionCore.ResetExit();
+            LevelSessionCore.ResetFail();
+            s_failReloadAt = -1f;
             V2RestoreThisLevel = false;
             s_hasObjectiveData = false;
             // Dec 26 recorded-state clears: stale
@@ -8387,6 +8397,29 @@ namespace GameMod
             // firing are direct calls, not gated here.
             if (!LevelSession.InGameplay())
                 return;
+            if (s_failReloadAt >= 0f && Now() >= s_failReloadAt)
+            {
+                s_failReloadAt = -1f;
+                try
+                {
+                    Debug.Log(kTag + " fail_level -- " +
+                        "restarting level (ReloadLevel, " +
+                        "no campaign advance).");
+                    GameplayManager.ReloadLevel();
+                }
+                catch (Exception ex)
+                {
+                    // Never fall back to the success
+                    // exit: that presents level
+                    // complete for a failure. The
+                    // fail latch stands; manual
+                    // restart still works.
+                    Debug.Log(kTag + " fail restart " +
+                        "failed (fail latch stands, " +
+                        "manual restart): " + ex.Message);
+                }
+                return;
+            }
             ObserveFired(false);
             TickSparks();
             TickRobotObjectives(dt);
@@ -10151,37 +10184,46 @@ namespace GameMod
                         return true;
                     case "fail_level":
                     {
-                        // aFailLevel (Dec 24 2026 L5): mission
-                        // failed. No stock mission-fail screen
-                        // is proven; HUD + stock exit once via
-                        // the same one-exit latch as end_level
-                        // (never double-advance), gap named.
-                        if (!LevelSessionCore.TryBeginExit())
+                        // aFailLevel (Dec 24 2026 L5;
+                        // fail-state fix Dec 26 2026):
+                        // mission failed. D3 truth
+                        // (level5.cpp script 074
+                        // "RestartLevel"): OOPS message,
+                        // aGoalFailed, 3 s timer, then
+                        // aFailLevel -- no ship explode,
+                        // no success exit. The Dec 24
+                        // consumer called the stock
+                        // ExitSequenceStart, which
+                        // presents level complete and
+                        // advances the campaign: a fail
+                        // read as a win. Now: claim the
+                        // fail latch (blocks end_level,
+                        // AdvanceLevel and objective
+                        // presentation), show MISSION
+                        // FAILED, restart the SAME level
+                        // after the presentation window.
+                        if (!LevelSessionCore.TryBeginFail())
                         {
                             Debug.Log(kTag + " fail_level " +
-                                "already exited; not " +
-                                "re-entered.");
+                                "already ended this level; " +
+                                "not re-entered.");
                             return true;
                         }
+                        LevelGoals.MarkLevelFailed();
                         try
                         {
                             GameplayManager.AddHUDMessage(
                                 "MISSION FAILED", -1, true);
                         }
                         catch (Exception) { }
+                        s_failReloadAt = Now() +
+                            kFailPresentSeconds;
                         Debug.Log(kTag + " fail_level -- " +
-                            "stock exit sequence (mission-" +
-                            "fail screen gap named).");
-                        try
-                        {
-                            GameplayManager.ExitSequenceStart();
-                        }
-                        catch (Exception ex)
-                        {
-                            Debug.Log(kTag + " fail exit " +
-                                "failed (fail open): " +
-                                ex.Message);
-                        }
+                            "MISSION FAILED; same-level " +
+                            "restart in " +
+                            kFailPresentSeconds + " s " +
+                            "(no exit sequence, no " +
+                            "campaign advance).");
                         return true;
                     }
                     case "spew_on":
