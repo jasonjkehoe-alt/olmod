@@ -5322,28 +5322,27 @@ namespace GameMod
                             refusalReason = meleeRefusal;
                             goto NextBotWeapon;
                         }
-                        // Dec 26 fixall slice B: partial
-                        // batteries drive (superthief homing
-                        // representable, Laser L5 not).
-                        // consumer_active = any battery mapped
-                        // (or unarmed); unmapped batteries are
-                        // skipped by BotWeapons.MakeState.
-                        bool anyMapped = unarmed || allMapped ||
-                            bwRecord.Batteries.Exists(
-                                b => b.HasOverload ||
-                                    (b.Steps != null &&
-                                     b.Steps.Exists(
-                                         s => s.HasOverload)));
-                        if (claimedActive != anyMapped)
+                        // Dec 26 fixall integration: slice B
+                        // partial-drive (any battery mapped)
+                        // is superseded -- slice A maps the
+                        // superthief Laser L5 battery, so it
+                        // is fully representable, and the only
+                        // remaining partial record is Hood
+                        // (Laser 4 mapped, Cyclone Pack spawn
+                        // unrepresentable), a named earmark
+                        // that stays inactive whole, never
+                        // half-driven (oracle inactive=14).
+                        // consumer_active = every battery
+                        // mapped (unarmed: allMapped stands).
+                        if (claimedActive != allMapped)
                         {
                             refusalReason = "bot_weapons[" + i +
                                 "] consumer_active " + claimedActive +
-                                " disagrees with its recipes (any=" +
-                                anyMapped + ", all=" +
+                                " disagrees with its recipes (all=" +
                                 allMapped + ")";
                             goto NextBotWeapon;
                         }
-                        bwRecord.ConsumerActive = anyMapped;
+                        bwRecord.ConsumerActive = allMapped;
                         data.BotWeapons.Add(bwRecord);
                     NextBotWeapon:
                         if (refusalReason != null)
