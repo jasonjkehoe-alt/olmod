@@ -5258,19 +5258,56 @@ namespace GameMod
                     return true;
             return false;
         }
+        // First relevance-seen time per robot: stock
+        // m_spawn_time is not on the Time.time clock
+        // (engine run2: pending exemption never fired,
+        // OOW burst 75 pre-adoption), so pending age is
+        // min(spawn age, first-seen age).
+        private static readonly Dictionary<int, float>
+            s_pendingFirstSeen =
+                new Dictionary<int, float>();
+        private static readonly HashSet<int>
+            s_pendingDiagIds = new HashSet<int>();
         internal static bool IsRelevanceExempt(Robot r)
         {
             if (r == null) return false;
             if (IsObjectiveRobot(r)) return true;
             try
             {
-                return PendingObjectiveExempt(false,
+                int id = r.GetInstanceID();
+                float firstSeen;
+                if (!s_pendingFirstSeen.TryGetValue(id,
+                        out firstSeen))
+                {
+                    firstSeen = Time.time;
+                    s_pendingFirstSeen[id] = firstSeen;
+                }
+                float spawnAge = Time.time -
+                    r.m_spawn_time;
+                float seenAge = Time.time - firstSeen;
+                float age = spawnAge >= 0f
+                    ? Math.Min(spawnAge, seenAge)
+                    : seenAge;
+                bool exempt = PendingObjectiveExempt(
+                    false,
                     r.m_spawned_by_matcen != null,
                     s_hasObjectiveData,
-                    s_objectiveDoneIds.Contains(
-                        r.GetInstanceID()),
-                    IsGhostedRobot(r),
-                    Time.time - r.m_spawn_time);
+                    s_objectiveDoneIds.Contains(id),
+                    IsGhostedRobot(r), age);
+                if (!exempt &&
+                    r.m_spawned_by_matcen != null &&
+                    s_pendingDiagIds.Add(id))
+                    Debug.Log(kTag + " pending-objective" +
+                        " NOT exempt bot=" + id +
+                        " spawnAge=" +
+                        spawnAge.ToString("F1") +
+                        " seenAge=" +
+                        seenAge.ToString("F1") +
+                        " objectiveData=" +
+                        s_hasObjectiveData +
+                        " ghosted=" +
+                        IsGhostedRobot(r) + ".");
+                return exempt;
             }
             catch (Exception) { return false; }
         }
@@ -5383,6 +5420,8 @@ namespace GameMod
             s_segGraphLevel = null;
             s_navNodeInside.Clear();
             s_pendingHealIds.Clear();
+            s_pendingFirstSeen.Clear();
+            s_pendingDiagIds.Clear();
             s_doorCache = null;
             s_circDoorCache = null;
         }
