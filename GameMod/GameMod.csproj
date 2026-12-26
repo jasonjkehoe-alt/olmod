@@ -378,6 +378,8 @@
     <Compile Include="MPWeaponCycling.cs" />
     <Compile Include="MusicCustom.cs" />
     <Compile Include="D3Music.cs" />
+    <Compile Include="D3Trichord.cs" />
+    <Compile Include="D3OutsideWorldGuard.cs" />
     <Compile Include="PoorMansProfiler.cs" />
     <Compile Include="PrevWeaponFix.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />

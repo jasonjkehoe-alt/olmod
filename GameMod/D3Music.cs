@@ -56,6 +56,15 @@ namespace GameMod
         internal const float kCombatGain = 0.9f;
         internal const float kEngageRangeM = 45f;
         internal const float kDamageHoldS = 6f;
+        // Stock LOS mask (Robot.VisibilityRaycast: Level,
+        // Door, Lava; same 67256320 as RobotAi/BarrelBlast).
+        // Dec 26 2026 L5/L6/L7 flight: combat never entered
+        // (0 COMBAT enter lines all session) -- Engaged()
+        // used an unmasked Physics.Linecast from robot
+        // centre to player centre, which hits the player /
+        // robot colliders and triggers on the segment, so
+        // LOS read blocked even in the open.
+        internal const int kLosMask = 67256320;
 
         // Pure hysteresis law (offline-verifier driven): combat
         // enters only after enterS of sustained engagement and
@@ -85,6 +94,23 @@ namespace GameMod
             bool commsPlaying, float duckGain)
         {
             return commsPlaying ? gain * duckGain : gain;
+        }
+
+        // Pure (verifier): stock opt_volume_music is an int
+        // percent 0..100 (MenuManager default 70, slider
+        // value/100, UnityAudio.MusicVolume value/100).
+        // The old read divided by 10 and clamped to 1, so
+        // any setting >=10% played at full gain. Jason's
+        // profile is 0 (OFF), which is why the Dec 26
+        // crossfades logged gain=0.000 -- his setting, not
+        // a dead consumer; ducking did fire in L6/L7.
+        internal static float MusicVolumeFromPercent(
+            int percent)
+        {
+            float v = percent / 100f;
+            if (v < 0f) v = 0f;
+            if (v > 1f) v = 1f;
+            return v;
         }
 
         private static D3Sidecar.MusicRecord s_music;
@@ -330,13 +356,8 @@ namespace GameMod
         {
             try
             {
-                float v = MenuManager.opt_volume_music;
-                // Option is 0..1 in the shipped menus; clamp
-                // defensively either way.
-                if (v > 1f) v = v / 10f;
-                if (v < 0f) v = 0f;
-                if (v > 1f) v = 1f;
-                return v;
+                return MusicVolumeFromPercent(
+                    MenuManager.opt_volume_music);
             }
             catch (Exception)
             {
@@ -373,7 +394,9 @@ namespace GameMod
                         r.AI_awaken_dist);
                     if (d > range)
                         continue;
-                    if (!Physics.Linecast(rp, pp))
+                    if (!Physics.Linecast(rp, pp,
+                            kLosMask,
+                            QueryTriggerInteraction.Ignore))
                         return true;
                 }
             }
@@ -404,12 +427,14 @@ namespace GameMod
             try
             {
                 PlayerShip ship = GameManager.m_player_ship;
-                if (ship != null)
+                if (ship != null && ship.c_player != null)
                 {
-                    FieldInfo af = ship.GetType().GetField(
-                        "m_armor");
-                    float shields = af != null
-                        ? (float)af.GetValue(ship) : -1f;
+                    // Shields are Player.m_hitpoints; the
+                    // old reflection read a nonexistent
+                    // PlayerShip.m_armor, so the damage
+                    // hold never fired (Dec 26 slice).
+                    float shields =
+                        (float)ship.c_player.m_hitpoints;
                     if (s_lastShields >= 0f &&
                         shields < s_lastShields - 0.01f)
                         s_lastDamageAt = Time.time;
