@@ -165,7 +165,16 @@ namespace GameMod
                 D3Sidecar.SidecarData data = D3Sidecar.Get();
                 D3Sidecar.KeyframeRecord rec =
                     KeyframePlayer.RecordForGname(data, gname);
-                if (!KeyframePlayer.IsPlayable(rec)
+                // Dec 26 CED graft: a stock_fallback record
+                // becomes playable once RobotBodyGraft has
+                // given the robot the gname's exact moving_smN
+                // rig (Bind is all-or-nothing per track).
+                bool graftPlayable = rec != null
+                    && rec.Playback == "stock_fallback"
+                    && rec.Tracks.Count > 0
+                    && RobotBodyGraft.HasBody(robot);
+                if ((!KeyframePlayer.IsPlayable(rec)
+                        && !graftPlayable)
                     || rec.Anims.Count == 0)
                 {
                     if (s_logged.Add("noplay:" + gname))

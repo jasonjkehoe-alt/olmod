@@ -754,6 +754,17 @@ namespace GameMod
                     string prod = MatcenProduction
                         .RotationProdFor(matcen) ??
                         ((slot == 0) ? entry.prod1 : entry.prod2);
+                    // Dec 26 CED graft: BotWeapons latch may
+                    // have already grafted the per-gname body;
+                    // never stack the carrier body over it.
+                    if (RobotBodyGraft.HasBody(robot))
+                    {
+                        Debug.Log(kTag + " skipped (per-gname "
+                            + "body graft present) matcen=" + mpos
+                            + " type=" + robot.robot_type
+                            + " d3=" + prod);
+                        return;
+                    }
                     GameObject pocPrefab = null;
                     if (!s_prefabSnapshot.TryGetValue(PrefabNameFor(robot.robot_type), out pocPrefab) || pocPrefab == null)
                     {

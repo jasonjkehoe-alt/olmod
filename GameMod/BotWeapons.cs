@@ -902,6 +902,10 @@ namespace GameMod
             // driver binds the real superthief rig (22 tracks),
             // not the ClawbotB/thiefbot carrier (16).
             ThiefSteal.OnLatched(robot, bestRecord.Gname);
+            // Body by gname before keyframes bind (Dec 26 CED
+            // graft): tracks must bind the graft rig, not the
+            // carrier's.
+            RobotBodyGraft.OnLatched(robot, bestRecord.Gname);
             BotKeyframeDriver.OnLatched(robot, bestRecord.Gname);
             BotMelee.OnLatched(robot, bestRecord.Gname);
             return true;
@@ -988,6 +992,7 @@ namespace GameMod
             // hierarchy so the keyframe driver binds the
             // real superthief rig, not the carrier.
             ThiefSteal.OnLatched(robot, gname);
+            RobotBodyGraft.OnLatched(robot, gname);
             BotKeyframeDriver.OnLatched(robot, gname);
             BotMelee.OnLatched(robot, gname);
             return true;
@@ -2724,6 +2729,7 @@ namespace GameMod
                     s_bots[spawned.GetInstanceID()] = state;
                     Debug.Log(kTag + " latched matcen spawn " + prod +
                         " type=" + spawned.robot_type);
+                    RobotBodyGraft.OnLatched(spawned, prod);
                     BotKeyframeDriver.OnLatched(spawned, prod);
                     ThiefSteal.OnLatched(spawned, prod);
                     BotMelee.OnLatched(spawned, prod);

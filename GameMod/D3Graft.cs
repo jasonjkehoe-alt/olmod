@@ -94,6 +94,30 @@ namespace GameMod
                 }
                 s_models[m.Name.ToLowerInvariant()] = def;
             }
+            foreach (RobotGraftData.Model m in
+                     RobotGraftData.Models)
+            {
+                var def = new ModelDef
+                {
+                    Name = m.Name, Textures = m.Textures,
+                    Parts = new PartDef[m.Parts.Length],
+                };
+                for (int i = 0; i < m.Parts.Length; i++)
+                {
+                    RobotGraftData.Part part = m.Parts[i];
+                    def.Parts[i] = new PartDef
+                    {
+                        Parent = part.Parent,
+                        Offset = part.Offset,
+                        Verts = part.Verts,
+                        Normals = part.Normals,
+                        Uvs = part.Uvs, SubTex = part.SubTex,
+                        SubTriCounts = part.SubTriCounts,
+                        Tris = part.Tris,
+                    };
+                }
+                s_models[m.Name.ToLowerInvariant()] = def;
+            }
             foreach (ReactorGraftData.Model m in
                      ReactorGraftData.Models)
             {
