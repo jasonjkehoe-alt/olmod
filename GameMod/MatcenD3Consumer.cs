@@ -79,6 +79,30 @@ namespace GameMod
                    Math.Max(0, prod2Max);
         }
 
+        // Pure (verifier): alive-cap accounting with
+        // frozen objective bots excluded (Dec 25 round
+        // 2: frozen bots filled caps 8/8, 8/8, 7/7 and
+        // production stalled). Revive is primary in the
+        // objective driver; exclusion is the backstop,
+        // bounded so a permanently frozen stream cannot
+        // overproduce without limit: total alive may
+        // exceed cap by at most 4.
+        internal static int EffectiveAlive(int alive,
+            int frozen)
+        {
+            int eff = alive - Math.Max(0, frozen);
+            return eff < 0 ? 0 : eff;
+        }
+        internal static bool AliveCapAllowsSpawn(
+            int alive, int frozen, float cap)
+        {
+            if (cap <= 0f) return true;
+            if (alive < cap) return true;
+            return frozen > 0 &&
+                EffectiveAlive(alive, frozen) < cap &&
+                alive < cap + 4f;
+        }
+
         // Pure: D3 production cycle seconds. 0 = no data
         // (leave stock spawn_wait).
         internal static float SpawnInterval(float prod1Time,
@@ -499,12 +523,23 @@ namespace GameMod
                     int alive = AliveCount(b.Matcen);
                     float cap =
                         b.Matcen.m_matcen_max_robots_alive;
-                    if (cap > 0f && alive >= cap)
+                    int frozen = ScriptState
+                        .FrozenObjectiveCountFor(b.Matcen);
+                    if (!AliveCapAllowsSpawn(alive,
+                            frozen, cap))
                     {
                         b.NextScriptSpawnAt =
                             Time.time + 1f;
                         continue;
                     }
+                    if (frozen > 0 && alive >= cap)
+                        Debug.Log(kTag + " cap accounting " +
+                            b.Record.Name + " alive=" +
+                            alive + " frozenObjective=" +
+                            frozen + " effective=" +
+                            EffectiveAlive(alive, frozen) +
+                            " cap=" + cap +
+                            " (frozen excluded, bounded).");
                     Debug.Log(kTag + " script-controlled " +
                         "production " + b.Record.Name +
                         " player " + distP.ToString("F0") +
