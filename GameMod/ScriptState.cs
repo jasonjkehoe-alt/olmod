@@ -427,6 +427,13 @@ namespace GameMod
             public int GoalUid = -1;
             public int LevelGoalIndex = -1;
             public string LevelGoalTitle;
+            // Dec 27 2026 L5 exit: EVT_PLAYER_MOVIE_END
+            // pendings evaluate ScriptActionCtr RAW
+            // (completed executions). Scheduling does not
+            // pre-count (unlike ScheduleRoot), so the
+            // own-counter -1 adjustment would let an intro
+            // ctr<1 script re-fire at the exit movie.
+            public bool PlayerMovieEnd;
         }
 
         public class Store
@@ -535,6 +542,20 @@ namespace GameMod
                 new HashSet<int>();
             public Dictionary<int, float> MovieEndPending =
                 new Dictionary<int, float>();
+            // EVT_PLAYER_MOVIE_END (Dec 27 2026 L5 exit):
+            // Dallas fires it after EVERY player-target
+            // cinematic (aCinematicIntro; gamecinematics.cpp
+            // target==OBJ_PLAYER), not once at level start.
+            // The converter routes these roots level_start,
+            // so intro scripts fire at t0 (preserved); the
+            // count below lets the DLL re-fire the roots
+            // after each SUBSEQUENT player cinematic, when
+            // guards select (L5 script 31 exit end_level
+            // guard ctr_011>0, L15 pre-boss flag19).
+            public int PlayerMoviesSeen;
+            public Dictionary<int, float>
+                PlayerMovieEndPending =
+                    new Dictionary<int, float>();
             public List<string> HudMessages =
                 new List<string>();
             // Effects state (Dec 23 2026 L4 upload):
@@ -1316,6 +1337,140 @@ namespace GameMod
             return scheduled;
         }
 
+        // EVT_PLAYER_MOVIE_END roots (Dec 27 2026 L5
+        // exit soft-lock, Jason flight): converter route
+        // is level_start (Dec 18 L3 intro assumption), so
+        // every such root fires once at t0. Intro scripts
+        // (ctr<1) execute there; a later guard-gated root
+        // (L5 script 31 aStartEndlevelSequencePath, guard
+        // ScriptActionCtr_011>0) guard-skips at t0 and
+        // nothing ever re-fires it -- defend won, exit
+        // trigger + goals completed, level never ended.
+        // D3 truth: EVT_PLAYER_MOVIE_END is a recurring
+        // level event after each player-target cinematic
+        // (aCinematicIntro target is the player object,
+        // DallasFuncs.cpp; aCinematicSimple targets an
+        // object and raises EVT_AIN_MOVIE_END instead).
+        // Fix: count player cinematics; the first is the
+        // intro already represented by the level_start
+        // firing (intro timing/behaviour unchanged in
+        // every level), each subsequent one schedules all
+        // EVT_PLAYER_MOVIE_END roots at now+duration and
+        // their Dallas guards select, exactly as D3.
+        public static List<int> PlayerMovieEndRoots(
+            List<D3Sidecar.ScriptStateActionRecord> actions)
+        {
+            var roots = new List<int>();
+            if (actions == null)
+                return roots;
+            foreach (D3Sidecar.ScriptStateActionRecord a in
+                     actions)
+            {
+                if (a.RootEvent != "EVT_PLAYER_MOVIE_END" ||
+                    a.Script != a.RootScript ||
+                    (!a.ConsumerActive && !IsDoorOp(a)) ||
+                    roots.Contains(a.RootScript))
+                    continue;
+                roots.Add(a.RootScript);
+            }
+            return roots;
+        }
+
+        public static int SchedulePlayerMovieEndRoot(
+            Store store,
+            List<D3Sidecar.ScriptStateActionRecord> actions,
+            int rootScript, float due)
+        {
+            int batch = store.NextBatch++;
+            int scheduled = 0;
+            foreach (D3Sidecar.ScriptStateActionRecord a in
+                     actions)
+            {
+                if (a.RootScript != rootScript ||
+                    a.Script != rootScript ||
+                    a.RootEvent != "EVT_PLAYER_MOVIE_END" ||
+                    (!a.ConsumerActive && !IsDoorOp(a)))
+                    continue;
+                store.PendingList.Add(new Pending
+                {
+                    Action = a,
+                    Due = due,
+                    Seq = store.NextSeq++,
+                    Batch = batch,
+                    EventPos = store.CurrentEventPos,
+                    HasEventPos = store.HasCurrentEventPos,
+                    PlayerMovieEnd = true,
+                });
+                scheduled++;
+            }
+            if (scheduled > 0)
+                store.PlayerMovieEndPending[rootScript] = due;
+            return scheduled;
+        }
+
+        // Returns roots scheduled (empty for the intro
+        // cinematic, which the level_start firing covers).
+        public static List<int> SchedulePlayerMovieEnds(
+            Store store,
+            List<D3Sidecar.ScriptStateActionRecord> actions,
+            float now, float duration)
+        {
+            var roots = new List<int>();
+            if (store == null || actions == null)
+                return roots;
+            store.PlayerMoviesSeen++;
+            if (store.PlayerMoviesSeen < 2)
+                return roots;
+            if (duration < 0f)
+                duration = 0f;
+            foreach (int root in PlayerMovieEndRoots(actions))
+            {
+                if (store.PlayerMovieEndPending
+                        .ContainsKey(root))
+                    continue;
+                if (SchedulePlayerMovieEndRoot(store, actions,
+                        root, now + duration) > 0)
+                    roots.Add(root);
+            }
+            return roots;
+        }
+
+        // Save-load heal (Dec 27 2026): a save taken after
+        // the exit cinematic already ran on the broken
+        // build (Jason L5 slot 3, outside, goals complete)
+        // owes the movie-end end_level. Only end_level
+        // roots heal, only when their Dallas guard passes
+        // in the restored store and no end_level has
+        // fired: the guard passing means the script that
+        // started the exit movie already executed.
+        public static List<int>
+            MissedPlayerMovieEndEndLevelRoots(Store store,
+            List<D3Sidecar.ScriptStateActionRecord> actions)
+        {
+            var roots = new List<int>();
+            if (store == null || actions == null ||
+                store.EndLevelFired)
+                return roots;
+            foreach (int root in PlayerMovieEndRoots(actions))
+            {
+                if (store.PlayerMovieEndPending
+                        .ContainsKey(root))
+                    continue;
+                bool hasEndLevel = false;
+                foreach (D3Sidecar.ScriptStateActionRecord a
+                         in actions)
+                    if (a.RootScript == root &&
+                        a.Script == root &&
+                        a.Op == "end_level" &&
+                        a.ConsumerActive)
+                        hasEndLevel = true;
+                if (hasEndLevel &&
+                    RootGuardPasses(store, actions, root))
+                    roots.Add(root);
+            }
+            return roots;
+        }
+
         // Dallas HUD format vararg (Dec 23 2026): %d/%i/%f/%s
         // filled from the carried var/ctr/const; an
         // unevaluable expr leaves the placeholder and the
@@ -2091,12 +2246,16 @@ namespace GameMod
                     pending.LevelGoalIndex;
                 store.LevelGoalTitle =
                     pending.LevelGoalTitle;
+                bool praw = store.RawCounters;
+                if (pending.PlayerMovieEnd)
+                    store.RawCounters = true;
                 try
                 {
                     guardResult = GuardPasses(store, a);
                 }
                 finally
                 {
+                    store.RawCounters = praw;
                     store.EventObjType = pt;
                     store.EventParentType = pp;
                     store.EventIdentity = pi;
@@ -2616,6 +2775,18 @@ namespace GameMod
             foreach (int root in store.MovieEndsScheduled)
                 sb.Append("movieenddone ").Append(root)
                   .Append('\n');
+            if (store.PlayerMoviesSeen > 0)
+                sb.Append("playermovies ")
+                  .Append(store.PlayerMoviesSeen)
+                  .Append('\n');
+            foreach (KeyValuePair<int, float> kv in
+                     store.PlayerMovieEndPending)
+                sb.Append("pmovieendrel ").Append(kv.Key)
+                  .Append(' ')
+                  .Append(Math.Max(0f, kv.Value - now)
+                      .ToString("R",
+                      System.Globalization.CultureInfo
+                          .InvariantCulture)).Append('\n');
             foreach (KeyValuePair<int, float> kv in
                      store.MovieEndPending)
                 // Dec 25 epoch fix: remaining seconds,
@@ -2813,6 +2984,23 @@ namespace GameMod
                         // defaults ambient (soft-compat).
                         store.MusicCombat = parts.Length >= 3 &&
                             parts[2] == "1";
+                        break;
+                    case "playermovies":
+                        if (int.TryParse(parts[1], out idx))
+                            store.PlayerMoviesSeen = idx;
+                        break;
+                    case "pmovieendrel":
+                        float pd;
+                        if (parts.Length == 3 &&
+                            int.TryParse(parts[1], out idx) &&
+                            float.TryParse(parts[2],
+                                System.Globalization
+                                    .NumberStyles.Float,
+                                System.Globalization
+                                    .CultureInfo
+                                    .InvariantCulture, out pd))
+                            store.PlayerMovieEndPending[idx] =
+                                pd;
                         break;
                     case "movieenddone":
                         if (int.TryParse(parts[1], out idx))
@@ -3886,6 +4074,52 @@ namespace GameMod
                                 " re-armed from save (" + mn +
                                 " action(s)).");
                     }
+                if (s_store != null)
+                {
+                    // Any v2 save is past the intro movie:
+                    // the next player cinematic is a
+                    // subsequent one (old saves carry no
+                    // playermovies line).
+                    if (s_store.PlayerMoviesSeen < 1)
+                        s_store.PlayerMoviesSeen = 1;
+                    foreach (KeyValuePair<int, float> kv in
+                             new Dictionary<int, float>(
+                                 s_store
+                                     .PlayerMovieEndPending))
+                    {
+                        int pn = ScriptStateCore
+                            .SchedulePlayerMovieEndRoot(
+                                s_store, s_actions, kv.Key,
+                                Math.Max(Now(), kv.Value));
+                        if (pn > 0)
+                            Debug.Log(kTag +
+                                " EVT_PLAYER_MOVIE_END root " +
+                                kv.Key +
+                                " re-armed from save (" + pn +
+                                " action(s)).");
+                    }
+                    // Missed movie-end heal (Dec 27 2026
+                    // L5 slot-3 save): exit movie already
+                    // ran on the broken build; end_level
+                    // root guard passes in restored store.
+                    UpdatePlayerPos();
+                    foreach (int root in ScriptStateCore
+                        .MissedPlayerMovieEndEndLevelRoots(
+                            s_store, s_actions))
+                    {
+                        int hn = ScriptStateCore
+                            .SchedulePlayerMovieEndRoot(
+                                s_store, s_actions, root,
+                                Now());
+                        if (hn > 0)
+                            Debug.Log(kTag +
+                                " EVT_PLAYER_MOVIE_END root " +
+                                root + " end_level guard" +
+                                " passes on restore; missed" +
+                                " movie-end healed (" + hn +
+                                " action(s) due now).");
+                    }
+                }
                 Debug.Log(kTag + " D3State v2 restore: " +
                     "EVT_LEVELSTART suppressed, exact " +
                     "Dallas store restored.");
@@ -5063,6 +5297,13 @@ namespace GameMod
                                   " suppressed)"
                                 : "") + ".");
                     }
+                    // Player-movie-end root guard-skipped:
+                    // clear its pending latch so the next
+                    // player cinematic can schedule it
+                    // again; no ScriptFires increment (the
+                    // Dallas block did not execute).
+                    s_store.PlayerMovieEndPending
+                        .Remove(a.RootScript);
                     continue;
                 }
                 Debug.Log(kTag + " script " + a.Script + " " +
@@ -5079,6 +5320,14 @@ namespace GameMod
                         a.RootScript, out mf);
                     s_store.ScriptFires[a.RootScript] = mf + 1;
                 }
+                if (s_store.PlayerMovieEndPending
+                        .Remove(a.RootScript))
+                {
+                    int pf;
+                    s_store.ScriptFires.TryGetValue(
+                        a.RootScript, out pf);
+                    s_store.ScriptFires[a.RootScript] = pf + 1;
+                }
                 if (a.Op == "cinematic")
                 {
                     float dur = a.HasValue && a.Value > 0f
@@ -5086,6 +5335,31 @@ namespace GameMod
                     List<int> movieRoots = ScriptStateCore
                         .ScheduleMovieEnds(s_store, s_actions,
                             a.TargetName, Now(), dur);
+                    // Dec 27 2026 L5 exit: aCinematicIntro
+                    // targets the player, so its end raises
+                    // EVT_PLAYER_MOVIE_END (recurring).
+                    // aCinematicSimple targets an object
+                    // (EVT_AIN_MOVIE_END, handled above).
+                    if (a.Fn == "aCinematicIntro")
+                    {
+                        List<int> pmRoots = ScriptStateCore
+                            .SchedulePlayerMovieEnds(s_store,
+                                s_actions, Now(), dur);
+                        Debug.Log(kTag + " player cinematic" +
+                            " #" + s_store.PlayerMoviesSeen +
+                            " ends in " + dur +
+                            "s; EVT_PLAYER_MOVIE_END root(s) " +
+                            (pmRoots.Count > 0
+                                ? string.Join(",",
+                                    pmRoots.ConvertAll(
+                                        delegate(int r)
+                                        {
+                                            return r.ToString();
+                                        }).ToArray())
+                                : "(intro: level_start firing" +
+                                  " already covered it)") +
+                            " scheduled.");
+                    }
                     if (movieRoots.Count > 0)
                         Debug.Log(kTag + " cinematic " +
                             a.TargetName + " ends in " + dur +
