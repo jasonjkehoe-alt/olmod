@@ -41,9 +41,11 @@ namespace GameMod
     // diameter comes from the dying object's own bounds at
     // the call site, no level literals.  Callers:
     // LightningChain collector/tower death, BarrelBlast
-    // bound-clutter death.  Bots keep the stock explosion
-    // visual + D3 explode sound (DoorBotSounds) -- named
-    // not-done.  Fail-open: missing poc assets log once
+    // bound-clutter death, and (Dec 26 2026) D3BotDeath
+    // bot deaths -- stock burst/debris suppressed there,
+    // fireball spawned silent because DoorBotSounds
+    // already swaps the bot death cue (one explode sound).
+    // Fail-open: missing poc assets log once
     // and spawn nothing (stock behaviour stands).
     [HarmonyPatch(typeof(UserLevelLoader), "PostLoadCleanup")]
     [HarmonyPriority(LevelLifecycle.PrioPostLoadPrefixRescueChain)]
@@ -208,7 +210,8 @@ namespace GameMod
         // Spawn the D3 death fireball at pos.  diameterM is
         // the visible fireball diameter (caller's bounds).
         internal static void Spawn(Vector3 pos,
-            float diameterM, string label)
+            float diameterM, string label,
+            bool playSound = true)
         {
             try
             {
@@ -244,8 +247,9 @@ namespace GameMod
                 driver.Begin(pos, d, aa, bb, smoke);
                 // Positional default explode sound, 50/50,
                 // sound-page distances x0.20.
-                int pick = ClipIndex(
-                    UnityEngine.Random.value, s_clips.Count);
+                int pick = playSound ? ClipIndex(
+                    UnityEngine.Random.value, s_clips.Count)
+                    : -1;
                 if (pick >= 0)
                 {
                     AudioSource src =

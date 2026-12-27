@@ -132,6 +132,19 @@ namespace GameMod
             public bool RolledShockwave;
         }
 
+        // Dec 26 2026 D3BotDeath: robot carriers bound
+        // here already get their D3 death fireball (and
+        // shockwave) from BlastBound, possibly delayed;
+        // the bot-death consumer suppresses stock particles
+        // for them but must not spawn a second fireball.
+        internal static bool HasRobotDeathFireball(
+            Robot robot)
+        {
+            return robot != null && s_byRobot != null
+                && s_byRobot.ContainsKey(
+                    robot.GetInstanceID());
+        }
+
         private class PendingExplode
         {
             public Destroyable Target;
