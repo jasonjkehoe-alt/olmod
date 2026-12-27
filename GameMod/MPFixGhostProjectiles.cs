@@ -74,6 +74,31 @@ namespace GameMod
     // one constant: kWaferRenderRadiusD3 below (and the
     // render oracle gate) -- L2 totals 123k tris / 2,157
     // renderers, all-on was flown playable pre-Dec-17.
+    // DEC 27 2026 L2 END FPS (Jason: L2 worked pretty
+    // good, framerates terrible towards the end; live
+    // EDA36151): all-on render is the sink class on big
+    // levels. Measured: L2 2,157 chunk renderers / 322
+    // chunks / 6,977 segments vs L1 691 renderers and
+    // L5 669/669 on in the Dec 27 log at 7-14 ms avg.
+    // L2 tower end also concentrates 272/476 placed
+    // objects (54 enemies) within 120 m of the docking
+    // door vs 20 objects within 120 m of spawn, so the
+    // end pays all-on draw submission PLUS the densest
+    // entity/light load. Fix: chunk GEOMETRY culls by
+    // render-bounds distance (140 m, terrain/sky exempt
+    // as before, no-bounds fail-open, 45 m stock oracle
+    // still force-ons), while ENTITY relevance stays
+    // all-on (Dec 19 Swatter lesson untouched: bots,
+    // forcefields, props never cull). 140 m is >3x the
+    // stock 45 m rule and >2x the old 60 m wafer radius
+    // that deleted looked-at terrain -- terrain chunks
+    // are exempt here regardless of distance. Indoor
+    // sightlines beyond 140 m would show missing room
+    // geometry: named flight check, one-constant tune
+    // (kChunkRenderRadiusD3). ActivateChunks also
+    // early-outs when player segment + 8 m position cell
+    // are unchanged, skipping the O(segments+renderers)
+    // toggle loop on repeat calls.
     [HarmonyPatch(typeof(ChunkManager), "ActivateChunks")]
     class MPFixGhostProjectiles_ChunkManager_ActivateChunks
     {
@@ -81,10 +106,11 @@ namespace GameMod
         // measured 60 m; D3 levels render as far as the
         // player can see (far clip is 1023 m, longest
         // measured terrain sightline 420 m), so 2000 m is
-        // all-on with margin. One-constant fallback if
-        // all-on ever costs FPS on a big level.
+        // all-on with margin. Dec 27 2026: all-on DID
+        // cost FPS at L2 end; 140 m bounds culling now
+        // (see header). One-constant tune.
         private const float kWaferRenderRadiusStock = 60f;
-        private const float kWaferRenderRadiusD3 = 2000f;
+        private const float kWaferRenderRadiusD3 = 140f;
 
         // Renderer cache keyed by the master chunk array, so
         // the per-call loops do not GetComponent every chunk.
@@ -110,6 +136,12 @@ namespace GameMod
         // there. NEVER deploy the chunk fix without this.
         private static bool[] s_cachedWaferChunks;
         private static object s_cachedSegments;
+        // ActivateChunks repeat-call early-out state.
+        private static GameObject[] s_lastMaster;
+        private static int s_lastSegment = -1;
+        private static Vector3 s_lastCell;
+        private static bool s_lastValid;
+        private static float s_lastTime;
 
         private static bool[] WaferChunksFor(int numChunks)
         {
@@ -253,6 +285,32 @@ namespace GameMod
             Renderer[][] renderers = RenderersFor(
                 ___m_master_chunk_array, numChunks);
 
+            // Repeat call, same segment and same 8 m
+            // position cell: visible set cannot change
+            // (bounds culling moves in 140 m steps), so
+            // skip the O(segments + renderers) loop.
+            // Robot-active force-on is covered by the
+            // 140 m bounds radius for any robot the
+            // player can see; distant robot chunks
+            // culling is the point.
+            Vector3 cellPos =
+                GameManager.m_player_ship.transform.position;
+            Vector3 cell = new Vector3(
+                Mathf.Floor(cellPos.x / 8f),
+                Mathf.Floor(cellPos.y / 8f),
+                Mathf.Floor(cellPos.z / 8f));
+            if (s_lastValid &&
+                object.ReferenceEquals(s_lastMaster,
+                    ___m_master_chunk_array) &&
+                s_lastSegment == segmentIndex &&
+                s_lastCell == cell)
+                return false;
+            s_lastMaster = ___m_master_chunk_array;
+            s_lastSegment = segmentIndex;
+            s_lastCell = cell;
+            s_lastValid = true;
+            s_lastTime = Time.time;
+
             if (!GameplayManager.m_use_segment_visibility)
             {
                 // Stock: every chunk active. Renderer form:
@@ -266,7 +324,7 @@ namespace GameMod
             bool[] array = new bool[numChunks];
             for (int k = 0; k < numSegments; k++)
             {
-                if (SparseSegmentVisibility.RenderVisibleOrStock(GameManager.m_level_data.m_segment_visibility, segmentIndex, k) > 0)
+                if (SparseSegmentVisibility.VisibleOrStock(GameManager.m_level_data.m_segment_visibility, segmentIndex, k) > 0)
                 {
                     int chunk = ChunkManager.Segments[k].ChunkNum;
                     if (chunk >= 0 && chunk < numChunks)
@@ -284,15 +342,15 @@ namespace GameMod
             for (int l = 0; l < numChunks; l++)
             {
                 bool visible = array[l];
-                if (!visible && waferChunks[l])
+                if (!visible)
                 {
                     // Parked segment is ~300 m below the level;
                     // judge by render bounds instead (see
                     // header). Exempt = terrain/sky/no-bounds.
                     visible = s_cachedExempt[l] ||
-                        (s_cachedHasBounds[l] &&
-                         s_cachedBounds[l].SqrDistance(playerPos)
-                             <= waferRadius * waferRadius);
+                        !s_cachedHasBounds[l] ||
+                        s_cachedBounds[l].SqrDistance(playerPos)
+                             <= waferRadius * waferRadius;
                 }
                 SetChunkVisible(___m_master_chunk_array,
                     renderers, l, visible);
