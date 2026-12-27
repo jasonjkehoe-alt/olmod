@@ -21,6 +21,18 @@
 // door stays visible exactly as today, logged. A missing
 // graft texture is SwitchGraft's loud MISSING + cleared
 // donor, never the caution stripe.
+//
+// Dec 26 2026 (overnight slice A): graft mirrors built 0/6 in
+// Jason's L3 solve and 0/1 in L4 -- every record failed "no
+// stock DoorAnimating within 0.5 m" while DoorSkin matched
+// 25/25 in the same load. Root cause: this file matched the
+// DoorAnimating COMPONENT's transform, but DoorBase sits on
+// the assembly child (om_door_hatch_01a / alien_door_02a),
+// offset from the door root the sidecar pos names -- the
+// exact Nov 30 ALIEN2 lesson DoorSkinFix.FindDoorRootIndex
+// exists for. Match (and hide) by door ROOT now, claim each
+// stock door once, and log the nearest root distance on a
+// miss so a future fail-open is diagnosable from the log.
 using HarmonyLib;
 using Overload;
 using System;
@@ -64,11 +76,12 @@ namespace GameMod
                 UnityEngine.Object
                     .FindObjectsOfType<DoorAnimating>();
             int built = 0, failed = 0;
+            var claimed = new HashSet<DoorAnimating>();
             foreach (Newtonsoft.Json.Linq.JObject rec in arr)
             {
                 try
                 {
-                    if (BuildOne(rec, doors)) built++;
+                    if (BuildOne(rec, doors, claimed)) built++;
                     else failed++;
                 }
                 catch (Exception ex)
@@ -100,9 +113,59 @@ namespace GameMod
                 stockClipS, targetS);
         }
 
+        // Pure: index of the nearest unclaimed root distance
+        // strictly inside tolerance, or -1. Harness-driven;
+        // the bad control is component-position distances
+        // (assembly-child offset > 0.5 m for every L3 record).
+        internal static int DecideMatchIndex(
+            float[] rootDists, bool[] claimed, float tolM)
+        {
+            int bestIdx = -1;
+            float best = tolM;
+            if (rootDists == null)
+                return -1;
+            for (int i = 0; i < rootDists.Length; i++)
+            {
+                if (claimed != null && i < claimed.Length &&
+                    claimed[i])
+                    continue;
+                if (rootDists[i] < best)
+                {
+                    best = rootDists[i];
+                    bestIdx = i;
+                }
+            }
+            return bestIdx;
+        }
+
+        // Door ROOT transform (entity_door_* ancestor), never
+        // the DoorAnimating component GO: the component sits
+        // on the assembly child, offset from the root the
+        // sidecar pos names (DoorSkinFix header, Nov 30).
+        internal static Transform DoorRoot(DoorAnimating door)
+        {
+            if (door == null || door.transform == null)
+                return null;
+            var chain = new List<Transform>();
+            var names = new List<string>();
+            Transform t = door.transform;
+            while (t != null && chain.Count < 16)
+            {
+                chain.Add(t);
+                names.Add(t.gameObject != null
+                    ? t.gameObject.name : null);
+                t = t.parent;
+            }
+            int idx = DoorSkinFix.FindDoorRootIndex(names);
+            if (idx >= 0 && idx < chain.Count)
+                return chain[idx];
+            return door.transform;
+        }
+
         private static bool BuildOne(
             Newtonsoft.Json.Linq.JObject rec,
-            DoorAnimating[] doors)
+            DoorAnimating[] doors,
+            HashSet<DoorAnimating> claimed)
         {
             Vector3 pos = JPos(rec["pos"]);
             string model = (string)rec["model"];
@@ -110,26 +173,43 @@ namespace GameMod
                 " @" + pos;
             if (model == null)
                 return false;
-            DoorAnimating door = null;
-            float best = 0.5f;
-            foreach (DoorAnimating d in doors)
+            var dists = new float[doors.Length];
+            var claimFlags = new bool[doors.Length];
+            float nearest = float.MaxValue;
+            for (int i = 0; i < doors.Length; i++)
             {
-                if (d == null) continue;
-                float dist = Vector3.Distance(
-                    d.transform.position, pos);
-                if (dist < best)
+                DoorAnimating d = doors[i];
+                if (d == null)
                 {
-                    best = dist;
-                    door = d;
+                    dists[i] = float.MaxValue;
+                    claimFlags[i] = true;
+                    continue;
                 }
+                Transform rootT = DoorRoot(d);
+                dists[i] = rootT != null
+                    ? Vector3.Distance(rootT.position, pos)
+                    : float.MaxValue;
+                claimFlags[i] = claimed.Contains(d);
+                if (!claimFlags[i] && dists[i] < nearest)
+                    nearest = dists[i];
             }
-            if (door == null)
+            int matchIdx = DecideMatchIndex(
+                dists, claimFlags, 0.5f);
+            if (matchIdx < 0)
             {
                 Debug.Log(kTag + " " + label +
-                    ": no stock DoorAnimating within 0.5 m" +
+                    ": no stock door root within 0.5 m" +
+                    " (nearest root " +
+                    (nearest == float.MaxValue
+                        ? "none"
+                        : nearest.ToString("F2") + " m") +
+                    ", " + doors.Length + " doors)" +
                     " -- nothing built (fail open).");
                 return false;
             }
+            DoorAnimating door = doors[matchIdx];
+            claimed.Add(door);
+            Transform doorRoot = DoorRoot(door);
             GameObject root = D3Graft.Build(model,
                 "D3DoorGraftMirror_" +
                 ((string)rec["d3_type"] ?? model));
@@ -200,10 +280,15 @@ namespace GameMod
             bool entryCreated = false;
             try
             {
+                // Hide from the ROOT: renderers/lights on
+                // siblings of the assembly child are stock
+                // door too (DoorSkin skins from the root).
+                GameObject hideRoot = doorRoot != null
+                    ? doorRoot.gameObject : door.gameObject;
                 hidden = DoorPropMirror.HideDoorRenderers(
-                    door.gameObject);
+                    hideRoot);
                 lightsOff = DoorPropMirror.HideDoorLights(
-                    door.gameObject, door);
+                    hideRoot, door);
                 entry = DoorPropMirror.FindEntryFor(door);
                 if (entry == null)
                 {
