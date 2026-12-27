@@ -94,7 +94,11 @@ namespace GameMod
     [HarmonyPriority(789)]
     public class Destroyable_ApplyDamage_ScriptState
     {
-        static void Prefix(Destroyable __instance)
+        // Postfix, not Prefix (Dec 27 L6 comb): EVT_DESTROY
+        // roots (platform clutches) must observe hp AFTER
+        // the killing blow; a Prefix fires them on the
+        // first hit (guard is only a script counter).
+        static void Postfix(Destroyable __instance)
         {
             try { ScriptState.OnDestroyableDamage(__instance); }
             catch (Exception ex)
@@ -9373,12 +9377,19 @@ namespace GameMod
                         ScriptStateCore.PosKey(pos));
             }
             catch (Exception) { }
+            // EVT_DESTROY roots fire only on death, never
+            // on a non-lethal hit (Dec 27 L6 comb: first
+            // shot on each clutch would have counted as
+            // destroyed). Other object_damage events keep
+            // any-damage semantics.
+            bool dead = instance.m_hp <= 0f;
             // Nearest-root only (Child C, see ObserveFired).
             float nearest = float.MaxValue;
             foreach (D3Sidecar.ScriptStateActionRecord a in s_actions)
                 if ((a.ConsumerActive ||
                      ScriptStateCore.IsDoorOp(a)) &&
                     a.Route == "object_damage" &&
+                    (dead || a.RootEvent != "EVT_DESTROY") &&
                     a.HasRootPos)
                 {
                     float d = Vector3.Distance(pos, a.RootPos);
@@ -9392,6 +9403,7 @@ namespace GameMod
                     if ((a.ConsumerActive ||
                          ScriptStateCore.IsDoorOp(a)) &&
                         a.Route == "object_damage" &&
+                        (dead || a.RootEvent != "EVT_DESTROY") &&
                         a.HasRootPos &&
                         Vector3.Distance(pos, a.RootPos) <=
                             nearest + 0.25f)

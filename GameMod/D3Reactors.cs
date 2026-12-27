@@ -75,6 +75,8 @@ namespace GameMod
             public bool Following;
             public bool GravityOn;
             public float VelY;
+            public Vector3 Size;
+            public bool Grounded;
             public bool Hidden;
             public bool Deleted;
         }
@@ -436,6 +438,26 @@ namespace GameMod
                                         dims[2].Value<float>()));
                             break;
                         }
+                    // Dec 27 L6 comb (Jason flight): graft
+                    // root defaulted to layer 0 (Default),
+                    // which collides only with empty layers
+                    // 3/6/7 in the stock matrix -- shots
+                    // passed through the platform clutches
+                    // and the ship flew through the slab.
+                    // Stock destroyable-prop pattern
+                    // (LightningChain collectors, barrels):
+                    // root layer 18 (Destroyable: collides
+                    // ship 9 + projectiles 12/22) plus a
+                    // kinematic Rigidbody on the same
+                    // GameObject as collider+Destroyable
+                    // (explosion-chain gate). General for
+                    // every building_graft entity.
+                    go.layer = 18;
+                    Rigidbody rb =
+                        go.AddComponent<Rigidbody>();
+                    rb.isKinematic = true;
+                    rb.useGravity = false;
+                    e.Size = size;
                     BoxCollider col =
                         go.AddComponent<BoxCollider>();
                     col.size = size;
@@ -472,7 +494,8 @@ namespace GameMod
                         e.Name + " (" + e.Gname + ") model=" +
                         e.Model + " shields=" + shields + "/" +
                         e.InitialShields + " pos=" + e.Pos +
-                        " size=" + size + ".");
+                        " size=" + size + " layer=" +
+                        go.layer + ".");
                 }
                 catch (Exception ex)
                 {
@@ -798,7 +821,7 @@ namespace GameMod
             if (e == null || e.Go == null)
                 return false;
             e.GravityOn = on;
-            if (on) e.Following = false;
+            if (on) { e.Following = false; e.Grounded = false; }
             else e.VelY = 0f;
             Debug.Log(kTag + " gravity " + name + "=" + on +
                 " at " + e.Go.transform.position + ".");
@@ -911,10 +934,52 @@ namespace GameMod
                     }
                     pos = e.Go.transform.position;
                 }
-                if (e.GravityOn)
+                if (e.GravityOn && !e.Grounded)
                 {
                     e.VelY = GravityStep(e.VelY, dt);
-                    pos.y += e.VelY * dt;
+                    float dy = e.VelY * dt;
+                    // Floor stop (Dec 27 L6 comb): Dallas
+                    // stops a falling building on the
+                    // room floor (movement_type timer is
+                    // seconds later); without a physical
+                    // stop the slab fell through the floor
+                    // for the whole timer window. Raycast
+                    // down from the collider centre against
+                    // Level(14)/Door(17) only -- own
+                    // Destroyable layer 18 excluded, so the
+                    // entity never lands on itself.
+                    float half = Math.Max(0.25f,
+                        e.Size.y * 0.25f);
+                    RaycastHit hit;
+                    float castDist = e.Size.y * 0.5f + Math.Abs(dy) +
+                        0.05f;
+                    if (dy < 0f && Physics.Raycast(
+                            pos + Vector3.up * half,
+                            Vector3.down, out hit, castDist,
+                            (1 << 14) | (1 << 17),
+                            QueryTriggerInteraction.Ignore)
+                        && hit.distance <= e.Size.y * 0.5f +
+                            Math.Abs(dy) + 0.05f)
+                    {
+                        // collider bottom = pos.y - size.y/4
+                        // (centre offset +size.y/4, half
+                        // height size.y/2); rest it on hit.
+                        pos.y = hit.point.y +
+                            e.Size.y * 0.25f;
+                        e.VelY = 0f;
+                        e.Grounded = true;
+                        Debug.Log(kTag + " " + e.Name +
+                            " gravity floor stop at y=" +
+                            pos.y.ToString("0.0") +
+                            " (hit " + hit.collider.name +
+                            " layer " +
+                            hit.collider.gameObject.layer +
+                            ").");
+                    }
+                    else
+                    {
+                        pos.y += dy;
+                    }
                     e.Go.transform.position = pos;
                 }
                 store.ObjectLivePos[e.Name] =

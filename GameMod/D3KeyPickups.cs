@@ -399,13 +399,12 @@ namespace GameMod
                     hiddenRenderers++;
                 }
             }
-            foreach (ParticleSystem ps in
-                     item.GetComponentsInChildren<ParticleSystem>(
-                         true))
-            {
-                if (ps != null && ps.gameObject.activeSelf)
-                    ps.gameObject.SetActive(false);
-            }
+            // Dec 27 L6 comb: stock item glow particles
+            // STAND. Disabling them left the 1x icon
+            // models (1-2 m) with no find feedback --
+            // Jason could not spot the Builders' Icon
+            // from ~29 m. The glow is the stock pickup
+            // beacon every other item keeps.
             GameObject visual = new GameObject(kVisualChildName);
             visual.layer = item.gameObject.layer;
             visual.transform.SetParent(root, false);
