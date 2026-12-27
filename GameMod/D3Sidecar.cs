@@ -8144,7 +8144,9 @@ namespace GameMod
                 "ghost", "hide", "destroy", "delete", "kill",
                 "invulnerable", "vulnerable", "set_shields",
                 "apply_damage", "cloak", "uncloak", "save_handle",
-                "set_movement_type",
+                "set_movement_type", "gravity_enable",
+                "priest_init", "priest_enter",
+                "priest_exit", "priest_room_change",
                 "var_set", "var_inc", "var_dec", "flag_set",
                 "mission_flag_set", "mission_level_flag_set",
                 "mission_secret_flag_set",
@@ -8243,6 +8245,11 @@ namespace GameMod
                 "destroy_robots_end",
                 // Dec 26 2026 two-track music consumer.
                 "music_region", "music_region_all",
+                // Dec 26 slice C movement/Priest (narrowed
+                // below by BUILDING target proof).
+                "gravity_enable", "set_movement_type",
+                "priest_init", "priest_enter",
+                "priest_exit", "priest_room_change",
             };
         private static readonly HashSet<string> kTargetlessOps =
             new HashSet<string>
@@ -8272,6 +8279,8 @@ namespace GameMod
                 "room_wind", "set_waypoint", "viewer_shake",
                 "destroy_robots_init", "destroy_robots_end",
                 "destroy_robots_spare_type",
+                "priest_init", "priest_enter",
+                "priest_exit", "priest_room_change",
             };
 
 
@@ -8975,7 +8984,14 @@ namespace GameMod
                     action.TargetKind != "saved_handle" &&
                     action.TargetKind != "event_object" &&
                     !(action.TargetKind == "object" &&
-                      targetType == "ENEMY"))
+                      (targetType == "ENEMY" ||
+                       targetType == "BUILDING")))
+                    derivablePhysical = false;
+                // Gravity/movement-type physical only on a
+                // BUILDING locomotion entity (slice C mirror).
+                if ((op == "gravity_enable" ||
+                     op == "set_movement_type") &&
+                    targetType != "BUILDING")
                     derivablePhysical = false;
                 if (op == "ai_set_target" &&
                     route != "matcen_create")
