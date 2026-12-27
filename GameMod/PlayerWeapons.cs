@@ -84,8 +84,10 @@ namespace GameMod
     // cap/tick/DPS are sidecar data (burn block), tick damage
     // is guard-flagged so it cannot re-add burn seconds. The
     // tracker is the shared consumer the FlameRAS bot slice
-    // reuses. Plasma energy dry does not auto-switch (energy
-    // regens; ammo-dry Vauss/Napalm switch to Laser).
+    // reuses. Plasma energy dry does not auto-switch (D3 has
+    // no energy regen -- Dec 26 slice 3 economy; whether D3
+    // auto-switches on energy-dry is unproven, named earmark;
+    // ammo-dry Vauss/Napalm switch to Laser).
     internal static class PlayerWeapons
     {
         private const string kTag = "[D3PlayerWeapons]";
@@ -2704,7 +2706,8 @@ namespace GameMod
         // (UseEnergy applies the stock upgrade scalar -- named
         // approximation, same economy path as stock guns),
         // 34 m/s, 5 s life, generic 9/bolt. Energy dry holds
-        // the identity (energy regens), unlike ammo guns.
+        // the identity (no energy regen in D3; slice 3
+        // economy), unlike ammo guns.
         internal static bool TryFirePlasma(PlayerShip ship)
         {
             D3Sidecar.PlayerWeaponRecord rec = Record(s_data, 3);

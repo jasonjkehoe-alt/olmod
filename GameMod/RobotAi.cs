@@ -46,8 +46,18 @@ namespace GameMod
     //                       has no dl scale of its own).
     //   AI_max_backoff_dist circle_distance x SCALE x
     //                       Diff_ai_circle_dist.
-    //   AI_target_lead_scale lead_accuracy direct.
-    //   m_firing_spread     fire_spread radians -> degrees.
+    //   AI_target_lead_scale / AI_target_lead_insane
+    //                       lead_accuracy scaled input
+    //                       (Dec 26 2026 slice 3):
+    //                       2 x lead / dl_aim_overall,
+    //                       0 at Trainee, so the
+    //                       delivered lead angle is
+    //                       D3 (D3Difficulty).
+    //   m_firing_spread     D3 half-cone degrees from
+    //                       the raw fire_spread fraction
+    //                       + difficulty floor (slice
+    //                       3; was fraction-as-radians,
+    //                       no floor).
     //   AI_awaken_dist      stock x hearing (relative).
     //   AI_pathfind_to_approach_dist
     //                       stock x (0.5 + aggression).
@@ -280,10 +290,39 @@ namespace GameMod
                 robot.AI_legal_BACKOFF = ai.LegalBackoff.Value;
             if (ai.LegalRunaway.HasValue)
                 robot.AI_legal_RUNAWAY = ai.LegalRunaway.Value;
+            // Slice 3 accuracy: scale the inputs so the
+            // delivered cone/lead are D3 at this tier
+            // (identity difficulty, no shift). Rebel
+            // team exempts the spread floor (D3) and
+            // would lead at Trainee, but stock
+            // dl_aim_overall 0 makes that undeliverable
+            // by input scaling (Seeker, named earmark).
+            bool rebel = D3Difficulty.IsRebelTeam(
+                ai.AiFlags);
             if (ai.LeadScale.HasValue)
-                robot.AI_target_lead_scale = ai.LeadScale.Value;
-            if (ai.FiringSpreadDeg.HasValue)
-                robot.m_firing_spread = ai.FiringSpreadDeg.Value;
+            {
+                float leadField =
+                    D3Difficulty.LeadFieldScale(
+                        ai.LeadScale.Value, rebel,
+                        difficulty);
+                robot.AI_target_lead_scale = leadField;
+                robot.AI_target_lead_insane = leadField;
+            }
+            float? spreadFrac = ai.FireSpreadRaw;
+            if (!spreadFrac.HasValue &&
+                ai.FiringSpreadDeg.HasValue)
+            {
+                // Older sidecar: invert the derived
+                // fraction-as-radians degrees (exact
+                // below the converter 15 deg cap).
+                spreadFrac = ai.FiringSpreadDeg.Value *
+                    (float)(Math.PI / 180.0);
+            }
+            if (spreadFrac.HasValue)
+                robot.m_firing_spread =
+                    D3Difficulty.FiringSpreadHalfConeDeg(
+                        spreadFrac.Value, rebel,
+                        difficulty);
             // Surface walkers: hearing 0 (Scrubber) must not
             // zero the wake radius -- D3 hearing is one
             // awareness input, not the whole wake distance,
@@ -347,6 +386,7 @@ namespace GameMod
                       " combat=" + robot.AI_max_combat_speed +
                       " dodge=" + robot.m_dodge_speed +
                       " lead=" + robot.AI_target_lead_scale +
+                      " spread=" + robot.m_firing_spread +
                       " awaken=" + robot.AI_awaken_dist +
                       " fire=" + robot.AI_fire_dist +
                       " turret=" + turret +

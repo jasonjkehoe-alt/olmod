@@ -454,6 +454,121 @@ namespace GameMod
             return track;
         }
 
+        // ---- Bot fire spread + target lead (Dec 26
+        // 2026 engine-fix slice 3, ranked modifier #3).
+        // D3 truth: WeaponFire.cpp FireWeaponFromObject
+        // -- fire_spread is a FRACTION, not radians.
+        // Total cone angle-units (65536/turn) =
+        // max(fire_spread, Diff_ai_min_fire_spread[d])
+        // x fs(d), fs interpolating MAX_FIRE_SPREAD
+        // 16768 at Trainee to MIN_FIRE_SPREAD 5000 at
+        // Insane; the difficulty floor {0.30,0.15,0,0,0}
+        // is exempt for rebel-team bots. Each axis
+        // (pitch/heading/bank) draws uniform
+        // +-half-cone. Lead: AImain.cpp
+        // AIDetermineAimPoint -- Trainee non-rebel aims
+        // at the target position (zero lead); Rookie+
+        // aim = pos + vel x dt x lead_accuracy (thrust
+        // prediction instead at Hotshot+ when
+        // lead >= 0.4 and visibility mostly+; not
+        // reproduced, named earmark).
+        // Stock delivered instead: m_firing_spread is a
+        // per-axis max angle in degrees fed to
+        // RUtility.AngleRandomize (insideUnitCircle
+        // disc, no bank), and the converter had read
+        // the D3 fraction as radians (squid 1.15 deg
+        // vs D3 Hotshot half-cone 0.60) with no floor,
+        // so Trainee bots were far too accurate.
+        // LeadScaleFactor = Lerp(lead_scale,
+        // lead_insane, dl_aim_insane) x dl_aim_overall
+        // {0,0.2,0.4,0.8,1,1} x time, and
+        // MaybeLeadTarget builds aim diff as
+        // 2*diff + vel*LeadScaleFactor (the diff is
+        // double-counted), halving the delivered lead
+        // angle. Scale-input compensation: spread
+        // field = D3 half-cone degrees (max cone
+        // exact; disc vs square+bank shape is a named
+        // earmark, per-axis RMS ratio 0.866), lead
+        // fields (both, so the insane lerp is flat) =
+        // 2 x lead_accuracy / dl_aim_overall, zero at
+        // Trainee. Rebel Trainee lead cannot be
+        // delivered by input scaling (stock overall 0
+        // multiplies any field to 0; Seeker only,
+        // named earmark). Insane+ clamps to D3 Insane
+        // for spread and lead, identity tiers, no
+        // difficulty shift (Jason Dec 26).
+        private static readonly float[] kMinFireSpread =
+            { 0.30f, 0.15f, 0f, 0f, 0f };
+        // Stock dl_aim_overall_scale, Overload 0..5
+        // (decompile GameplayManager static init).
+        private static readonly float[] kStockAimOverall =
+            { 0f, 0.2f, 0.4f, 0.8f, 1f, 1f };
+        internal const float kMaxFireSpreadUnits = 16768f;
+        internal const float kMinFireSpreadUnits = 5000f;
+        internal const int kRebelTeamMask = 0x00030000;
+        internal const int kRebelTeamValue = 0x00010000;
+
+        internal static bool IsRebelTeam(int? aiFlags)
+        {
+            return aiFlags.HasValue &&
+                   (aiFlags.Value & kRebelTeamMask) ==
+                       kRebelTeamValue;
+        }
+
+        // D3 fs(d): cone scale in angle units.
+        // Pure.
+        internal static float FireSpreadUnits(
+            int overloadDifficulty)
+        {
+            float diffScale =
+                MapLevel(overloadDifficulty) / 4f;
+            return kMaxFireSpreadUnits * (1f - diffScale) +
+                   kMinFireSpreadUnits * diffScale;
+        }
+
+        // Delivered half-cone degrees for the stock
+        // m_firing_spread field. Pure.
+        internal static float FiringSpreadHalfConeDeg(
+            float fireSpreadFraction, bool rebel,
+            int overloadDifficulty)
+        {
+            float frac = fireSpreadFraction;
+            if (frac < 0f) frac = 0f;
+            float floor = rebel ? 0f
+                : kMinFireSpread[
+                      MapLevel(overloadDifficulty)];
+            if (frac < floor) frac = floor;
+            float totalDeg = frac *
+                FireSpreadUnits(overloadDifficulty) /
+                65536f * 360f;
+            return totalDeg * 0.5f;
+        }
+
+        // Stock lead field value (set both
+        // AI_target_lead_scale and AI_target_lead_
+        // insane) so the delivered lead angle equals
+        // D3 lead_accuracy: stock multiplies by
+        // dl_aim_overall and double-counts the target
+        // diff, hence 2/overall. Trainee non-rebel is
+        // D3 zero lead; rebel Trainee also lands 0
+        // here (stock overall 0, named earmark).
+        // Pure.
+        internal static float LeadFieldScale(
+            float leadAccuracy, bool rebel,
+            int overloadDifficulty)
+        {
+            int d3 = MapLevel(overloadDifficulty);
+            if (leadAccuracy <= 0f)
+                return 0f;
+            if (d3 == 0 && !rebel)
+                return 0f;
+            float overall = kStockAimOverall[
+                StockIndex(overloadDifficulty)];
+            if (overall <= 0f)
+                return 0f;
+            return 2f * leadAccuracy / overall;
+        }
+
         internal static int CurrentDifficulty()
         {
             return (int)GameplayManager.DifficultyLevel;

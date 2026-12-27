@@ -924,6 +924,16 @@ namespace GameMod
             public float? Aggression;
             public float? Roaming;
             public float? Curiousity;
+            // Dec 26 2026 engine-fix slice 3: D3 raw
+            // fire_spread FRACTION (WeaponFire.cpp),
+            // parsed exact from ai.raw. The derived
+            // overload.firing_spread_deg above read the
+            // fraction as radians and capped at 15, so
+            // it cannot be inverted for the largest
+            // spreads; RobotAi prefers this raw value
+            // and only falls back to inverting the
+            // derived degrees on older sidecars.
+            public float? FireSpreadRaw;
         }
 
         // matcens[] record (contract section 4): pos plus the D3
@@ -11481,7 +11491,10 @@ namespace GameMod
                         out ai.Roaming) &&
                     GetNullableFloatInRange(raw,
                         "curiousity", 0f, 2f,
-                        out ai.Curiousity);
+                        out ai.Curiousity) &&
+                    GetNullableFloatInRange(raw,
+                        "fire_spread", 0f, 1f,
+                        out ai.FireSpreadRaw);
                 if (!rawOk)
                 {
                     refusal = where +

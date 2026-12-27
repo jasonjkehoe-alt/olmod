@@ -62,10 +62,12 @@ namespace GameMod
     // Boost slide unit is the anti-boost unit 1.25, so
     // trichord boost (25.8 m/s upgrade 0) stays above
     // trichord cruise (24.6) instead of dragging below
-    // it; sustained boost duty (44% heat cycle) averages
-    // ~25.1 m/s trichord vs the D3-model 24.0 at D3's
-    // slower 12.0 cruise -- the difference is exactly
-    // the kept 14.2 cruise.
+    // it. Dec 26 2026 slice 3: the boost forward unit
+    // is D3 x1.6 times the tank punch scalar
+    // (D3Economy: x1.8 above 90% tank, ramp to x1.0
+    // at 80%), and sustained duty is the D3 tank
+    // cycle 5 s burn / 2.5 s recharge = 67% (was the
+    // stock 44% heat cycle).
     //
     // Named limits: mouse-slide input (cc_mouse_raw
     // folded into the stock axes) is not in cc_move_vec,
@@ -226,9 +228,16 @@ namespace GameMod
                     z = ClampAxis(z * 1.2f);
                 }
                 bool boosting = ship.m_boosting;
-                float boostSpeed =
-                    player.m_unlock_boost_speed
-                        ? 1.75f : 1.6f;
+                // Slice 3 economy: D3 boost forward is
+                // x1.6 with the tank punch scalar on top
+                // (D3Economy, object.cpp). The stock
+                // boost-speed upgrade 1.75 does not
+                // apply on D3 levels (upgrade screen
+                // removed; an old save carrying it keeps
+                // only the stock direction weighting,
+                // magnitude is D3-true here).
+                float boostSpeed = D3Economy.kBoostForward *
+                    D3Economy.PunchScalarCurrent();
                 if (Player.CheatSmashy)
                     boostSpeed += 0.7f;
                 int opt = player.m_player_control_options
