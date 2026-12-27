@@ -69,6 +69,36 @@ namespace GameMod
     // cycle 5 s burn / 2.5 s recharge = 67% (was the
     // stock 44% heat cycle).
     //
+    // Dec 26 2026 slice 5: outdoor speed. D3 object.cpp
+    // ObjDoControl: if (OBJECT_OUTSIDE(obj))
+    // speed_scalar *= 1.3f, multiplying the whole thrust
+    // vector (all axes, afterburner forward included via
+    // movement_scalar). OBJECT_OUTSIDE is BOA room truth:
+    // roomnum is a terrain cell, not merely inside the
+    // terrain AABB. Converted equivalent, reusing the
+    // proven RotatingLights classification shape: bound
+    // sidecar terrain_bounds present, ship inside those
+    // bounds, at least one containing segment, and EVERY
+    // containing segment a terrain cube (16x8x16 AABB,
+    // SkyLightGate.IsTerrainCubeSize). The every-segment
+    // clause is load-bearing: terrain cubes overlap
+    // building interiors (L3 seg 4805 overlaps indoor
+    // 3108), so bounds or current-segment alone would
+    // speed the ship indoors. Indoor is exactly unchanged
+    // (scalar 1.0); no-terrain levels (L4/L14 sidecars:
+    // terrain_bounds null) never go outdoor. The scalar
+    // composes AFTER trichord stacking on the same
+    // moveDir: outdoor cruise 14.2x1.3=18.4 m/s one axis,
+    // trichord cruise 24.6x1.3=31.9, boost 17.3x1.3=22.5,
+    // trichord boost 25.8x1.3=33.5 (upgrade 0). Cruise
+    // control needs no separate path: cc_move_vec is the
+    // same axis input this consumer already reads, held
+    // or momentary, so a held cruise vector gets trichord
+    // stacking and the outdoor scalar like stick input.
+    // Classification cached: rescan only on level/segment
+    // change, >4 m moved, or 0.25 s elapsed (containing-
+    // segment scan is low-thousands of AABBs).
+    //
     // Named limits: mouse-slide input (cc_mouse_raw
     // folded into the stock axes) is not in cc_move_vec,
     // so a mouse-only diagonal gets no stacking (fails
@@ -99,7 +129,18 @@ namespace GameMod
         private static readonly float[] kFalloffSpd =
             new float[] { 0.02f, 0.01f, 0.35f, 0.5f };
 
+        // D3 outdoor thrust scalar (object.cpp).
+        internal const float kOutdoorScalar = 1.3f;
+        internal const float kOutdoorCacheS = 0.25f;
+        internal const float kOutdoorCacheMoveM = 4f;
+
         private static string s_loggedLevel;
+        private static bool s_outdoor;
+        private static bool s_outdoorKnown;
+        private static float s_outdoorCheckAt = -100f;
+        private static Vector3 s_outdoorPos;
+        private static int s_outdoorSeg = int.MinValue;
+        private static string s_outdoorLevel;
 
         private static float ClampAxis(float v)
         {
@@ -204,6 +245,92 @@ namespace GameMod
             return moveMag * slideForce / kShipDrag;
         }
 
+        // Pure (verifier): outdoor classification decision
+        // from counted containing segments. Mirrors
+        // RotatingLight.ClassifyOutdoor exactly.
+        internal static bool IsOutdoorPure(
+            bool hasTerrainBounds, bool insideBounds,
+            int containingCount, int terrainCount)
+        {
+            return hasTerrainBounds && insideBounds &&
+                containingCount > 0 &&
+                terrainCount == containingCount;
+        }
+
+        // Pure (verifier): indoor is exactly 1.0.
+        internal static float OutdoorScalar(bool outdoor)
+        {
+            return outdoor ? kOutdoorScalar : 1f;
+        }
+
+        // Pure (verifier): delivered terminal composing
+        // trichord move magnitude with outdoor scalar
+        // (thrust scaled, drag unchanged).
+        internal static float ShipTerminalSpeed(
+            float moveMag, float slideForce, bool outdoor)
+        {
+            return TerminalSpeed(moveMag, slideForce) *
+                OutdoorScalar(outdoor);
+        }
+
+        // Runtime classification, cached (see header).
+        // Fail-open indoor on any failure.
+        internal static bool IsOutdoorNow(PlayerShip ship,
+            string level)
+        {
+            try
+            {
+                Vector3 pos = ship.transform.position;
+                int seg = ship.SegmentIndex;
+                float now = Time.time;
+                bool fresh = s_outdoorKnown &&
+                    level == s_outdoorLevel &&
+                    seg == s_outdoorSeg &&
+                    now - s_outdoorCheckAt < kOutdoorCacheS &&
+                    (pos - s_outdoorPos).sqrMagnitude <
+                        kOutdoorCacheMoveM * kOutdoorCacheMoveM;
+                if (fresh)
+                    return s_outdoor;
+                D3Sidecar.SidecarData data = D3Sidecar.Get();
+                bool outdoor = false;
+                if (data != null && data.TerrainBounds != null &&
+                    data.IsInsideTerrainBounds(pos))
+                {
+                    Vector3[] sizes = RotatingLight
+                        .ContainingSegmentSizes(pos);
+                    int terrain = 0;
+                    foreach (Vector3 size in sizes)
+                    {
+                        if (SkyLightGate.IsTerrainCubeSize(size))
+                            terrain++;
+                    }
+                    outdoor = IsOutdoorPure(true, true,
+                        sizes.Length, terrain);
+                }
+                if (!s_outdoorKnown || outdoor != s_outdoor ||
+                    level != s_outdoorLevel)
+                {
+                    Debug.Log(kTag + " outdoor=" + outdoor +
+                        " on " + level + " seg=" + seg +
+                        " pos=" + pos + " (scalar " +
+                        OutdoorScalar(outdoor) + ")");
+                }
+                s_outdoor = outdoor;
+                s_outdoorKnown = true;
+                s_outdoorCheckAt = now;
+                s_outdoorPos = pos;
+                s_outdoorSeg = seg;
+                s_outdoorLevel = level;
+                return outdoor;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " outdoor classify failed " +
+                    "(fail open indoor): " + ex.Message);
+                return false;
+            }
+        }
+
         internal static void Apply(PlayerShip ship,
             ref Vector3 moveDir)
         {
@@ -247,9 +374,6 @@ namespace GameMod
                     : 1;
                 float scale = ThrustScale(x, y, z,
                     boosting, boostSpeed, opt);
-                if (scale == 1f)
-                    return;
-                moveDir = moveDir * scale;
                 string level = null;
                 try
                 {
@@ -258,6 +382,14 @@ namespace GameMod
                         : null;
                 }
                 catch (Exception) { }
+                // Slice 5 outdoor scalar composes after
+                // trichord stacking, including single-axis
+                // cruise/boost where trichord scale is 1.0.
+                float total = scale * OutdoorScalar(
+                    IsOutdoorNow(ship, level));
+                if (total == 1f)
+                    return;
+                moveDir = moveDir * total;
                 if (level != null &&
                     level != s_loggedLevel)
                 {
@@ -266,7 +398,8 @@ namespace GameMod
                         "active on " + level +
                         " (cruise unit " + kCruiseUnit +
                         ", 1-axis cruise kept, diagonal " +
-                        "sqrt2/sqrt3, boost slides full)");
+                        "sqrt2/sqrt3, boost slides full, " +
+                        "outdoor x" + kOutdoorScalar + ")");
                 }
             }
             catch (Exception ex)
