@@ -24,8 +24,12 @@ namespace GameMod
     //                       narrowed by this slice.
     //   AI_max_combat_speed / AI_approach_max_speed /
     //   AI_path_move_speed  D3 max_vel x SCALE (x attack %
-    //                       for combat), capped 12, then
-    //                       difficulty-netted (Track A,
+    //                       for combat), UNcapped since
+    //                       slice 6 (D3BotSpeed recomputes
+    //                       truth from raw fields; the
+    //                       sidecar derived values cap
+    //                       at 12), difficulty-netted
+    //                       (Track A,
     //                       Dec 16 2026): field = raw x
     //                       Diff_ai_speed / stock dl_*
     //                       scale, so the NET speed stock
@@ -265,31 +269,43 @@ namespace GameMod
                                         ai.FovDeg.Value);
             int difficulty =
                 D3Difficulty.CurrentDifficulty();
-            if (ai.CombatSpeed.HasValue)
+            // Slice 6: D3 truth speeds/circle from raw
+            // fields (D3BotSpeed), not the converter's
+            // capped/clamped derived values. Difficulty
+            // netting unchanged, so net delivered speed
+            // is D3 at every tier, boss 45 m/s included.
+            float? combatMps = D3BotSpeed.CombatMps(ai);
+            if (combatMps.HasValue)
                 robot.AI_max_combat_speed =
                     D3Difficulty.CombatFieldSpeed(
-                        ai.CombatSpeed.Value, difficulty);
-            if (ai.ApproachSpeed.HasValue)
+                        combatMps.Value, difficulty);
+            float? approachMps =
+                D3BotSpeed.ApproachMps(ai);
+            if (approachMps.HasValue)
                 robot.AI_approach_max_speed =
                     D3Difficulty.ApproachFieldSpeed(
-                        ai.ApproachSpeed.Value, difficulty,
+                        approachMps.Value, difficulty,
                         robot.m_is_melee);
-            if (ai.PathSpeed.HasValue)
+            float? pathMps = D3BotSpeed.PathMps(ai);
+            if (pathMps.HasValue)
                 robot.AI_path_move_speed =
                     D3Difficulty.PathFieldSpeed(
-                        ai.PathSpeed.Value, difficulty);
-            if (ai.DodgeSpeed.HasValue)
+                        pathMps.Value, difficulty);
+            float? dodgeMps = D3BotSpeed.DodgeMps(ai);
+            if (dodgeMps.HasValue)
                 robot.m_dodge_speed =
                     D3Difficulty.DodgeFieldSpeed(
-                        ai.DodgeSpeed.Value, difficulty);
-            if (ai.BackoffSpeed.HasValue)
+                        dodgeMps.Value, difficulty);
+            float? backoffMps = D3BotSpeed.BackoffMps(ai);
+            if (backoffMps.HasValue)
                 robot.AI_backoff_speed =
                     D3Difficulty.BackoffFieldSpeed(
-                        ai.BackoffSpeed.Value, difficulty);
-            if (ai.BackoffDist.HasValue)
+                        backoffMps.Value, difficulty);
+            float? circleM = D3BotSpeed.CircleM(ai);
+            if (circleM.HasValue)
                 robot.AI_max_backoff_dist =
                     D3Difficulty.CircleDist(
-                        ai.BackoffDist.Value, difficulty);
+                        circleM.Value, difficulty);
             if (ai.LegalBackoff.HasValue)
                 robot.AI_legal_BACKOFF = ai.LegalBackoff.Value;
             if (ai.LegalRunaway.HasValue)
@@ -384,6 +400,11 @@ namespace GameMod
             else
                 EvaderDriver.Attach(robot, ai, gname);
             s_latched[id] = ai;
+            // Slice 6 radius consumer: D3 generic size
+            // -> hitbox sphere (D3BotRadius). Reveal
+            // re-apply passes gname "latched", which the
+            // consumer ignores; its ticker holds size.
+            D3BotRadius.OnLatched(robot, gname, ai);
             Debug.Log(kTag + " " + gname + " via " + via +
                       " type=" + robot.robot_type +
                       " fov=" + robot.AI_fov +

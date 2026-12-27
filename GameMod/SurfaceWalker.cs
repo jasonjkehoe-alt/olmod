@@ -161,53 +161,29 @@ namespace GameMod
             return (axis == 0 || axis == 3) ? 1f : -1f;
         }
 
-        // Level scale recovered per record, never a
-        // hardcoded 0.20: combat_speed is max_vel x
-        // attack% x scale; approach_speed is max_vel x
-        // scale (converter ai_record derivations).
+        // Level scale / flee / accel truth (slice 6:
+        // D3BotSpeed owns derivation from raw fields;
+        // walker max_velocity is difficulty-exempt in
+        // D3, AImain AIInit, so no difficulty scalar
+        // is applied to walker speeds here).
         internal static float? RecoverScale(
             D3Sidecar.RobotAiRecord ai)
         {
-            if (ai == null)
-                return null;
-            if (ai.MaxVelRaw.HasValue &&
-                ai.MaxVelRaw.Value > 0f &&
-                ai.AttackVelPercent.HasValue &&
-                ai.AttackVelPercent.Value > 0f &&
-                ai.CombatSpeed.HasValue &&
-                ai.CombatSpeed.Value > 0f)
-                return ai.CombatSpeed.Value /
-                    (ai.MaxVelRaw.Value *
-                     ai.AttackVelPercent.Value);
-            if (ai.MaxVelRaw.HasValue &&
-                ai.MaxVelRaw.Value > 0f &&
-                ai.ApproachSpeed.HasValue &&
-                ai.ApproachSpeed.Value > 0f)
-                return ai.ApproachSpeed.Value /
-                    ai.MaxVelRaw.Value;
-            return null;
+            return D3BotSpeed.RecordScale(ai);
         }
 
         internal static float? FleeSpeedMps(
             D3Sidecar.RobotAiRecord ai)
         {
-            float? scale = RecoverScale(ai);
-            if (!scale.HasValue ||
-                !ai.FleeVelPercent.HasValue)
-                return null;
-            return ai.MaxVelRaw.Value *
-                   ai.FleeVelPercent.Value * scale.Value;
+            float? backoff = D3BotSpeed.BackoffMps(ai);
+            return backoff.HasValue
+                ? (float?)Math.Abs(backoff.Value) : null;
         }
 
         internal static float? AccelMps2(
             D3Sidecar.RobotAiRecord ai)
         {
-            float? scale = RecoverScale(ai);
-            if (!scale.HasValue ||
-                !ai.MaxDeltaVel.HasValue ||
-                ai.MaxDeltaVel.Value <= 0f)
-                return null;
-            return ai.MaxDeltaVel.Value * scale.Value;
+            return D3BotSpeed.AccelMps2(ai);
         }
 
         // Tangent projection (aipath.cpp walker dir):
@@ -337,18 +313,22 @@ namespace GameMod
                 return;
             m_aiType = ai.AiType;
             m_subtype = ai.MovementSubtype;
-            m_attackSpeed = ai.CombatSpeed.HasValue
-                ? ai.CombatSpeed.Value : 0f;
+            float? combatTruth = D3BotSpeed.CombatMps(ai);
+            m_attackSpeed = combatTruth.HasValue
+                ? combatTruth.Value : 0f;
             float? flee = SurfaceWalker.FleeSpeedMps(ai);
             m_fleeSpeed = flee.HasValue
                 ? flee.Value : m_attackSpeed;
-            m_wanderSpeed = ai.ApproachSpeed.HasValue &&
-                            ai.ApproachSpeed.Value > 0f
-                ? ai.ApproachSpeed.Value : m_attackSpeed;
+            float? approachTruth =
+                D3BotSpeed.ApproachMps(ai);
+            m_wanderSpeed = approachTruth.HasValue &&
+                            approachTruth.Value > 0f
+                ? approachTruth.Value : m_attackSpeed;
             float? accel = SurfaceWalker.AccelMps2(ai);
             m_accel = accel.HasValue ? accel.Value : 0f;
-            m_circleM = ai.BackoffDist.HasValue
-                ? ai.BackoffDist.Value : 0f;
+            float? circleTruth = D3BotSpeed.CircleM(ai);
+            m_circleM = circleTruth.HasValue
+                ? circleTruth.Value : 0f;
             m_aggression = ai.Aggression.HasValue
                 ? ai.Aggression.Value : 0f;
             m_roaming = ai.Roaming.HasValue

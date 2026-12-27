@@ -5306,12 +5306,14 @@ namespace GameMod
         private static float ObjectiveSpeedMps(Robot robot)
         {
             D3Sidecar.RobotAiRecord ai;
+            float? pathTruth = null;
             if (robot != null &&
-                RobotAi.TryGetAi(robot, out ai) &&
-                ai.PathSpeed.HasValue)
+                RobotAi.TryGetAi(robot, out ai))
+                pathTruth = D3BotSpeed.PathMps(ai);
+            if (pathTruth.HasValue)
                 return ObjectiveSpeedMps(
                     D3Difficulty.ObjectivePathSpeed(
-                        ai.PathSpeed.Value,
+                        pathTruth.Value,
                         D3Difficulty.CurrentDifficulty()));
             return kObjectiveSpeed;
         }

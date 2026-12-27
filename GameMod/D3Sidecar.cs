@@ -942,6 +942,12 @@ namespace GameMod
             // no body turn). D3BotTurn owns the
             // constant-rate consumer.
             public float? MaxTurnRateRaw;
+            // Dec 26 2026 engine-fix slice 6: D3 raw
+            // dodge_vel_percent (ai.raw, emitted since
+            // Wave 3). The derived dodge_speed is capped
+            // at 8 m/s in the converter; D3BotSpeed
+            // recomputes the truth from this percent.
+            public float? DodgeVelPercent;
         }
 
         // matcens[] record (contract section 4): pos plus the D3
@@ -11397,17 +11403,17 @@ namespace GameMod
                 GetNullableFloatInRange(ov, "fov_deg", 0f, 360f,
                     out ai.FovDeg) &&
                 GetNullableFloatInRange(ov, "combat_speed", 0f,
-                    12f, out ai.CombatSpeed) &&
+                    60f, out ai.CombatSpeed) &&
                 GetNullableFloatInRange(ov, "approach_speed", 0f,
-                    12f, out ai.ApproachSpeed) &&
+                    60f, out ai.ApproachSpeed) &&
                 GetNullableFloatInRange(ov, "path_speed", 0f,
-                    12f, out ai.PathSpeed) &&
+                    60f, out ai.PathSpeed) &&
                 GetNullableFloatInRange(ov, "dodge_speed", 0f,
-                    8f, out ai.DodgeSpeed) &&
+                    40f, out ai.DodgeSpeed) &&
                 GetNullableFloatInRange(ov, "backoff_speed",
-                    -12f, 0f, out ai.BackoffSpeed) &&
+                    -60f, 0f, out ai.BackoffSpeed) &&
                 GetNullableFloatInRange(ov, "backoff_dist", 0f,
-                    20f, out ai.BackoffDist) &&
+                    60f, out ai.BackoffDist) &&
                 GetNullableBool(ov, "legal_backoff",
                     out ai.LegalBackoff) &&
                 GetNullableBool(ov, "legal_runaway",
@@ -11505,7 +11511,10 @@ namespace GameMod
                         out ai.FireSpreadRaw) &&
                     GetNullableFloatInRange(raw,
                         "max_turn_rate", 0f, 131072f,
-                        out ai.MaxTurnRateRaw);
+                        out ai.MaxTurnRateRaw) &&
+                    GetNullableFloatInRange(raw,
+                        "dodge_vel_percent", 0f, 4f,
+                        out ai.DodgeVelPercent);
                 if (!rawOk)
                 {
                     refusal = where +

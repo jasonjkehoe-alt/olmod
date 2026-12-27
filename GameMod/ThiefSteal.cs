@@ -1635,12 +1635,16 @@ namespace GameMod
                 if (c.HasValue)
                     circleM = D3Difficulty.CircleDist(
                         c.Value, diff);
-                if (ai.CombatSpeed.HasValue)
+                float? combatTruth =
+                    D3BotSpeed.CombatMps(ai);
+                if (combatTruth.HasValue)
                     combat = D3Difficulty.EvaderGoalSpeed(
-                        ai.CombatSpeed.Value, diff);
-                flee = ai.BackoffSpeed.HasValue
+                        combatTruth.Value, diff);
+                float? backoffTruth =
+                    D3BotSpeed.BackoffMps(ai);
+                flee = backoffTruth.HasValue
                     ? D3Difficulty.EvaderGoalSpeed(
-                        Math.Abs(ai.BackoffSpeed.Value),
+                        Math.Abs(backoffTruth.Value),
                         diff)
                     : combat;
                 float? a = EvaderDriver.AccelMps2(ai);

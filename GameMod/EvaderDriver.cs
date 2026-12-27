@@ -153,20 +153,21 @@ namespace GameMod
     //     normal speed (AIGame.cpp:10609-10637;
     //     collide-explode is BotWeapons/carrier).
     //   - Compensation class (delivered = D3, not
-    //     input identity): converter backoff_dist is
-    //     circle x scale clamped 2-20 m, so small
-    //     circles were inflated (Nomad 5 -> 2 m vs
-    //     D3 1.0 m, old scratch 8 -> 2 vs 1.6) and
-    //     RecordScale/accel inherited the distortion.
-    //     Scale is now recovered from uncapped
-    //     derived fields (approach/combat below the
-    //     12 m/s cap, else interior backoff/circle);
-    //     circle_m = raw x scale with the 20 m
-    //     ceiling clamp retained as a named converter
-    //     earmark (Spyhunter 40 -> 20, Stinger
-    //     22 -> 20). Speed caps likewise retained:
-    //     delivered approach ratios are reported by
-    //     the verifier, not hidden. Turrets
+    //     input identity): converter derived speeds cap
+    //     at 12 m/s (dodge 8) and circle clamps 2-20 m.
+    //     Slice 2 compensated the circle floor and
+    //     retained the caps/ceiling as earmarks; slice 6
+    //     retires them -- D3BotSpeed recomputes combat/
+    //     normal/flee/dodge/circle/accel truth from the
+    //     raw generic fields (boss combat 45 m/s,
+    //     Spyhunter circle 40 m, Nomad circle 1 m all
+    //     delivered), scale recovered per record with
+    //     the sight-distance rescue (Joshbot accel was
+    //     10x truth under the old clamped-circle scale
+    //     fallback). Circle bands use the D3 GAP
+    //     distance (centre - bot size - player size,
+    //     AImain dist_to_target_actual) with the slice 6
+    //     D3 radius, not centre distance. Turrets
     //     (ai_type 4 / movement 0) never attach a
     //     goal kind; walkers stay SurfaceWalker;
     //     objective bots keep SuppressGoal.
@@ -279,10 +280,9 @@ namespace GameMod
         internal const float kSkiffWanderCircleD3 = 15.0f;
         internal const float kStalkerWanderD3 = 50.0f;
         internal const float kGuardHoldD3 = 5.0f;
-        // Converter speed cap / circle ceiling (named
-        // earmarks retained, header compensation).
-        internal const float kSpeedCapMps = 12.0f;
-        internal const float kCircleCeilingM = 20.0f;
+        // Converter caps are retired (slice 6 header);
+        // D3BotSpeed owns truth + legacy cap constants
+        // for exactness tests only.
         // Pyro-GL size 6.676 D3 units x scale (BotMelee
         // precedent), contact centre distance addend.
         internal const float kPlayerSizeM = 1.3352f;
@@ -575,30 +575,14 @@ namespace GameMod
                        ai.MovementType);
         }
 
-        // Circle distance in metres, compensated
-        // (slice 2 header): raw circle x recovered
-        // scale, 20 m ceiling clamp retained. The old
-        // backoff_dist read inflated every circle
-        // under 10 D3 units to the 2 m floor. Null
-        // when the D3 circle distance is 0/absent.
+        // Circle distance truth in metres (slice 6):
+        // raw circle x scale, no floor/ceiling.
+        // D3BotSpeed owns the derivation; this wrapper
+        // keeps the slice 2 harness surface.
         internal static float? CircleDistM(
             D3Sidecar.RobotAiRecord ai)
         {
-            if (ai == null ||
-                !ai.CircleDistanceRaw.HasValue ||
-                ai.CircleDistanceRaw.Value <= 0f)
-                return null;
-            float? scale = RecordScale(ai);
-            if (!scale.HasValue)
-            {
-                if (ai.BackoffDist.HasValue &&
-                    ai.BackoffDist.Value > 0f)
-                    return ai.BackoffDist.Value;
-                return null;
-            }
-            float m = ai.CircleDistanceRaw.Value *
-                      scale.Value;
-            return Math.Min(m, kCircleCeilingM);
+            return D3BotSpeed.CircleM(ai);
         }
 
         internal static float GetAroundRadiusM(float circleM)
@@ -606,63 +590,31 @@ namespace GameMod
             return kGetAroundFactor * circleM;
         }
 
-        // Level scale recovered per record from
-        // uncapped derived fields (slice 2
-        // compensation): approach = max_vel x scale
-        // and combat = max_vel x attack% x scale are
-        // exact below the converter 12 m/s cap;
-        // backoff/circle is exact only strictly
-        // inside the 2-20 m clamp. Fallback is the
-        // old backoff/circle ratio (ceiling-clamped
-        // circles keep their delivered 20 m). Never a
-        // hardcoded constant.
+        // Level scale recovered per record (D3BotSpeed
+        // header: exact fields, then sight rescue,
+        // never the clamped-circle ratio).
         internal static float? RecordScale(
             D3Sidecar.RobotAiRecord ai)
         {
-            if (ai == null)
-                return null;
-            if (ai.ApproachSpeed.HasValue &&
-                ai.MaxVelRaw.HasValue &&
-                ai.MaxVelRaw.Value > 0f &&
-                ai.ApproachSpeed.Value > 0f &&
-                ai.ApproachSpeed.Value <
-                    kSpeedCapMps - 0.001f)
-                return ai.ApproachSpeed.Value /
-                       ai.MaxVelRaw.Value;
-            if (ai.CombatSpeed.HasValue &&
-                ai.MaxVelRaw.HasValue &&
-                ai.MaxVelRaw.Value > 0f &&
-                ai.AttackVelPercent.HasValue &&
-                ai.AttackVelPercent.Value > 0f &&
-                ai.CombatSpeed.Value > 0f &&
-                ai.CombatSpeed.Value <
-                    kSpeedCapMps - 0.001f)
-                return ai.CombatSpeed.Value /
-                       (ai.MaxVelRaw.Value *
-                        ai.AttackVelPercent.Value);
-            if (ai.CircleDistanceRaw.HasValue &&
-                ai.CircleDistanceRaw.Value > 0f &&
-                ai.BackoffDist.HasValue &&
-                ai.BackoffDist.Value > 0f)
-                return ai.BackoffDist.Value /
-                       ai.CircleDistanceRaw.Value;
-            return null;
+            return D3BotSpeed.RecordScale(ai);
         }
 
-        // Acceleration cap m/s^2: raw max_delta_vel is
-        // D3 units/s^2; level scale is recovered per
-        // record as backoff_dist / circle_distance (both
-        // sidecar-carried), never a hardcoded 0.20.
+        // Acceleration cap m/s^2 (D3BotSpeed).
         internal static float? AccelMps2(
             D3Sidecar.RobotAiRecord ai)
         {
-            if (ai == null || !ai.MaxDeltaVel.HasValue ||
-                ai.MaxDeltaVel.Value <= 0f)
-                return null;
-            float? scale = RecordScale(ai);
-            if (!scale.HasValue)
-                return null;
-            return ai.MaxDeltaVel.Value * scale.Value;
+            return D3BotSpeed.AccelMps2(ai);
+        }
+
+        // D3 gap distance: centre distance minus bot
+        // and player sizes, floored at 0 (AImain
+        // dist_to_target_actual). Pure.
+        internal static float GapDistM(float centreDistM,
+            float botSizeM)
+        {
+            float gap = centreDistM - Math.Max(0f, botSizeM)
+                        - kPlayerSizeM;
+            return gap > 0f ? gap : 0f;
         }
 
         // Effective dodge probability at a difficulty:
@@ -886,23 +838,29 @@ namespace GameMod
                 // in this path). Fallback: RobotAi already
                 // difficulty-netted the field; convert it
                 // back to the D3 goal velocity.
-                m_combatSpeed = ai.CombatSpeed.HasValue
+                float? combatTruth =
+                    D3BotSpeed.CombatMps(ai);
+                m_combatSpeed = combatTruth.HasValue
                     ? D3Difficulty.EvaderGoalSpeed(
-                          ai.CombatSpeed.Value, difficulty)
+                          combatTruth.Value, difficulty)
                     : D3Difficulty.CombatGoalFromField(
                           m_robot.AI_max_combat_speed,
                           difficulty);
-                m_fleeSpeed = ai.BackoffSpeed.HasValue
+                float? backoffTruth =
+                    D3BotSpeed.BackoffMps(ai);
+                m_fleeSpeed = backoffTruth.HasValue
                     ? D3Difficulty.EvaderGoalSpeed(
-                          Math.Abs(ai.BackoffSpeed.Value),
+                          Math.Abs(backoffTruth.Value),
                           difficulty)
                     : m_combatSpeed;
                 // Normal (GF_SPEED_NORMAL) goal velocity:
                 // max_vel x scale, difficulty scalar
                 // alone (direct velocity path).
-                m_normalSpeed = ai.ApproachSpeed.HasValue
+                float? approachTruth =
+                    D3BotSpeed.ApproachMps(ai);
+                m_normalSpeed = approachTruth.HasValue
                     ? D3Difficulty.EvaderGoalSpeed(
-                          ai.ApproachSpeed.Value, difficulty)
+                          approachTruth.Value, difficulty)
                     : m_combatSpeed;
                 m_accel = EvaderDriver.AccelMps2(ai).Value;
                 EnforceLegality();
@@ -910,8 +868,12 @@ namespace GameMod
             if (dodge)
             {
                 m_dodgePercent = ai.DodgePercent.Value;
+                float? dodgeTruth =
+                    D3BotSpeed.DodgeMps(ai);
                 m_dodgeSpeed = D3Difficulty.DodgeGoalSpeed(
-                    ai.DodgeSpeed.Value, difficulty);
+                    dodgeTruth.HasValue
+                        ? dodgeTruth.Value
+                        : ai.DodgeSpeed.Value, difficulty);
                 m_fovCos = ai.FovCos.HasValue
                     ? ai.FovCos.Value : -1f;
                 m_lifePreservation =
@@ -1066,8 +1028,13 @@ namespace GameMod
                 float dist = toTarget.magnitude;
                 if (dist < 0.01f)
                     return;
+                // Slice 6: D3 circle bands are GAP
+                // distances (header), with the D3 bot
+                // radius; centre dist still steers.
+                float gap = EvaderDriver.GapDistM(dist,
+                    BotSizeM());
                 m_inCircle = EvaderDriver.NextInCircle(
-                    m_inCircle, dist, m_circleM);
+                    m_inCircle, gap, m_circleM);
                 if (!m_inCircle)
                 {
                     // MOVE_RELATIVE outside circle: toward
@@ -1084,7 +1051,7 @@ namespace GameMod
                     return;
                 }
                 Vector3 dir;
-                if (dist < EvaderDriver.kFleeBandFactor *
+                if (gap < EvaderDriver.kFleeBandFactor *
                            m_circleM)
                 {
                     // MOVE_RELATIVE flee band.
@@ -1112,14 +1079,14 @@ namespace GameMod
                 float radius =
                     EvaderDriver.GetAroundRadiusM(m_circleM);
                 if (m_kind != EvaderDriver.kKindMelee &&
-                    dist < radius)
+                    gap < radius)
                 {
                     Vector3 avoid = AvoidDir(pos, rb);
                     if (avoid != Vector3.zero)
                     {
                         float scale =
                             EvaderDriver.kGetAroundInfluence *
-                            (radius - dist) / radius;
+                            (radius - gap) / radius;
                         dir = dir + avoid * scale;
                     }
                 }
@@ -1137,9 +1104,30 @@ namespace GameMod
 
         private float BotSizeM()
         {
-            Collider col = GetComponent<Collider>();
-            if (col != null)
-                return col.bounds.extents.magnitude;
+            // Slice 6: D3 generic radius (latched by
+            // D3BotRadius), not collider bounds extents
+            // magnitude (sqrt(3) x sphere radius, the
+            // old overestimate). Fallback: hitbox sphere
+            // world radius, then 0.
+            float? size = D3BotRadius.SizeFor(m_robot);
+            if (size.HasValue)
+                return size.Value;
+            foreach (SphereCollider col in
+                     GetComponentsInChildren<
+                         SphereCollider>(true))
+            {
+                if (col != null &&
+                    D3BotRadius.IsHitboxCollider(
+                        col.gameObject.layer, col.isTrigger,
+                        col.gameObject.name))
+                {
+                    Vector3 ls = col.transform.lossyScale;
+                    float m = Math.Max(Math.Abs(ls.x),
+                        Math.Max(Math.Abs(ls.y),
+                                 Math.Abs(ls.z)));
+                    return col.radius * m;
+                }
+            }
             return 0f;
         }
 
@@ -1479,10 +1467,7 @@ namespace GameMod
             Vector3 dpoint = projPos + proj * motion;
             Vector3 dodgeVec = pos - dpoint;
             float closest = dodgeVec.magnitude;
-            float botRadius = 0f;
-            Collider col = GetComponent<Collider>();
-            if (col != null)
-                botRadius = col.bounds.extents.magnitude;
+            float botRadius = BotSizeM();
             float maxDist = Math.Max(
                 EvaderDriver.kDodgeSizeMultiplier * botRadius,
                 EvaderDriver.kMinDodgeDistD3 * m_scale);
