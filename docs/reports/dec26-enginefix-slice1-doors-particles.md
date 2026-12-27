@@ -3,7 +3,7 @@
 Jason go Dec 26 2026 fix-all ranked, staged only, deploy per unit
 later. **Staged unit: DLL `06FCA5619AE04FC0F029CA6B81B1548FE4EDD861D371134C238D76DBD5644BC0`,
 6,999,552 B, `D:\dec26-enginefix1-staged\GameMod.dll`, branch
-`dec26-enginefix-slice1-doors-particles-2026-12-26` @ `c8346e6`
+`dec26-enginefix-slice1-doors-particles-2026-12-26` @ `4253823`
 (worktree `D:\dec26-enginefix1-olmod-wt`). Not deployed, saves
 untouched, game never launched, olmod-d3 push held, private
 origin branch push only. Not flight-proven; engine proof owed
