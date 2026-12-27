@@ -948,6 +948,12 @@ namespace GameMod
             // at 8 m/s in the converter; D3BotSpeed
             // recomputes the truth from this percent.
             public float? DodgeVelPercent;
+            // Dec 26 overnight slice B: D3 AIGame
+            // script class (ai.script_class, converter
+            // generic-page capture). Null on older
+            // sidecars = EvaderDriver embedded census
+            // table by gname (named earmark).
+            public string ScriptClass;
         }
 
         // matcens[] record (contract section 4): pos plus the D3
@@ -11545,6 +11551,17 @@ namespace GameMod
                     }
                     ai.MovementSubtype = ms;
                 }
+            }
+            JToken sc = obj["script_class"];
+            if (sc != null && sc.Type != JTokenType.Null)
+            {
+                if (sc.Type != JTokenType.String)
+                {
+                    refusal = where +
+                        " ai.script_class malformed";
+                    return false;
+                }
+                ai.ScriptClass = (string)sc;
             }
             rec = ai;
             return true;

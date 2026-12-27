@@ -261,6 +261,16 @@ namespace GameMod
         internal const int kKindAisNest = 7;
         internal const int kKindAisSkiff = 8;
         internal const int kKindAisGetTo = 9;
+        // Dec 26 overnight slice B AIS script kinds
+        // (AIGame.cpp census): the generic circle
+        // earmark is replaced per script class.
+        internal const int kKindAisStinger = 10;
+        internal const int kKindAisSixgun = 11;
+        internal const int kKindAisSpyHunter = 12;
+        internal const int kKindAisMantaRay = 13;
+        // Stinger melee switch distance: 50 D3 units
+        // (AIGame.cpp Stinger::DoInterval) x 0.20.
+        internal const float kStingerMeleeDistM = 10.0f;
         // Pure action decisions (verifier 1-D sim).
         internal const int kActNone = 0;
         internal const int kActApproach = 1;
@@ -346,6 +356,52 @@ namespace GameMod
                    ai.WeaponRangeM.Value > 0f;
         }
 
+        // D3 AIGame script class: sidecar ai.script_class
+        // when present (converter generic-page capture,
+        // slice B); otherwise the embedded census table
+        // for the circle-earmark types on current
+        // sidecars (named earmark, retires on reconvert
+        // -- radius-table precedent). Pure.
+        internal static string ScriptClassFor(
+            D3Sidecar.RobotAiRecord ai, string gname)
+        {
+            if (ai != null &&
+                !string.IsNullOrEmpty(ai.ScriptClass))
+                return ai.ScriptClass;
+            switch (gname)
+            {
+                case "Stinger":
+                case "stinger(CED)":
+                case "SewerStinger":
+                case "L15 Stinger":
+                case "L11 Stinger Boss":
+                    return "Stinger";
+                case "Sixgun":
+                case "L11 Sixgun Boss":
+                    return "Sixgun";
+                case "Spyhunter":
+                    return "SpyHunter";
+                case "Manta Ray":
+                    return "MantaRay";
+                case "Hood":
+                    return "Skiff";
+                default:
+                    return null;
+            }
+        }
+
+        // Stinger mode (AIGame.cpp Stinger::DoInterval):
+        // melee when close (<50 D3 units = 10 m) or hurt
+        // (shields < HP/3 + rand*HP/10; deterministic
+        // 1/3 here, random flip timer 7-10 s is a named
+        // earmark). Pure.
+        internal static bool StingerMeleeMode(
+            float distM, float hpFrac)
+        {
+            return distM < kStingerMeleeDistM ||
+                   hpFrac < 1.0f / 3.0f;
+        }
+
         // Pure kind dispatch (slice 2, header): data
         // signature only, plus the two bespoke thief
         // exclusions. Turret class and walkers never
@@ -375,6 +431,23 @@ namespace GameMod
             if (gname == "superthief" ||
                 gname == "Thiefbot")
                 return kKindNone;
+            // Slice B: script class decides first for
+            // the classes whose D3 goal logic differs
+            // from generic circle bands. Hood's class
+            // is Skiff (existing consumer); the other
+            // four get their own kinds below.
+            string scriptClass = ScriptClassFor(ai, gname);
+            if (scriptClass == "Stinger")
+                return kKindAisStinger;
+            if (scriptClass == "Sixgun")
+                return kKindAisSixgun;
+            if (scriptClass == "SpyHunter")
+                return kKindAisSpyHunter;
+            if (scriptClass == "MantaRay")
+                return kKindAisMantaRay;
+            if (scriptClass == "Skiff" &&
+                HasRangedWeapon(ai))
+                return kKindAisSkiff;
             if (IsAisGenericGoal(ai, gname))
                 return kKindAisCircle;
             bool ranged = HasRangedWeapon(ai);
@@ -415,6 +488,13 @@ namespace GameMod
                 case kKindAisNest: return "ais-nest";
                 case kKindAisSkiff: return "ais-skiff";
                 case kKindAisGetTo: return "ais-getto";
+                case kKindAisStinger:
+                    return "ais-stinger";
+                case kKindAisSixgun: return "ais-sixgun";
+                case kKindAisSpyHunter:
+                    return "ais-spyhunter";
+                case kKindAisMantaRay:
+                    return "ais-mantaray";
                 default: return "none";
             }
         }
@@ -556,6 +636,64 @@ namespace GameMod
                 case kKindAisGetTo:
                     return distTarget > contactM
                         ? kActApproach : kActHold;
+                case kKindAisStinger:
+                    // Ranged Evader1 bands far; melee
+                    // charge inside 10 m (hurt switch
+                    // is StingerMeleeMode, runtime hp
+                    // feed is a named earmark).
+                    if (distTarget <
+                        kStingerMeleeDistM)
+                        return distTarget > contactM
+                            ? kActApproach : kActHold;
+                    if (distTarget >
+                        1.5f * circleM)
+                        return kActApproach;
+                    if (distTarget <
+                        kFleeBandFactor * circleM)
+                        return kActRetreat;
+                    return kActStrafe;
+                case kKindAisSixgun:
+                    // Dormant until woken (fired/near/
+                    // hit notify in D3; stale-target
+                    // hold approximates dormant here,
+                    // weapon-disable-while-dormant is
+                    // a named earmark), then
+                    // MOVE_RELATIVE bands.
+                    if (targetAgeS > kScriptStaleS)
+                        return kActHold;
+                    if (distTarget >
+                        1.5f * circleM)
+                        return kActApproach;
+                    if (distTarget <
+                        kFleeBandFactor * circleM)
+                        return kActRetreat;
+                    return kActStrafe;
+                case kKindAisSpyHunter:
+                    // NORMAL wander unseen; ATTACK
+                    // Evader1 bands seen. BOMB_ATTACK
+                    // (EMD-hit ticking bomb) is a
+                    // named earmark.
+                    if (targetAgeS > kScriptStaleS)
+                        return kActWander;
+                    if (distTarget >
+                        1.5f * circleM)
+                        return kActApproach;
+                    if (distTarget <
+                        kFleeBandFactor * circleM)
+                        return kActRetreat;
+                    return kActStrafe;
+                case kKindAisMantaRay:
+                    // Squad get-around-obj + wander;
+                    // single-bot bands here, squad /
+                    // leader formation is a named
+                    // earmark (Skiff precedent).
+                    if (targetAgeS > kScriptStaleS)
+                        return kActWander;
+                    if (distTarget < getAroundM)
+                        return kActRetreat;
+                    if (distTarget > standoffM)
+                        return kActApproach;
+                    return kActStrafe;
                 default:
                     return kActNone;
             }
@@ -675,6 +813,10 @@ namespace GameMod
                 kind == kKindEvader ||
                 kind == kKindAisCircle ||
                 kind == kKindGuard ||
+                kind == kKindAisStinger ||
+                kind == kKindAisSixgun ||
+                kind == kKindAisSpyHunter ||
+                kind == kKindAisMantaRay ||
                 (kind == kKindMelee &&
                  !IsMeleeFlagged(ai));
             if (goal && needsCircle &&
@@ -1263,7 +1405,20 @@ namespace GameMod
                         (m_kind ==
                              EvaderDriver.kKindAisNest ||
                          m_kind ==
-                             EvaderDriver.kKindAisSkiff)
+                             EvaderDriver.kKindAisSkiff ||
+                         m_kind ==
+                             EvaderDriver.kKindAisMantaRay ||
+                         ((m_kind ==
+                               EvaderDriver
+                                   .kKindAisSixgun ||
+                           m_kind ==
+                               EvaderDriver
+                                   .kKindAisSpyHunter ||
+                           m_kind ==
+                               EvaderDriver
+                                   .kKindAisStinger) &&
+                          dist >= EvaderDriver
+                              .kStingerMeleeDistM))
                         ? standoff : contact;
                     Steer(rb, toTarget / dist,
                           EvaderDriver.BrakingSpeed(

@@ -1096,7 +1096,10 @@ namespace GameMod
             return false;
         }
 
-        private static AudioClip LoadEmbeddedClip(string name)
+        // Dec 26 overnight slice B: shared embedded
+        // D3 clip loader (voice/anim/melee consumers
+        // fall back here when the poc lacks the clip).
+        internal static AudioClip LoadEmbeddedClip(string name)
         {
             string res = "GameMod.Resources.botclip_" +
                 name.ToLowerInvariant() + ".wav";

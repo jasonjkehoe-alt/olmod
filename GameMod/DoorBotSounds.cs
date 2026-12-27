@@ -336,6 +336,24 @@ namespace GameMod
                 Debug.Log(kTag + " LoadClip " + name +
                     " failed (fail open): " + ex.Message);
             }
+            // Dec 26 overnight slice B audio closure:
+            // poc-missing bot voice clips are embedded
+            // in the DLL (botclip_<lower>.wav).
+            try
+            {
+                AudioClip embedded =
+                    BotWeapons.LoadEmbeddedClip(name);
+                if (embedded != null)
+                {
+                    s_clips[name] = embedded;
+                    return true;
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " embedded clip " + name +
+                    " failed (fail open): " + ex.Message);
+            }
             return false;
         }
 
