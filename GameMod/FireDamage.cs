@@ -11,9 +11,15 @@
 // from the jets' positions, never hand-fed: center = centroid of the
 // jet bases; radius = max horizontal distance from the centroid to any
 // jet base + kZoneMargin. Same rate (6.0 dmg / 0.5 s), ONE hit per tick
-// (not per jet), same player-only rule, same stop-when-fire-out rule
-// (zone live iff at least one jet GO is still activeSelf -- the script
-// deactivates all jets together, so "all off" IS "fire out").
+// (not per jet), same player-only rule, same stop-when-fire-out rule.
+// GATE (Dec 27 2026): zone live iff any tracked fire spewer at the
+// jets is ON (SpewerState -- the same state that drives the visible
+// flames). Jet activeSelf is only the fallback when no fire spewers
+// are tracked: since the Dec 24 spewer consumer claimed the jets,
+// emission toggles without SetActive, and the jet GO stays active
+// from load until the stock DEACTIVATE wiring fires on both fire
+// switches -- so activeSelf alone burned the player with the flames
+// visibly gone (before the trap, and after switch proximity).
 //
 // D3 NUMBERS (all read from D3 data on disk, Dec 2 2026 -- see the
 // fire-damage report for the full sourcing):
@@ -306,20 +312,27 @@ namespace GameMod
                     if (jetGo != null && jetGo.activeSelf)
                         activeCount++;
                 }
-                bool zoneActive = activeCount > 0;
+                bool anyFireOn;
+                bool hasTrackedFire =
+                    SpewerState.TryGetFireStateNear(
+                        s_zoneCenter, s_zoneRadius,
+                        out anyFireOn);
+                bool zoneActive = SpewerState.FireZoneLive(
+                    hasTrackedFire, anyFireOn,
+                    activeCount > 0);
                 if (!zoneActive)
                 {
                     if (s_zoneWasActive)
                     {
                         s_zoneWasActive = false;
-                        Debug.Log(kTag + " fire out (all " + s_jetGos.Count + " jets off) -- damage stopped");
+                        Debug.Log(kTag + " fire out (" + (hasTrackedFire ? "fire spewers OFF" : "all " + s_jetGos.Count + " jets off") + ") -- damage stopped");
                     }
                     return;
                 }
                 if (!s_zoneWasActive)
                 {
                     s_zoneWasActive = true;
-                    Debug.Log(kTag + " fire back on (" + activeCount + "/" + s_jetGos.Count + " jets on) -- damage resumed");
+                    Debug.Log(kTag + " fire back on (" + (hasTrackedFire ? "fire spewers ON" : activeCount + "/" + s_jetGos.Count + " jets on") + ") -- damage resumed");
                 }
                 PlayerShip ship = GameManager.m_player_ship;
                 if (ship == null)
@@ -340,6 +353,8 @@ namespace GameMod
                             break;
                         }
                     }
+                    if (ownerGo == null && s_jetGos.Count > 0)
+                        ownerGo = s_jetGos[0];
                     var di = new DamageInfo
                     {
                         damage = kDamagePerTick,
