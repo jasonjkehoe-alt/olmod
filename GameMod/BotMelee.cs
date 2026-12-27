@@ -276,6 +276,9 @@ namespace GameMod
                 clip != null)
                 return clip;
             clip = PocPreload.Clip(clipName);
+            if (clip == null)
+                clip = BotWeapons.LoadEmbeddedClip(
+                    clipName);
             s_clips[clipName] = clip;
             if (clip == null)
                 Debug.Log(kTag + " clip " + clipName +

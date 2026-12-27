@@ -96,6 +96,11 @@ namespace GameMod
                 clip != null)
                 return clip;
             clip = PocPreload.Clip(clipName);
+            if (clip == null)
+                // Slice B audio closure: embedded D3
+                // anim clip fallback (poc-missing).
+                clip = BotWeapons.LoadEmbeddedClip(
+                    clipName);
             s_clips[clipName] = clip;
             return clip;
         }
