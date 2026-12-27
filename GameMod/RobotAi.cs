@@ -92,6 +92,12 @@ namespace GameMod
     // as a named earmark (D3 AIT_AIS has no type goals;
     // per-type Dallas/AIGame script classes own them
     // and are unbuilt -- see EvaderDriver header).
+    // Dec 26 2026 engine-fix slice 2: Melee1 /
+    // Evader2 guard / Stalker wander / small-AIS
+    // script classes route to the same driver by
+    // data signature (EvaderDriver header); turrets
+    // and walkers unchanged, objective SuppressGoal
+    // preserved for every kind.
     // Turret class (ai_type 4 / movement 0) is locked
     // AI_robot_no_move here by data, closing the
     // Lance/cons monitr droid gap (no .sp prefab lock).

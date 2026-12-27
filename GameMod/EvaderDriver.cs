@@ -81,12 +81,95 @@ namespace GameMod
     //     goal (SuppressGoal, matcen reactor bots);
     //     superthief/Thiefbot are excluded (bespoke
     //     drivers would fight this velocity). Unarmed
-    //     or small-circle AIS (Sickle family circle 16,
-    //     Barnswallow 10, Nomadskiffgreen 5, Seeker 0)
-    //     keep stock + placed wake heal: claw/ferry/
-    //     script positioning, not circle-strafe.
-    //     Evader 2 / Stalker / Melee keep stock goals
-    //     -- named not-done.
+    //     or small-circle AIS kept stock until
+    //     slice 2 (below).
+    //
+    // Dec 26 2026 engine-fix slice 2 (AI goals, ranked
+    // #1 engine modifier): the remaining stock-goal
+    // classes get D3-truth consumers in this same
+    // driver, one general kind dispatch keyed only by
+    // sidecar ai.raw data (ai_type, movement, flags,
+    // circle, weapon range), never gname except the
+    // two bespoke thief exclusions above:
+    //   - Melee1 (ai_type 6, 4 types/265 inst):
+    //     AIGoal.cpp:1360-1386 MOVE_RELATIVE (normal
+    //     speed) + GET_TO_OBJ at attack speed enabled
+    //     by AISR_MELEE (AIF_MELEE1/2 + awareness,
+    //     AImain.cpp:2342-2376) + MELEE_TARGET blend
+    //     (BotMelee owns the swing). Melee-flagged
+    //     bots charge to contact at combat speed, no
+    //     flee/strafe/backoff; unflagged fall back to
+    //     move-relative bands at normal speed.
+    //   - Evader2 (ai_type 3, 3/46): AIGoal.cpp:
+    //     1317-1337 GUARD_AREA home pos (circle =
+    //     size x2) + GET_AROUND blend influence 3 at
+    //     the FULL circle_distance (not 0.55x).
+    //     Consumer AImain.cpp:4748-4759: outside
+    //     circle status move to home; inside, only
+    //     the get-around avoid blend moves it, i.e.
+    //     retreat away at normal speed. Home is the
+    //     attach (placed/matcen spawn) position,
+    //     preserved across re-apply; objective
+    //     assignment suppresses (SuppressGoal).
+    //   - Stalker (ai_type 1, 2/24): AIGoal.cpp:
+    //     1307-1315 WANDER_AROUND spawn room, always
+    //     (enablers commented out), keep-at-completion
+    //     re-picks a random room path point
+    //     (GoalInitWanderAround AIGoal.cpp:492-526).
+    //     No room graph in this driver: named
+    //     approximation, wander legs around the home
+    //     anchor (radius max(50 D3 units, 2x circle)
+    //     x scale), linecast-checked, normal speed,
+    //     only once the bot has seen the player and
+    //     is not stock-asleep (ai_move awareness gate
+    //     proxy, AImain.cpp:4602-4611).
+    //   - Small AIS (ai_type 5 flyers not circle-
+    //     eligible, ~161 inst): D3 script classes in
+    //     scripts/AIGame.cpp, gated by data signature
+    //     because the gname->script binding is not in
+    //     the sidecar (named earmark class):
+    //     melee-flagged + no ranged weapon (Sickle
+    //     family 103) = Sickle class: AI_SetType
+    //     AIT_MELEE1 in melee mode, after 7 s unseen
+    //     GET_TO_POS home (circle 8) then ceiling
+    //     land (AIGame.cpp:6878-7100; ceiling land
+    //     approximated as hold at home);
+    //     no-FIRE + no ranged + no melee (Barnswallow
+    //     26) = BarnSwallow class: nest wander legs
+    //     (nest_rad min 5, y flattened 0.3), attack
+    //     GET_TO_OBJ circle 40-50 + GET_AROUND 40 at
+    //     attack speed when target seen within 7 s,
+    //     powerup ferry/attach unbuilt earmark
+    //     (AIGame.cpp:7724-8187);
+    //     ranged + FIRE + circle < 20 (Nomadskiff-
+    //     green 19) = Skiff class: wander when unseen
+    //     > 7 s, attack GET_TO_OBJ circle 60-70 +
+    //     GET_AROUND 10, circle-back at 1.6x base
+    //     speed (AIGame.cpp:9645-9886; squad/leader
+    //     formation unbuilt earmark);
+    //     circle 0 + no ranged + no melee (Seeker/
+    //     HumonSeeker 5+matcen) = Seeker class:
+    //     GET_TO_OBJ target, bline if sees goal,
+    //     normal speed (AIGame.cpp:10609-10637;
+    //     collide-explode is BotWeapons/carrier).
+    //   - Compensation class (delivered = D3, not
+    //     input identity): converter backoff_dist is
+    //     circle x scale clamped 2-20 m, so small
+    //     circles were inflated (Nomad 5 -> 2 m vs
+    //     D3 1.0 m, old scratch 8 -> 2 vs 1.6) and
+    //     RecordScale/accel inherited the distortion.
+    //     Scale is now recovered from uncapped
+    //     derived fields (approach/combat below the
+    //     12 m/s cap, else interior backoff/circle);
+    //     circle_m = raw x scale with the 20 m
+    //     ceiling clamp retained as a named converter
+    //     earmark (Spyhunter 40 -> 20, Stinger
+    //     22 -> 20). Speed caps likewise retained:
+    //     delivered approach ratios are reported by
+    //     the verifier, not hidden. Turrets
+    //     (ai_type 4 / movement 0) never attach a
+    //     goal kind; walkers stay SurfaceWalker;
+    //     objective bots keep SuppressGoal.
     //   - movement_type 3 (MC_WALKING) never attaches:
     //     SurfaceWalker owns those bots (tangent crawl,
     //     Dec 16 2026; Scrubber is ai_type 2 in D3 data
@@ -159,6 +242,50 @@ namespace GameMod
         // Below it the type's D3 positioning is
         // claw/ferry/script, not standoff circling.
         internal const float kAisMinCircleRaw = 20f;
+        // aistruct_external.h ai_type values.
+        internal const int kAiTypeStalker = 1;
+        internal const int kAiTypeEvader2 = 3;
+        internal const int kAiTypeMelee1 = 6;
+        // aistruct_external.h AIF_MELEE1/AIF_MELEE2/FIRE.
+        internal const int kAifMelee = 0x0000000c;
+        internal const int kAifFire = 0x00000100;
+        // Goal kinds (slice 2 dispatch, pure).
+        internal const int kKindNone = 0;
+        internal const int kKindEvader = 1;
+        internal const int kKindAisCircle = 2;
+        internal const int kKindMelee = 3;
+        internal const int kKindGuard = 4;
+        internal const int kKindStalker = 5;
+        internal const int kKindAisMeleeHome = 6;
+        internal const int kKindAisNest = 7;
+        internal const int kKindAisSkiff = 8;
+        internal const int kKindAisGetTo = 9;
+        // Pure action decisions (verifier 1-D sim).
+        internal const int kActNone = 0;
+        internal const int kActApproach = 1;
+        internal const int kActRetreat = 2;
+        internal const int kActReturnHome = 3;
+        internal const int kActHold = 4;
+        internal const int kActWander = 5;
+        internal const int kActStrafe = 6;
+        internal const int kActFlee = 7;
+        // Script-class constants, D3 units (header).
+        internal const float kScriptStaleS = 7.0f;
+        internal const float kSickleHomeCircleD3 = 8.0f;
+        internal const float kNestMinRadD3 = 5.0f;
+        internal const float kNestAttackCircleD3 = 40.0f;
+        internal const float kSkiffAttackCircleD3 = 60.0f;
+        internal const float kSkiffGetAroundD3 = 10.0f;
+        internal const float kSkiffWanderCircleD3 = 15.0f;
+        internal const float kStalkerWanderD3 = 50.0f;
+        internal const float kGuardHoldD3 = 5.0f;
+        // Converter speed cap / circle ceiling (named
+        // earmarks retained, header compensation).
+        internal const float kSpeedCapMps = 12.0f;
+        internal const float kCircleCeilingM = 20.0f;
+        // Pyro-GL size 6.676 D3 units x scale (BotMelee
+        // precedent), contact centre distance addend.
+        internal const float kPlayerSizeM = 1.3352f;
         // aistruct_external.h AIF_DODGE.
         internal const int kAifDodge = 0x00000080;
         // AIGoal.cpp Evader 1 get-around radius factor.
@@ -204,11 +331,234 @@ namespace GameMod
                    gname != "Thiefbot";
         }
 
+        internal static bool IsMeleeFlagged(
+            D3Sidecar.RobotAiRecord ai)
+        {
+            return ai != null && ai.AiFlags.HasValue &&
+                   (ai.AiFlags.Value & kAifMelee) != 0;
+        }
+
+        internal static bool HasRangedWeapon(
+            D3Sidecar.RobotAiRecord ai)
+        {
+            return ai != null &&
+                   ai.WeaponRangeM.HasValue &&
+                   ai.WeaponRangeM.Value > 0f;
+        }
+
+        // Pure kind dispatch (slice 2, header): data
+        // signature only, plus the two bespoke thief
+        // exclusions. Turret class and walkers never
+        // get a kind here (RobotAi/SurfaceWalker own
+        // them); movement must be flying (1) for every
+        // new kind, Evader keeps its historical gate.
+        internal static int GoalKindFor(
+            D3Sidecar.RobotAiRecord ai, string gname)
+        {
+            if (ai == null || !ai.AiType.HasValue)
+                return kKindNone;
+            if (IsEvaderGoal(ai))
+                return kKindEvader;
+            bool flyer = ai.MovementType.HasValue &&
+                         ai.MovementType.Value == 1;
+            if (!flyer)
+                return kKindNone;
+            int t = ai.AiType.Value;
+            if (t == kAiTypeMelee1)
+                return kKindMelee;
+            if (t == kAiTypeEvader2)
+                return kKindGuard;
+            if (t == kAiTypeStalker)
+                return kKindStalker;
+            if (t != kAiTypeAis)
+                return kKindNone;
+            if (gname == "superthief" ||
+                gname == "Thiefbot")
+                return kKindNone;
+            if (IsAisGenericGoal(ai, gname))
+                return kKindAisCircle;
+            bool ranged = HasRangedWeapon(ai);
+            bool melee = IsMeleeFlagged(ai);
+            bool fire = ai.AiFlags.HasValue &&
+                        (ai.AiFlags.Value & kAifFire) != 0;
+            float circle = ai.CircleDistanceRaw.HasValue
+                ? ai.CircleDistanceRaw.Value : 0f;
+            if (melee && !ranged)
+                return kKindAisMeleeHome;
+            if (circle <= 0f && !ranged)
+                return kKindAisGetTo;
+            if (!fire && !ranged && !melee)
+                return kKindAisNest;
+            if (ranged && fire && circle > 0f &&
+                circle < kAisMinCircleRaw)
+                return kKindAisSkiff;
+            return kKindNone;
+        }
+
         internal static bool IsGoalDriven(
             D3Sidecar.RobotAiRecord ai, string gname)
         {
-            return IsEvaderGoal(ai) ||
-                   IsAisGenericGoal(ai, gname);
+            return GoalKindFor(ai, gname) != kKindNone;
+        }
+
+        internal static string KindName(int kind)
+        {
+            switch (kind)
+            {
+                case kKindEvader: return "evader1";
+                case kKindAisCircle: return "ais-circle";
+                case kKindMelee: return "melee1";
+                case kKindGuard: return "evader2-guard";
+                case kKindStalker: return "stalker-wander";
+                case kKindAisMeleeHome:
+                    return "ais-melee-home";
+                case kKindAisNest: return "ais-nest";
+                case kKindAisSkiff: return "ais-skiff";
+                case kKindAisGetTo: return "ais-getto";
+                default: return "none";
+            }
+        }
+
+        // Contact centre distance: bot size + player
+        // size (GET_TO_OBJ butt-up; BotMelee swing/hit
+        // gap tests then pass). Pure.
+        internal static float ContactDistM(float sizeM)
+        {
+            return Math.Max(0f, sizeM) + kPlayerSizeM;
+        }
+
+        // Braking cap for approach/retreat/return legs
+        // (AIMoveTowardsPosition stop-at-end-point
+        // shape, AImain.cpp:1747-1770): delivered
+        // velocity must be able to stop at the band
+        // boundary under the accel cap, else a charge
+        // overshoots contact by speed^2/(2a). Pure.
+        internal static float BrakingSpeed(float speed,
+            float accel, float gapM)
+        {
+            if (speed <= 0f)
+                return 0f;
+            if (accel <= 0f || gapM <= 0f)
+                return Math.Min(speed, 0.5f);
+            float cap = (float)Math.Sqrt(
+                2f * accel * gapM) + 0.5f;
+            return Math.Min(speed, cap);
+        }
+
+        internal static float WanderRadiusM(int kind,
+            float circleM, float scale)
+        {
+            float r;
+            if (kind == kKindStalker)
+                r = Math.Max(kStalkerWanderD3 * scale,
+                             2f * circleM);
+            else if (kind == kKindAisNest)
+                r = Math.Max(kNestMinRadD3 * scale,
+                             2f * circleM);
+            else if (kind == kKindAisSkiff)
+                r = Math.Max(kSkiffWanderCircleD3 * scale,
+                             2f * circleM);
+            else
+                r = 2f * circleM;
+            return Math.Max(0.5f, r);
+        }
+
+        internal static float StandoffM(int kind,
+            float circleM, float scale)
+        {
+            if (kind == kKindAisNest)
+                return kNestAttackCircleD3 * scale;
+            if (kind == kKindAisSkiff)
+                return kSkiffAttackCircleD3 * scale;
+            return circleM;
+        }
+
+        internal static float GetAroundRadiusForKind(
+            int kind, float circleM, float scale)
+        {
+            if (kind == kKindGuard)
+                return circleM;
+            if (kind == kKindAisNest)
+                return kNestAttackCircleD3 * scale;
+            if (kind == kKindAisSkiff)
+                return kSkiffGetAroundD3 * scale;
+            return GetAroundRadiusM(circleM);
+        }
+
+        internal static float HomeHoldM(int kind,
+            float scale)
+        {
+            if (kind == kKindAisMeleeHome)
+                return kSickleHomeCircleD3 * scale;
+            return kGuardHoldD3 * scale;
+        }
+
+        // Pure band decision (verifier 1-D delivered
+        // displacement/approach/retreat/circle sim).
+        // meleeEligible only splits Melee1 charge vs
+        // move-relative bands. targetAgeS is seconds
+        // since last visible (script 7 s stale rule).
+        internal static int DecideAction(int kind,
+            bool meleeEligible, float distTarget,
+            float circleM, float distHome,
+            float targetAgeS, float contactM,
+            float standoffM, float getAroundM,
+            float homeHoldM)
+        {
+            switch (kind)
+            {
+                case kKindEvader:
+                case kKindAisCircle:
+                    if (distTarget <
+                        kFleeBandFactor * circleM)
+                        return kActFlee;
+                    if (distTarget <= 1.5f * circleM)
+                        return kActStrafe;
+                    return kActApproach;
+                case kKindMelee:
+                    if (meleeEligible)
+                        return distTarget > contactM
+                            ? kActApproach : kActHold;
+                    if (distTarget <
+                        kFleeBandFactor * circleM)
+                        return kActFlee;
+                    if (distTarget <= 1.5f * circleM)
+                        return kActStrafe;
+                    return kActApproach;
+                case kKindGuard:
+                    // Guard enablers: awareness + last
+                    // see <= 25 s (AIGoal.cpp:1325-1326);
+                    // a stale ghost position must not
+                    // drive retreat.
+                    if (distTarget < circleM &&
+                        targetAgeS <= 25.0f)
+                        return kActRetreat;
+                    return distHome > homeHoldM
+                        ? kActReturnHome : kActHold;
+                case kKindStalker:
+                    return kActWander;
+                case kKindAisMeleeHome:
+                    if (targetAgeS <= kScriptStaleS)
+                        return distTarget > contactM
+                            ? kActApproach : kActHold;
+                    return distHome > homeHoldM
+                        ? kActReturnHome : kActHold;
+                case kKindAisNest:
+                case kKindAisSkiff:
+                    if (targetAgeS > kScriptStaleS)
+                        return kActWander;
+                    if (distTarget < getAroundM)
+                        return kActRetreat;
+                    if (distTarget > standoffM)
+                        return kActApproach;
+                    return kind == kKindAisSkiff
+                        ? kActStrafe : kActHold;
+                case kKindAisGetTo:
+                    return distTarget > contactM
+                        ? kActApproach : kActHold;
+                default:
+                    return kActNone;
+            }
         }
 
         internal static bool IsDodgeEligible(
@@ -225,19 +575,30 @@ namespace GameMod
                        ai.MovementType);
         }
 
-        // Circle distance in metres: ai.overload
-        // backoff_dist IS circle_distance x level scale
-        // (converter derivation, RobotAi), so it is the
-        // scaled circle distance directly. Null when the
-        // D3 circle distance is 0/absent (no get-around
-        // goal in D3 either).
+        // Circle distance in metres, compensated
+        // (slice 2 header): raw circle x recovered
+        // scale, 20 m ceiling clamp retained. The old
+        // backoff_dist read inflated every circle
+        // under 10 D3 units to the 2 m floor. Null
+        // when the D3 circle distance is 0/absent.
         internal static float? CircleDistM(
             D3Sidecar.RobotAiRecord ai)
         {
-            if (ai == null || !ai.BackoffDist.HasValue ||
-                ai.BackoffDist.Value <= 0f)
+            if (ai == null ||
+                !ai.CircleDistanceRaw.HasValue ||
+                ai.CircleDistanceRaw.Value <= 0f)
                 return null;
-            return ai.BackoffDist.Value;
+            float? scale = RecordScale(ai);
+            if (!scale.HasValue)
+            {
+                if (ai.BackoffDist.HasValue &&
+                    ai.BackoffDist.Value > 0f)
+                    return ai.BackoffDist.Value;
+                return null;
+            }
+            float m = ai.CircleDistanceRaw.Value *
+                      scale.Value;
+            return Math.Min(m, kCircleCeilingM);
         }
 
         internal static float GetAroundRadiusM(float circleM)
@@ -245,20 +606,47 @@ namespace GameMod
             return kGetAroundFactor * circleM;
         }
 
-        // Level scale recovered per record as
-        // backoff_dist / circle_distance (both
-        // sidecar-carried), never a hardcoded constant.
+        // Level scale recovered per record from
+        // uncapped derived fields (slice 2
+        // compensation): approach = max_vel x scale
+        // and combat = max_vel x attack% x scale are
+        // exact below the converter 12 m/s cap;
+        // backoff/circle is exact only strictly
+        // inside the 2-20 m clamp. Fallback is the
+        // old backoff/circle ratio (ceiling-clamped
+        // circles keep their delivered 20 m). Never a
+        // hardcoded constant.
         internal static float? RecordScale(
             D3Sidecar.RobotAiRecord ai)
         {
-            if (ai == null ||
-                !ai.CircleDistanceRaw.HasValue ||
-                ai.CircleDistanceRaw.Value <= 0f ||
-                !ai.BackoffDist.HasValue ||
-                ai.BackoffDist.Value <= 0f)
+            if (ai == null)
                 return null;
-            return ai.BackoffDist.Value /
-                   ai.CircleDistanceRaw.Value;
+            if (ai.ApproachSpeed.HasValue &&
+                ai.MaxVelRaw.HasValue &&
+                ai.MaxVelRaw.Value > 0f &&
+                ai.ApproachSpeed.Value > 0f &&
+                ai.ApproachSpeed.Value <
+                    kSpeedCapMps - 0.001f)
+                return ai.ApproachSpeed.Value /
+                       ai.MaxVelRaw.Value;
+            if (ai.CombatSpeed.HasValue &&
+                ai.MaxVelRaw.HasValue &&
+                ai.MaxVelRaw.Value > 0f &&
+                ai.AttackVelPercent.HasValue &&
+                ai.AttackVelPercent.Value > 0f &&
+                ai.CombatSpeed.Value > 0f &&
+                ai.CombatSpeed.Value <
+                    kSpeedCapMps - 0.001f)
+                return ai.CombatSpeed.Value /
+                       (ai.MaxVelRaw.Value *
+                        ai.AttackVelPercent.Value);
+            if (ai.CircleDistanceRaw.HasValue &&
+                ai.CircleDistanceRaw.Value > 0f &&
+                ai.BackoffDist.HasValue &&
+                ai.BackoffDist.Value > 0f)
+                return ai.BackoffDist.Value /
+                       ai.CircleDistanceRaw.Value;
+            return null;
         }
 
         // Acceleration cap m/s^2: raw max_delta_vel is
@@ -269,11 +657,7 @@ namespace GameMod
             D3Sidecar.RobotAiRecord ai)
         {
             if (ai == null || !ai.MaxDeltaVel.HasValue ||
-                ai.MaxDeltaVel.Value <= 0f ||
-                !ai.CircleDistanceRaw.HasValue ||
-                ai.CircleDistanceRaw.Value <= 0f ||
-                !ai.BackoffDist.HasValue ||
-                ai.BackoffDist.Value <= 0f)
+                ai.MaxDeltaVel.Value <= 0f)
                 return null;
             float? scale = RecordScale(ai);
             if (!scale.HasValue)
@@ -325,22 +709,31 @@ namespace GameMod
             if (robot == null || robot.m_is_guide_bot ||
                 ai == null)
                 return;
-            bool goal = IsGoalDriven(ai, gname);
+            int kind = GoalKindFor(ai, gname);
+            bool goal = kind != kKindNone;
             bool dodge = IsDodgeEligible(ai);
             if (!goal && !dodge)
                 return;
-            if (goal && !CircleDistM(ai).HasValue)
+            // Circle bands need a scaled circle; script
+            // kinds with circle 0 (Seeker) and wander
+            // kinds place their bands from scale/home
+            // instead. Melee-flagged Melee1 charges to
+            // contact and needs no circle either.
+            bool needsCircle =
+                kind == kKindEvader ||
+                kind == kKindAisCircle ||
+                kind == kKindGuard ||
+                (kind == kKindMelee &&
+                 !IsMeleeFlagged(ai));
+            if (goal && needsCircle &&
+                !CircleDistM(ai).HasValue)
             {
-                // D3 Evader with circle_distance 0 gets
-                // move-relative only; without a scaled
-                // circle distance we cannot place the
-                // bands, so stock stands (loud, once per
-                // attach) unless dodge alone applies.
                 Debug.Log(kTag + " " + gname +
                     " goal bot with no circle distance;" +
                     " goal driver off (stock stands)" +
                     (dodge ? ", dodge on" : ""));
                 goal = false;
+                kind = kKindNone;
                 if (!dodge)
                     return;
             }
@@ -351,6 +744,7 @@ namespace GameMod
                     " goal driver off (stock stands)" +
                     (dodge ? ", dodge on" : ""));
                 goal = false;
+                kind = kKindNone;
                 if (!dodge)
                     return;
             }
@@ -362,7 +756,7 @@ namespace GameMod
                     .AddComponent<EvaderMotion>();
                 motion.Init(robot, gname);
             }
-            motion.Configure(ai, goal, dodge);
+            motion.Configure(ai, goal, dodge, kind);
         }
 
         // Stock dodge trigger suppression, per bot (see
@@ -431,6 +825,18 @@ namespace GameMod
         private bool m_inCircle;
         private bool m_loggedFail;
         private bool m_loggedDrive;
+        // Slice 2 kind state.
+        private int m_kind;
+        private bool m_meleeEligible;
+        private float m_normalSpeed;
+        private Vector3 m_homePos;
+        private bool m_hasHome;
+        private float m_lastSeenTime = -100f;
+        private Vector3 m_wanderTarget;
+        private float m_wanderTill = -100f;
+        private bool m_hasWander;
+        // Stock LOS mask (Robot.VisibilityRaycast).
+        private const int kLosMask = 67256320;
 
         internal void Init(Robot robot, string gname)
         {
@@ -443,10 +849,24 @@ namespace GameMod
         }
 
         internal void Configure(D3Sidecar.RobotAiRecord ai,
-                                bool goal, bool dodge)
+                                bool goal, bool dodge,
+                                int kind)
         {
             m_goal = goal;
             m_dodge = dodge;
+            m_kind = goal ? kind : EvaderDriver.kKindNone;
+            m_meleeEligible =
+                EvaderDriver.IsMeleeFlagged(ai);
+            // Home = first attach position (placed or
+            // matcen spawn); re-apply on Reveal/save
+            // must not move guard/nest/sickle home to
+            // wherever the bot currently sits.
+            if (!m_hasHome && m_robot != null &&
+                m_robot.transform != null)
+            {
+                m_homePos = m_robot.transform.position;
+                m_hasHome = true;
+            }
             float? scale = EvaderDriver.RecordScale(ai);
             m_scale = scale.HasValue ? scale.Value : 0f;
             float? accel = EvaderDriver.AccelMps2(ai);
@@ -456,9 +876,11 @@ namespace GameMod
                 D3Difficulty.CurrentDifficulty();
             if (goal)
             {
-                m_circleM = D3Difficulty.CircleDist(
-                    EvaderDriver.CircleDistM(ai).Value,
-                    difficulty);
+                float? circle = EvaderDriver.CircleDistM(ai);
+                m_circleM = circle.HasValue
+                    ? D3Difficulty.CircleDist(
+                          circle.Value, difficulty)
+                    : 0f;
                 // Velocity is set directly here, so the
                 // D3 scalar applies alone (no stock dl_*
                 // in this path). Fallback: RobotAi already
@@ -474,6 +896,13 @@ namespace GameMod
                     ? D3Difficulty.EvaderGoalSpeed(
                           Math.Abs(ai.BackoffSpeed.Value),
                           difficulty)
+                    : m_combatSpeed;
+                // Normal (GF_SPEED_NORMAL) goal velocity:
+                // max_vel x scale, difficulty scalar
+                // alone (direct velocity path).
+                m_normalSpeed = ai.ApproachSpeed.HasValue
+                    ? D3Difficulty.EvaderGoalSpeed(
+                          ai.ApproachSpeed.Value, difficulty)
                     : m_combatSpeed;
                 m_accel = EvaderDriver.AccelMps2(ai).Value;
                 EnforceLegality();
@@ -498,11 +927,15 @@ namespace GameMod
                 (ai.AiType.HasValue
                     ? ai.AiType.Value.ToString() : "?") +
                 " goal=" + m_goal +
+                " kind=" +
+                EvaderDriver.KindName(m_kind) +
                 " dodge=" + m_dodge +
                 " circle_m=" + m_circleM +
                 " getaround_m=" +
-                EvaderDriver.GetAroundRadiusM(m_circleM) +
+                EvaderDriver.GetAroundRadiusForKind(
+                    m_kind, m_circleM, m_scale) +
                 " combat=" + m_combatSpeed +
+                " normal=" + m_normalSpeed +
                 " accel=" + m_accel +
                 " dodge_pct=" + m_dodgePercent +
                 " dodge_speed=" + m_dodgeSpeed +
@@ -616,6 +1049,15 @@ namespace GameMod
                 desired = m_dodgeDir;
                 speed = m_dodgeSpeed;
             }
+            else if (m_goal && !m_suppressGoal &&
+                     m_kind != EvaderDriver.kKindEvader &&
+                     m_kind != EvaderDriver.kKindAisCircle &&
+                     !(m_kind == EvaderDriver.kKindMelee &&
+                       !m_meleeEligible))
+            {
+                DriveKind(rb);
+                return;
+            }
             else if (m_goal && !m_suppressGoal && m_hasTarget &&
                      Time.time - m_targetTime <= 0.5f)
             {
@@ -635,7 +1077,9 @@ namespace GameMod
                     if (!m_robot.TargetVisible())
                         return;
                     desired = toTarget / dist;
-                    speed = m_combatSpeed;
+                    speed = m_kind ==
+                            EvaderDriver.kKindMelee
+                        ? m_normalSpeed : m_combatSpeed;
                     Steer(rb, desired, speed);
                     return;
                 }
@@ -659,12 +1103,16 @@ namespace GameMod
                         dir = transform.up;
                     else
                         dir = -transform.up;
-                    speed = m_combatSpeed;
+                    speed = m_kind ==
+                            EvaderDriver.kKindMelee
+                        ? m_normalSpeed : m_combatSpeed;
                 }
                 // GET_AROUND blend inside 0.55 x circle.
+                // Melee1 has no get-around goal.
                 float radius =
                     EvaderDriver.GetAroundRadiusM(m_circleM);
-                if (dist < radius)
+                if (m_kind != EvaderDriver.kKindMelee &&
+                    dist < radius)
                 {
                     Vector3 avoid = AvoidDir(pos, rb);
                     if (avoid != Vector3.zero)
@@ -685,6 +1133,220 @@ namespace GameMod
             }
 
             Steer(rb, desired, speed);
+        }
+
+        private float BotSizeM()
+        {
+            Collider col = GetComponent<Collider>();
+            if (col != null)
+                return col.bounds.extents.magnitude;
+            return 0f;
+        }
+
+        private bool LosClear(Vector3 from, Vector3 to)
+        {
+            return !Physics.Linecast(from, to, kLosMask);
+        }
+
+        private void HoldSteer(Rigidbody rb)
+        {
+            // Velocity toward zero under the same accel
+            // cap (guard hold / contact hold): stock
+            // force must not drift a guard off home.
+            if (!FiniteVec(rb.velocity))
+            {
+                rb.velocity = Vector3.zero;
+                return;
+            }
+            rb.velocity = Vector3.MoveTowards(
+                rb.velocity, Vector3.zero,
+                m_accel > 0f
+                    ? m_accel * Time.fixedDeltaTime
+                    : float.MaxValue);
+        }
+
+        private Vector3 StrafeDir()
+        {
+            int axis = EvaderDriver.StrafeAxis(
+                Time.time, m_phaseOffset);
+            if (axis == 0) return transform.right;
+            if (axis == 1) return -transform.right;
+            if (axis == 2) return transform.up;
+            return -transform.up;
+        }
+
+        private void PickWanderTarget(Vector3 pos)
+        {
+            float radius = EvaderDriver.WanderRadiusM(
+                m_kind, m_circleM, m_scale);
+            Vector3 home = m_hasHome ? m_homePos : pos;
+            for (int i = 0; i < 5; i++)
+            {
+                Vector3 dir = UnityEngine.Random
+                    .insideUnitSphere;
+                if (m_kind == EvaderDriver.kKindAisNest)
+                    dir.y *= 0.3f;
+                if (dir.sqrMagnitude < 0.0001f)
+                    dir = transform.right;
+                dir.Normalize();
+                float r = radius *
+                    (1f - 0.15f * i) *
+                    (0.4f + 0.6f *
+                     UnityEngine.Random.value);
+                Vector3 cand = home + dir * r;
+                if (LosClear(pos, cand) || i == 4)
+                {
+                    m_wanderTarget = cand;
+                    m_hasWander = true;
+                    float leg = Vector3.Distance(
+                        pos, cand);
+                    float spd = Math.Max(
+                        m_normalSpeed, 0.5f);
+                    m_wanderTill = Time.time +
+                        leg / spd * 1.5f + 2f;
+                    return;
+                }
+            }
+        }
+
+        private void DriveWander(Rigidbody rb,
+                                 Vector3 pos)
+        {
+            if (!m_hasWander ||
+                Time.time >= m_wanderTill ||
+                Vector3.Distance(pos, m_wanderTarget) <
+                    1.0f)
+                PickWanderTarget(pos);
+            Vector3 to = m_wanderTarget - pos;
+            if (to.sqrMagnitude < 0.0001f)
+            {
+                HoldSteer(rb);
+                return;
+            }
+            Steer(rb, to.normalized,
+                  EvaderDriver.BrakingSpeed(
+                      m_normalSpeed, m_accel,
+                      to.magnitude - 0.5f));
+        }
+
+        // Slice 2 kind dispatch. DecideAction is the
+        // pure band oracle; this maps action to a
+        // velocity under the accel cap. Approach legs
+        // are visible-only (not visible = stock
+        // pathfind stands, Evader precedent); home /
+        // wander legs are linecast-checked at pick
+        // time, return-home also steers when near
+        // home so a door frame cannot strand a guard.
+        private void DriveKind(Rigidbody rb)
+        {
+            Vector3 pos = transform.position;
+            bool visible = false;
+            try { visible = m_robot.TargetVisible(); }
+            catch { visible = false; }
+            if (visible)
+                m_lastSeenTime = Time.time;
+            float age = Time.time - m_lastSeenTime;
+            Vector3 target = m_hasTarget
+                ? m_targetPos : pos;
+            Vector3 toTarget = target - pos;
+            float dist = toTarget.magnitude;
+            float distHome = m_hasHome
+                ? Vector3.Distance(pos, m_homePos) : 0f;
+            float contact = EvaderDriver.ContactDistM(
+                BotSizeM());
+            float standoff = EvaderDriver.StandoffM(
+                m_kind, m_circleM, m_scale);
+            float getAround =
+                EvaderDriver.GetAroundRadiusForKind(
+                    m_kind, m_circleM, m_scale);
+            float hold = EvaderDriver.HomeHoldM(
+                m_kind, m_scale);
+            int act = EvaderDriver.DecideAction(
+                m_kind, m_meleeEligible, dist, m_circleM,
+                distHome, age, contact, standoff,
+                getAround, hold);
+            switch (act)
+            {
+                case EvaderDriver.kActApproach:
+                {
+                    if (!visible || dist < 0.01f)
+                        return;
+                    float stop =
+                        (m_kind ==
+                             EvaderDriver.kKindAisNest ||
+                         m_kind ==
+                             EvaderDriver.kKindAisSkiff)
+                        ? standoff : contact;
+                    Steer(rb, toTarget / dist,
+                          EvaderDriver.BrakingSpeed(
+                              ApproachSpeedForKind(),
+                              m_accel, dist - stop));
+                    return;
+                }
+                case EvaderDriver.kActRetreat:
+                    if (dist < 0.01f)
+                    {
+                        HoldSteer(rb);
+                        return;
+                    }
+                    Steer(rb, -toTarget / dist,
+                          EvaderDriver.BrakingSpeed(
+                              RetreatSpeedForKind(),
+                              m_accel, getAround - dist));
+                    return;
+                case EvaderDriver.kActReturnHome:
+                {
+                    Vector3 toHome = m_homePos - pos;
+                    if (toHome.sqrMagnitude < 0.0001f)
+                    {
+                        HoldSteer(rb);
+                        return;
+                    }
+                    if (!LosClear(pos, m_homePos) &&
+                        distHome > 2f * Math.Max(
+                            m_circleM, hold))
+                        return;
+                    Steer(rb, toHome.normalized,
+                          EvaderDriver.BrakingSpeed(
+                              m_normalSpeed, m_accel,
+                              distHome - hold));
+                    return;
+                }
+                case EvaderDriver.kActWander:
+                    DriveWander(rb, pos);
+                    return;
+                case EvaderDriver.kActStrafe:
+                    Steer(rb, StrafeDir(),
+                          m_normalSpeed);
+                    return;
+                case EvaderDriver.kActHold:
+                    HoldSteer(rb);
+                    return;
+                default:
+                    return;
+            }
+        }
+
+        private float ApproachSpeedForKind()
+        {
+            // GF_SPEED_ATTACK kinds charge at combat
+            // speed; GET_TO_OBJ without the flag
+            // (Seeker, Skiff attack) is normal speed.
+            if (m_kind == EvaderDriver.kKindMelee ||
+                m_kind ==
+                    EvaderDriver.kKindAisMeleeHome ||
+                m_kind == EvaderDriver.kKindAisNest)
+                return m_combatSpeed;
+            return m_normalSpeed;
+        }
+
+        private float RetreatSpeedForKind()
+        {
+            if (m_kind == EvaderDriver.kKindAisSkiff)
+                return 1.6f * m_normalSpeed;
+            if (m_kind == EvaderDriver.kKindAisNest)
+                return m_combatSpeed;
+            return m_normalSpeed;
         }
 
         private static bool FiniteVec(Vector3 v)
@@ -898,7 +1560,10 @@ namespace GameMod
                     mode == AIModeType.GETBEHIND ||
                     mode == AIModeType.ZOOM ||
                     mode == AIModeType.CLAW ||
-                    mode == AIModeType.BACKOFF)
+                    mode == AIModeType.BACKOFF ||
+                    mode == AIModeType.COWARD ||
+                    mode == AIModeType.SNIPER ||
+                    mode == AIModeType.AMBUSH)
                     mode = AIModeType.APPROACH;
             }
             catch (Exception ex)
