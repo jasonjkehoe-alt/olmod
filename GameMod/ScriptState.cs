@@ -634,6 +634,29 @@ namespace GameMod
                 new HashSet<string>();
             public Dictionary<string, float[]> ObjectLivePos =
                 new Dictionary<string, float[]>();
+            // Dec 27 2026 L6 icon placement (held-
+            // placement class, census 7 objects: L3
+            // cartridges, L4 DataCartridge, L6
+            // Builders/Collectors/Priest keys, L14
+            // lens). HeldNames/PlaceGroups are data-
+            // derived at InitHeldPlacement from the
+            // sidecar actions (inv_add + clipboard_move
+            // same Dallas name; EVT_USE place branch =
+            // marker group with no inv_add). PlacedObjects
+            // / ObjectPos carry the recorded clipboard
+            // destination so object_in_room reads the
+            // pedestal, never the player, for held
+            // objects. ClipboardPos is the last
+            // clipboard_store destination.
+            public HashSet<string> HeldNames =
+                new HashSet<string>();
+            public HashSet<string> PlaceGroups =
+                new HashSet<string>();
+            public Dictionary<string, float[]> PlacedObjects =
+                new Dictionary<string, float[]>();
+            public Dictionary<string, float[]> ObjectPos =
+                new Dictionary<string, float[]>();
+            public float[] ClipboardPos;
         }
 
         // LOS feed key for a can_see condition: observer
@@ -976,7 +999,30 @@ namespace GameMod
                     // bound live entity reads its live pos;
                     // otherwise the placed pos stands.
                     float[] p = null;
+                    // Held-placement objects (Dec 27
+                    // 2026): live bound pos, else the
+                    // recorded placed/clipboard pos --
+                    // never the player pos (the L6 door
+                    // script needs both keys in their
+                    // pedestals while the player stands
+                    // elsewhere; a carried icon staged at
+                    // ObjectMoveCamera is in no pedestal).
                     if (c.Name != null &&
+                        store.HeldNames.Contains(c.Name))
+                    {
+                        if (!store.ObjectLivePos.TryGetValue(
+                                c.Name, out p) &&
+                            !store.PlacedObjects.TryGetValue(
+                                c.Name, out p) &&
+                            !store.ObjectPos.TryGetValue(
+                                c.Name, out p))
+                            p = c.HasPos
+                                ? new float[] { c.Pos.x,
+                                                c.Pos.y,
+                                                c.Pos.z }
+                                : null;
+                    }
+                    else if (c.Name != null &&
                         store.Inventory.Contains(c.Name) &&
                         store.HasPlayerPos)
                         p = store.PlayerPos;
@@ -1636,6 +1682,81 @@ namespace GameMod
         // action must pass; unconditional else actions
         // never trigger the firing. All-unconditional
         // use roots (keep-item scripts) still fire.
+        // Held-placement derivation (Dec 27 2026 L6
+        // icon flight + census addendum). Held object =
+        // same Dallas name targeted by inv_add AND
+        // clipboard_move anywhere in the level (7
+        // objects census-wide). Place group = EVT_USE
+        // guard group carrying a marker op
+        // (goal_complete / flag_set / var_set /
+        // clipboard_store / clipboard_move / door_lock)
+        // and NO inv_add -- the keep-item else branch
+        // always re-adds inventory, the place branch
+        // never does. This replaces guard-text
+        // heuristics: the L6 keep branch guard text is
+        // "1" with negated event_in_room conditions, so
+        // its clipboard ops read as guarded markers and
+        // consumed roots 4/5 at pickup (slot5 soft-lock).
+        public static void InitHeldPlacement(Store store,
+            List<D3Sidecar.ScriptStateActionRecord> actions)
+        {
+            if (store == null || actions == null ||
+                store.HeldNames.Count > 0)
+                return;
+            var invNames = new HashSet<string>();
+            var moveNames = new HashSet<string>();
+            foreach (D3Sidecar.ScriptStateActionRecord a
+                     in actions)
+            {
+                if (a.TargetName == null)
+                    continue;
+                if (a.Op == "inv_add" ||
+                    a.Op == "inv_add_named")
+                    invNames.Add(a.TargetName);
+                else if (a.Op == "clipboard_move")
+                    moveNames.Add(a.TargetName);
+            }
+            foreach (string n in invNames)
+                if (moveNames.Contains(n))
+                    store.HeldNames.Add(n);
+            var groupHasInv = new HashSet<string>();
+            var groupHasMarker = new HashSet<string>();
+            foreach (D3Sidecar.ScriptStateActionRecord a
+                     in actions)
+            {
+                if (a.RootEvent != "EVT_USE" ||
+                    a.Script != a.RootScript ||
+                    a.Route == "timer")
+                    continue;
+                string gk = a.RootScript + "|" +
+                    (a.GuardGroup ?? "");
+                if (a.Op == "inv_add" ||
+                    a.Op == "inv_add_named")
+                    groupHasInv.Add(gk);
+                else if (IsPlaceMarkerOp(a.Op))
+                    groupHasMarker.Add(gk);
+            }
+            foreach (string gk in groupHasMarker)
+                if (!groupHasInv.Contains(gk))
+                    store.PlaceGroups.Add(gk);
+        }
+
+        private static bool IsPlaceMarkerOp(string op)
+        {
+            return op == "goal_complete" ||
+                   op == "flag_set" || op == "var_set" ||
+                   op == "clipboard_store" ||
+                   op == "clipboard_move" ||
+                   op == "door_lock";
+        }
+
+        private static bool IsPlaceGroupAction(Store store,
+            D3Sidecar.ScriptStateActionRecord a)
+        {
+            return store.PlaceGroups.Contains(
+                a.RootScript + "|" + (a.GuardGroup ?? ""));
+        }
+
         public static bool RootGuardPassesUse(Store store,
             List<D3Sidecar.ScriptStateActionRecord> actions,
             int rootScript)
@@ -1655,6 +1776,20 @@ namespace GameMod
             // when a use root has guarded marker actions,
             // one marker guard must pass.
             bool anyMarker = false;
+            // Dec 27 2026: place markers are marker ops
+            // in a PLACE group only (no inv_add in the
+            // group). Keep-branch clipboard ops -- guard
+            // text "1", negated event_in_room conditions
+            // (L6 roots 4/5/19) -- are not markers; they
+            // passed at pickup and consumed the root.
+            // Roots with no place group (L9 Transmitter
+            // inv_add-only) keep the old guarded-marker
+            // rule as fallback.
+            InitHeldPlacement(store, actions);
+            bool hasPlaceGroup = false;
+            foreach (string gk in store.PlaceGroups)
+                if (gk.StartsWith(rootScript + "|"))
+                    hasPlaceGroup = true;
             foreach (D3Sidecar.ScriptStateActionRecord a in
                      actions)
             {
@@ -1662,7 +1797,13 @@ namespace GameMod
                     a.Script != rootScript ||
                     a.Route == "timer")
                     continue;
-                if ((a.Op == "goal_complete" ||
+                if (hasPlaceGroup)
+                {
+                    if (IsPlaceMarkerOp(a.Op) &&
+                        IsPlaceGroupAction(store, a))
+                        anyMarker = true;
+                }
+                else if ((a.Op == "goal_complete" ||
                      a.Op == "flag_set" ||
                      a.Op == "clipboard_store" ||
                      a.Op == "clipboard_move") &&
@@ -1688,10 +1829,10 @@ namespace GameMod
                         (!a.ConsumerActive && !IsDoorOp(a)))
                         continue;
                     if (anyMarker &&
-                        a.Op != "goal_complete" &&
-                        a.Op != "flag_set" &&
-                        a.Op != "clipboard_store" &&
-                        a.Op != "clipboard_move")
+                        !IsPlaceMarkerOp(a.Op))
+                        continue;
+                    if (anyMarker && hasPlaceGroup &&
+                        !IsPlaceGroupAction(store, a))
                         continue;
                     bool hasConds = a.GuardConditions != null &&
                         a.GuardConditions.Count > 0;
@@ -1737,6 +1878,7 @@ namespace GameMod
         {
             string rootName = null;
             bool markerMissing = false;
+            InitHeldPlacement(store, actions);
             foreach (D3Sidecar.ScriptStateActionRecord a in
                      actions)
             {
@@ -1771,8 +1913,27 @@ namespace GameMod
                              a.GoalName))
                     markerMissing = true;
             }
-            return markerMissing && rootName != null &&
-                store.Inventory.Contains(rootName);
+            if (rootName == null ||
+                !store.Inventory.Contains(rootName))
+                return false;
+            if (markerMissing)
+                return true;
+            // Dec 27 2026 widen: L6 place markers are
+            // var_set 0 + timer (no flag/goal), so the
+            // flag/goal heal never un-fired roots 4/5
+            // and slot5 stayed soft-locked with both
+            // icons held. Held + not placed + a place
+            // group exists = the place branch never
+            // landed; re-arm. A placed icon left Dallas
+            // inventory on placement, so it never
+            // reaches here; legacy placed-but-in-
+            // inventory re-places idempotently.
+            if (store.HeldNames.Contains(rootName) &&
+                !store.PlacedObjects.ContainsKey(rootName))
+                foreach (string gk in store.PlaceGroups)
+                    if (gk.StartsWith(rootScript + "|"))
+                        return true;
+            return false;
         }
 
         // Eaten goal ops (Dec 24 L2 perimeter): roots
@@ -2028,11 +2189,57 @@ namespace GameMod
         // Guard groups (batch|group keys) deferred because an
         // earlier unconditional mutator writes a var/flag
         // they read. Pure; verifier driven.
+        // Dec 27 2026 L6 slab subset rule: a GUARDED
+        // mutator also defers a later reader group when
+        // every mutator guard condition appears in the
+        // reader guard (kind+index+op+value+name) and
+        // the reader reads the written var/flag. The
+        // clutch var_inc guard ctr<1 is a subset of the
+        // fall reader guard ctr<1 && var4==2, so the
+        // reader must evaluate after the increment
+        // (entry var4=1 cached false, both clutches
+        // died, slab never fell). Else/negated readers
+        // are not supersets and keep entry semantics
+        // (L2 script39, L4 trains, L1 script4 controls).
+        // Unconditional mutators are the empty subset.
+        private static bool IsMutatorOp(
+            D3Sidecar.ScriptStateActionRecord a)
+        {
+            return a.Op == "var_inc" || a.Op == "var_dec" ||
+                   a.Op == "var_set" || a.Op == "flag_set";
+        }
+        private static bool GuardSubsetOf(
+            D3Sidecar.ScriptStateActionRecord mutator,
+            D3Sidecar.ScriptStateActionRecord reader)
+        {
+            if (mutator.GuardConditions == null ||
+                mutator.GuardConditions.Count == 0)
+                return IsTrivialGuard(mutator.GuardText);
+            if (reader.GuardConditions == null)
+                return false;
+            foreach (D3Sidecar.GuardConditionRecord mc
+                     in mutator.GuardConditions)
+            {
+                bool found = false;
+                foreach (D3Sidecar.GuardConditionRecord rc
+                         in reader.GuardConditions)
+                    if (rc.Kind == mc.Kind &&
+                        rc.Index == mc.Index &&
+                        rc.Op == mc.Op &&
+                        rc.Value == mc.Value &&
+                        rc.Name == mc.Name)
+                        found = true;
+                if (!found)
+                    return false;
+            }
+            return true;
+        }
         public static HashSet<string> DeferredGuardGroups(
             List<Pending> pendings)
         {
             var deferred = new HashSet<string>();
-            var mutated = new HashSet<string>();
+            var mutators = new List<
+                D3Sidecar.ScriptStateActionRecord>();
             var sorted = new List<Pending>(pendings);
             sorted.Sort((x, y) => x.Seq.CompareTo(y.Seq));
             foreach (Pending p in sorted)
@@ -2045,13 +2252,19 @@ namespace GameMod
                         string key = (c.Kind == "flag"
                             ? "flag:" : c.Kind == "var"
                             ? "var:" : null);
-                        if (key != null &&
-                            mutated.Contains(key + c.Index))
-                            deferred.Add(p.Batch + "|" +
-                                (a.GuardGroup ?? ""));
+                        if (key == null)
+                            continue;
+                        foreach (D3Sidecar
+                                     .ScriptStateActionRecord m
+                                 in mutators)
+                            if (MutatorKey(m) ==
+                                    key + c.Index &&
+                                GuardSubsetOf(m, a))
+                                deferred.Add(p.Batch + "|" +
+                                    (a.GuardGroup ?? ""));
                     }
-                if (IsUnconditionalMutator(a))
-                    mutated.Add(MutatorKey(a));
+                if (IsMutatorOp(a))
+                    mutators.Add(a);
             }
             return deferred;
         }
@@ -2380,6 +2593,10 @@ namespace GameMod
                 case "inv_add_named":
                     if (!store.Inventory.Contains(key))
                         store.Inventory.Add(key);
+                    // Held-placement (Dec 27 2026):
+                    // ghost+inv_add = held again.
+                    if (store.HeldNames.Contains(key))
+                        store.PlacedObjects.Remove(key);
                     return "inventory += " + key;
                 case "inv_remove":
                     store.Inventory.Remove(key);
@@ -2397,6 +2614,10 @@ namespace GameMod
                 }
                 case "clipboard_store":
                     store.SavedHandles[-1] = key;
+                    if (a.HasTargetPos)
+                        store.ClipboardPos = new float[] {
+                            a.TargetPos.x, a.TargetPos.y,
+                            a.TargetPos.z };
                     return "clipboard = " + key;
                 case "matcen_enable":
                 case "matcen_state":
@@ -2636,6 +2857,29 @@ namespace GameMod
                     // clipboard_move: last-op state per target.
                     store.ObjectStates[key] = a.Op +
                         (a.HasValue ? ":" + a.Value : "");
+                    if (a.Op == "clipboard_move" &&
+                        store.HeldNames.Contains(key) &&
+                        store.ClipboardPos != null)
+                    {
+                        // Held-placement transition (Dec
+                        // 27 2026): record the clipboard
+                        // destination; a place-group move
+                        // (ghost+move, no inv_add) places
+                        // the icon and removes it from
+                        // Dallas inventory so
+                        // object_in_room reads the
+                        // pedestal. Keep/pickup moves only
+                        // stage the held position.
+                        store.ObjectPos[key] =
+                            (float[])store.ClipboardPos.Clone();
+                        if (IsPlaceGroupAction(store, a))
+                        {
+                            store.PlacedObjects[key] =
+                                (float[])store.ClipboardPos
+                                    .Clone();
+                            store.Inventory.Remove(key);
+                        }
+                    }
                     if (a.Op == "set_shields")
                         store.Shields[key] = a.Value;
                     else if (a.Op == "invulnerable")
@@ -2825,7 +3069,30 @@ namespace GameMod
                 sb.Append("objsound ").Append(Enc(kv.Key))
                   .Append(' ').Append(Enc(kv.Value))
                   .Append('\n');
+            // Dec 27 2026 held-placement persistence:
+            // placed icon destination + last clipboard
+            // destination, reapplied on load (additive
+            // lines; old DLLs ignore unknown lines).
+            foreach (KeyValuePair<string, float[]> kv in
+                     store.PlacedObjects)
+                AppendPosLine(sb, "placed", kv.Key, kv.Value);
+            foreach (KeyValuePair<string, float[]> kv in
+                     store.ObjectPos)
+                AppendPosLine(sb, "objpos", kv.Key, kv.Value);
             return sb.ToString();
+        }
+
+        private static void AppendPosLine(StringBuilder sb,
+            string tag, string name, float[] pos)
+        {
+            if (pos == null || pos.Length != 3)
+                return;
+            sb.Append(tag).Append(' ').Append(Enc(name));
+            for (int i = 0; i < 3; i++)
+                sb.Append(' ').Append(pos[i].ToString("R",
+                    System.Globalization.CultureInfo
+                        .InvariantCulture));
+            sb.Append('\n');
         }
 
         private static void AppendFlags(StringBuilder sb, string tag,
@@ -3071,6 +3338,46 @@ namespace GameMod
                         if (parts.Length == 3)
                             store.ObjectSounds[Dec(parts[1])] =
                                 Dec(parts[2]);
+                        break;
+                    case "placed":
+                    case "objpos":
+                        if (parts.Length == 3)
+                        {
+                            string[] xyz = parts[2].Split(' ');
+                            float px, py, pz;
+                            if (xyz.Length == 3 &&
+                                float.TryParse(xyz[0],
+                                    System.Globalization
+                                        .NumberStyles.Float,
+                                    System.Globalization
+                                        .CultureInfo
+                                        .InvariantCulture,
+                                    out px) &&
+                                float.TryParse(xyz[1],
+                                    System.Globalization
+                                        .NumberStyles.Float,
+                                    System.Globalization
+                                        .CultureInfo
+                                        .InvariantCulture,
+                                    out py) &&
+                                float.TryParse(xyz[2],
+                                    System.Globalization
+                                        .NumberStyles.Float,
+                                    System.Globalization
+                                        .CultureInfo
+                                        .InvariantCulture,
+                                    out pz))
+                            {
+                                float[] pos = new float[] {
+                                    px, py, pz };
+                                if (parts[0] == "placed")
+                                    store.PlacedObjects[
+                                        Dec(parts[1])] = pos;
+                                else
+                                    store.ObjectPos[
+                                        Dec(parts[1])] = pos;
+                            }
+                        }
                         break;
                 }
             }
@@ -3351,6 +3658,91 @@ namespace GameMod
         // which then guard-blocked script 28 forever.
         private static readonly HashSet<int> s_ghostedItems =
             new HashSet<int>();
+        // Dec 27 2026 held-placement registry: Dallas
+        // name -> bound GameObject (tagged item or
+        // recreated key graft clone). Identity bind
+        // for clipboard_move/store/guard feeds; the
+        // stock KEY_SECURITY item is destroyed on
+        // grant, so nearest-at-placed-pos could never
+        // find the L6 icons again (retry x148/x106).
+        private static readonly Dictionary<string, GameObject>
+            s_heldObjects =
+                new Dictionary<string, GameObject>();
+
+        private static bool IsHeldTarget(
+            D3Sidecar.ScriptStateActionRecord a)
+        {
+            return s_store != null && a.TargetName != null &&
+                s_store.HeldNames.Contains(a.TargetName);
+        }
+
+        private static GameObject BindHeldObject(string name)
+        {
+            GameObject go;
+            if (s_heldObjects.TryGetValue(name, out go) &&
+                go != null)
+                return go;
+            foreach (Item tagged in Resources
+                     .FindObjectsOfTypeAll<Item>())
+            {
+                if (tagged == null ||
+                    tagged.gameObject == null ||
+                    tagged.gameObject.scene.name == null)
+                    continue;
+                D3EntityTag tag = tagged.gameObject
+                    .GetComponent<D3EntityTag>();
+                if (tag != null && tag.CustomName == name)
+                {
+                    s_heldObjects[name] =
+                        tagged.gameObject;
+                    return tagged.gameObject;
+                }
+            }
+            return null;
+        }
+
+        // Bind or recreate the held icon (legacy stuck
+        // saves: stock grant destroyed the item, no
+        // tagged GO exists). Clone is the real D3 key
+        // model graft, no Item/colliders, ghost state
+        // set by caller. Null = no graft spec for this
+        // Dallas name (cartridges/lens bind tagged).
+        private static GameObject EnsureHeldObject(
+            string name, Vector3 pos, bool visible)
+        {
+            GameObject go = BindHeldObject(name);
+            if (go == null)
+            {
+                go = D3KeyPickups.CreateKeyGraftClone(
+                    name, pos);
+                if (go != null)
+                {
+                    s_heldObjects[name] = go;
+                    Debug.Log(kTag + " held-placement " +
+                        name + " recreated key graft " +
+                        "clone at " + pos + " (legacy " +
+                        "destroyed-on-grant heal).");
+                }
+            }
+            if (go == null)
+                return null;
+            go.transform.position = pos;
+            SetVisible(go, visible);
+            Item item = go.GetComponent<Item>();
+            if (item != null)
+            {
+                if (visible)
+                    s_ghostedItems.Remove(
+                        item.GetInstanceID());
+                else
+                    s_ghostedItems.Add(
+                        item.GetInstanceID());
+            }
+            if (s_store != null)
+                s_store.ObjectLivePos[name] = new float[] {
+                    pos.x, pos.y, pos.z };
+            return go;
+        }
 
         internal static bool IsGhostedItem(Item item)
         {
@@ -3684,12 +4076,27 @@ namespace GameMod
                     }
                     else if (c.Kind == "object_in_room" &&
                              c.Name != null && c.HasPos &&
-                             !s_store.Inventory.Contains(
-                                 c.Name))
+                             (s_store.HeldNames.Contains(
+                                  c.Name) ||
+                              !s_store.Inventory.Contains(
+                                  c.Name)))
                     {
-                        GameObject go;
-                        if (!s_guardBindings.TryGetValue(
-                                c.Name, out go) || go == null)
+                        // Held-placement (Dec 27 2026):
+                        // identity bind only, live pos
+                        // even while held (staged at
+                        // ObjectMoveCamera, in no
+                        // pedestal). Nearest-at-placed-pos
+                        // bound the wrong entity / nothing
+                        // after stock destroy-on-grant.
+                        GameObject go = s_store.HeldNames
+                                .Contains(c.Name)
+                            ? BindHeldObject(c.Name)
+                            : null;
+                        if (go == null &&
+                            !s_store.HeldNames.Contains(
+                                c.Name) &&
+                            (!s_guardBindings.TryGetValue(
+                                c.Name, out go) || go == null))
                         {
                             go = BindGuardObject(c.Pos);
                             if (go != null)
@@ -3925,6 +4332,7 @@ namespace GameMod
             s_retries = new List<Retry>();
             s_pollTimer = 0f;
             s_ghostedItems.Clear();
+            s_heldObjects.Clear();
             ClearRobotObjectives();
             s_guardBindings.Clear();
             s_pendingLevelGoals.Clear();
@@ -3950,6 +4358,8 @@ namespace GameMod
             s_actions = data.ScriptStateActions;
             SwitchGraft.MarkPlayAnimPhysical(data);
             s_store = new ScriptStateCore.Store();
+            ScriptStateCore.InitHeldPlacement(s_store,
+                s_actions);
             s_startTime = Time.time;
             // Save-state v2: a pending D3State restore owns
             // script state exactly -- no DF_LOCKED re-lock,
@@ -4687,6 +5097,8 @@ namespace GameMod
                     restored.PlayerOnTerrain =
                         s_store.PlayerOnTerrain;
                     s_store = restored;
+                    ScriptStateCore.InitHeldPlacement(
+                        s_store, s_actions);
                 }
                 s_store.ArmedTimers.Clear();
                 JArray timers = o["armed_timers"] as JArray;
@@ -4827,6 +5239,7 @@ namespace GameMod
                 // Physical re-apply: ghost/cloak object
                 // states + door locks land idempotently.
                 ReapplyPhysicalStates();
+                ReapplyHeldPlacement();
                 RestoreRobotObjectives(
                     o["robot_objectives"] as JArray);
                 HealGhostedRobots("save-restore");
@@ -4866,6 +5279,52 @@ namespace GameMod
                    op == "ghost" ||
                    op == "delete" ||
                    op == "ai_goto_object";
+        }
+
+        // Dec 27 2026 held-placement load reapply:
+        // placed icons show at their recorded pedestal
+        // destination; held icons hide at their staged
+        // clipboard destination (legacy stuck saves:
+        // recreate the key graft clone, bind, hide --
+        // slot5 both icons held, roots re-armed by
+        // HealSoftLockedUseRoots below).
+        private static void ReapplyHeldPlacement()
+        {
+            if (s_store == null)
+                return;
+            foreach (string name in s_store.HeldNames)
+            {
+                float[] pos;
+                if (s_store.PlacedObjects.TryGetValue(
+                        name, out pos) && pos.Length == 3)
+                {
+                    GameObject go = EnsureHeldObject(name,
+                        new Vector3(pos[0], pos[1], pos[2]),
+                        true);
+                    Debug.Log(kTag + " held-placement " +
+                        name + " placed reapplied at " +
+                        pos[0] + "," + pos[1] + "," +
+                        pos[2] + " bound=" + (go != null) +
+                        ".");
+                }
+                else if (s_store.Inventory.Contains(name))
+                {
+                    Vector3 stage = s_hasClipboardPos
+                        ? s_clipboardPos : Vector3.zero;
+                    float[] opos;
+                    if (s_store.ObjectPos.TryGetValue(
+                            name, out opos) &&
+                        opos.Length == 3)
+                        stage = new Vector3(opos[0],
+                            opos[1], opos[2]);
+                    GameObject go = EnsureHeldObject(name,
+                        stage, false);
+                    Debug.Log(kTag + " held-placement " +
+                        name + " held reapplied hidden " +
+                        "at " + stage + " bound=" +
+                        (go != null) + ".");
+                }
+            }
         }
 
         private static void ReapplyPhysicalStates()
@@ -10288,6 +10747,31 @@ namespace GameMod
                             D3Vehicles.IsTemplate(
                                 a.TargetName))
                             return true;
+                        if (IsHeldTarget(a))
+                        {
+                            // Held icon ghost (Dec 27
+                            // 2026): identity bind or
+                            // recreate clone; place-branch
+                            // ghost 0 shows it, clipboard_
+                            // move next lands it on the
+                            // pedestal. Never retry-forever.
+                            GameObject heldGo =
+                                BindHeldObject(a.TargetName);
+                            Vector3 heldPos = heldGo != null
+                                ? heldGo.transform.position
+                                : effPos;
+                            heldGo = EnsureHeldObject(
+                                a.TargetName, heldPos,
+                                visible);
+                            Debug.Log(kTag + " " + a.Op +
+                                " held " + a.TargetName +
+                                " visible=" + visible +
+                                " bound=" +
+                                (heldGo != null) +
+                                " (script " + a.Script +
+                                ").");
+                            return true;
+                        }
                         if (!hasEffPos)
                             return true;
                         // Identity bind first (BoundRobot): a
@@ -10400,9 +10884,22 @@ namespace GameMod
                                     .position;
                                 liveSrc = "live robot";
                             }
+                            else if (IsHeldTarget(a))
+                            {
+                                GameObject heldGo =
+                                    BindHeldObject(
+                                        a.TargetName);
+                                if (heldGo != null)
+                                {
+                                    livePos = heldGo
+                                        .transform.position;
+                                    liveSrc = "held identity";
+                                }
+                            }
                             else if (a.TargetType == "ITEM")
                             {
                                 Item storeItem =
+                                    TaggedItem(a) ??
                                     Nearest<Item>(a.TargetPos,
                                         kTargetRadius);
                                 if (storeItem != null)
@@ -10457,9 +10954,39 @@ namespace GameMod
                                 a.Script + ").");
                             return true;
                         }
+                        if (IsHeldTarget(a))
+                        {
+                            // Place-group move shows the
+                            // icon on the pedestal; keep/
+                            // pickup move hides it held at
+                            // the staging camera (Dec 27
+                            // 2026). Identity bind or
+                            // recreate clone -- the stock
+                            // item was destroyed on grant,
+                            // nearest-at-placed-pos retry
+                            // x148/x106 never landed.
+                            bool placed = s_store.PlaceGroups
+                                .Contains(a.RootScript +
+                                    "|" +
+                                    (a.GuardGroup ?? ""));
+                            GameObject heldGo =
+                                EnsureHeldObject(
+                                    a.TargetName, clipPos,
+                                    placed);
+                            Debug.Log(kTag +
+                                " clipboard_move held " +
+                                a.TargetName + " -> " +
+                                clipPos + " placed=" +
+                                placed + " bound=" +
+                                (heldGo != null) +
+                                " (script " + a.Script +
+                                ").");
+                            return true;
+                        }
                         Item item = hasEffPos &&
                                 a.TargetType != "ENEMY"
-                            ? Nearest<Item>(effPos,
+                            ? TaggedItem(a) ??
+                              Nearest<Item>(effPos,
                                 kTargetRadius)
                             : null;
                         if (item != null)
@@ -11134,7 +11661,45 @@ namespace GameMod
                                 label.ToUpperInvariant(), -1, true);
                         }
                         catch (Exception) { }
-                        if (a.Op != "inv_remove" && a.HasTargetPos)
+                        if (a.Op != "inv_remove" &&
+                            IsHeldTarget(a))
+                        {
+                            // Held-placement grant (Dec 27
+                            // 2026 census): preserve the
+                            // GO hidden, NO stock unlock
+                            // increment, NO destroy -- the
+                            // icon must survive to its
+                            // pedestal. Legacy destroyed
+                            // item: recreate clone hidden.
+                            Vector3 stage = a.HasTargetPos
+                                ? a.TargetPos : Vector3.zero;
+                            float[] opos;
+                            if (s_store.ObjectPos
+                                    .TryGetValue(
+                                        a.TargetName,
+                                        out opos) &&
+                                opos.Length == 3)
+                                stage = new Vector3(
+                                    opos[0], opos[1],
+                                    opos[2]);
+                            GameObject heldGo =
+                                BindHeldObject(
+                                    a.TargetName);
+                            if (heldGo != null)
+                                stage = heldGo.transform
+                                    .position;
+                            heldGo = EnsureHeldObject(
+                                a.TargetName, stage, false);
+                            Debug.Log(kTag +
+                                " inv_add held " +
+                                a.TargetName +
+                                " hidden bound=" +
+                                (heldGo != null) +
+                                " no stock unlock " +
+                                "(script " + a.Script +
+                                ").");
+                        }
+                        else if (a.Op != "inv_remove" && a.HasTargetPos)
                         {
                             // Security-key grant (Dec 24
                             // 2026 L1 key): grant + remove,

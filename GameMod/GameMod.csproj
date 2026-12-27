@@ -539,6 +539,11 @@
     <EmbeddedResource Include="Resources\graft_tex_ra-doubleply1.png" />
     <EmbeddedResource Include="Resources\graft_tex_matcen.png" />
     <EmbeddedResource Include="Resources\botclip_declas4.wav" />
+    <EmbeddedResource Include="Resources\botclip_new15lzr.wav" />
+    <EmbeddedResource Include="Resources\botclip_laser02.wav" />
+    <EmbeddedResource Include="Resources\botclip_rbtdrgbreathtmp.wav" />
+    <EmbeddedResource Include="Resources\botclip_missile3.wav" />
+    <EmbeddedResource Include="Resources\botclip_napalmrocket3.wav" />
     <EmbeddedResource Include="Resources\botclip_laser04.wav" />
     <EmbeddedResource Include="Resources\botclip_rbtsixshot.wav" />
     <EmbeddedResource Include="Resources\graft_tex_blackmulticolor.png" />

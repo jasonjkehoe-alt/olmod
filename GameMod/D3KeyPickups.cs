@@ -384,6 +384,79 @@ namespace GameMod
             }
         }
 
+        // Dec 27 2026 L6 icon placement: recreate the
+        // real D3 key model as a standalone graft clone
+        // (no Item, no colliders) when the stock
+        // KEY_SECURITY grant destroyed the placed item
+        // and the Dallas held-placement script needs the
+        // icon back for its pedestal. Dallas name ->
+        // spec key (BuildersKey/collectorskey exact
+        // lowercase; PriestKey -> priestskey). Null =
+        // no spec / assets missing (fail open, core
+        // placed-pos state still drives the door guard).
+        internal static GameObject CreateKeyGraftClone(
+            string dallasName, Vector3 pos)
+        {
+            try
+            {
+                if (dallasName == null ||
+                    !LoadVisualAssets())
+                    return null;
+                string key = dallasName.ToLowerInvariant()
+                    .Replace(" ", "").Replace("'", "");
+                if (key == "priestkey")
+                    key = "priestskey";
+                LoadedSpec loaded;
+                if (!s_loaded.TryGetValue(key, out loaded))
+                {
+                    Debug.Log(kTag + " graft clone " +
+                        dallasName + " spec " + key +
+                        " not loaded (fail open).");
+                    return null;
+                }
+                GameObject root = new GameObject(
+                    "D3HeldIcon_" + dallasName);
+                root.transform.position = pos;
+                D3EntityTag tag = root
+                    .AddComponent<D3EntityTag>();
+                tag.CustomName = dallasName;
+                GameObject visual = new GameObject(
+                    kVisualChildName);
+                visual.transform.SetParent(
+                    root.transform, false);
+                visual.transform.localPosition =
+                    Vector3.zero;
+                visual.transform.localRotation =
+                    Quaternion.identity;
+                visual.transform.localScale = Vector3.one;
+                for (int sub = 0;
+                     sub < loaded.Meshes.Length; sub++)
+                {
+                    GameObject subGo = new GameObject(
+                        "sub" + sub);
+                    subGo.transform.SetParent(
+                        visual.transform, false);
+                    MeshFilter filter = subGo
+                        .AddComponent<MeshFilter>();
+                    filter.sharedMesh = loaded.Meshes[sub];
+                    MeshRenderer renderer = subGo
+                        .AddComponent<MeshRenderer>();
+                    renderer.sharedMaterials =
+                        loaded.Materials[sub];
+                }
+                Debug.Log(kTag + " graft clone " +
+                    dallasName + " (" + key + ") at " +
+                    pos + " scale=1.");
+                return root;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " graft clone failed " +
+                    "(fail open): " + ex.Message);
+                return null;
+            }
+        }
+
         private static bool ApplyVisual(Item item,
             LoadedSpec loaded, string recordName)
         {
