@@ -71,6 +71,22 @@
 // alone can never open it. The player could follow the bot through while
 // it is open for the bot -- the same trade-off D3 accepts.
 //
+// SHOOT-TO-OPEN (Dec 26 2026, Jason L5 flight): D3 doors open on
+// ANY collide except clutter when openable -- GenericDoor
+// EVT_COLLIDE (scripts/generic.cpp:361-414), weapon-door collision
+// enabled (physics/Collide.cpp:2110,2222), DoorwayOpenable
+// resolves a weapon opener to its parent for keys
+// (Descent3/doorway.cpp:482-487); locked doors refuse. Native
+// stock doors already do this in Overload (DoorAnimatingPart ->
+// CanObjectOpenDoor layer 12 player projectile / 9 ship), and
+// trapdoors got it Nov 29, but these custom prop/circular slabs
+// were proximity-only: a shot hit the layer-17 fill and died.
+// CircularDoorHitReceiver on every fill/part GO now forwards
+// collide/trigger hits (layers 9/11/12/13/15, GuideBot 21) to
+// TryCollideOpen; locked slabs refuse, open slabs reset stay.
+// Marker damage (hitscan route) opens the same way, still
+// swallowed (non-blastable doors are never destroyed by shooting).
+//
 // Fail-open: no marker in the .sp (the prop lands with the later batch
 // reconvert) -> nothing is built and the level loads unchanged. A marker
 // with an invalid diameter, or any build error, is logged and skipped.
@@ -103,6 +119,35 @@ namespace GameMod
         // here; vault-class doors are real D3 doors.
         private const float kMaxDiameter = 40.0f;
         internal const float kOpenClearance = 0.2f;   // disc bottom edge clears the opening top by this much (m)
+
+        // D3 GenericDoor EVT_COLLIDE decision, pure for the
+        // verifier harness: openable (not DF_LOCKED) + a collider
+        // that is ship/robot/weapon. Layers: 9 PLAYER_LEVEL,
+        // 11 ENEMY_MESH, 12 PLAYER_PROJ, 13 ENEMY_PROJ,
+        // 15 ENEMY_LEVEL; 21 ITEM_LEVEL only for the GuideBot
+        // (stock CanObjectOpenDoor set + enemy projectile, which
+        // D3 also opens for -- robot keys are Global_keys).
+        // Debris/clutter/item layers never open (D3 clutter
+        // exclusion, generic.cpp:375-378).
+        internal static bool CollideOpenDecision(int layer,
+            bool locked, bool guidebot)
+        {
+            if (locked) return false;
+            if (layer == 21) return guidebot;
+            return layer == 9 || layer == 11 || layer == 12
+                || layer == 13 || layer == 15;
+        }
+
+        internal static void AttachHitReceiver(GameObject go,
+            CircularDoorController ctl)
+        {
+            if (go == null || ctl == null) return;
+            CircularDoorHitReceiver rx =
+                go.GetComponent<CircularDoorHitReceiver>();
+            if (rx == null)
+                rx = go.AddComponent<CircularDoorHitReceiver>();
+            rx.Controller = ctl;
+        }
 
         // Dynamic GuideBot pathfinding state (Dec 21 2026): bumped on
         // level load and any circular-door lock/unlock/activate change.
@@ -896,6 +941,9 @@ namespace GameMod
             m_state = 0;
             m_f = 0f;
             m_farTimer = 0f;
+            for (int i = 0; i < m_parts.Length; i++)
+                CircularDoorPatch.AttachHitReceiver(m_parts[i],
+                    this);
         }
 
         internal void InitModel(Transform[] leaves,
@@ -951,6 +999,7 @@ namespace GameMod
             m_state = 0;
             m_f = 0f;
             m_farTimer = 0f;
+            CircularDoorPatch.AttachHitReceiver(fill, this);
             ApplyF();
         }
 
@@ -1104,6 +1153,29 @@ namespace GameMod
                 m_closedPos);
             Debug.Log("[CircularDoor] Activate (script) iris/slab at "
                 + m_closedPos + ".");
+        }
+
+        // D3 EVT_COLLIDE open (Dec 26 2026): a weapon/ship/robot
+        // hit on the fill opens an unlocked slab from closed or
+        // closing, and resets the stay timer while open (stock
+        // OpenDoor timer reset). Locked refuses (DF_LOCKED).
+        internal bool TryCollideOpen(int layer, bool guidebot)
+        {
+            if (m_parts == null) return false;
+            if (!CircularDoorPatch.CollideOpenDecision(layer,
+                    Locked, guidebot))
+                return false;
+            if (m_state == 2) { m_farTimer = 0f; return true; }
+            if (m_state == 1) return true;
+            m_state = 1;
+            m_farTimer = 0f;
+            CircularDoorPatch.StateRevision++;
+            DoorBotSounds.PlayDoorRecordSound(Sounds, true,
+                m_closedPos);
+            Debug.Log("[CircularDoor] Collide-open slab at "
+                + m_closedPos + " layer " + layer
+                + " (D3 EVT_COLLIDE).");
+            return true;
         }
 
         // D3 DoorwayLockUnlock equivalent: set the flag only, do not move
@@ -1287,6 +1359,41 @@ namespace GameMod
         }
     }
 
+    // Forwards fill/part collide+trigger hits to the controller
+    // (Dec 26 2026 shoot-to-open). The projectile carries the
+    // rigidbody; Unity delivers OnCollisionEnter to both GOs,
+    // the same path stock DoorAnimatingPart relies on.
+    public class CircularDoorHitReceiver : MonoBehaviour
+    {
+        internal CircularDoorController Controller;
+
+        private void Forward(GameObject other)
+        {
+            try
+            {
+                if (Controller == null || other == null) return;
+                Controller.TryCollideOpen(other.layer,
+                    other.CompareTag("GuideBot"));
+            }
+            catch (System.Exception ex)
+            {
+                Debug.Log("[CircularDoor] hit receiver failed "
+                    + "(fail open): " + ex.Message);
+            }
+        }
+
+        private void OnCollisionEnter(Collision collision)
+        {
+            if (collision != null && collision.collider != null)
+                Forward(collision.collider.gameObject);
+        }
+
+        private void OnTriggerEnter(Collider other)
+        {
+            if (other != null) Forward(other.gameObject);
+        }
+    }
+
     // D3 doors are not destroyed by shooting: swallow all damage on a
     // circular-door marker. Fail-open to stock on any exception.
     [HarmonyPatch(typeof(Destroyable), "ApplyDamage")]
@@ -1300,6 +1407,19 @@ namespace GameMod
                     && __instance.m_explode_type == Destroyable.ExplodeType.SWITCH
                     && __instance.m_special_index == CircularDoorPatch.kCircularDoorSpecialIndex)
                 {
+                    // Hitscan/damage route (Dec 26 2026): a
+                    // player/robot weapon hit opens the slab
+                    // (D3 EVT_COLLIDE), damage still swallowed.
+                    CircularDoorController ctl = __instance
+                        .GetComponent<CircularDoorController>();
+                    if (ctl != null && di.owner != null
+                        && (di.owner.GetComponent<PlayerShip>()
+                                != null
+                            || di.owner.GetComponent<Robot>()
+                                != null))
+                        ctl.TryCollideOpen(
+                            di.owner.GetComponent<PlayerShip>()
+                                != null ? 12 : 13, false);
                     Debug.Log("[CircularDoor] Swallowed damage on circular-door marker (doors are not destroyed by shooting).");
                     return false;
                 }
