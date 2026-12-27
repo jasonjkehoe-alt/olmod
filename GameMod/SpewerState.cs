@@ -16,13 +16,24 @@ namespace GameMod
     // toggles emission when an on/off event is observed on
     // the same routes LevelGoals uses (trigger touch /
     // trigger-face proximity / object damage / object
-    // proximity). Flame-jet spewers are census records and
-    // are never claimed here -- their SCRIPT DEACTIVATE
-    // wiring owns them.
+    // proximity). Flame-jet spewers ARE claimed here since
+    // Dec 24 2026 (visual layer claims the .sp jet carrier,
+    // damaging layer spawns its own system); the stock
+    // SCRIPT DEACTIVATE wiring still deactivates the jet
+    // GOs on the fire switches, but emission state here is
+    // what the player sees, so FireDamage gates on THIS
+    // state (Dec 27 2026), not on jet activeSelf.
     //
-    // Honest limits: Dallas guards are not evaluated (same
-    // limit as LevelGoals -- an event fires on its route
-    // observation). Dec 26 S1: save/load reapplies the
+    // Guard rule (Dec 27 2026, L1 fire room): an event
+    // whose Dallas guard reads user flags/vars is NEVER
+    // toggled by route observation -- Observe cannot
+    // evaluate Dallas state, and proximity to one fire
+    // switch is not the weapon-collide + both-flags guard
+    // D3 requires. ScriptState executes those spew_on/
+    // spew_off actions with guard_conditions evaluated
+    // and calls SetScriptState handle-exact. Unguarded
+    // events (trap trigger, steam) still observe as
+    // before. Dec 26 S1: save/load reapplies the
     // recorded SpewStates (ScriptState.ReapplyPhysicalStates)
     // over the initial state. Fail-open: no bound
     // sidecar / no active spewers / no carrier found leaves
@@ -113,6 +124,75 @@ namespace GameMod
             bool eventOn)
         {
             return currentOn != eventOn;
+        }
+
+        // Pure guard/route decision (offline-verifier
+        // driven, Dec 27 2026): may route observation
+        // toggle an event with this Dallas guard text?
+        // Guards reading qUserFlag/qUserVar need Dallas
+        // state Observe does not have -- ScriptState owns
+        // those actions (guard_conditions evaluated,
+        // SetScriptState handle-exact). A player-weapon
+        // collide guard can only be observed by an actual
+        // object_damage route, never by proximity. All
+        // other guards (unguarded, qObjType actor entry,
+        // timer ids) observe exactly as before.
+        internal static bool ObservationAllowed(
+            string guardText, string routeKind)
+        {
+            if (string.IsNullOrEmpty(guardText))
+                return true;
+            string g = guardText.Trim();
+            if (g == "1" || g == "true" || g == "True")
+                return true;
+            if (g.Contains("qUserFlag") ||
+                g.Contains("qUserVar"))
+                return false;
+            if (g.Contains("qObjIsPlayerWeapon") &&
+                routeKind != "object_damage")
+                return false;
+            return true;
+        }
+
+        // Pure damage-gate decision (Dec 27 2026): when
+        // fire spewer states are tracked at the jets, the
+        // zone is live iff any of them is ON -- the same
+        // state that drives the visible flames. Jet
+        // activeSelf is only the fallback for levels /
+        // sidecars with no tracked fire spewers (the jet
+        // GO stays active from load until the stock
+        // DEACTIVATE wiring fires, so it does NOT track
+        // flames-off before the trap or after a switch
+        // proximity toggle).
+        internal static bool FireZoneLive(
+            bool hasTrackedFire, bool anyFireOn,
+            bool anyJetActive)
+        {
+            return hasTrackedFire ? anyFireOn
+                : anyJetActive;
+        }
+
+        // FireDamage query: are fire spewer states
+        // tracked within radius of center, and is any
+        // ON? Returns false when none are tracked there
+        // (caller falls back to jet activeSelf).
+        internal static bool TryGetFireStateNear(
+            Vector3 center, float radius, out bool anyOn)
+        {
+            anyOn = false;
+            bool tracked = false;
+            foreach (State state in s_states)
+            {
+                if (!state.Record.Fire)
+                    continue;
+                if (Vector3.Distance(state.Record.Pos,
+                        center) > radius)
+                    continue;
+                tracked = true;
+                if (state.On)
+                    anyOn = true;
+            }
+            return tracked;
         }
 
         private class State
@@ -651,6 +731,9 @@ namespace GameMod
                     if (!ev.HasPos ||
                         !ev.Routes.Contains(routeKind))
                         continue;
+                    if (!ObservationAllowed(ev.GuardText,
+                            routeKind))
+                        continue;
                     float reach = routeKind ==
                         "trigger_proximity" && ev.RadiusM > 0f
                         ? ev.RadiusM : radius;
@@ -697,6 +780,14 @@ namespace GameMod
                             (on ? "ON" : "OFF") + ".");
                         return true;
                     }
+            // Dec 27 2026: a name+pos match can be several
+            // states (L1 visual + damaging layers share
+            // name and position). Toggle ALL of them --
+            // the old first-match break left the damaging
+            // layer in its previous state on name-addressed
+            // toggles. Handle-addressed toggles above are
+            // already exact.
+            var named = new List<State>();
             State best = null;
             float bestDist = float.MaxValue;
             foreach (State st in s_states)
@@ -706,8 +797,8 @@ namespace GameMod
                     (!hasPos || Vector3.Distance(
                         st.Record.Pos, pos) <= 1.5f))
                 {
-                    best = st;
-                    break;
+                    named.Add(st);
+                    continue;
                 }
                 if (hasPos)
                 {
@@ -719,6 +810,24 @@ namespace GameMod
                         best = st;
                     }
                 }
+            }
+            if (named.Count > 0)
+            {
+                foreach (State st in named)
+                {
+                    if (ShouldToggle(st.On, on))
+                    {
+                        st.On = on;
+                        if (on)
+                            ArmExpiry(st);
+                        Apply(st);
+                    }
+                }
+                Debug.Log("[SpewerState] script spew " +
+                    name + " -> " + (on ? "ON" : "OFF") +
+                    " (" + named.Count +
+                    " layer(s)).");
+                return true;
             }
             if (best == null || (hasPos && bestDist > 1.5f &&
                 (name == null ||
