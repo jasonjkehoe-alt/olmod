@@ -275,6 +275,8 @@
     <Compile Include="D3BotDeath.cs" />
     <Compile Include="D3Difficulty.cs" />
     <Compile Include="D3Economy.cs" />
+    <Compile Include="D3BotTurn.cs" />
+    <Compile Include="D3AudioFalloff.cs" />
     <Compile Include="RobotHp.cs" />
     <Compile Include="RobotAi.cs" />
     <Compile Include="SurfaceWalker.cs" />

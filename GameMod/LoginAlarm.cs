@@ -395,10 +395,11 @@ namespace GameMod
                 src.clip = SirenClip;
                 src.loop = true;
                 src.volume = kSirenVolume;
-                src.spatialBlend = 1.0f;
+                // D3 linear falloff (slice 4; was Unity
+                // logarithmic default).
+                D3AudioFalloff.Configure(src, 0f,
+                                         kSirenMaxDistance);
                 src.dopplerLevel = 0f; // SPF_FIXED_FREQ: no doppler shift
-                src.minDistance = 0f;
-                src.maxDistance = kSirenMaxDistance;
                 src.Play();
                 Debug.Log("[LoginAlarm] siren started on rotator at " + carrier.transform.position);
             }

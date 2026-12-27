@@ -77,9 +77,10 @@ namespace GameMod
     //     1.0 of raw (D3-true; named in track-a report).
     //     EvaderDriver sets velocity directly (no stock
     //     scale in that path), so it applies the D3 scalar
-    //     alone. Turn rate is NOT netted: stock dl_turn
-    //     Trainee 0.85 vs D3 rotspeed 0.7 means ours aims
-    //     faster than D3, not slower -- named not-done.
+    //     alone. Turn rate is applied as a constant
+    //     rate by D3BotTurn (Dec 26 2026 slice 4):
+    //     max_turn_rate x Diff_ai_rotspeed, walkers
+    //     exempt, stock dl_turn no longer in the path.
     //   - Damage TO the player: Diff_player_damage
     //     {0.3,0.6,1,1.5,2} is defined but never used in the
     //     D3 source (ApplyDamageToPlayer applies armor scalars

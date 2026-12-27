@@ -440,17 +440,13 @@ namespace GameMod
                 src.playOnAwake = false;
                 if (positional)
                 {
-                    src.spatialBlend = 1.0f;
-                    src.rolloffMode =
-                        AudioRolloffMode.Logarithmic;
+                    // D3 linear falloff (slice 4; was
+                    // Unity logarithmic with a 2 m min
+                    // floor). Page min exact.
                     float maxDist = a.SoundMaxDistM > 0f
                         ? a.SoundMaxDistM : 51.2f;
-                    float minDist = Math.Max(
-                        a.SoundMinDistM, 2.0f);
-                    if (minDist > maxDist)
-                        minDist = maxDist;
-                    src.minDistance = minDist;
-                    src.maxDistance = maxDist;
+                    D3AudioFalloff.Configure(src,
+                        a.SoundMinDistM, maxDist);
                 }
                 else
                 {

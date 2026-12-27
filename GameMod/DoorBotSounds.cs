@@ -181,17 +181,16 @@ namespace GameMod
             return importVolume;
         }
 
-        // Own-source min distance: page value floored at 2 m
-        // (Wave 1B ambient convention -- a 0 min makes Unity's
-        // logarithmic rolloff inaudible at arm's length), capped
-        // at the page max.
+        // Own-source min distance: page value exact
+        // under the D3 linear falloff law (Dec 26 2026
+        // slice 4; the old 2 m floor existed only for
+        // Unity logarithmic rolloff), capped at page
+        // max. Delegates to D3AudioFalloff.
         internal static float SourceMinDistM(float minDistM,
             float maxDistM)
         {
-            float min = minDistM < 2.0f ? 2.0f : minDistM;
-            if (maxDistM > 0f && min > maxDistM)
-                min = maxDistM;
-            return min;
+            return D3AudioFalloff.SourceMinDistM(
+                minDistM, maxDistM);
         }
 
         // Bot ambient gate (Wave 3, Dec 14): the Dec 14 flight
@@ -423,12 +422,10 @@ namespace GameMod
         private static void ConfigureSource(AudioSource src,
             D3Sidecar.SoundRecord rec, bool loop)
         {
-            src.spatialBlend = 1.0f;
-            src.rolloffMode = AudioRolloffMode.Logarithmic;
-            src.minDistance = SourceMinDistM(rec.MinDistM,
-                rec.MaxDistM);
-            src.maxDistance = rec.MaxDistM > src.minDistance
-                ? rec.MaxDistM : src.minDistance + 1.0f;
+            // D3 linear falloff to zero at page max
+            // (slice 4; was Unity logarithmic).
+            D3AudioFalloff.Configure(src, rec.MinDistM,
+                                     rec.MaxDistM);
             src.volume = SourceVolume(rec.ImportVolume);
             src.loop = loop;
             src.playOnAwake = false;

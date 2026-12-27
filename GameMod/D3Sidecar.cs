@@ -934,6 +934,14 @@ namespace GameMod
             // and only falls back to inverting the
             // derived degrees on older sidecars.
             public float? FireSpreadRaw;
+            // Dec 26 2026 engine-fix slice 4: D3 raw
+            // max_turn_rate in angle-units/s
+            // (65536/turn, AImain.cpp
+            // AITurnTowardsDir), parsed exact from
+            // ai.raw. 0 = turret class (submodel aim,
+            // no body turn). D3BotTurn owns the
+            // constant-rate consumer.
+            public float? MaxTurnRateRaw;
         }
 
         // matcens[] record (contract section 4): pos plus the D3
@@ -11494,7 +11502,10 @@ namespace GameMod
                         out ai.Curiousity) &&
                     GetNullableFloatInRange(raw,
                         "fire_spread", 0f, 1f,
-                        out ai.FireSpreadRaw);
+                        out ai.FireSpreadRaw) &&
+                    GetNullableFloatInRange(raw,
+                        "max_turn_rate", 0f, 131072f,
+                        out ai.MaxTurnRateRaw);
                 if (!rawOk)
                 {
                     refusal = where +

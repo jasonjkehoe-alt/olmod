@@ -81,9 +81,8 @@ namespace GameMod
     // scrub (never fall off, never fly). Named not-done:
     // D3 PhysComputeWalkerPosOrient ground-point port,
     // walker pathfinding around obstacles (tangent
-    // straight-line only, wedges stop at edges), turn
-    // rate units (unproven, EvaderDriver precedent --
-    // smooth cap here is invented), Evader 2 guard-area
+    // straight-line only, wedges stop at edges),
+    // Evader 2 guard-area
     // exactness (approximated below). Death untouched:
     // driver releases when dying/dead. Fail-open: any
     // exception logs once and the pin stands.
@@ -292,6 +291,11 @@ namespace GameMod
         private float m_roaming;
         private float m_lifePreservation;
         private float m_scale;
+        // D3 constant turn rate deg/s (slice 4;
+        // walker exempt from difficulty scaling).
+        // 240 fallback only when the sidecar carries
+        // no raw turn rate (older sidecar).
+        private float m_turnRateDegPerSec = 240f;
         private float m_hpStart;
 
         private Vector3 m_targetPos;
@@ -354,6 +358,12 @@ namespace GameMod
                     ? ai.LifePreservation.Value : 0f;
             float? scale = SurfaceWalker.RecoverScale(ai);
             m_scale = scale.HasValue ? scale.Value : 0f;
+            if (ai.MaxTurnRateRaw.HasValue &&
+                ai.MaxTurnRateRaw.Value > 0f)
+                m_turnRateDegPerSec =
+                    D3BotTurn.TurnRateDegPerSec(
+                        ai.MaxTurnRateRaw.Value,
+                        ai.MovementType, 2);
             Debug.Log(SurfaceWalker.kTag + " " + m_gname +
                 " crawl ai_type=" + m_aiType +
                 " subtype=" + m_subtype +
@@ -634,7 +644,8 @@ namespace GameMod
                 m_heading, m_up);
             transform.position = m_pos;
             transform.rotation = Quaternion.RotateTowards(
-                transform.rotation, targetRot, 240f * dt);
+                transform.rotation, targetRot,
+                m_turnRateDegPerSec * dt);
             Rigidbody rb = m_robot.c_rigidbody;
             if (rb != null)
             {

@@ -68,8 +68,12 @@ namespace GameMod
     // Super/variant robots whose D3 record matched ARE
     // driven (superthief's generic is its own D3 identity;
     // RobotHp precedent) -- unmatched stock bots keep the
-    // stock brain. Carried raw in the sidecar, named
-    // unapplied: turn rates (units unproven), dodge
+    // stock brain. Turn rate IS applied (Dec 26 2026
+    // slice 4): raw max_turn_rate angle-units/s feeds
+    // D3BotTurn's constant-rate consumer (turret 0
+    // keeps stock root aim, named earmark there).
+    // Carried raw in the sidecar, named
+    // unapplied: dodge
     // probability (no stock field), melee damage/latency
     // (no stock field), frustration/roaming/curiousity/
     // vision/fight_*/biased flight/avoid-friends.
@@ -386,6 +390,12 @@ namespace GameMod
                       " combat=" + robot.AI_max_combat_speed +
                       " dodge=" + robot.m_dodge_speed +
                       " lead=" + robot.AI_target_lead_scale +
+                      " turn=" + (ai.MaxTurnRateRaw.HasValue
+                          ? D3BotTurn.TurnRateDegPerSec(
+                                ai.MaxTurnRateRaw.Value,
+                                ai.MovementType,
+                                difficulty).ToString("0.0")
+                          : "null") +
                       " spread=" + robot.m_firing_spread +
                       " awaken=" + robot.AI_awaken_dist +
                       " fire=" + robot.AI_fire_dist +

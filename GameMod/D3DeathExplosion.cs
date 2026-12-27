@@ -255,11 +255,10 @@ namespace GameMod
                     AudioSource src =
                         root.AddComponent<AudioSource>();
                     src.playOnAwake = false;
-                    src.spatialBlend = 1f;
-                    src.rolloffMode =
-                        AudioRolloffMode.Logarithmic;
-                    src.minDistance = pick == 0 ? 30f : 28f;
-                    src.maxDistance = pick == 0 ? 60f : 62f;
+                    // D3 linear falloff (slice 4).
+                    D3AudioFalloff.Configure(src,
+                        pick == 0 ? 30f : 28f,
+                        pick == 0 ? 60f : 62f);
                     src.volume = 1f;
                     src.PlayOneShot(s_clips[pick], 1f);
                 }
