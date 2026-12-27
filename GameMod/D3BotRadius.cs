@@ -165,6 +165,20 @@ namespace GameMod
             return null;
         }
 
+        // Latched D3 gname for a robot, or null (Dec 27
+        // 2026 hybrid bot death identity; never enemy_type).
+        internal static string GnameFor(Robot robot)
+        {
+            if (robot == null)
+                return null;
+            Entry e;
+            if (s_entries.TryGetValue(
+                    robot.GetInstanceID(), out e)
+                && e.Robot == robot)
+                return e.Gname;
+            return null;
+        }
+
         internal static void OnLatched(Robot robot,
             string gname)
         {

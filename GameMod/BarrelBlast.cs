@@ -749,6 +749,19 @@ namespace GameMod
         private static readonly List<PendingBlast>
             s_pendingBlasts = new List<PendingBlast>();
 
+        // Dec 27 2026 hybrid bot death: same proven wave
+        // for per-type impact shockwaves (no second
+        // implementation). BarrelBlast-bound carriers keep
+        // their own BlastBound wave; caller gates doubles.
+        internal static void StartWaveInternal(Vector3 center,
+            GameObject owner, float radiusM,
+            float impactTimeS, float playerDamage,
+            float genericDamage, string label)
+        {
+            StartWave(center, owner, radiusM, impactTimeS,
+                playerDamage, genericDamage, label);
+        }
+
         private static void StartWave(Vector3 center,
             GameObject owner, float radiusM, float impactTimeS,
             float playerDamage, float genericDamage, string label)

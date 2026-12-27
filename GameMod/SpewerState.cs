@@ -201,6 +201,9 @@ namespace GameMod
             public bool On;
             public List<ParticleSystem> Carriers =
                 new List<ParticleSystem>();
+            // Dec 27 2026 panel C: hero fireball billboard
+            // layer for spawned-only fire spewers.
+            public SpewerHeroDriver Hero;
             // D3 spew_life expiry (Time.time); -1 = infinite.
             public float ExpiresAt = -1f;
         }
@@ -247,10 +250,71 @@ namespace GameMod
         // "add to ours" look, not explosion fidelity.
         internal const float kFireConeAngle = 8f;
         internal const float kFireConeRadius = 0.5f;
-        internal const float kFireGravity = -0.35f;
+        // Dec 27 2026 panel C (Jason approved): two-layer
+        // SpawnFire. Bad control was one soft-disc system
+        // at Dallas rate/size, alpha 0.85-0.90 full to 70%
+        // life, invented buoyancy gravityModifier -0.35 --
+        // the L5 tower cotton discs. Panel C: dense L1
+        // soft base + D3 ExplosionAA/BB saturate hero
+        // billboards at Dallas interval/life, alpha fade
+        // after half-life, gravity 0 unless PF_GRAVITY.
+        // Hero alpha trial 0.42 (tune 0.35-0.55 by engine
+        // frames): D3 FIREBALL_ALPHA 0.9 blows to white
+        // when ~27 saturate frames stack in one column;
+        // delivered transparency beats input fidelity.
+        // CC/DD/E frames (effect 2/3/4) need a poc
+        // rebuild -- AA sibling staged, named earmark.
+        internal const float kHeroAlphaTrial = 0.42f;
         internal static string FireMaterialPreference()
         {
             return "mat_poc_particle";
+        }
+
+        // Pure math (verifier reflection): base rate
+        // ~45/s scaled to footprint (blob diameter m).
+        public static float FireBaseRate(float sizeM)
+        {
+            return Mathf.Clamp(30f * sizeM, 25f, 75f);
+        }
+
+        // Pure math: base particle size scale on the
+        // 0.9-1.8 m L1 footprint.
+        public static float FireBaseSizeScale(float sizeM)
+        {
+            return Mathf.Clamp(sizeM / 2.5f, 0.55f, 1.15f);
+        }
+
+        // Pure math: hero quad metres. D3 draws blob
+        // size x1.8 (L5: 5.4 m); panel C render delivered
+        // 4.2 m at L5 size, so x1.4 trial.
+        public static float HeroQuadM(float sizeM)
+        {
+            return sizeM * 1.4f;
+        }
+
+        // Pure math: D3 val curve (1 to half-life, then
+        // linear to 0) x trial alpha.
+        public static float HeroAlpha(float normTime)
+        {
+            float val = normTime < 0.5f ? 1f
+                : Mathf.Max(0f, 1f - (normTime - 0.5f) * 2f);
+            return kHeroAlphaTrial * val;
+        }
+
+        // Pure math: effect_type -> poc frame set.
+        // 0 MED_EXPLOSION2 = ExplosionAA exact;
+        // 1 SMALL_EXPLOSION2 = ExplosionBB exact;
+        // 2 CC / 3 DD / 4 E -> AA (poc earmark).
+        public static string HeroSetForEffect(int effect)
+        {
+            return effect == 1 ? "bb" : "aa";
+        }
+
+        // Pure math: gravityModifier, D3 PF_GRAVITY only.
+        public static float FireGravityFor(int physFlags)
+        {
+            return (physFlags & kPfGravity) != 0
+                ? 0.66f : 0f;
         }
 
         internal static void LoadSteamMaterials()
@@ -388,7 +452,11 @@ namespace GameMod
                         best.gameObject.name + " for " +
                         rec.ObjectName + " at " +
                         bestDist.ToString("F2") + " m, " +
-                        "initial " + (state.On ? "ON" : "OFF"));
+                        "initial " + (state.On ? "ON" : "OFF") +
+                        (rec.Fire
+                            ? " [carrier-present gate: claimed " +
+                              "jet untouched, no panel-C spawn]"
+                            : ""));
                 }
                 else if (rec.Spark)
                 {
@@ -413,7 +481,8 @@ namespace GameMod
                     // carrier; spawn our own particle system
                     // at the Dallas position with Dallas
                     // tuning (L4 torches, L5 Flame*).
-                    ParticleSystem ps = SpawnFire(rec);
+                    ParticleSystem ps = SpawnFire(rec,
+                        out state.Hero);
                     if (ps != null)
                     {
                         state.Carriers.Add(ps);
@@ -531,8 +600,10 @@ namespace GameMod
         }
 
         private static ParticleSystem SpawnFire(
-            D3Sidecar.SpewerRecord rec)
+            D3Sidecar.SpewerRecord rec,
+            out SpewerHeroDriver hero)
         {
+            hero = null;
             var go = new GameObject(
                 "D3FireSpewer_" + (rec.ObjectName ?? "?"));
             go.transform.position = rec.Pos;
@@ -542,6 +613,16 @@ namespace GameMod
                 ? Vector3.forward : Vector3.up;
             go.transform.rotation =
                 Quaternion.LookRotation(axis, upHint);
+            float dallasRate = 4f, sizeM = 1.6f;
+            float speedM = 3f, life = 2f;
+            if (rec.HasTuning)
+            {
+                int cap;
+                TuningFor(rec, out dallasRate, out cap,
+                    out sizeM, out speedM);
+                life = rec.BlobLifetimeS;
+            }
+            // --- Base layer: dense L1 soft particles ---
             ParticleSystem ps =
                 go.AddComponent<ParticleSystem>();
             var main = ps.main;
@@ -549,48 +630,34 @@ namespace GameMod
             main.playOnAwake = false;
             main.simulationSpace =
                 ParticleSystemSimulationSpace.World;
-            float rate = 4f, sizeM = 1.6f, speedM = 3f;
-            float life = 2f;
-            if (rec.HasTuning)
-            {
-                int cap;
-                TuningFor(rec, out rate, out cap,
-                    out sizeM, out speedM);
-                main.maxParticles = Math.Max(cap, 16);
-                life = rec.BlobLifetimeS;
-            }
-            else main.maxParticles = 32;
+            float baseRate = FireBaseRate(sizeM);
+            main.maxParticles = Mathf.CeilToInt(
+                baseRate * 1.7f) + 8;
             var emission = ps.emission;
-            emission.rateOverTime = rate;
-            main.startLifetime = rec.Randomize
-                ? new ParticleSystem.MinMaxCurve(
-                    life * 0.75f, life * 1.25f)
-                : new ParticleSystem.MinMaxCurve(life);
+            emission.rateOverTime = baseRate;
+            main.startLifetime =
+                new ParticleSystem.MinMaxCurve(1.0f, 1.6f);
+            float baseSpeed = Mathf.Max(speedM * 0.6f,
+                1.2f);
             main.startSpeed = rec.Randomize
                 ? new ParticleSystem.MinMaxCurve(
-                    speedM * 0.75f, speedM * 1.25f)
-                : new ParticleSystem.MinMaxCurve(speedM);
-            main.startSize = rec.Randomize
-                ? new ParticleSystem.MinMaxCurve(
-                    sizeM * 0.75f, sizeM * 1.25f)
-                : new ParticleSystem.MinMaxCurve(sizeM);
-            // Flame rises: buoyant, no D3 gravity flag on
-            // torch blobs (physics_flags 65536).
+                    baseSpeed * 0.75f, baseSpeed * 1.25f)
+                : new ParticleSystem.MinMaxCurve(baseSpeed);
+            float ss = FireBaseSizeScale(sizeM);
+            main.startSize =
+                new ParticleSystem.MinMaxCurve(
+                    0.9f * ss, 1.8f * ss);
             main.gravityModifier =
-                (rec.PhysicsFlags & kPfGravity) != 0
-                    ? 0.66f : kFireGravity;
+                FireGravityFor(rec.PhysicsFlags);
             main.startColor =
                 new ParticleSystem.MinMaxGradient(
-                    new Color(1.0f, 0.35f, 0.05f, 0.85f),
-                    new Color(1.0f, 0.85f, 0.15f, 0.90f));
+                    new Color(1.0f, 0.35f, 0.05f, 0.38f),
+                    new Color(1.0f, 0.85f, 0.15f, 0.52f));
             var shape = ps.shape;
             shape.shapeType =
                 ParticleSystemShapeType.Cone;
             shape.angle = kFireConeAngle;
-            shape.radius = kFireConeRadius;
-            // mine_3 size curve + alpha fade (the fade is
-            // the one deliberate deviation: additive layer
-            // life 2-4 s at 2-7/s would pop without it).
+            shape.radius = kFireConeRadius * ss;
             var sizeLife = ps.sizeOverLifetime;
             sizeLife.enabled = true;
             sizeLife.size = new ParticleSystem
@@ -606,8 +673,9 @@ namespace GameMod
                             Color.white, 0f),
                         new GradientColorKey(
                             Color.white, 1f) },
-                new[] { new GradientAlphaKey(1f, 0f),
-                        new GradientAlphaKey(1f, 0.7f),
+                new[] { new GradientAlphaKey(0f, 0f),
+                        new GradientAlphaKey(1f, 0.15f),
+                        new GradientAlphaKey(0.55f, 0.6f),
                         new GradientAlphaKey(0f, 1f) });
             colorLife.color = new ParticleSystem
                 .MinMaxGradient(grad);
@@ -617,7 +685,40 @@ namespace GameMod
                 s_matSteamWhite;
             s_lastFireMat = mat != null ? mat.name : null;
             if (renderer != null && mat != null)
-                renderer.material = mat;
+            {
+                // Clone: queue 3000 + sorting under hero.
+                // Poc probe: Particles/Alpha Blended,
+                // SrcAlpha/OneMinusSrcAlpha, ZWrite 0.
+                Material clone = new Material(mat);
+                clone.renderQueue = 3000;
+                renderer.material = clone;
+                renderer.sortingOrder = 28;
+                renderer.shadowCastingMode = UnityEngine
+                    .Rendering.ShadowCastingMode.Off;
+                renderer.receiveShadows = false;
+            }
+            // --- Hero layer: D3 fireball billboards ---
+            hero = go.AddComponent<SpewerHeroDriver>();
+            hero.Init(rec, axis, sizeM, speedM, life,
+                dallasRate);
+            Debug.Log("[SpewerState] panel-C fire " +
+                rec.ObjectName + " effect " +
+                rec.EffectType + " set=" +
+                HeroSetForEffect(rec.EffectType) +
+                " baseRate=" + baseRate.ToString("F0") +
+                "/s baseSize=" +
+                (0.9f * ss).ToString("F2") + "-" +
+                (1.8f * ss).ToString("F2") +
+                "m life1-1.6 alphaFade heroInterval=" +
+                (dallasRate > 0f
+                    ? (1f / dallasRate).ToString("F2")
+                    : "?") + "s heroLife=" +
+                life.ToString("F1") + "s heroQuad=" +
+                HeroQuadM(sizeM).ToString("F2") +
+                "m heroAlpha=" + kHeroAlphaTrial +
+                " gravity=" +
+                FireGravityFor(rec.PhysicsFlags) +
+                " axis=" + axis);
             return ps;
         }
 
@@ -700,6 +801,8 @@ namespace GameMod
 
         private static void Apply(State state)
         {
+            if (state.Hero != null)
+                state.Hero.SetOn(state.On);
             foreach (ParticleSystem ps in state.Carriers)
             {
                 if (ps == null)
@@ -904,6 +1007,213 @@ namespace GameMod
             Vector3 pos = ship.transform.position;
             Observe(pos, "object_proximity", kProximityRadius);
             Observe(pos, "trigger_proximity", kProximityRadius);
+        }
+    }
+
+    // Panel-C hero layer (Dec 27 2026): pooled D3
+    // fireball billboards at Dallas interval/life/speed
+    // along fvec. Frame = frames x norm_time (D3
+    // viseffect), alpha = trial x val (fade after
+    // half-life), saturate/additive queue 3000 ZWrite
+    // off sorting 30 -- background stays visible through
+    // the flame, nothing opaque blocks view. Gravity
+    // only under PF_GRAVITY (6.44 m/s^2 D3-true).
+    public class SpewerHeroDriver : MonoBehaviour
+    {
+        private class Blob
+        {
+            public GameObject Go;
+            public MeshRenderer Renderer;
+            public MaterialPropertyBlock Block;
+            public Vector3 Vel;
+            public float Age;
+            public float Life;
+            public bool Alive;
+        }
+
+        private readonly List<Blob> m_pool =
+            new List<Blob>();
+        private D3Sidecar.SpewerRecord m_rec;
+        private Vector3 m_axis = Vector3.up;
+        private float m_sizeM = 1.6f;
+        private float m_speedM = 3f;
+        private float m_life = 2f;
+        private float m_interval = 0.25f;
+        private float m_timer;
+        private bool m_on;
+        private string m_set = "aa";
+        private int m_frames;
+        private static Mesh s_quad;
+
+        internal void Init(D3Sidecar.SpewerRecord rec,
+            Vector3 axis, float sizeM, float speedM,
+            float life, float dallasRate)
+        {
+            m_rec = rec;
+            m_axis = axis;
+            m_sizeM = sizeM;
+            m_speedM = speedM;
+            m_life = Mathf.Max(life, 0.1f);
+            m_interval = dallasRate > 0f
+                ? 1f / dallasRate : 0.25f;
+            m_set = SpewerState.HeroSetForEffect(
+                rec.EffectType);
+            m_frames = D3DeathExplosion.FrameCount(m_set);
+            if (s_quad == null)
+            {
+                s_quad = new Mesh();
+                s_quad.vertices = new[]
+                {
+                    new Vector3(-0.5f, -0.5f, 0f),
+                    new Vector3(0.5f, -0.5f, 0f),
+                    new Vector3(0.5f, 0.5f, 0f),
+                    new Vector3(-0.5f, 0.5f, 0f),
+                };
+                s_quad.uv = new[]
+                {
+                    new Vector2(0f, 0f),
+                    new Vector2(1f, 0f),
+                    new Vector2(1f, 1f),
+                    new Vector2(0f, 1f),
+                };
+                s_quad.triangles =
+                    new[] { 0, 2, 1, 0, 3, 2 };
+                s_quad.RecalculateBounds();
+            }
+            if (m_frames == 0)
+                Debug.Log("[SpewerState] hero frames " +
+                    "missing set=" + m_set + " for " +
+                    rec.ObjectName +
+                    "; base layer only (earmark)");
+        }
+
+        internal void SetOn(bool on)
+        {
+            m_on = on;
+            if (!on)
+                foreach (Blob b in m_pool)
+                {
+                    b.Alive = false;
+                    if (b.Go != null)
+                        b.Go.SetActive(false);
+                }
+        }
+
+        private Blob NextBlob()
+        {
+            foreach (Blob b in m_pool)
+                if (!b.Alive)
+                    return b;
+            int cap = Mathf.CeilToInt(
+                m_life / Mathf.Max(m_interval, 0.01f)) + 2;
+            if (m_pool.Count >= cap)
+                return null;
+            var go = new GameObject("D3FireHeroBlob");
+            go.transform.SetParent(transform, false);
+            MeshFilter mf = go.AddComponent<MeshFilter>();
+            mf.sharedMesh = s_quad;
+            MeshRenderer mr =
+                go.AddComponent<MeshRenderer>();
+            mr.shadowCastingMode = UnityEngine.Rendering
+                .ShadowCastingMode.Off;
+            mr.receiveShadows = false;
+            mr.sortingOrder = 30;
+            var blob = new Blob
+            {
+                Go = go,
+                Renderer = mr,
+                Block = new MaterialPropertyBlock(),
+            };
+            m_pool.Add(blob);
+            return blob;
+        }
+
+        private void Update()
+        {
+            if (m_frames == 0)
+                return;
+            float dt = Time.deltaTime;
+            if (m_on)
+            {
+                m_timer -= dt;
+                if (m_timer <= 0f)
+                {
+                    m_timer = m_interval;
+                    SpawnBlob();
+                }
+            }
+            Camera cam = Camera.main;
+            foreach (Blob b in m_pool)
+            {
+                if (!b.Alive)
+                    continue;
+                b.Age += dt;
+                if (b.Age >= b.Life)
+                {
+                    b.Alive = false;
+                    b.Go.SetActive(false);
+                    continue;
+                }
+                if ((m_rec.PhysicsFlags & 0x80) != 0)
+                    b.Vel += Vector3.down * 6.44f * dt;
+                b.Go.transform.position += b.Vel * dt;
+                float norm = b.Age / b.Life;
+                int frame = Mathf.Min(m_frames - 1,
+                    (int)(norm * m_frames));
+                Material mat = D3DeathExplosion
+                    .FrameMaterial(m_set, frame);
+                if (mat != null &&
+                    b.Renderer.sharedMaterial != mat)
+                    b.Renderer.sharedMaterial = mat;
+                float alpha = SpewerState.HeroAlpha(norm);
+                // Saturate shader: src = texA x tintA x 2;
+                // tintA = alpha/2 gives coeff alpha
+                // (death fireball tintA 0.45 -> D3 0.9).
+                b.Block.SetColor("_TintColor", new Color(
+                    0.5f, 0.5f, 0.5f, alpha * 0.5f));
+                b.Renderer.SetPropertyBlock(b.Block);
+                if (cam != null)
+                    b.Go.transform.rotation =
+                        cam.transform.rotation;
+            }
+        }
+
+        private void SpawnBlob()
+        {
+            Blob b = NextBlob();
+            if (b == null)
+                return;
+            float speed = m_speedM;
+            float life = m_life;
+            float quad = SpewerState.HeroQuadM(m_sizeM);
+            if (m_rec.Randomize)
+            {
+                speed *= UnityEngine.Random.Range(
+                    0.75f, 1.25f);
+                life *= UnityEngine.Random.Range(
+                    0.75f, 1.25f);
+                quad *= UnityEngine.Random.Range(
+                    0.85f, 1.15f);
+            }
+            // Small lateral jitter inside cone footprint.
+            Vector3 side = Vector3.Cross(m_axis,
+                Mathf.Abs(m_axis.y) > 0.99f
+                    ? Vector3.forward : Vector3.up)
+                .normalized;
+            Vector3 up2 = Vector3.Cross(side, m_axis);
+            Vector3 jitter = (side * UnityEngine.Random
+                    .Range(-0.15f, 0.15f) +
+                up2 * UnityEngine.Random.Range(
+                    -0.15f, 0.15f)) * m_sizeM;
+            b.Go.transform.position =
+                transform.position + jitter;
+            b.Go.transform.localScale =
+                new Vector3(quad, quad, 1f);
+            b.Vel = m_axis * speed;
+            b.Age = 0f;
+            b.Life = life;
+            b.Alive = true;
+            b.Go.SetActive(true);
         }
     }
 

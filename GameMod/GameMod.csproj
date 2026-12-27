@@ -273,6 +273,7 @@
     <Compile Include="SparseSegmentVisibility.cs" />
     <Compile Include="D3Flight2Fixes.cs" />
     <Compile Include="D3BotDeath.cs" />
+    <Compile Include="D3BotDeathData.cs" />
     <Compile Include="D3Difficulty.cs" />
     <Compile Include="D3Economy.cs" />
     <Compile Include="D3BotTurn.cs" />

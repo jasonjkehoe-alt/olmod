@@ -47,6 +47,14 @@ namespace GameMod
     // already swaps the bot death cue (one explode sound).
     // Fail-open: missing poc assets log once
     // and spawn nothing (stock behaviour stands).
+    // Dec 27 2026 hybrid trial: transparency contract --
+    // AA/BB saturate/additive (SrcAlpha/One, dst=1),
+    // smoke alpha, blast ring additive, all queue 3000
+    // ZWrite off depth-tested, sorting smoke 20 <
+    // fireball 30 < ring 40; frame textures Bilinear +
+    // aniso 4 (poc probe: filter Bilinear, aniso 1, no
+    // mips, queue 3000, ZWrite 0, zTest LEqual). Nothing
+    // here writes depth or renders opaque.
     [HarmonyPatch(typeof(UserLevelLoader), "PostLoadCleanup")]
     [HarmonyPriority(LevelLifecycle.PrioPostLoadPrefixRescueChain)]
     public class UserLevelLoader_PostLoadCleanup_D3DeathExplosion
@@ -77,6 +85,8 @@ namespace GameMod
         private static readonly List<AudioClip> s_clips =
             new List<AudioClip>();
         private static Mesh s_quadMesh;
+        private static Material s_ringMat;
+        private static Mesh s_ringMesh;
         private static bool s_missingLogged;
 
         // Pure math (verifier reflection): quad size for a
@@ -107,6 +117,30 @@ namespace GameMod
             if (pick < 0) pick = 0;
             if (pick >= count) pick = count - 1;
             return pick;
+        }
+
+        // Dec 27 2026 SpawnFire hero layer: frame
+        // material access for spewer billboards (AA/BB
+        // saturate clones, queue 3000, ZWrite off).
+        internal static int FrameCount(string setKey)
+        {
+            PreloadPocAssets();
+            Material[] arr;
+            return s_frames.TryGetValue(setKey, out arr)
+                ? arr.Length : 0;
+        }
+
+        internal static Material FrameMaterial(
+            string setKey, int index)
+        {
+            Material[] arr;
+            if (!s_frames.TryGetValue(setKey, out arr) ||
+                arr.Length == 0)
+                return null;
+            if (index < 0) index = 0;
+            if (index >= arr.Length)
+                index = arr.Length - 1;
+            return arr[index];
         }
 
         internal static void PreloadPocAssets()
@@ -159,9 +193,24 @@ namespace GameMod
                         // mechanism); smoke stays alpha.
                         if (set.Key == "aa" || set.Key == "bb")
                             NapalmStream.SaturateInPlace(mats);
+                        foreach (Material m in mats)
+                        {
+                            m.renderQueue = 3000;
+                            Texture tex = m.mainTexture;
+                            if (tex != null)
+                            {
+                                tex.filterMode =
+                                    FilterMode.Bilinear;
+                                if (tex.anisoLevel < 4)
+                                    tex.anisoLevel = 4;
+                            }
+                        }
                         s_frames[set.Key] = mats.ToArray();
                         Debug.Log(kTag + " preloaded " +
-                            set.Key + " frames=" + mats.Count);
+                            set.Key + " frames=" + mats.Count
+                            + " shader=" + mats[0].shader.name
+                            + " queue=" + mats[0].renderQueue
+                            + " filter=Bilinear aniso>=4");
                     }
                 }
                 if (s_clips.Count == 0)
@@ -178,6 +227,28 @@ namespace GameMod
                     if (s_clips.Count > 0)
                         Debug.Log(kTag + " preloaded explode " +
                             "clips=" + s_clips.Count);
+                }
+                if (s_ringMat == null)
+                {
+                    Material ring = bundle.LoadAsset<Material>(
+                        "mat_blast_ring_fire");
+                    if (ring != null)
+                    {
+                        s_ringMat = new Material(ring);
+                        s_ringMat.renderQueue = 3000;
+                        Texture tex = s_ringMat.mainTexture;
+                        if (tex != null)
+                        {
+                            tex.filterMode =
+                                FilterMode.Bilinear;
+                            if (tex.anisoLevel < 4)
+                                tex.anisoLevel = 4;
+                        }
+                        Debug.Log(kTag + " preloaded blast" +
+                            " ring shader="
+                            + s_ringMat.shader.name
+                            + " queue=3000");
+                    }
                 }
             }
         }
@@ -274,6 +345,121 @@ namespace GameMod
             }
         }
 
+        // Smoke-only puff (DF_DEBRIS_SMOKES / delay smokes):
+        // alpha queue 3000 ZWrite off, sorting 20.
+        internal static void SpawnSmoke(Vector3 pos,
+            float diameterM, string label)
+        {
+            try
+            {
+                Material[] smoke;
+                if (!s_frames.TryGetValue("smoke", out smoke))
+                {
+                    PreloadPocAssets();
+                    if (!s_frames.TryGetValue("smoke",
+                            out smoke))
+                        return;
+                }
+                var root = new GameObject(
+                    "D3DeathSmoke_" + label);
+                root.transform.position = pos;
+                var driver = root.AddComponent<
+                    D3DeathExplosionDriver>();
+                driver.BeginSmoke(pos,
+                    Mathf.Max(0.4f, diameterM), smoke);
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " smoke spawn failed"
+                    + " (fail open): " + ex.Message);
+            }
+        }
+
+        // DF_BLAST_RING: additive annulus, radius grows
+        // 0 -> radiusM over DAMAGE_RING_TIME 1.5 s, alpha
+        // fades, queue 3000 ZWrite off sorting 40,
+        // camera-facing (never an opaque disc).
+        internal static void SpawnBlastRing(Vector3 pos,
+            float radiusM, string label)
+        {
+            try
+            {
+                if (s_ringMat == null)
+                    PreloadPocAssets();
+                if (s_ringMat == null)
+                {
+                    Debug.Log(kTag + " blast ring material"
+                        + " missing; ring skipped (earmark)");
+                    return;
+                }
+                var go = new GameObject(
+                    "D3BlastRing_" + label);
+                go.transform.position = pos;
+                var mf = go.AddComponent<MeshFilter>();
+                mf.sharedMesh = RingMesh();
+                var mr = go.AddComponent<MeshRenderer>();
+                Material mat = new Material(s_ringMat);
+                mat.renderQueue = 3000;
+                mr.sharedMaterial = mat;
+                mr.sortingOrder = 40;
+                mr.shadowCastingMode = UnityEngine.Rendering
+                    .ShadowCastingMode.Off;
+                mr.receiveShadows = false;
+                var driver = go.AddComponent<
+                    D3BlastRingDriver>();
+                driver.Begin(radiusM, mat);
+                Debug.Log(kTag + " blast ring " + label
+                    + " radius=" + radiusM.ToString("0.0")
+                    + "m time=1.5s shader=" + mat.shader.name
+                    + " queue=3000");
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " blast ring failed"
+                    + " (fail open): " + ex.Message);
+            }
+        }
+
+        private static Mesh RingMesh()
+        {
+            if (s_ringMesh != null)
+                return s_ringMesh;
+            const int segs = 64;
+            var verts = new Vector3[segs * 2];
+            var uvs = new Vector2[segs * 2];
+            var colors = new Color[segs * 2];
+            var tris = new int[segs * 6];
+            for (int i = 0; i < segs; i++)
+            {
+                float a = i * Mathf.PI * 2f / segs;
+                float c = Mathf.Cos(a), s = Mathf.Sin(a);
+                verts[i * 2] = new Vector3(c, s, 0f);
+                verts[i * 2 + 1] =
+                    new Vector3(c * 0.5f, s * 0.5f, 0f);
+                uvs[i * 2] = new Vector2(i / (float)segs, 0f);
+                uvs[i * 2 + 1] =
+                    new Vector2(i / (float)segs, 1f);
+                colors[i * 2] = new Color(1f, 1f, 1f, 1f);
+                colors[i * 2 + 1] = new Color(1f, 1f, 1f, 0f);
+                int n = (i + 1) % segs;
+                tris[i * 6 + 0] = i * 2;
+                tris[i * 6 + 1] = n * 2;
+                tris[i * 6 + 2] = i * 2 + 1;
+                tris[i * 6 + 3] = n * 2;
+                tris[i * 6 + 4] = n * 2 + 1;
+                tris[i * 6 + 5] = i * 2 + 1;
+            }
+            s_ringMesh = new Mesh
+            {
+                vertices = verts,
+                uv = uvs,
+                colors = colors,
+                triangles = tris,
+            };
+            s_ringMesh.RecalculateBounds();
+            return s_ringMesh;
+        }
+
         // Upward explosion column (Dec 20 2026, L3
         // center tower): stacked D3 fireballs rising
         // heightM, diameter tapering -- the tower does
@@ -341,22 +527,22 @@ namespace GameMod
             m_lifeS = 0.35f + (smoke != null
                 ? smoke.Length * 0.09f : 0f) + 0.2f;
             AddSprite(aa, pos, diameterM, 0f,
-                D3DeathExplosion.kFrameTimeS, 0f);
+                D3DeathExplosion.kFrameTimeS, 0f, 30);
             if (bb != null)
                 AddSprite(bb,
                     pos + UnityEngine.Random.insideUnitSphere
                         * diameterM * 0.18f,
                     diameterM * 0.85f, 0.05f,
-                    D3DeathExplosion.kFrameTimeS, 0f);
+                    D3DeathExplosion.kFrameTimeS, 0f, 30);
             AddSprite(aa,
                 pos + Vector3.up * diameterM * 0.35f
                     + UnityEngine.Random.insideUnitSphere
                         * diameterM * 0.15f,
                 diameterM * 0.55f, 0.14f,
-                D3DeathExplosion.kFrameTimeS, 0f);
+                D3DeathExplosion.kFrameTimeS, 0f, 30);
             if (smoke != null)
                 AddSprite(smoke, pos, diameterM * 1.15f,
-                    0.35f, 0.09f, diameterM * 0.45f);
+                    0.35f, 0.09f, diameterM * 0.45f, 20);
             var lightGo = new GameObject("ExplosionLight");
             lightGo.transform.SetParent(transform, false);
             m_light = lightGo.AddComponent<Light>();
@@ -366,9 +552,19 @@ namespace GameMod
             m_light.intensity = 2.2f;
         }
 
+        internal void BeginSmoke(Vector3 pos,
+            float diameterM, Material[] smoke)
+        {
+            m_started = Time.time;
+            m_diameter = diameterM;
+            m_lifeS = smoke.Length * 0.09f + 0.2f;
+            AddSprite(smoke, pos, diameterM, 0f, 0.09f,
+                diameterM * 0.45f, 20);
+        }
+
         private void AddSprite(Material[] frames, Vector3 pos,
             float diameterM, float delayS, float frameTimeS,
-            float riseM)
+            float riseM, int sortingOrder)
         {
             if (frames == null || frames.Length == 0)
                 return;
@@ -381,6 +577,10 @@ namespace GameMod
                 D3DeathExplosion.SharedQuadMesh();
             var mr = go.AddComponent<MeshRenderer>();
             mr.sharedMaterials = new Material[] { frames[0] };
+            mr.sortingOrder = sortingOrder;
+            mr.shadowCastingMode = UnityEngine.Rendering
+                .ShadowCastingMode.Off;
+            mr.receiveShadows = false;
             mr.enabled = false;
             m_sprites.Add(new Sprite
             {
@@ -437,6 +637,38 @@ namespace GameMod
                 m_light.intensity = 2.2f * (1f - f);
                 m_light.enabled = f < 1f;
             }
+        }
+    }
+
+    internal class D3BlastRingDriver : MonoBehaviour
+    {
+        private float m_started, m_radius;
+        private Material m_mat;
+        internal void Begin(float radiusM, Material mat)
+        {
+            m_started = Time.time;
+            m_radius = radiusM;
+            m_mat = mat;
+        }
+        private void LateUpdate()
+        {
+            float elapsed = Time.time - m_started;
+            if (elapsed >= 1.5f)
+            {
+                Destroy(gameObject);
+                return;
+            }
+            float f = elapsed / 1.5f;
+            float r = Mathf.Max(0.01f, m_radius * f);
+            transform.localScale = new Vector3(r, r, r);
+            Camera cam = Camera.main;
+            if (cam != null)
+                transform.rotation = cam.transform.rotation;
+            if (m_mat != null
+                && m_mat.HasProperty("_TintColor"))
+                m_mat.SetColor("_TintColor",
+                    new Color(0.5f, 0.5f, 0.5f,
+                        0.45f * (1f - f)));
         }
     }
 }
