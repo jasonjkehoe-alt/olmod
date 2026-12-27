@@ -60,6 +60,46 @@ namespace GameMod
             public Light Glow;
             public List<Material> GlowMats =
                 new List<Material>();
+            // Dec 26 slice C locomotion / anim clock.
+            public bool Movement;
+            public float[] AnimGuards = new float[0];
+            public float AnimFrame;
+            public float AnimFps = 5.857f;
+            public float AnimTarget = -1f;
+            public float AnimHoldUntil;
+            public int DeathStage;
+            public Vector3[] PathNodes;
+            public int PathIndex;
+            public int PathGid = -1;
+            public float PathSpeed = 4f;
+            public bool Following;
+            public bool GravityOn;
+            public float VelY;
+            public bool Hidden;
+            public bool Deleted;
+        }
+
+        // Pure (verifier): next anim-frame guard above the
+        // current frame, -1 when none (final death stands).
+        internal static float NextAnimGuard(
+            float[] guards, float frame)
+        {
+            float best = -1f;
+            if (guards != null)
+                foreach (float g in guards)
+                    if (g > frame + 0.01f &&
+                        (best < 0f || g < best))
+                        best = g;
+            return best;
+        }
+
+        // Pure (verifier): gravity fall step. D3 gravity
+        // constant is not carried in the sidecar; 9.8 m/s^2
+        // named earmark, stop is Dallas movement-type/timer.
+        internal static float GravityStep(
+            float velY, float dt)
+        {
+            return velY - 9.8f * dt;
         }
 
         private static readonly List<Entity> s_entities =
@@ -145,7 +185,20 @@ namespace GameMod
                             pos[1].Value<float>(),
                             pos[2].Value<float>()),
                         LastHp = hp,
+                        Movement = rec["movement"] != null &&
+                            rec["movement"].Type ==
+                                JTokenType.Boolean &&
+                            rec["movement"].Value<bool>(),
                     };
+                    JArray guards =
+                        rec["anim_frame_guards"] as JArray;
+                    if (guards != null)
+                    {
+                        e.AnimGuards = new float[guards.Count];
+                        for (int gi = 0; gi < guards.Count; gi++)
+                            e.AnimGuards[gi] =
+                                guards[gi].Value<float>();
+                    }
                     outList.Add(e);
                 }
             }
@@ -153,6 +206,56 @@ namespace GameMod
             {
                 Debug.Log(kTag + " parse failed (fail open): " +
                     ex.Message);
+            }
+            // Destroyable graft clutter (slice C platform
+            // clutches): same entity builder, damage roots
+            // observe the Destroyable by position.
+            try
+            {
+                D3Sidecar.SidecarData data = D3Sidecar.Get();
+                JArray carr = data != null && data.Root != null
+                    ? data.Root["clutter"] as JArray : null;
+                if (carr != null)
+                    foreach (JToken tok in carr)
+                    {
+                        JObject rec = tok as JObject;
+                        if (rec == null) continue;
+                        if ((string)rec["consumer_owner"] !=
+                                "building_graft")
+                            continue;
+                        bool active =
+                            rec["consumer_active"] != null &&
+                            rec["consumer_active"].Type ==
+                                JTokenType.Boolean &&
+                            rec["consumer_active"].Value<bool>();
+                        string name = (string)rec["name"];
+                        string model =
+                            (string)rec["graft_model"];
+                        JArray pos = rec["pos"] as JArray;
+                        float hp = rec["hp"] != null
+                            ? rec["hp"].Value<float>() : 0f;
+                        if (!active || name == null ||
+                            model == null || pos == null ||
+                            pos.Count != 3 || hp <= 0f)
+                            continue;
+                        outList.Add(new Entity
+                        {
+                            Name = name,
+                            Gname = (string)rec["gname"],
+                            Model = model,
+                            InitialShields = hp,
+                            Pos = new Vector3(
+                                pos[0].Value<float>(),
+                                pos[1].Value<float>(),
+                                pos[2].Value<float>()),
+                            LastHp = hp,
+                        });
+                    }
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " clutter parse failed " +
+                    "(fail open): " + ex.Message);
             }
             return outList;
         }
@@ -170,6 +273,15 @@ namespace GameMod
         {
             try
             {
+                if (rot != null && rot.Count == 16)
+                {
+                    // Clutter 4x4: rows at 0/4/8.
+                    var nine = new JArray();
+                    foreach (int i in new[]
+                        { 0, 1, 2, 4, 5, 6, 8, 9, 10 })
+                        nine.Add(rot[i].DeepClone());
+                    rot = nine;
+                }
                 if (rot == null || rot.Count != 9)
                     return Quaternion.identity;
                 var right = new Vector3(
@@ -246,6 +358,18 @@ namespace GameMod
             JArray arr = data != null && data.Root != null
                 ? data.Root["building_objects"] as JArray
                 : null;
+            // Clutter graft records share rotation/dims shape.
+            if (data != null && data.Root != null &&
+                data.Root["clutter"] is JArray carr)
+            {
+                var combined = new JArray();
+                if (arr != null)
+                    foreach (JToken tok in arr)
+                        combined.Add(tok.DeepClone());
+                foreach (JToken tok in carr)
+                    combined.Add(tok.DeepClone());
+                arr = combined;
+            }
             foreach (Entity e in records)
             {
                 try
@@ -262,8 +386,9 @@ namespace GameMod
                     }
                     go.transform.position = e.Pos;
                     // rotation from its own record
-                    if (arr != null)
-                        foreach (JToken tok in arr)
+                    JArray rotArr = arr;
+                    if (rotArr != null)
+                        foreach (JToken tok in rotArr)
                         {
                             JObject rec = tok as JObject;
                             if (rec != null &&
@@ -341,6 +466,7 @@ namespace GameMod
                     BuildGlow(e, go, size);
                     e.LastHp = dest.m_hp;
                     s_entities.Add(e);
+                    InitAnimClock(e, store);
                     ApplyDestroyedVisual(e, shields);
                     Debug.Log(kTag + " building entity " +
                         e.Name + " (" + e.Gname + ") model=" +
@@ -458,6 +584,11 @@ namespace GameMod
         {
             bool solid = ReactorSolid(shields);
             if (e.Go == null) return;
+            // Anim-guard boss: death anim + corpse stay
+            // visible; Dallas guards drive the sequence.
+            if (e.AnimGuards != null &&
+                e.AnimGuards.Length > 0)
+                return;
             if (!solid && !e.DestroyedVisualApplied)
             {
                 e.DestroyedVisualApplied = true;
@@ -550,7 +681,8 @@ namespace GameMod
                     shields = e.InitialShields;
                 e.Destroyable.m_hp = Math.Max(0f, shields);
                 e.Destroyable.m_invulnerable =
-                    !e.Damageable ||
+                    !e.Damageable || e.AnimTarget >= 0f ||
+                    e.Hidden || e.Deleted ||
                     ScriptStateCore.DamageBlocked(store, e.Name,
                         now);
                 e.Destroyable.m_alive = shields > 0f;
@@ -581,6 +713,332 @@ namespace GameMod
                         e.InitialShields) + "%";
             }
             return text;
+        }
+
+        // ---- Dec 26 slice C locomotion / anim clock ----
+        private static void InitAnimClock(
+            Entity e, ScriptStateCore.Store store)
+        {
+            if (e.AnimGuards == null ||
+                e.AnimGuards.Length == 0)
+                return;
+            // Start frame + rate from the keyframe record's
+            // class-0 anim (boss 126->167 over 7 s); Dallas
+            // guards (210/350) lie on the same track (max
+            // track frame 420 in the .oof).
+            try
+            {
+                D3Sidecar.SidecarData data = D3Sidecar.Get();
+                D3Sidecar.KeyframeRecord rec = data == null
+                    ? null : KeyframePlayer.RecordForGname(
+                        data, e.Gname);
+                if (rec != null)
+                    foreach (D3Sidecar.KeyframeAnimRecord an
+                             in rec.Anims)
+                        if (an.Class == 0 && an.End > an.Start
+                            && an.CycleS > 0f)
+                        {
+                            e.AnimFrame = an.Start;
+                            e.AnimFps = (an.End - an.Start)
+                                / an.CycleS;
+                            break;
+                        }
+            }
+            catch (Exception) { }
+            if (store != null)
+                store.AnimFrames[
+                    ScriptStateCore.PosKey(e.Pos)] =
+                    e.AnimFrame;
+            Debug.Log(kTag + " " + e.Name + " anim clock " +
+                "frame=" + e.AnimFrame + " fps=" + e.AnimFps +
+                " guards=" + string.Join(",",
+                    Array.ConvertAll(e.AnimGuards,
+                        g => g.ToString())) + ".");
+        }
+
+        internal static bool FollowPath(
+            string name, string pathName, int gid)
+        {
+            Entity e = ByName(name);
+            if (e == null || e.Go == null || e.Deleted)
+                return false;
+            Vector3[] nodes = D3Vehicles.PathNodes(pathName);
+            if (nodes == null || nodes.Length == 0)
+            {
+                Debug.Log(kTag + " follow_path " + name +
+                    " path " + pathName +
+                    " not emitted; recorded.");
+                return true;
+            }
+            e.PathNodes = nodes;
+            e.PathIndex = 0;
+            e.PathGid = gid;
+            e.Following = true;
+            e.GravityOn = false;
+            Debug.Log(kTag + " follow_path " + name + " -> " +
+                pathName + " (" + nodes.Length +
+                " nodes, speed " + e.PathSpeed + " m/s).");
+            return true;
+        }
+
+        internal static bool SetPathSpeed(
+            string name, float speedMS)
+        {
+            Entity e = ByName(name);
+            if (e == null || speedMS <= 0f)
+                return false;
+            e.PathSpeed = speedMS;
+            return true;
+        }
+
+        internal static bool SetGravity(
+            string name, bool on)
+        {
+            Entity e = ByName(name);
+            if (e == null || e.Go == null)
+                return false;
+            e.GravityOn = on;
+            if (on) e.Following = false;
+            else e.VelY = 0f;
+            Debug.Log(kTag + " gravity " + name + "=" + on +
+                " at " + e.Go.transform.position + ".");
+            return true;
+        }
+
+        internal static bool SetMovementType(
+            string name, float type)
+        {
+            Entity e = ByName(name);
+            if (e == null)
+                return false;
+            // D3 movement type 0 = none: stop rail + fall.
+            // Other types recorded (named earmark).
+            if (type == 0f)
+            {
+                e.Following = false;
+                e.GravityOn = false;
+                e.VelY = 0f;
+            }
+            Debug.Log(kTag + " movement_type " + name + "=" +
+                type + (type == 0f ? " (stopped)"
+                        : " (recorded, earmark)") + ".");
+            return true;
+        }
+
+        internal static bool SetHidden(
+            string name, bool hidden)
+        {
+            Entity e = ByName(name);
+            if (e == null || e.Go == null)
+                return false;
+            e.Hidden = hidden;
+            foreach (Renderer r in e.Go
+                         .GetComponentsInChildren<Renderer>(
+                             true))
+                r.enabled = !hidden;
+            foreach (Collider c in e.Go
+                         .GetComponentsInChildren<Collider>(
+                             true))
+                c.enabled = !hidden;
+            Debug.Log(kTag + " " + name + " hidden=" +
+                hidden + ".");
+            return true;
+        }
+
+        internal static bool DeleteEntity(string name)
+        {
+            Entity e = ByName(name);
+            if (e == null || e.Go == null)
+                return false;
+            e.Deleted = true;
+            e.Following = false;
+            e.GravityOn = false;
+            UnityEngine.Object.Destroy(e.Go);
+            e.Go = null;
+            e.Destroyable = null;
+            Debug.Log(kTag + " deleted building " + name +
+                " (Dallas aObjDelete).");
+            return true;
+        }
+
+        // Locomotion + death anim clock tick (ScriptState
+        // driver, dt seconds). Path rail at PathSpeed
+        // (Dallas ai_max_speed x0.20 when set, else 4 m/s
+        // named earmark: elevator 30.5 m drop inside its
+        // 10 s Dallas timer), gravity fall, anim-frame
+        // advance to the next Dallas guard on death, hold,
+        // revive (shields restored) when a further guard
+        // exists -- fake death -- else final stand.
+        internal static void TickLocomotion(
+            ScriptStateCore.Store store, float dt)
+        {
+            if (store == null || dt <= 0f)
+                return;
+            foreach (Entity e in s_entities)
+            {
+                if (e.Go == null || e.Deleted)
+                    continue;
+                Vector3 pos = e.Go.transform.position;
+                if (e.Following && e.PathNodes != null &&
+                    e.PathIndex < e.PathNodes.Length)
+                {
+                    Vector3 target =
+                        e.PathNodes[e.PathIndex];
+                    Vector3 to = target - pos;
+                    float dist = to.magnitude;
+                    float step = e.PathSpeed * dt;
+                    if (dist <= Math.Max(step, 0.25f))
+                    {
+                        e.Go.transform.position = target;
+                        e.PathIndex++;
+                        if (e.PathIndex >=
+                                e.PathNodes.Length)
+                        {
+                            e.Following = false;
+                            Debug.Log(kTag + " " + e.Name +
+                                " path complete gid " +
+                                e.PathGid + " at " +
+                                target + ".");
+                            ScriptState
+                                .OnGoalCompleteExternal(
+                                    e.PathGid, e.Name, 16);
+                        }
+                    }
+                    else
+                    {
+                        e.Go.transform.position =
+                            pos + to / dist * step;
+                    }
+                    pos = e.Go.transform.position;
+                }
+                if (e.GravityOn)
+                {
+                    e.VelY = GravityStep(e.VelY, dt);
+                    pos.y += e.VelY * dt;
+                    e.Go.transform.position = pos;
+                }
+                store.ObjectLivePos[e.Name] =
+                    new float[] { pos.x, pos.y, pos.z };
+                // Death anim clock.
+                if (e.AnimGuards != null &&
+                    e.AnimGuards.Length > 0)
+                {
+                    float shields;
+                    if (!store.Shields.TryGetValue(
+                            e.Name, out shields))
+                        shields = e.InitialShields;
+                    if (e.AnimTarget < 0f && shields <= 0f)
+                    {
+                        float next = NextAnimGuard(
+                            e.AnimGuards, e.AnimFrame);
+                        if (next > 0f)
+                        {
+                            e.AnimTarget = next;
+                            e.DeathStage++;
+                            float cycle = (next -
+                                e.AnimFrame) /
+                                Math.Max(0.1f, e.AnimFps);
+                            try
+                            {
+                                D3Sidecar.SidecarData data =
+                                    D3Sidecar.Get();
+                                D3Sidecar.KeyframeRecord rec =
+                                    data == null ? null :
+                                    KeyframePlayer
+                                        .RecordForGname(
+                                            data, e.Gname);
+                                if (rec != null)
+                                    KeyframePlayer
+                                        .PlayOnGraft(rec,
+                                            e.Go.transform,
+                                            e.AnimFrame, next,
+                                            cycle, false);
+                            }
+                            catch (Exception) { }
+                            Debug.Log(kTag + " " + e.Name +
+                                " death stage " +
+                                e.DeathStage +
+                                ": anim " + e.AnimFrame +
+                                " -> " + next + " over " +
+                                cycle + "s.");
+                        }
+                    }
+                    if (e.AnimTarget >= 0f)
+                    {
+                        if (e.AnimHoldUntil > 0f)
+                        {
+                            if (Time.time >=
+                                    e.AnimHoldUntil)
+                            {
+                                e.AnimHoldUntil = 0f;
+                                float further =
+                                    NextAnimGuard(
+                                        e.AnimGuards,
+                                        e.AnimFrame);
+                                e.AnimTarget = -1f;
+                                if (further > 0f)
+                                {
+                                    // Fake death: revive.
+                                    // Frame steps off the
+                                    // guard so != guards
+                                    // fire; shields full.
+                                    e.AnimFrame += 1f;
+                                    store.Shields[e.Name] =
+                                        e.InitialShields;
+                                    e.DestroyedVisualApplied =
+                                        false;
+                                    foreach (Renderer r in
+                                        e.Go
+                                        .GetComponentsInChildren
+                                        <Renderer>(true))
+                                        r.enabled = !e.Hidden;
+                                    foreach (Collider c in
+                                        e.Go
+                                        .GetComponentsInChildren
+                                        <Collider>(true))
+                                        c.enabled = !e.Hidden;
+                                    Debug.Log(kTag + " " +
+                                        e.Name +
+                                        " REVIVED (fake " +
+                                        "death), frame " +
+                                        e.AnimFrame +
+                                        ", shields restored " +
+                                        e.InitialShields +
+                                        ".");
+                                }
+                                else
+                                    Debug.Log(kTag + " " +
+                                        e.Name +
+                                        " final death frame " +
+                                        e.AnimFrame +
+                                        " stands.");
+                            }
+                        }
+                        else
+                        {
+                            e.AnimFrame = Math.Min(
+                                e.AnimTarget,
+                                e.AnimFrame +
+                                e.AnimFps * dt);
+                            if (e.AnimFrame >=
+                                    e.AnimTarget)
+                            {
+                                e.AnimFrame = e.AnimTarget;
+                                e.AnimHoldUntil =
+                                    Time.time + 2f;
+                                Debug.Log(kTag + " " +
+                                    e.Name +
+                                    " anim guard frame " +
+                                    e.AnimFrame +
+                                    " reached (hold 2s).");
+                            }
+                        }
+                    }
+                    store.AnimFrames[
+                        ScriptStateCore.PosKey(e.Pos)] =
+                        e.AnimFrame;
+                }
+            }
         }
 
         internal static string TimerHudText(
@@ -642,4 +1100,321 @@ namespace GameMod
             }
         }
     }
+    // Dec 26 slice C: custom grid-path puzzle consumer
+    // (L6 PriestKey class). All geometry/path/vars ride the
+    // converter custom_puzzles[] record parsed from the D3
+    // level cpp; no level literals here. Transition logic
+    // mirrors Level6.cpp aPriestKeyRoomChange: node 0 = at
+    // correct_path[0] after safe->first-cell hack, good =
+    // path[node+1], bad = orthogonal neighbours of
+    // path[node] except good, buffer rooms no-op, node 16
+    // solves, bad sets node -1 + goofed until safe reset.
+    // Clue sound play/stop are commented out in shipped
+    // D3; only the dummy move + sound-node var are real.
+    internal static class PriestPuzzle
+    {
+        private const string kTag = "[D3Priest]";
+        private static JObject s_rec;
+        private static bool s_loaded;
+        private static int s_curX = -9, s_curY = -9;
+        private static bool s_atSafe = true;
+
+        // Pure transition (verifier). cell: x,y grid or
+        // safe=true. Returns action name; mutates node/
+        // goofed/completed by ref.
+        internal static string Transition(
+            int[][] path, ref int node, ref int goofed,
+            ref int completed, bool atSafe, int x, int y,
+            bool wasSafe, int curX, int curY)
+        {
+            if (completed > 0) return "noop-completed";
+            if (!atSafe && x == curX && y == curY)
+                return "noop-same";
+            if (atSafe && wasSafe && node == -1)
+                return "noop-safe";
+            // Safe -> first path cell hack.
+            if (!atSafe && wasSafe && path.Length > 0 &&
+                x == path[0][0] && y == path[0][1])
+            {
+                node = 0;
+                return "enter-first";
+            }
+            if (node == -1)
+            {
+                if (atSafe)
+                {
+                    node = -1; goofed = 0;
+                    return "reset";
+                }
+                return "noop-goofed";
+            }
+            if (node >= path.Length - 1)
+                return "noop-done";
+            int[] good = path[node + 1];
+            if (!atSafe && x == good[0] && y == good[1])
+            {
+                node++;
+                if (node >= path.Length - 1)
+                {
+                    completed = 1;
+                    return "solve";
+                }
+                return "good";
+            }
+            int[] cur = path[node];
+            bool adjacent = !atSafe &&
+                Math.Abs(x - cur[0]) +
+                Math.Abs(y - cur[1]) == 1;
+            if (adjacent)
+            {
+                node = -1; goofed = 1;
+                return "bad";
+            }
+            return "noop-buffer";
+        }
+
+        private static JObject Record()
+        {
+            if (s_loaded) return s_rec;
+            s_loaded = true;
+            try
+            {
+                D3Sidecar.SidecarData data = D3Sidecar.Get();
+                JArray arr = data != null && data.Root != null
+                    ? data.Root["custom_puzzles"] as JArray
+                    : null;
+                if (arr != null)
+                    foreach (JToken tok in arr)
+                    {
+                        JObject rec = tok as JObject;
+                        if (rec != null &&
+                            rec["consumer_active"] != null &&
+                            rec["consumer_active"].Type ==
+                                JTokenType.Boolean &&
+                            rec["consumer_active"]
+                                .Value<bool>())
+                        {
+                            s_rec = rec;
+                            break;
+                        }
+                    }
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " parse failed: " +
+                    ex.Message);
+            }
+            return s_rec;
+        }
+
+        private static int VarIdx(string key)
+        {
+            JObject rec = Record();
+            JObject vars = rec == null ? null
+                : rec["var_index"] as JObject;
+            return vars != null && vars[key] != null
+                ? vars[key].Value<int>() : -1;
+        }
+
+        private static float GetVar(
+            ScriptStateCore.Store store, string key)
+        {
+            int i = VarIdx(key);
+            float v;
+            return i >= 0 && store.Vars.TryGetValue(i, out v)
+                ? v : 0f;
+        }
+
+        private static void SetVar(
+            ScriptStateCore.Store store, string key,
+            float value)
+        {
+            int i = VarIdx(key);
+            if (i >= 0) store.Vars[i] = value;
+        }
+
+        private static void Forcefields(bool on)
+        {
+            JObject rec = Record();
+            JArray ffs = rec == null ? null
+                : rec["forcefields"] as JArray;
+            if (ffs == null) return;
+            int bound = 0;
+            foreach (JToken tok in ffs)
+            {
+                JObject ff = tok as JObject;
+                if (ff == null) continue;
+                if (ForcefieldGates.SetPortalRender(
+                        (string)ff["room_name"],
+                        ff["face"].Value<int>(), on))
+                    bound++;
+            }
+            Debug.Log(kTag + " forcefields " +
+                (on ? "UP" : "DOWN") + " bound " + bound +
+                "/" + ffs.Count + ".");
+        }
+
+        internal static bool Apply(
+            string op, ScriptStateCore.Store store)
+        {
+            JObject rec = Record();
+            if (rec == null || store == null)
+                return false;
+            switch (op)
+            {
+                case "priest_init":
+                    SetVar(store, "in_puzzle", 0);
+                    SetVar(store, "current_room", -1);
+                    SetVar(store, "node", -1);
+                    SetVar(store, "sound_node", -1);
+                    SetVar(store, "completed", 0);
+                    SetVar(store, "goofed", 0);
+                    s_atSafe = true; s_curX = s_curY = -9;
+                    Forcefields(false);
+                    Debug.Log(kTag + " init.");
+                    return true;
+                case "priest_enter":
+                    if (GetVar(store, "completed") > 0)
+                        return true;
+                    SetVar(store, "in_puzzle", 1);
+                    SetVar(store, "node", -1);
+                    SetVar(store, "goofed", 0);
+                    SetVar(store, "sound_node", 0);
+                    s_atSafe = true; s_curX = s_curY = -9;
+                    Forcefields(true);
+                    Debug.Log(kTag + " enter.");
+                    return true;
+                case "priest_exit":
+                    SetVar(store, "in_puzzle", 0);
+                    SetVar(store, "node", -1);
+                    SetVar(store, "goofed", 0);
+                    SetVar(store, "sound_node", -1);
+                    Forcefields(false);
+                    Debug.Log(kTag + " exit.");
+                    return true;
+                case "priest_room_change":
+                    RoomChange(store);
+                    return true;
+            }
+            return false;
+        }
+
+        // Interval action drives this; Tick is a no-op
+        // hook kept for driver symmetry.
+        internal static void Tick(
+            ScriptStateCore.Store store) { }
+
+        private static bool InBounds(
+            JArray b, float[] p)
+        {
+            return b != null && b.Count == 6 &&
+                p[0] >= b[0].Value<float>() &&
+                p[1] >= b[1].Value<float>() &&
+                p[2] >= b[2].Value<float>() &&
+                p[0] <= b[3].Value<float>() &&
+                p[1] <= b[4].Value<float>() &&
+                p[2] <= b[5].Value<float>();
+        }
+
+        private static void RoomChange(
+            ScriptStateCore.Store store)
+        {
+            JObject rec = Record();
+            if (rec == null) return;
+            if (GetVar(store, "in_puzzle") == 0 ||
+                GetVar(store, "completed") > 0)
+                return;
+            if (!store.HasPlayerPos ||
+                store.PlayerPos == null)
+                return;
+            float[] p = store.PlayerPos;
+            JObject safe = rec["safe_room"] as JObject;
+            bool atSafe = safe != null &&
+                InBounds(safe["bounds"] as JArray, p);
+            int x = -9, y = -9, roomNum = -1;
+            string roomName = atSafe
+                ? (string)safe["name"] : null;
+            if (atSafe && safe["room_num"] != null)
+                roomNum = safe["room_num"].Value<int>();
+            if (!atSafe)
+            {
+                // Nearest-centre containing cell (bounds
+                // overlap slightly between neighbours).
+                double best = double.MaxValue;
+                JArray grid = rec["grid"] as JArray;
+                if (grid != null)
+                    foreach (JToken rowTok in grid)
+                    {
+                        JArray row = rowTok as JArray;
+                        if (row == null) continue;
+                        foreach (JToken cellTok in row)
+                        {
+                            JObject cell =
+                                cellTok as JObject;
+                            JArray b = cell == null ? null
+                                : cell["bounds"] as JArray;
+                            if (!InBounds(b, p)) continue;
+                            double cx = (b[0].Value<float>()
+                                + b[3].Value<float>()) / 2;
+                            double cy = (b[1].Value<float>()
+                                + b[4].Value<float>()) / 2;
+                            double cz = (b[2].Value<float>()
+                                + b[5].Value<float>()) / 2;
+                            double d = (p[0] - cx) *
+                                (p[0] - cx) + (p[1] - cy) *
+                                (p[1] - cy) + (p[2] - cz) *
+                                (p[2] - cz);
+                            if (d < best)
+                            {
+                                best = d;
+                                x = cell["x"].Value<int>();
+                                y = cell["y"].Value<int>();
+                                roomName =
+                                    (string)cell["name"];
+                                if (cell["room_num"] != null)
+                                    roomNum = cell["room_num"]
+                                        .Value<int>();
+                            }
+                        }
+                    }
+                if (x == -9)
+                    return; // buffer room: D3 no-op
+            }
+            JArray pathArr = rec["correct_path"] as JArray;
+            if (pathArr == null) return;
+            int[][] path = new int[pathArr.Count][];
+            for (int i = 0; i < pathArr.Count; i++)
+            {
+                JArray pt = pathArr[i] as JArray;
+                path[i] = new[] {
+                    pt[0].Value<int>(),
+                    pt[1].Value<int>() };
+            }
+            int node = (int)GetVar(store, "node");
+            int goofed = (int)GetVar(store, "goofed");
+            int completed =
+                (int)GetVar(store, "completed");
+            string action = Transition(path, ref node,
+                ref goofed, ref completed, atSafe, x, y,
+                s_atSafe, s_curX, s_curY);
+            if (action.StartsWith("noop"))
+                return;
+            SetVar(store, "node", node);
+            SetVar(store, "goofed", goofed);
+            SetVar(store, "completed", completed);
+            SetVar(store, "current_room", roomNum);
+            SetVar(store, "sound_node",
+                action == "solve" || action == "bad" ||
+                action == "reset" ? 0
+                : Math.Min(node + 1, path.Length - 1));
+            s_atSafe = atSafe;
+            s_curX = x; s_curY = y;
+            if (action == "solve")
+                Forcefields(false);
+            Debug.Log(kTag + " " + action + " room " +
+                roomName + " node=" + node + " goofed=" +
+                goofed + " completed=" + completed + ".");
+        }
+    }
+
 }

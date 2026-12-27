@@ -2275,6 +2275,21 @@ namespace GameMod
                     store.AiGoals.Add(goal);
                     return "ai_goal " + goal;
                 }
+                case "gravity_enable":
+                    store.ObjectStates[key] =
+                        "gravity:" + (a.Value != 0f);
+                    return "gravity " + key + "=" +
+                        (a.Value != 0f);
+                case "set_movement_type":
+                    store.ObjectStates[key] =
+                        "movement_type:" + a.Value;
+                    return "movement_type " + key + "=" +
+                        a.Value;
+                case "priest_init":
+                case "priest_enter":
+                case "priest_exit":
+                case "priest_room_change":
+                    return "custom_puzzle " + a.Op;
                 case "play_object_sound":
                 case "play_2d_sound":
                 case "play_2d_obj_sound":
@@ -8595,6 +8610,8 @@ namespace GameMod
                 return;
             }
             ObserveFired(false);
+            D3Reactors.TickLocomotion(s_store, dt);
+            PriestPuzzle.Tick(s_store);
             TickSparks();
             TickRoomMisc(dt);
             TickRobotObjectives(dt);
@@ -9958,6 +9975,10 @@ namespace GameMod
                     {
                         bool visible = a.Op == "uncloak" ||
                             (a.Op == "ghost" && a.Value == 0f);
+                        if (a.TargetName != null &&
+                            D3Reactors.SetHidden(
+                                a.TargetName, !visible))
+                            return true;
                         bool tagGhosted, tagCloaked;
                         ScriptStateCore.VisibilityTagState(
                             a.Op, a.Value, out tagGhosted,
@@ -10199,6 +10220,13 @@ namespace GameMod
                         int gid = a.Numbers != null &&
                             a.Numbers.Length > 3
                             ? (int)a.Numbers[3] : -1;
+                        // Movement building (slice C):
+                        // elevator/shuttle rail on the graft
+                        // entity; goal-complete on arrival.
+                        if (a.TargetType == "BUILDING" &&
+                            D3Reactors.FollowPath(
+                                a.TargetName, a.PathName, gid))
+                            return true;
                         if (a.TargetKind == "saved_handle")
                             return D3Vehicles.FollowPath(
                                 a.TargetSlot, a.PathName, gid);
@@ -10306,6 +10334,10 @@ namespace GameMod
                     }
                     case "delete":
                     {
+                        if (a.TargetName != null &&
+                            D3Reactors.DeleteEntity(
+                                a.TargetName))
+                            return true;
                         // Event-object delete (goal-complete
                         // train/car). Saved-handle delete too.
                         D3Vehicles.Vehicle veh = null;
@@ -10327,6 +10359,18 @@ namespace GameMod
                             " no vehicle bound (recorded).");
                         return true;
                     }
+                    case "gravity_enable":
+                        return D3Reactors.SetGravity(
+                            a.TargetName, a.Value != 0f);
+                    case "set_movement_type":
+                        return D3Reactors.SetMovementType(
+                            a.TargetName, a.Value);
+                    case "priest_init":
+                    case "priest_enter":
+                    case "priest_exit":
+                    case "priest_room_change":
+                        return PriestPuzzle.Apply(
+                            a.Op, s_store);
                     case "matcen_enable":
                     case "matcen_state":
                     {
@@ -10753,6 +10797,12 @@ namespace GameMod
                     case "ai_max_speed":
                     case "ai_fov":
                     {
+                        if (a.Op == "ai_max_speed" &&
+                            a.TargetName != null &&
+                            D3Reactors.SetPathSpeed(
+                                a.TargetName,
+                                a.Value * 0.2f))
+                            return true;
                         if (!hasEffPos)
                             return true;
                         Robot robot = Nearest<Robot>(effPos,
