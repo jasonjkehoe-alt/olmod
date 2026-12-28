@@ -11241,11 +11241,56 @@ namespace GameMod
             return true;
         }
 
+        // Dec 28 2026 wave1 wind force (L6 WindTunnel1,
+        // Jason flight): D3 physics.cpp wind is a drag
+        // force (wind*drag*16), terminal drift = script
+        // speed in D3 units/s (DallasFuncs: speed 10 is
+        // faster than the player ship; L6 speed 30 is a
+        // one-way chute toward the boss). The old consumer
+        // teleported the ship transform at speed*0.20 m/s,
+        // pinning it against the (sealed) exit pane with
+        // no collision response and no GuideBot push.
+        // Now: accelerate the rigidbody velocity component
+        // along the wind toward the D3 terminal drift
+        // (speed*0.20 m/s at converter SCALE) with a
+        // first-order approach; thrust/trichord still fight
+        // it through physics, walls still collide.
+        // Pure decision (harness): velocity delta along dir.
+        internal static float WindVelocityDelta(
+            float velAlongDir, float windSpeedD3, float dt)
+        {
+            return D3WindCore.WindVelocityDelta(
+                velAlongDir, windSpeedD3, dt);
+        }
+        private static void ApplyWindToBody(
+            Rigidbody rb, Vector3 pos, float dt)
+        {
+            if (rb == null) return;
+            foreach (RoomWind wind in s_winds)
+            {
+                if (pos.x < wind.Min.x || pos.x > wind.Max.x ||
+                    pos.y < wind.Min.y || pos.y > wind.Max.y ||
+                    pos.z < wind.Min.z || pos.z > wind.Max.z)
+                    continue;
+                Vector3 dir = wind.Vec;
+                if (dir.sqrMagnitude <= 0.0001f) continue;
+                dir = dir.normalized;
+                float along = Vector3.Dot(rb.velocity, dir);
+                rb.velocity += dir * WindVelocityDelta(
+                    along, wind.Speed, dt);
+                if (!wind.Logged)
+                {
+                    wind.Logged = true;
+                    Debug.Log(kTag + " room wind force " +
+                        "active speed=" + wind.Speed +
+                        " terminal=" +
+                        (wind.Speed * 0.2f).ToString("F1") +
+                        " m/s dir=" + dir + ".");
+                }
+            }
+        }
+
         // Wind drift / pulse / shake / waypoint respawn.
-        // Wind: D3 room wind pushes the ship; Overload has
-        // no room-wind force, so drift the ship transform
-        // at speed*0.20 m/s while inside the room AABB
-        // (named physics approximation, earmarked).
         private static void TickRoomMisc(float dt)
         {
             try
@@ -11254,30 +11299,16 @@ namespace GameMod
                 if (ship != null)
                 {
                     Vector3 pos = ship.transform.position;
-                    foreach (RoomWind wind in s_winds)
+                    if (s_winds.Count > 0)
                     {
-                        if (pos.x < wind.Min.x ||
-                            pos.x > wind.Max.x ||
-                            pos.y < wind.Min.y ||
-                            pos.y > wind.Max.y ||
-                            pos.z < wind.Min.z ||
-                            pos.z > wind.Max.z)
-                            continue;
-                        Vector3 dir = wind.Vec;
-                        if (dir.sqrMagnitude > 0.0001f)
-                        {
-                            ship.transform.position +=
-                                dir.normalized *
-                                (wind.Speed * 0.2f * dt);
-                            if (!wind.Logged)
-                            {
-                                wind.Logged = true;
-                                Debug.Log(kTag +
-                                    " room wind drift " +
-                                    "active speed=" +
-                                    wind.Speed + ".");
-                            }
-                        }
+                        ApplyWindToBody(
+                            ship.GetComponent<Rigidbody>(),
+                            pos, dt);
+                        Robot gb = Robot.m_guidebot;
+                        if (gb != null && Robot.GuidebotAlive)
+                            ApplyWindToBody(
+                                gb.GetComponent<Rigidbody>(),
+                                gb.transform.position, dt);
                     }
                     // Waypoint respawn: armor 0 -> >0 edge
                     // is death->respawn; D3 respawns at the
@@ -12925,6 +12956,18 @@ namespace GameMod
                     a.Fn + " " + a.TargetName + "): " + ex.Message);
                 return true; // fail open, do not retry a throw
             }
+        }
+    }
+
+    // Plain pure core (harness-loadable, no Unity fields).
+    internal static class D3WindCore
+    {
+        public static float WindVelocityDelta(
+            float velAlongDir, float windSpeedD3, float dt)
+        {
+            float terminal = windSpeedD3 * 0.2f;
+            float k = 1f - (float)Math.Exp(-1.5f * dt);
+            return (terminal - velAlongDir) * k;
         }
     }
 

@@ -228,6 +228,8 @@ namespace GameMod
                     GuidebotGoalRouter.Deactivate("wheel away");
                     Robot.m_guidebot_goal =
                         AIGuidebotSubmodeType.GO_AWAY;
+                    Robot.m_guidebot_go_away = true;
+                    Hud("GUIDEBOT GOING AWAY");
                     break;
                 case 11:
                     GuidebotGoalRouter.Deactivate("wheel cryo");
@@ -257,6 +259,34 @@ namespace GameMod
                 int sector = SectorForAngle(x, y);
                 if (sector >= 0)
                     s_wheelSector = sector;
+                if (!s_wheelOpen)
+                {
+                    // Dec 28 2026 wave1 (Jason L6: wheel
+                    // only Find Objective selectable): log
+                    // the analog read once per open so the
+                    // next flight names whether the stick
+                    // reaches us; keyboard fallback below
+                    // makes every sector selectable anyway.
+                    Debug.Log("[GuideBotWheel] open analog=(" +
+                        x.ToString("F2") + "," +
+                        y.ToString("F2") + ") sector=" +
+                        s_wheelSector);
+                    if (s_wheelSector < 0)
+                        s_wheelSector = 0;
+                }
+                // Keyboard fallback while wheel is open:
+                // Left/Right cycle sectors, 1-9/0 pick
+                // sectors 0-9 directly. Controller stick
+                // still wins whenever it deflects.
+                if (Input.GetKeyDown(KeyCode.RightArrow))
+                    s_wheelSector = (s_wheelSector + 1) % 12;
+                if (Input.GetKeyDown(KeyCode.LeftArrow))
+                    s_wheelSector = (s_wheelSector + 11) % 12;
+                for (int n = 1; n <= 9; n++)
+                    if (Input.GetKeyDown(KeyCode.Alpha0 + n))
+                        s_wheelSector = n - 1;
+                if (Input.GetKeyDown(KeyCode.Alpha0))
+                    s_wheelSector = 9;
                 s_wheelOpen = true;
             }
             else if (s_wheelOpen)
@@ -647,6 +677,50 @@ namespace GameMod
                 Hud(title.ToUpperInvariant() + " UNREACHABLE");
         }
 
+        private static bool FindEnergyCenter(
+            out Vector3 pos, out string label)
+        {
+            pos = Vector3.zero; label = null;
+            try
+            {
+                D3Sidecar.SidecarData sc = D3Sidecar.Get();
+                if (sc == null || sc.Root == null)
+                    return false;
+                var arr = sc.Root["energy_centers"] as
+                    Newtonsoft.Json.Linq.JArray;
+                if (arr == null || arr.Count == 0)
+                    return false;
+                Robot bot = Bot();
+                Vector3 from = bot != null
+                    ? bot.transform.position : Vector3.zero;
+                float best = float.MaxValue;
+                foreach (var tok in arr)
+                {
+                    var pa = tok["pos"] as
+                        Newtonsoft.Json.Linq.JArray;
+                    if (pa == null || pa.Count < 3) continue;
+                    Vector3 p = new Vector3(
+                        (float)pa[0], (float)pa[1],
+                        (float)pa[2]);
+                    float d = Vector3.Distance(from, p);
+                    if (d < best)
+                    {
+                        best = d; pos = p;
+                        label = "room " + tok["room"] +
+                            " " + tok["room_name"];
+                    }
+                }
+                return best < float.MaxValue;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[GuideBotCommands] energy " +
+                    "center lookup failed (fail open): " +
+                    ex.Message);
+                return false;
+            }
+        }
+
         private static void Command(int n)
         {
             if (D3SaveSectionsCore.CommandKnown(n))
@@ -724,6 +798,28 @@ namespace GameMod
                 }
                 case 5:
                 {
+                    // Dec 28 2026 wave1: energy CENTERS
+                    // first (sidecar energy_centers[],
+                    // RF_FUELCEN rooms -- Jason L6 "no
+                    // energy center" though centers exist;
+                    // the old search only saw pickup
+                    // items). Nearest center to the bot,
+                    // routed like any command target.
+                    Vector3 cpos; string clabel;
+                    if (FindEnergyCenter(out cpos, out clabel))
+                    {
+                        int cseg = -1;
+                        try
+                        {
+                            cseg = GameManager.m_level_data
+                                .FindSegmentContainingWorldPosition(
+                                    cpos, -1);
+                        }
+                        catch (Exception) { }
+                        FindTarget("Energy Center", true,
+                            cpos, cseg, clabel);
+                        break;
+                    }
                     Vector3 pos; int seg; string label;
                     bool found = FindLiveItem(
                         it => it.m_type == ItemType.POWERUP_ENERGY ||

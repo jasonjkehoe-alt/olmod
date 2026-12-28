@@ -61,6 +61,26 @@ namespace GameMod
 
     public static class GuidebotBnodeNavCore
     {
+        private static int[] s_adjEdgeFrom, s_adjEdgeTo;
+        private static int[] s_adjBridgeFrom, s_adjBridgeTo;
+        private static bool[] s_adjBridgeClear;
+        private static int s_adjN = -1;
+        private static List<int>[] s_adjTo, s_adjEdge;
+        private static List<float>[] s_adjCost;
+
+        // Pure plan rate-limit (harness): a fresh plan at
+        // most every kMinPlanIntervalS unless forced
+        // (player command / phase change / stall). Moving
+        // targets (Return to Ship) otherwise replan every
+        // time the ship crosses the 6 m threshold.
+        internal const float kMinPlanIntervalS = 0.4f;
+        public static bool PlanDue(float now, float lastPlanAt,
+            bool forced)
+        {
+            return forced || lastPlanAt <= 0f ||
+                now - lastPlanAt >= kMinPlanIntervalS;
+        }
+
         // Plan a unified route. Returns null for NO_ROUTE.
         // Otherwise int[] where [0] is the pass (0 = direct
         // beeline, 1 = blockers blocked, 2 = forcefields allowed
@@ -92,10 +112,29 @@ namespace GameMod
             if (directClear)
                 return new int[] { 0 };
 
+            // Dec 28 2026 wave1 hitch fix (L6 p95 143-150 ms,
+            // GuideBot repath churn suspected): adjacency is
+            // cached by edge/bridge array identity -- the
+            // runtime now passes cached graph arrays, so
+            // repeat plans skip the rebuild entirely.
+            List<int>[] adjTo; List<float>[] adjCost;
+            List<int>[] adjEdge;
+            if (s_adjEdgeFrom == edgeFrom &&
+                s_adjEdgeTo == edgeTo &&
+                s_adjBridgeFrom == bridgeFrom &&
+                s_adjBridgeTo == bridgeTo &&
+                s_adjBridgeClear == bridgeClear &&
+                s_adjN == n && s_adjTo != null)
+            {
+                adjTo = s_adjTo; adjCost = s_adjCost;
+                adjEdge = s_adjEdge;
+            }
+            else
+            {
             // Adjacency with Euclidean costs.
-            List<int>[] adjTo = new List<int>[n];
-            List<float>[] adjCost = new List<float>[n];
-            List<int>[] adjEdge = new List<int>[n]; // edge idx, -1 bridge
+            adjTo = new List<int>[n];
+            adjCost = new List<float>[n];
+            adjEdge = new List<int>[n]; // edge idx, -1 bridge
             for (int i = 0; i < n; i++)
             {
                 adjTo[i] = new List<int>();
@@ -129,6 +168,13 @@ namespace GameMod
                 adjTo[b].Add(a); adjCost[b].Add(c); adjEdge[b].Add(-1);
             }
 
+            s_adjEdgeFrom = edgeFrom; s_adjEdgeTo = edgeTo;
+            s_adjBridgeFrom = bridgeFrom;
+            s_adjBridgeTo = bridgeTo;
+            s_adjBridgeClear = bridgeClear;
+            s_adjN = n; s_adjTo = adjTo;
+            s_adjCost = adjCost; s_adjEdge = adjEdge;
+            }
             for (int pass = 1; pass <= 2; pass++)
             {
                 bool[] blocked = pass == 1 ? edgeBlocked1 : edgeBlocked2;
@@ -180,18 +226,51 @@ namespace GameMod
 
             float bestTotal = float.MaxValue;
             int bestGoal = -1;
-            int iterCap = n + 16;
-            for (int iter = 0; iter < iterCap; iter++)
-            {
-                int u = -1;
-                float du = float.MaxValue;
-                for (int i = 0; i < n; i++)
-                    if (!done[i] && dist[i] < du)
+            // Dec 28 2026 wave1: binary-heap Dijkstra
+            // (was O(n^2) min-scan; n=894 on L6, and the
+            // probe fallback could run it ~78x per plan).
+            int[] heap = new int[n + 16];
+            int heapN = 0;
+            for (int i = 0; i < n; i++)
+                if (dist[i] < float.MaxValue)
+                {
+                    int c = heapN++;
+                    heap[c] = i;
+                    while (c > 0)
                     {
-                        du = dist[i];
-                        u = i;
+                        int par = (c - 1) / 2;
+                        if (dist[heap[par]] <= dist[heap[c]])
+                            break;
+                        int tmp = heap[par];
+                        heap[par] = heap[c]; heap[c] = tmp;
+                        c = par;
                     }
-                if (u < 0 || du >= bestTotal)
+                }
+            while (heapN > 0)
+            {
+                int u = heap[0];
+                heapN--;
+                if (heapN > 0)
+                {
+                    heap[0] = heap[heapN];
+                    int c = 0;
+                    for (;;)
+                    {
+                        int l = c * 2 + 1, r = l + 1, m = c;
+                        if (l < heapN &&
+                            dist[heap[l]] < dist[heap[m]]) m = l;
+                        if (r < heapN &&
+                            dist[heap[r]] < dist[heap[m]]) m = r;
+                        if (m == c) break;
+                        int tmp = heap[m];
+                        heap[m] = heap[c]; heap[c] = tmp;
+                        c = m;
+                    }
+                }
+                if (done[u])
+                    continue;
+                float du = dist[u];
+                if (du >= bestTotal)
                     break;
                 done[u] = true;
 
@@ -230,6 +309,21 @@ namespace GameMod
                     {
                         dist[v] = nd;
                         prev[v] = u;
+                        if (heapN < heap.Length)
+                        {
+                            int hc = heapN++;
+                            heap[hc] = v;
+                            while (hc > 0)
+                            {
+                                int par = (hc - 1) / 2;
+                                if (dist[heap[par]] <=
+                                    dist[heap[hc]]) break;
+                                int tmp = heap[par];
+                                heap[par] = heap[hc];
+                                heap[hc] = tmp;
+                                hc = par;
+                            }
+                        }
                     }
                 }
             }
@@ -570,6 +664,17 @@ namespace GameMod
         private static int[] s_nodeComp; // basin component per node
         private static GuidebotBnodes.BNodeGraph s_compGraph;
         private static bool s_rescueGuard;
+        // Dec 28 2026 wave1 hitch fix: cached graph arrays
+        // (rebuilt per plan before: dict + 894 nodes +
+        // 4456 edges of lookups), plan rate-limit clock,
+        // rotating probe-fallback budget.
+        private static GuidebotBnodes.BNodeGraph s_arrayGraph;
+        private static float[] s_nodeXyz;
+        private static int[] s_nodeRooms;
+        private static int[] s_edgeFrom, s_edgeTo;
+        private static float s_lastPlanAt;
+        private static bool s_forceNextPlan = true;
+        private static int s_probeRound;
 
         internal static bool IsNoRoute { get { return s_noRoute; } }
         internal static bool IsEscalated { get { return s_escalated; } }
@@ -623,6 +728,7 @@ namespace GameMod
             s_retryBackoff = 1f;
             s_replans = 0;
             s_haveDest = false;
+            s_forceNextPlan = true;
             s_blacklist.Clear();
         }
 
@@ -637,6 +743,7 @@ namespace GameMod
             s_nextRetry = 0f;
             s_retryBackoff = 1f;
             s_replans = 0;
+            s_forceNextPlan = true;
             s_lastProgressTime = (float)GameplayManager.m_game_time;
             Debug.Log(kTag + " force replan (" + reason + ")");
         }
@@ -691,7 +798,9 @@ namespace GameMod
                     needPlan = true;
                 if (s_noRoute && now >= s_nextRetry)
                     needPlan = true;
-                if (needPlan && !s_escalated)
+                if (needPlan && !s_escalated &&
+                    GuidebotBnodeNavCore.PlanDue(now,
+                        s_lastPlanAt, s_forceNextPlan))
                     Plan(bot, botPos, target, phase, now);
 
                 if (s_noRoute || s_escalated || s_route == null ||
@@ -897,40 +1006,52 @@ namespace GameMod
                 return;
             }
             EnsureBridges(graph);
+            s_lastPlanAt = now;
+            s_forceNextPlan = false;
             int n = s_nodeKeys.Length;
-            Dictionary<string, int> indexOf =
-                new Dictionary<string, int>();
-            float[] nodeXyz = new float[n * 3];
-            int[] nodeRooms = new int[n];
-            for (int i = 0; i < n; i++)
+            if (s_arrayGraph != graph || s_nodeXyz == null)
             {
-                indexOf[s_nodeKeys[i]] = i;
-                Vector3 p = graph.Nodes[s_nodeKeys[i]];
-                nodeXyz[i * 3] = p.x;
-                nodeXyz[i * 3 + 1] = p.y;
-                nodeXyz[i * 3 + 2] = p.z;
-                int room;
-                nodeRooms[i] = graph.NodeRooms.TryGetValue(
-                    s_nodeKeys[i], out room) ? room : -1;
-            }
-            List<int> ef = new List<int>();
-            List<int> et = new List<int>();
-            foreach (KeyValuePair<string, List<GuidebotBnodes.BNodeEdge>> kv
-                     in graph.Edges)
-            {
-                int a;
-                if (!indexOf.TryGetValue(kv.Key, out a))
-                    continue;
-                foreach (GuidebotBnodes.BNodeEdge e in kv.Value)
+                Dictionary<string, int> indexOf =
+                    new Dictionary<string, int>();
+                s_nodeXyz = new float[n * 3];
+                s_nodeRooms = new int[n];
+                for (int i = 0; i < n; i++)
                 {
-                    int b;
-                    if (indexOf.TryGetValue(e.To, out b))
+                    indexOf[s_nodeKeys[i]] = i;
+                    Vector3 p = graph.Nodes[s_nodeKeys[i]];
+                    s_nodeXyz[i * 3] = p.x;
+                    s_nodeXyz[i * 3 + 1] = p.y;
+                    s_nodeXyz[i * 3 + 2] = p.z;
+                    int room;
+                    s_nodeRooms[i] = graph.NodeRooms.TryGetValue(
+                        s_nodeKeys[i], out room) ? room : -1;
+                }
+                List<int> efL = new List<int>();
+                List<int> etL = new List<int>();
+                foreach (KeyValuePair<string, List<GuidebotBnodes.BNodeEdge>> kv
+                         in graph.Edges)
+                {
+                    int a;
+                    if (!indexOf.TryGetValue(kv.Key, out a))
+                        continue;
+                    foreach (GuidebotBnodes.BNodeEdge e in kv.Value)
                     {
-                        ef.Add(a);
-                        et.Add(b);
+                        int b;
+                        if (indexOf.TryGetValue(e.To, out b))
+                        {
+                            efL.Add(a);
+                            etL.Add(b);
+                        }
                     }
                 }
+                s_edgeFrom = efL.ToArray();
+                s_edgeTo = etL.ToArray();
+                s_arrayGraph = graph;
             }
+            float[] nodeXyz = s_nodeXyz;
+            int[] nodeRooms = s_nodeRooms;
+            int[] ef = s_edgeFrom;
+            int[] et = s_edgeTo;
 
             // Live blockers: dynamic-gating handoffs currently
             // closed (forcefield / locked circular door) + active
@@ -979,9 +1100,9 @@ namespace GameMod
                 Debug.Log(kTag + " blocker scan failed: " + ex.Message);
             }
 
-            bool[] blocked1 = new bool[ef.Count];
-            bool[] blocked2 = new bool[ef.Count];
-            for (int e = 0; e < ef.Count; e++)
+            bool[] blocked1 = new bool[ef.Length];
+            bool[] blocked2 = new bool[ef.Length];
+            for (int e = 0; e < ef.Length; e++)
             {
                 Vector3 a = graph.Nodes[s_nodeKeys[ef[e]]];
                 Vector3 b = graph.Nodes[s_nodeKeys[et[e]]];
@@ -1017,7 +1138,7 @@ namespace GameMod
                 s_blacklist.Remove(k);
 
             int[] plan = GuidebotBnodeNavCore.Plan(
-                nodeXyz, nodeRooms, ef.ToArray(), et.ToArray(),
+                nodeXyz, nodeRooms, ef, et,
                 new float[] { botPos.x, botPos.y, botPos.z },
                 new float[] { target.x, target.y, target.z },
                 directClear, entryClear, goalClear,
@@ -1036,7 +1157,7 @@ namespace GameMod
                 {
                     bool[] liftEntry = ClearNearest(graph, lift, 0.55f);
                     plan = GuidebotBnodeNavCore.Plan(
-                        nodeXyz, nodeRooms, ef.ToArray(), et.ToArray(),
+                        nodeXyz, nodeRooms, ef, et,
                         new float[] { lift.x, lift.y, lift.z },
                         new float[] { target.x, target.y, target.z },
                         false, liftEntry, goalClear,
@@ -1065,11 +1186,19 @@ namespace GameMod
             bool hasProbe = false;
             if (plan == null && !hasLift)
             {
-                foreach (float probeDist in
-                         new float[] { 4f, 8f, 12f })
+                // Wave1 probe budget: one distance ring
+                // per plan (was 3 rings x 26 dirs, each a
+                // ClearNearest + full Plan -- the hitch).
+                // Rings rotate across NO_ROUTE retries
+                // (backoff 1-8 s), so coverage is kept.
+                float[] probeRings = new float[] { 4f, 8f, 12f };
+                float probeDist =
+                    probeRings[s_probeRound % probeRings.Length];
+                s_probeRound++;
                 {
                     if (plan != null)
-                        break;
+                        probeDist = -1f;
+                    else
                     foreach (Vector3 dir in ProbeDirs26())
                     {
                         Vector3 probe = botPos +
@@ -1085,7 +1214,7 @@ namespace GameMod
                             continue;
                         plan = GuidebotBnodeNavCore.Plan(
                             nodeXyz, nodeRooms,
-                            ef.ToArray(), et.ToArray(),
+                            ef, et,
                             new float[] { probe.x, probe.y,
                                 probe.z },
                             new float[] { target.x, target.y,
@@ -1125,7 +1254,7 @@ namespace GameMod
             if (plan == null && !s_rescueGuard)
             {
                 int[] comp = EnsureComponents(graph,
-                    ef.ToArray(), et.ToArray());
+                    ef, et);
                 int goalComp = -1;
                 float goalBest = float.MaxValue;
                 for (int i = 0; i < n; i++)
@@ -1191,7 +1320,7 @@ namespace GameMod
                             edgeGoal[edgeNode] = true;
                             plan = GuidebotBnodeNavCore.Plan(
                                 nodeXyz, nodeRooms,
-                                ef.ToArray(), et.ToArray(),
+                                ef, et,
                                 new float[] { botPos.x,
                                     botPos.y, botPos.z },
                                 new float[] { edgePos.x,

@@ -287,6 +287,25 @@ using UnityEngine;
 
 namespace GameMod
 {
+    // Plain pure core (harness-loadable, no Unity fields).
+    internal static class D3MissileTrailCore
+    {
+        public static bool IsMissileClassWeapon(
+            string weapon)
+        {
+            if (string.IsNullOrEmpty(weapon)) return false;
+            string w = weapon.ToLowerInvariant();
+            return w.Contains("missile") ||
+                w.Contains("cyclone") || w.Contains("swarm") ||
+                w.Contains("homing") || w.Contains("concussion") ||
+                w.Contains("mega") || w.Contains("smart") ||
+                w.Contains("napalm rocket") ||
+                w.Contains("black shark") ||
+                w.Contains("guided") || w.Contains("stinger") ||
+                w.Contains("frag");
+        }
+    }
+
     public static class BotWeapons
     {
         private const string kTag = "[D3BotWeapons]";
@@ -1508,6 +1527,17 @@ namespace GameMod
         // DelayedDestroy an already-destroyed element, and so
         // LaserLookSound's TintTrail (Gyro path, lower priority)
         // sees no element to tint. Fail-open.
+        // Dec 28 2026 Jason reversal: missile trails are
+        // Overload defaults only, D3 smoke removed. Bolt/
+        // ring primaries keep the Dec 13/14 suppression
+        // (locked); missile-class weapons keep the stock
+        // Overload trail particle/renderer.
+        internal static bool IsMissileClassWeapon(
+            string weapon)
+        {
+            return D3MissileTrailCore.IsMissileClassWeapon(
+                weapon);
+        }
         private static void SuppressTrails(Projectile proj)
         {
             try
@@ -2665,7 +2695,8 @@ namespace GameMod
                         D3Cyclone.TryApplySwarmShot(
                             __instance, team))
                     {
-                        SuppressTrails(__instance);
+                        // Missile class: keep Overload
+                        // stock trail (Dec 28 reversal).
                         HideSwarmStock(__instance);
                         return;
                     }
@@ -2706,7 +2737,8 @@ namespace GameMod
                         Debug.Log(kTag + " extra stock shot inside " +
                             "battery MaybeFire (" + bot.Record.Gname +
                             " " + rec.Weapon + ")");
-                        SuppressTrails(__instance);
+                        if (!IsMissileClassWeapon(rec.Weapon))
+                            SuppressTrails(__instance);
                         if (EffectiveVisualKind(bat.Record)
                                 != null)
                             ApplyVisual(__instance, bat.Record);
@@ -2746,7 +2778,8 @@ namespace GameMod
                     }
                     s_pendingExtraShots++;
 
-                    SuppressTrails(__instance);
+                    if (!IsMissileClassWeapon(rec.Weapon))
+                        SuppressTrails(__instance);
                     // Round 4: visual FIRST. When the visual
                     // applied and hides the stock mesh, the
                     // stock renderers are not tinted at all --

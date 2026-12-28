@@ -330,9 +330,18 @@ namespace GameMod
             s_tracked = new Dictionary<int, State>();
 
         // Pure decisions (offline-verifier driven).
+        // Dec 28 2026 Jason reversal: remove D3 missile
+        // trails entirely, Overload defaults only
+        // (supersedes Dec 27 smoke-kept). ShouldTrack is
+        // now always false: no rsa puffs for player
+        // secondaries, Cyclone or Swarm; the stock
+        // Overload trail particle/renderer on the carrier
+        // is the trail (BotWeapons no longer suppresses
+        // it for missile-class shots). Missile
+        // transparency is untouched.
         public static bool ShouldTrack(string smoke)
         {
-            return !string.IsNullOrEmpty(smoke);
+            return false;
         }
 
         public static float TrailPuffLifeS

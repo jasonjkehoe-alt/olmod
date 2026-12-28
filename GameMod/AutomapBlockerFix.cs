@@ -257,5 +257,123 @@ namespace GameMod
             try { return AutomapBlockerFix.MarkGuard(); }
             catch { return true; }
         }
+        static void Postfix()
+        {
+            try { AutomapExplored.MarkExplored(); }
+            catch { }
+        }
+    }
+
+    // Dec 28 2026 wave1 automap explored (Jason: explored
+    // areas missing before the full-automap powerup).
+    // Stock MarkChunksAsVisible marks from the segment
+    // visibility matrix + door blockers; on converted
+    // levels that leaves visited geometry unmarked
+    // (sparse visibility / blocker guard / outdoor
+    // segments). Own explored marking, D3 levels only:
+    // every chunk whose centre is within kExploreRadiusM
+    // of the ship becomes VisibleOnMap. Persistence is
+    // stock: Automap Serialize/Deserialize already
+    // carries RuntimeChunk VisibleOnMap (the Dec 28
+    // clamp guard in D3SaveState), so explored survives
+    // save/load; the fullmap powerup still reveals all
+    // (D3PickupCoverage). Thief steal snapshot/hide
+    // operates on the same bits, unchanged.
+    internal static class AutomapExplored
+    {
+        private const string kTag = "[AutomapExplored]";
+        internal const float kExploreRadiusM = 35f;
+        private static float s_nextMark;
+        private static bool s_logged;
+        private static FieldInfo s_fCenter;
+        private static bool s_centerResolved;
+
+        // Pure decision (harness).
+        public static bool ShouldMark(float distM,
+            bool alreadyVisible)
+        {
+            return !alreadyVisible &&
+                distM <= kExploreRadiusM;
+        }
+
+        internal static void MarkExplored()
+        {
+            if (GameplayManager.IsMultiplayer)
+                return;
+            if (D3Sidecar.Get() == null)
+                return;
+            float now = Time.time;
+            if (now < s_nextMark)
+                return;
+            s_nextMark = now + 0.25f;
+            Automap map = GameplayManager.m_automap;
+            PlayerShip ship = GameManager.m_player_ship;
+            if (map == null || map.RuntimeChunk == null ||
+                ship == null)
+                return;
+            Vector3 pos = ship.transform.position;
+            int marked = 0;
+            for (int i = 0; i < map.RuntimeChunk.Length; i++)
+            {
+                var chunk = map.RuntimeChunk[i];
+                if (chunk == null || chunk.VisibleOnMap)
+                    continue;
+                Vector3 center;
+                if (!ChunkCenter(chunk, out center))
+                    continue;
+                if (ShouldMark(Vector3.Distance(pos, center),
+                        false))
+                {
+                    chunk.VisibleOnMap = true;
+                    marked++;
+                }
+            }
+            if (marked > 0 && !s_logged)
+            {
+                s_logged = true;
+                Debug.Log(kTag + " explored marking live " +
+                    "(radius " + kExploreRadiusM +
+                    " m, first mark +" + marked + " chunks)");
+            }
+        }
+
+        private static bool ChunkCenter(object chunk,
+            out Vector3 center)
+        {
+            center = Vector3.zero;
+            try
+            {
+                if (!s_centerResolved)
+                {
+                    s_centerResolved = true;
+                    BindingFlags bf = BindingFlags.Instance |
+                        BindingFlags.Public |
+                        BindingFlags.NonPublic;
+                    foreach (string name in new string[] {
+                        "Center", "m_center", "Position",
+                        "m_position", "center" })
+                    {
+                        FieldInfo f = chunk.GetType()
+                            .GetField(name, bf);
+                        if (f != null &&
+                            f.FieldType == typeof(Vector3))
+                        {
+                            s_fCenter = f;
+                            break;
+                        }
+                    }
+                    if (s_fCenter == null)
+                        Debug.Log(kTag + " WARNING: chunk " +
+                            "centre field not found on " +
+                            chunk.GetType().Name +
+                            "; explored marking inert");
+                }
+                if (s_fCenter == null)
+                    return false;
+                center = (Vector3)s_fCenter.GetValue(chunk);
+                return true;
+            }
+            catch { return false; }
+        }
     }
 }

@@ -51,6 +51,25 @@ namespace GameMod
             return isD3 && !believedValid && segment == -1;
         }
 
+        // Dec 28 2026 wave1 bot envelope (Jason L4: bots
+        // exiting/re-entering the level through the
+        // missing city ceiling): a robot outside the
+        // segment mesh for >kOutsideReturnS that was
+        // previously in a valid segment is returned to
+        // that segment's centre instead of wandering
+        // outside the envelope. Pure decision (harness).
+        internal const float kOutsideReturnS = 3f;
+        public static bool ShouldReturn(float outsideForS,
+            int lastValidSegment)
+        {
+            return lastValidSegment >= 0 &&
+                outsideForS >= kOutsideReturnS;
+        }
+        private static readonly Dictionary<int, int>
+            s_lastValidSeg = new Dictionary<int, int>();
+        private static readonly Dictionary<int, float>
+            s_outsideSince = new Dictionary<int, float>();
+
         internal static bool Prefix(Robot robot,
             ref bool __result)
         {
@@ -66,8 +85,54 @@ namespace GameMod
                         robot.transform.localPosition,
                         robot.m_current_segment);
                 if (!ShouldIntercept(true, false, segment))
+                {
+                    if (segment >= 0)
+                    {
+                        s_lastValidSeg[robot.GetInstanceID()] =
+                            segment;
+                        s_outsideSince.Remove(
+                            robot.GetInstanceID());
+                    }
                     return true;
+                }
                 int id = robot.GetInstanceID();
+                // Envelope return (wave1): track outside
+                // duration; return to last valid segment.
+                float nowT = Time.time;
+                float since;
+                if (!s_outsideSince.TryGetValue(id, out since))
+                {
+                    s_outsideSince[id] = nowT;
+                    since = nowT;
+                }
+                int lastSeg;
+                if (ShouldReturn(nowT - since,
+                        s_lastValidSeg.TryGetValue(id,
+                            out lastSeg) ? lastSeg : -1))
+                {
+                    try
+                    {
+                        Vector3 c = GameManager.m_level_data
+                            .Segments[lastSeg].Center;
+                        robot.transform.position = c;
+                        Rigidbody rb = robot.gameObject
+                            .GetComponent<Rigidbody>();
+                        if (rb != null)
+                            rb.velocity = Vector3.zero;
+                        MovingObject mo = robot.gameObject
+                            .GetMovingObject();
+                        if (mo != null)
+                            mo.UpdateCurrSegment();
+                        Debug.Log(kTag + " robot returned " +
+                            "to envelope seg " + lastSeg +
+                            " after " +
+                            (nowT - since).ToString("F1") +
+                            " s outside: " +
+                            robot.gameObject.name);
+                    }
+                    catch (Exception) { }
+                    s_outsideSince.Remove(id);
+                }
                 if (s_logged.Add(id))
                 {
                     Debug.Log(kTag + " robot outside segment " +

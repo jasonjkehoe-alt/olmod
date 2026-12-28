@@ -317,16 +317,15 @@ namespace GameMod
                 rec.SpawnPhysDrag,
                 rec.SpawnPhysFullThrust,
                 st.EnemyTeam);
-            D3WeaponTrail.Track(proj,
-                !string.IsNullOrEmpty(rec.SpawnSmoke)
-                    ? rec.SpawnSmoke : "rsa",
-                rec.SpawnName ?? "Swarm");
+            // Dec 28 2026 Jason reversal: no D3 rsa smoke
+            // trail on Swarm; Overload stock trail only
+            // (BotWeapons keeps it for missile class).
             if (!s_meshMissingLogged)
             {
                 s_meshMissingLogged = true;
                 Debug.Log(kTag + " mesh_swarm not in poc " +
                     "(earmark: swarm.OOF export); swarm " +
-                    "visual = rsa trail + light + carrier");
+                    "visual = stock trail + light + carrier");
             }
             if (!s_swarmLogged)
             {
