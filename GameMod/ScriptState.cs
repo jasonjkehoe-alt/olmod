@@ -1198,9 +1198,15 @@ namespace GameMod
                     out until) && until > now;
         }
 
-        // Timer delay expression at arm time (slice 2).
-        public static float EvalDelay(Store store,
-            D3Sidecar.DelayExprRecord expr)
+        // Dallas numeric expression at apply/arm time (slice 2
+        // timers; Dec 27 2026 generalised to value_expr -- L6
+        // Builders forcefield sequence aUserVarSet(15,
+        // 60-qGetDifficulty()*10) was stored as 0, so its timer
+        // expired instantly and the Builders' Icon was
+        // unreachable). key names the action target/root object
+        // for qObjShields.
+        public static float EvalExpr(Store store,
+            D3Sidecar.DelayExprRecord expr, string key)
         {
             if (expr == null)
                 return 0f;
@@ -1213,25 +1219,57 @@ namespace GameMod
                     return store.Vars.TryGetValue(expr.Index,
                         out v) ? v : 0f;
                 }
+                case "ctr":
+                {
+                    int n;
+                    return store.ScriptFires.TryGetValue(
+                        expr.Index, out n) ? n : 0f;
+                }
+                case "difficulty":
+                    return store.Difficulty;
+                case "shields":
+                    return ObjectShields(store, key, null);
                 case "random":
                 {
-                    float a = EvalDelay(store, expr.A);
-                    float b = EvalDelay(store, expr.B);
+                    float a = EvalExpr(store, expr.A, key);
+                    float b = EvalExpr(store, expr.B, key);
                     return a + (float)store.Rng.NextDouble() *
                         (b - a);
                 }
                 case "add":
-                    return EvalDelay(store, expr.A) +
-                        EvalDelay(store, expr.B);
+                    return EvalExpr(store, expr.A, key) +
+                        EvalExpr(store, expr.B, key);
                 case "sub":
-                    return EvalDelay(store, expr.A) -
-                        EvalDelay(store, expr.B);
+                    return EvalExpr(store, expr.A, key) -
+                        EvalExpr(store, expr.B, key);
                 case "mul":
-                    return EvalDelay(store, expr.A) *
-                        EvalDelay(store, expr.B);
+                    return EvalExpr(store, expr.A, key) *
+                        EvalExpr(store, expr.B, key);
+                case "div":
+                {
+                    float b = EvalExpr(store, expr.B, key);
+                    return b != 0f
+                        ? EvalExpr(store, expr.A, key) / b
+                        : 0f;
+                }
                 default:
                     return 0f;
             }
+        }
+
+        public static float EvalDelay(Store store,
+            D3Sidecar.DelayExprRecord expr)
+        {
+            return EvalExpr(store, expr, null);
+        }
+
+        // Literal value, or the evaluated value_expr tree.
+        public static float EffectiveValue(Store store,
+            D3Sidecar.ScriptStateActionRecord a, string key)
+        {
+            return a.ValueExpr != null
+                ? EvalExpr(store, a.ValueExpr, key)
+                : a.Value;
         }
 
         // Schedule dynamic timer-handler actions when an
@@ -1529,10 +1567,18 @@ namespace GameMod
             D3Sidecar.ScriptStateActionRecord a)
         {
             string text = a.MessageText ?? a.MessageName ?? "";
-            if (a.FormatArgKind == null)
+            if (a.FormatArgKind == null &&
+                a.FormatArgValueExpr == null)
                 return text;
             float v;
             bool have = false;
+            if (a.FormatArgValueExpr != null)
+            {
+                v = EvalExpr(store, a.FormatArgValueExpr,
+                    a.RootName);
+                have = true;
+            }
+            else
             if (a.FormatArgKind == "var")
             {
                 have = store.Vars.TryGetValue(
@@ -1566,7 +1612,10 @@ namespace GameMod
             string flt = v.ToString("0.0",
                 System.Globalization.CultureInfo
                     .InvariantCulture);
-            return text.Replace("%d", num).Replace("%i", num)
+            // %.0f is the Dallas clock form ("%.0f seconds on
+            // the clock!", L6 Builders) -- replace it before %f.
+            return text.Replace("%.0f", num)
+                .Replace("%d", num).Replace("%i", num)
                 .Replace("%f", flt).Replace("%s", num);
         }
 
@@ -2667,11 +2716,14 @@ namespace GameMod
             else if (a.TargetKind == "event_object" &&
                 pending.HasEventPos)
                 key = "event@" + PosKey(pending.EventPos);
+            // Dec 27 2026 value_expr: expression-valued Dallas
+            // arg evaluated now (var/shields/shake), never 0.
+            float effValue = EffectiveValue(store, a, key);
             switch (a.Op)
             {
                 case "var_set":
-                    store.Vars[a.Index] = a.Value;
-                    return "var[" + a.Index + "]=" + a.Value;
+                    store.Vars[a.Index] = effValue;
+                    return "var[" + a.Index + "]=" + effValue;
                 case "var_inc":
                 {
                     float v;
@@ -2687,26 +2739,32 @@ namespace GameMod
                     return "var[" + a.Index + "]=" + (v - 1f);
                 }
                 case "flag_set":
-                    store.Flags[a.Index] = a.Value != 0f;
+                    store.Flags[a.Index] = effValue != 0f;
                     return "flag[" + a.Index + "]=" +
-                        (a.Value != 0f);
+                        (effValue != 0f);
                 case "mission_flag_set":
-                    store.MissionFlags[a.Index] = a.Value != 0f;
+                    store.MissionFlags[a.Index] = effValue != 0f;
                     return "mission_flag[" + a.Index + "]=" +
-                        (a.Value != 0f);
+                        (effValue != 0f);
                 case "mission_level_flag_set":
-                    store.MissionLevelFlags[a.Index] = a.Value != 0f;
+                    store.MissionLevelFlags[a.Index] = effValue != 0f;
                     return "mission_level_flag[" + a.Index + "]=" +
-                        (a.Value != 0f);
+                        (effValue != 0f);
                 case "mission_secret_flag_set":
-                    store.MissionSecretFlag = a.Value != 0f;
+                    store.MissionSecretFlag = effValue != 0f;
                     return "mission_secret_flag=" +
                         store.MissionSecretFlag;
                 case "level_timer":
                 case "object_timer":
-                    store.ArmedTimers[a.TimerId] = now + a.DelayS;
+                {
+                    float delay = a.DelayExpr != null
+                        ? EvalExpr(store, a.DelayExpr, key)
+                        : a.DelayS;
+                    if (delay < 0f) delay = 0f;
+                    store.ArmedTimers[a.TimerId] = now + delay;
                     return "timer " + a.TimerId + " armed +" +
-                        a.DelayS + "s";
+                        delay + "s";
+                }
                 case "cancel_timer":
                     store.ArmedTimers.Remove(a.TimerId);
                     if (store.ShownTimerId == a.TimerId)
@@ -2994,10 +3052,10 @@ namespace GameMod
                     return "waypoint " + a.Index + " pos=" +
                         a.WaypointPos;
                 case "viewer_shake":
-                    return "viewer shake amount=" + a.Value;
+                    return "viewer shake amount=" + effValue;
                 case "shake_area":
                     return "shake area " + key + " amount=" +
-                        a.Value + " dist=" + a.ShakeDist;
+                        effValue + " dist=" + a.ShakeDist;
                 case "destroy_robots_init":
                     store.SpareRobotKeys.Clear();
                     store.SpareRobotTypes.Clear();
@@ -3053,11 +3111,11 @@ namespace GameMod
                         }
                     }
                     if (a.Op == "set_shields")
-                        store.Shields[key] = a.Value;
+                        store.Shields[key] = effValue;
                     else if (a.Op == "invulnerable")
                         store.InvulnerableUntil[key] =
-                            now + (a.HasValue && a.Value > 0f
-                                ? a.Value : 99999f);
+                            now + (effValue > 0f
+                                ? effValue : 99999f);
                     else if (a.Op == "vulnerable")
                         store.InvulnerableUntil.Remove(key);
                     else if (a.Op == "apply_damage")
@@ -3069,7 +3127,7 @@ namespace GameMod
                                     out cur))
                                 cur = 1f;
                             store.Shields[key] =
-                                Math.Max(0f, cur - a.Value);
+                                Math.Max(0f, cur - effValue);
                         }
                     }
                     else if (a.Op == "destroy" ||
@@ -4549,6 +4607,12 @@ namespace GameMod
             s_actions = data.ScriptStateActions;
             SwitchGraft.MarkPlayAnimPhysical(data);
             s_store = new ScriptStateCore.Store();
+            // Dec 27 2026: qGetDifficulty() guards/expressions
+            // read store.Difficulty, which nothing ever set
+            // (stuck at the Rookie default). D3 ladder 0..4;
+            // Overload Insane+ (5) clamps to Insane.
+            s_store.Difficulty = D3Difficulty.MapLevel(
+                D3Difficulty.CurrentDifficulty());
             ScriptStateCore.InitHeldPlacement(s_store,
                 s_actions);
             s_startTime = Time.time;
@@ -11598,11 +11662,15 @@ namespace GameMod
                         // authoritative, Destroyable mirrors.
                         D3Reactors.Entity bent =
                             D3Reactors.ByName(a.TargetName);
+                        float effVal = s_store != null
+                            ? ScriptStateCore.EffectiveValue(
+                                s_store, a, a.TargetName)
+                            : a.Value;
                         if (bent != null && s_store != null)
                         {
                             if (a.Op == "set_shields")
                                 s_store.Shields[bent.Name] =
-                                    a.Value;
+                                    effVal;
                             else if (a.Op == "apply_damage" &&
                                 !ScriptStateCore.DamageBlocked(
                                     s_store, bent.Name, Now()))
@@ -11613,7 +11681,7 @@ namespace GameMod
                                             out cur))
                                     cur = bent.InitialShields;
                                 s_store.Shields[bent.Name] =
-                                    Math.Max(0f, cur - a.Value);
+                                    Math.Max(0f, cur - effVal);
                             }
                             // invulnerable/vulnerable: store
                             // InvulnerableUntil already set by
@@ -11641,7 +11709,7 @@ namespace GameMod
                         {
                             int rid = robot.GetInstanceID();
                             if (a.Op == "set_shields")
-                                robot.m_hp = Math.Min(a.Value,
+                                robot.m_hp = Math.Min(effVal,
                                     100000f);
                             else if (a.Op == "invulnerable")
                             {
@@ -11663,7 +11731,7 @@ namespace GameMod
                             }
                             else if (a.Op == "apply_damage")
                                 robot.m_hp = Math.Max(0f,
-                                    robot.m_hp - a.Value);
+                                    robot.m_hp - effVal);
                             return true;
                         }
                         // Destroyable prop consumer (Dec 26
@@ -11700,7 +11768,7 @@ namespace GameMod
                         }
                         else if (a.Op == "apply_damage")
                             prop.m_hp = Math.Max(0f,
-                                prop.m_hp - a.Value);
+                                prop.m_hp - effVal);
                         Debug.Log(kTag + " " + a.Op + " prop " +
                             a.TargetName + " hp=" + prop.m_hp +
                             " (script " + a.Script + ").");
@@ -12431,7 +12499,10 @@ namespace GameMod
                             a.Script + ").");
                         return true;
                     case "viewer_shake":
-                        StartShake(a.Value);
+                        StartShake(s_store != null
+                            ? ScriptStateCore.EffectiveValue(
+                                s_store, a, a.TargetName)
+                            : a.Value);
                         return true;
                     case "shake_area":
                     {
@@ -12443,7 +12514,11 @@ namespace GameMod
                                 effPos) <=
                                 Math.Max(0f, a.ShakeDist) *
                                     0.2f)
-                            StartShake(a.Value);
+                            StartShake(s_store != null
+                                ? ScriptStateCore
+                                    .EffectiveValue(s_store, a,
+                                        a.TargetName)
+                                : a.Value);
                         return true;
                     }
                     case "destroy_robots_init":
