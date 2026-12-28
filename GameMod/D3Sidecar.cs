@@ -1796,6 +1796,13 @@ namespace GameMod
             public int HandlerTimerId = -1;
             public string HandlerKind; // level|object
             public DelayExprRecord DelayExpr;
+            public DelayExprRecord ValueExpr;
+            public DelayExprRecord FormatArgValueExpr;
+            // Dec 27 2026 L6 first key: expression-valued Dallas
+            // numeric arg (aUserVarSet var=60-difficulty*10,
+            // aObjSetShields var, shake random). Same tree as
+            // DelayExpr, evaluated at apply time; value=null with
+            // no ValueExpr is never consumer-active (silent 0).
             public int MatcenIndex = -1;
             public string MatcenName;
             // Matcen script control (Dec 24 2026): MTCN
@@ -8579,6 +8586,11 @@ namespace GameMod
                         action.SpewHandle = spewHandle;
                     action.DelayExpr = ParseDelayExpr(
                         extra["delay_expr"] as JObject);
+                    action.ValueExpr = ParseDelayExpr(
+                        extra["value_expr"] as JObject);
+                    action.FormatArgValueExpr = ParseDelayExpr(
+                        extra["format_arg_value_expr"]
+                            as JObject);
                     string soundName, soundClip;
                     if (GetNullableString(extra, "sound_name",
                             out soundName))
@@ -8844,6 +8856,21 @@ namespace GameMod
                      op == "var_dec" || op == "flag_set" ||
                      op == "mission_flag_set" ||
                      op == "mission_level_flag_set") && index < 0)
+                    derivableActive = false;
+                // Dec 27 2026 value_expr mirror: a value-arg op
+                // with neither a literal value nor an evaluable
+                // expression must not run as a silent 0 (L6
+                // Builders timer var15). Old sidecars disagree
+                // here and the record is skipped loud, by design.
+                if ((op == "var_set" || op == "flag_set" ||
+                     op == "mission_flag_set" ||
+                     op == "mission_level_flag_set" ||
+                     op == "mission_secret_flag_set" ||
+                     op == "set_shields" ||
+                     op == "apply_damage" ||
+                     op == "viewer_shake" ||
+                     op == "shake_area") &&
+                    !action.HasValue && action.ValueExpr == null)
                     derivableActive = false;
                 if ((op == "portal_break_glass" ||
                      op == "portal_render_set") &&
