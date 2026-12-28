@@ -1386,11 +1386,15 @@ namespace GameMod
 
     public class D3PickupCoverageDriver : MonoBehaviour
     {
-        private float m_nextRescan;
+        // FPS slice A phase offset 0.61 s (see
+        // D3GlobePickupsDriver). StartLevel bound.
+        private float m_nextRescan = -1f;
         private void Update()
         {
             try
             {
+                if (m_nextRescan < 0f)
+                    m_nextRescan = Time.time + 0.61f;
                 if (Time.time >= m_nextRescan)
                 {
                     m_nextRescan = Time.time + 1f;

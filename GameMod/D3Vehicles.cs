@@ -154,6 +154,23 @@ namespace GameMod
             s_recordedDisabled =
                 new Dictionary<string, bool>();
         private static GameObject s_driver;
+        // FPS slice A (Dec 27 2026, ranked 3):
+        // LethalContact ran FindObjectsOfType<Robot>()
+        // every Update per lethal vehicle (L4: 2-3 scene
+        // scans/frame + 1,527 contact logs for a bot
+        // already at hp 0). Robot list is now cached
+        // (refresh 1/s, shared across vehicles), dead/
+        // dying bots are skipped before the box test,
+        // far bots are sphere-rejected before the
+        // inverse-transform, and contact logs are once
+        // per bot per 10 s (player 1/s). A bot spawned
+        // inside the box joins within the 1 s refresh.
+        private static Robot[] s_lethalRobots;
+        private static float s_lethalRobotsAt = -100f;
+        private static readonly Dictionary<int, float>
+            s_lethalLoggedAt = new Dictionary<int, float>();
+        private static float s_lethalPlayerLoggedAt = -100f;
+        private static float s_lethalFailLoggedAt = -100f;
         private static System.Random s_rng =
             new System.Random(12345);
 
@@ -600,56 +617,127 @@ namespace GameMod
                 LethalContact(v);
         }
 
-        // DestroyOnContact: player + robots die, GuideBot
-        // exempt (D3 Obj_Kill). Box test in vehicle local
-        // space (dims from .oof bbox).
+        // DestroyOnContact: player + robots die,
+        // GuideBot exempt (D3 Obj_Kill). Box test in
+        // vehicle local space (dims from .oof bbox).
+        private static Robot[] LethalRobots()
+        {
+            float now = Time.time;
+            if (s_lethalRobots == null ||
+                now - s_lethalRobotsAt >= 1f)
+            {
+                s_lethalRobotsAt = now;
+                s_lethalRobots = UnityEngine.Object
+                    .FindObjectsOfType<Robot>();
+                if (s_lethalLoggedAt.Count > 256)
+                    s_lethalLoggedAt.Clear();
+            }
+            return s_lethalRobots;
+        }
+
+        // Pure (offline-verifier driven): sphere reject
+        // radius for the lethal box + pad.
+        internal static float LethalRejectRadius(
+            Vector3 half, float pad)
+        {
+            return half.magnitude + pad;
+        }
+
         private static void LethalContact(Vehicle v)
         {
             Vector3 half = v.Prod.Dims * 0.5f;
             if (half.sqrMagnitude < 0.01f) return;
             try
             {
+                Vector3 vpos = v.Root.transform.position;
+                float reject = LethalRejectRadius(half, 1.0f);
+                float rejectSq = reject * reject;
+                Matrix4x4 inv = v.Root.transform
+                    .worldToLocalMatrix;
                 PlayerShip ship = GameManager.m_player_ship;
-                if (ship != null && InsideBox(v,
+                if (ship != null &&
+                    (ship.transform.position - vpos)
+                        .sqrMagnitude <= rejectSq &&
+                    InsideBox(inv,
                         ship.transform.position, half, 1.0f))
                 {
-                    Debug.Log(kTag + " train lethal contact " +
-                        "PLAYER at " +
-                        ship.transform.position + ".");
+                    if (Time.time -
+                            s_lethalPlayerLoggedAt >= 1f)
+                    {
+                        s_lethalPlayerLoggedAt = Time.time;
+                        Debug.Log(kTag +
+                            " train lethal contact " +
+                            "PLAYER at " +
+                            ship.transform.position + ".");
+                    }
                     KillPlayer(ship);
                 }
-                foreach (Robot bot in
-                         UnityEngine.Object
-                             .FindObjectsOfType<Robot>())
+                Robot[] robots = LethalRobots();
+                if (robots == null) return;
+                for (int i = 0; i < robots.Length; i++)
                 {
+                    Robot bot = robots[i];
                     if (bot == null) continue;
                     if (bot == Robot.m_guidebot) continue;
-                    if (InsideBox(v, bot.transform.position,
-                            half, 1.0f))
+                    // Dead/dying: already killed (the
+                    // 1,527-line L4 log class). Skip
+                    // before any transform work.
+                    if (bot.m_hp <= 0f || bot.m_dying)
+                        continue;
+                    Vector3 bpos = bot.transform.position;
+                    if ((bpos - vpos).sqrMagnitude >
+                            rejectSq)
+                        continue;
+                    if (InsideBox(inv, bpos, half, 1.0f))
                     {
-                        Debug.Log(kTag + " train lethal " +
-                            "contact robot " + bot.name +
-                            " (GuideBot exempt).");
+                        int id = bot.GetInstanceID();
+                        float loggedAt;
+                        if (!s_lethalLoggedAt
+                                .TryGetValue(id,
+                                    out loggedAt) ||
+                            Time.time - loggedAt >= 10f)
+                        {
+                            s_lethalLoggedAt[id] =
+                                Time.time;
+                            Debug.Log(kTag +
+                                " train lethal " +
+                                "contact robot " +
+                                bot.name +
+                                " (GuideBot exempt).");
+                        }
                         bot.m_hp = Math.Min(bot.m_hp, 0f);
                     }
                 }
             }
             catch (Exception ex)
             {
-                Debug.Log(kTag + " lethal contact failed: " +
-                    ex.Message);
+                if (Time.time - s_lethalFailLoggedAt >= 10f)
+                {
+                    s_lethalFailLoggedAt = Time.time;
+                    Debug.Log(kTag +
+                        " lethal contact failed: " +
+                        ex.Message);
+                }
             }
         }
 
-        private static bool InsideBox(Vehicle v, Vector3 world,
-            Vector3 half, float pad)
+        private static bool InsideBox(Matrix4x4 inv,
+            Vector3 world, Vector3 half, float pad)
         {
-            Vector3 local = v.Root.transform
-                .InverseTransformPoint(world);
+            Vector3 local = inv.MultiplyPoint3x4(world);
             return Math.Abs(local.x) <= half.x + pad &&
                    Math.Abs(local.y) <= half.y + pad &&
                    Math.Abs(local.z) <= half.z + pad;
         }
+
+        // KillPlayer reflection lookups cached (was
+        // GetMethod/GetField per contact frame).
+        private static System.Reflection.MethodInfo
+            s_applyDamage;
+        private static bool s_applyDamageChecked;
+        private static System.Reflection.FieldInfo
+            s_shipHpField;
+        private static bool s_shipHpChecked;
 
         private static void KillPlayer(PlayerShip ship)
         {
@@ -657,21 +745,29 @@ namespace GameMod
             // ApplyDamage if present, else hp field.
             try
             {
-                var m = ship.GetType().GetMethod("ApplyDamage");
-                if (m != null)
+                if (!s_applyDamageChecked)
                 {
-                    var ps = m.GetParameters();
-                    if (ps.Length == 1)
-                    {
-                        object di = Activator.CreateInstance(
-                            ps[0].ParameterType);
-                        var f = ps[0].ParameterType
-                            .GetField("damage");
-                        if (f != null)
-                            f.SetValue(di, 100000f);
-                        m.Invoke(ship, new[] { di });
-                        return;
-                    }
+                    s_applyDamageChecked = true;
+                    s_applyDamage =
+                        ship.GetType()
+                            .GetMethod("ApplyDamage");
+                    if (s_applyDamage != null &&
+                        s_applyDamage.GetParameters()
+                            .Length != 1)
+                        s_applyDamage = null;
+                }
+                if (s_applyDamage != null)
+                {
+                    var ps = s_applyDamage.GetParameters();
+                    object di = Activator.CreateInstance(
+                        ps[0].ParameterType);
+                    var f = ps[0].ParameterType
+                        .GetField("damage");
+                    if (f != null)
+                        f.SetValue(di, 100000f);
+                    s_applyDamage.Invoke(ship,
+                        new[] { di });
+                    return;
                 }
             }
             catch (Exception ex)
@@ -681,8 +777,14 @@ namespace GameMod
             }
             try
             {
-                var hp = ship.GetType().GetField("m_hp");
-                if (hp != null) hp.SetValue(ship, 0f);
+                if (!s_shipHpChecked)
+                {
+                    s_shipHpChecked = true;
+                    s_shipHpField =
+                        ship.GetType().GetField("m_hp");
+                }
+                if (s_shipHpField != null)
+                    s_shipHpField.SetValue(ship, 0f);
             }
             catch (Exception) { }
         }

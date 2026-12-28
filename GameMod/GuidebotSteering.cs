@@ -3605,6 +3605,32 @@ namespace GameMod
         // Internal (not private): the DoPathFollow postfix
         // (Robot_DoPathFollow_GuidebotSteering, route-resync fix) calls
         // it after the stock follower runs, to make the resync persistent.
+        // FPS slice A (Dec 27 2026, ranked 3/7): resync
+        // logs fired 3.46/s forever on L4 (bot pinned
+        // seg 711<->712). Behavior unchanged; log is
+        // first + 10 s heartbeat with suppressed count.
+        private static float s_resyncLogNextAt = -100f;
+        private static int s_resyncLogSuppressed;
+
+        private static void LogResync(string message)
+        {
+            float now = Time.time;
+            if (now < s_resyncLogNextAt)
+            {
+                s_resyncLogSuppressed++;
+                return;
+            }
+            s_resyncLogNextAt = now + 10f;
+            if (s_resyncLogSuppressed > 0)
+            {
+                message += " (+" +
+                    s_resyncLogSuppressed +
+                    " resync logs suppressed)";
+                s_resyncLogSuppressed = 0;
+            }
+            Debug.Log(message);
+        }
+
         internal static void ResyncPathIndex(Robot bot)
         {
             try
@@ -3690,12 +3716,12 @@ namespace GameMod
                         // being corrected and is logged.
                         if (target < idx && idx - target >= 2)
                         {
-                            Debug.Log("[GuidebotSteering] resync path index " + idx + " -> " + target +
+                            LogResync("[GuidebotSteering] resync path index " + idx + " -> " + target +
                                 " (pull-back: bot segment " + cur + " at path pos " + pos + ")");
                         }
                         else if (target > idx)
                         {
-                            Debug.Log("[GuidebotSteering] resync path index " + idx + " -> " + target +
+                            LogResync("[GuidebotSteering] resync path index " + idx + " -> " + target +
                                 " (bot segment " + cur + " at path pos " + pos + ")");
                         }
                     }
@@ -3775,7 +3801,7 @@ namespace GameMod
                 if (target2 > idx)
                 {
                     bot.Global_path_index = target2;
-                    Debug.Log("[GuidebotSteering] resync path index " + idx + " -> " + target2 +
+                    LogResync("[GuidebotSteering] resync path index " + idx + " -> " + target2 +
                         " (off-route seg " + cur + ", nearest route seg " + bot.Global_path[best] +
                         " at path pos " + best + ")");
                 }

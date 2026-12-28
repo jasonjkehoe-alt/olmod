@@ -621,13 +621,20 @@ namespace GameMod
 
     public class D3GlobePickupsDriver : MonoBehaviour
     {
-        private float m_nextRescan;
+        // FPS slice A: phase-offset 1 s rescans so the
+        // four pickup rescans + NanGuard sweeps do not
+        // stack on one frame (worst-frame spikes).
+        // StartLevel already bound; first rescan delay
+        // is safe. Globe phase 0.13 s.
+        private float m_nextRescan = -1f;
         private void Update()
         {
             try
             {
                 // Frame cycle every frame; item rescan 1 s (late
                 // spawns/drops), same cadence as PickupVisualScale.
+                if (m_nextRescan < 0f)
+                    m_nextRescan = Time.time + 0.13f;
                 if (Time.time >= m_nextRescan)
                 {
                     m_nextRescan = Time.time + 1f;

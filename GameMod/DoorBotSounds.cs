@@ -270,7 +270,11 @@ namespace GameMod
         private static string s_levelTag;
         private static GameObject s_tickerGo;
         private static float s_nextTick;
-        private static float s_nextRescan;
+        // FPS slice A: -1 = unphased; first Tick sets
+        // +0.47 s so the 2 s robot rescan does not
+        // stack with the 1 s pickup/NanGuard cadence.
+        // Level-load latch already ran.
+        private static float s_nextRescan = -1f;
         private static bool s_ambiguousDoorLogged;
         private static int s_ambientSuppressed;
 
@@ -1458,6 +1462,8 @@ namespace GameMod
 
                 // Container releases / save-load: latch robots
                 // that appeared since level load.
+                if (s_nextRescan < 0f)
+                    s_nextRescan = now + 0.47f;
                 if (now >= s_nextRescan)
                 {
                     s_nextRescan = now + kRescanIntervalS;

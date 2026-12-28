@@ -66,13 +66,18 @@ namespace GameMod
     {
         private const float kWindowS = 10f;
         private const float kNearM = 70f;
-        private float m_next;
+        // FPS slice A: census offset +5 s from the
+        // [D3Fps] 10 s window so the two diagnostic
+        // censuses never stack on one frame.
+        private float m_next = -1f;
 
         private void Update()
         {
             // No menu census (Dec 22 session leak).
             if (!LevelSession.InGameplay())
                 return;
+            if (m_next < 0f)
+                m_next = Time.unscaledTime + 5f;
             if (Time.unscaledTime < m_next)
                 return;
             m_next = Time.unscaledTime + kWindowS;

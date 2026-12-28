@@ -309,6 +309,7 @@ namespace GameMod
             public bool pingPong;           // play 0..N-1 then N-1..0 (matcen), else wrap
             public int currentFrame;        // last applied frame index
             public bool cycleLogged;        // the once-per-material cycling log line has printed
+            public bool offsetWritten;      // FPS slice A: zero-slide entries write offset once, then skip
         }
 
         private static GameObject s_manager;
@@ -1153,7 +1154,11 @@ namespace GameMod
                     {
                         sm.currentFrame = fi;
                         sm.material.mainTexture = sm.frames[fi];
-                        if (sm.scrollEmission && sm.material.HasProperty("_EmissionMap"))
+                        // scrollEmission already implies
+                        // HasProperty("_EmissionMap") at
+                        // scan time (shader never changes);
+                        // no per-frame-change string lookup.
+                        if (sm.scrollEmission)
                         {
                             Texture2D em = sm.frames[fi];
                             if (sm.frameMasks != null && fi < sm.frameMasks.Length && sm.frameMasks[fi] != null)
@@ -1167,10 +1172,19 @@ namespace GameMod
                         }
                     }
                 }
-                Vector2 offset = new Vector2(Wrap01(sm.slideU * m_time), Wrap01(sm.slideV * m_time));
-                sm.material.mainTextureOffset = offset;
-                if (sm.scrollEmission)
-                    sm.material.SetTextureOffset("_EmissionMap", offset);
+                // FPS slice A: frame-cycle-only entries
+                // (slide 0,0) wrote a constant (0,0)
+                // offset every frame, dirtying the
+                // material. Write once, then skip.
+                if (sm.slideU != 0f || sm.slideV != 0f ||
+                    !sm.offsetWritten)
+                {
+                    sm.offsetWritten = true;
+                    Vector2 offset = new Vector2(Wrap01(sm.slideU * m_time), Wrap01(sm.slideV * m_time));
+                    sm.material.mainTextureOffset = offset;
+                    if (sm.scrollEmission)
+                        sm.material.SetTextureOffset("_EmissionMap", offset);
+                }
             }
         }
 

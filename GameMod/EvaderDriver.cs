@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Reflection.Emit;
 using HarmonyLib;
 using Overload;
 using UnityEngine;
@@ -895,6 +896,47 @@ namespace GameMod
             AccessTools.Field(typeof(Robot),
                               "m_has_seen_player");
         private static bool s_loggedNoSeenField;
+        // FPS slice A (Dec 27 2026, ranked 3):
+        // Awake_() ran FieldInfo.GetValue + boxing for
+        // every evader bot every FixedUpdate. Compiled
+        // getter delegate (exact same field read, no
+        // awareness latency); falls back to GetValue
+        // if emit is unavailable/fails verification.
+        private static readonly Func<Robot, bool>
+            s_hasSeenGetter = BuildHasSeenGetter();
+
+        private static Func<Robot, bool>
+            BuildHasSeenGetter()
+        {
+            try
+            {
+                if (s_hasSeenField == null ||
+                    s_hasSeenField.FieldType != typeof(bool))
+                    return null;
+                DynamicMethod dm = new DynamicMethod(
+                    "D3HasSeenPlayer", typeof(bool),
+                    new Type[] { typeof(Robot) },
+                    typeof(EvaderMotion), true);
+                ILGenerator il = dm.GetILGenerator();
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Ldfld, s_hasSeenField);
+                il.Emit(OpCodes.Ret);
+                return (Func<Robot, bool>)dm
+                    .CreateDelegate(
+                        typeof(Func<Robot, bool>));
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        // Pure-ish seam for the offline verifier:
+        // true when the compiled getter is in use.
+        internal static bool HasSeenGetterCompiled
+        {
+            get { return s_hasSeenGetter != null; }
+        }
 
         private Robot m_robot;
         private string m_gname;
@@ -1111,6 +1153,8 @@ namespace GameMod
                 }
                 return false;
             }
+            if (s_hasSeenGetter != null)
+                return s_hasSeenGetter(m_robot);
             object v = s_hasSeenField.GetValue(m_robot);
             return v is bool && (bool)v;
         }

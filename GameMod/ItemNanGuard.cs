@@ -231,6 +231,29 @@ namespace GameMod
         private static bool s_playerHasGood;
         private static float s_playerLogNext;
         private static int s_playerSuppressed;
+        // FPS slice A (Dec 27 2026, ranked 3): full
+        // Scan ran in BOTH Update and FixedUpdate
+        // (2x/frame: item ToArray + scan, moving_sm
+        // scan of up to 2,772 transforms), and the
+        // 1 s/2 s whole-scene refreshes all fired on
+        // the same phase. Now: full Scan at most once
+        // per rendered frame (first of Update/
+        // FixedUpdate wins; LateUpdate ScanActors
+        // still cleans player/robots post-physics
+        // every frame), moving_sm scanned in rotating
+        // quarter slices (full coverage every 4 frames;
+        // parked transforms still re-pinned EVERY
+        // frame via s_parkedList), item list iterated
+        // in place (no ToArray alloc), and periodic
+        // refreshes phase-offset from each other and
+        // from the 1 s pickup rescans. A NaN created
+        // mid-frame in an item/moving_sm is caught
+        // next frame instead of same-frame FixedUpdate
+        // (player/robot path unchanged).
+        private static int s_lastScanFrame = -1;
+        private static int s_movingSlice;
+        private static readonly List<Transform>
+            s_parkedList = new List<Transform>();
         // Probe-visible counters (D3FpsProbe).
         internal static int s_nanItems;
         internal static int s_nanMoving;
@@ -888,6 +911,9 @@ namespace GameMod
         {
             if (!LevelSession.InGameplay())
                 return;
+            if (s_lastScanFrame == Time.frameCount)
+                return;
+            s_lastScanFrame = Time.frameCount;
             ScanPlayer();
             ScanRobots();
             if (Time.time >= s_nextSweep)
@@ -904,9 +930,15 @@ namespace GameMod
             s_nanMoving = 0;
             if (Item.m_ItemList != null)
             {
-                Item[] items = Item.m_ItemList.ToArray();
-                foreach (Item item in items)
+                // In-place index loop (no ToArray alloc
+                // per scan). Neutralize/repair do not
+                // remove from m_ItemList; the count is
+                // re-read each step so a shrink cannot
+                // overrun.
+                for (int ii = 0;
+                     ii < Item.m_ItemList.Count; ii++)
                 {
+                    Item item = Item.m_ItemList[ii];
                     if (item == null) continue;
                     Transform t = item.transform;
                     if (t == null) continue;
@@ -1025,12 +1057,40 @@ namespace GameMod
             // scale alone -> BoxColliders off, visual and
             // animation kept, colliders restored when the
             // scale reads positive again.
-            for (int i = s_movingSm.Count - 1; i >= 0; i--)
+            // Rotating quarter slice + parked re-pin.
+            // Slice bounds are computed on the count at
+            // scan start; null removal inside the slice
+            // only shrinks indices above the cursor
+            // (iterating downwards), so coverage stays
+            // exact over 4 frames.
+            int sliceCount = s_movingSm.Count;
+            int sliceSize = (sliceCount + 3) / 4;
+            int sliceLo = s_movingSlice * sliceSize;
+            int sliceHi = System.Math.Min(sliceCount,
+                sliceLo + sliceSize);
+            s_movingSlice = (s_movingSlice + 1) & 3;
+            for (int pass = 0; pass < 2; pass++)
             {
-                Transform t = s_movingSm[i];
+              int lo = pass == 0 ? sliceLo : 0;
+              int hi = pass == 0
+                  ? sliceHi : s_parkedList.Count;
+              for (int i = hi - 1; i >= lo; i--)
+              {
+                Transform t = pass == 0
+                    ? s_movingSm[i] : s_parkedList[i];
+                if (pass == 1 && t != null &&
+                    !s_parked.Contains(
+                        t.GetInstanceID()))
+                {
+                    s_parkedList.RemoveAt(i);
+                    continue;
+                }
                 if (t == null)
                 {
-                    s_movingSm.RemoveAt(i);
+                    if (pass == 0)
+                        s_movingSm.RemoveAt(i);
+                    else
+                        s_parkedList.RemoveAt(i);
                     continue;
                 }
                 Vector3 local = t.localPosition;
@@ -1070,7 +1130,10 @@ namespace GameMod
                 }
                 bool firstPark = s_parked.Add(id);
                 if (firstPark)
+                {
                     s_nanMoving++;
+                    s_parkedList.Add(t);
+                }
                 Vector3 goodLocal;
                 Quaternion goodRot;
                 Vector3 goodScale;
@@ -1105,6 +1168,7 @@ namespace GameMod
                             " off");
                     }
                 }
+              }
             }
         }
 
@@ -1130,9 +1194,18 @@ namespace GameMod
                 s_neutralized = 0;
                 s_playerHasGood = false;
                 s_playerSuppressed = 0;
-                s_nextRobotRefresh = 0f;
+                // Phase-offset periodic refreshes
+                // (FPS slice A). CacheMovingSm +
+                // RefreshRobots run below at StartLevel,
+                // so delaying their first periodic
+                // refresh is safe. Sweep stays immediate
+                // (collider firewall at load), then 1 s.
+                s_nextRobotRefresh = Time.time + 0.53f;
                 s_nextSweep = 0f;
-                s_nextRefresh = 0f;
+                s_nextRefresh = Time.time + 0.71f;
+                s_lastScanFrame = -1;
+                s_movingSlice = 0;
+                s_parkedList.Clear();
                 if (s_driver == null)
                 {
                     s_driver = new GameObject("D3ItemNanGuardDriver");

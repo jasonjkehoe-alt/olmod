@@ -379,6 +379,29 @@ namespace GameMod
 
         internal static int[][] Rows { get { return s_rows; } }
         internal static bool Failed { get { return s_failed; } }
+
+        // Dec 27 2026 FPS slice A: ActivateChunks diet.
+        // The 45 m oracle-visible set for segment i is
+        // exactly row i on sparse levels, so the chunk
+        // pass can iterate the row (~hundreds) instead of
+        // binary-searching every segment in the level
+        // (thousands) on each full run. Returns false on
+        // dense/stock levels (caller keeps the exact
+        // stock table scan) and on the fail-open path
+        // (every pair visible: caller must not treat an
+        // empty row as "nothing visible").
+        internal static bool TryGetNeighbourRow(
+            int i, out int[] row)
+        {
+            row = null;
+            if (!EnsureBuilt() || s_failed ||
+                s_rows == null)
+                return false;
+            if (i < 0 || i >= s_n)
+                return false;
+            row = s_rows[i];
+            return row != null;
+        }
     }
 
     [HarmonyPatch(typeof(LevelData.IndexAs2D), "get_Item")]

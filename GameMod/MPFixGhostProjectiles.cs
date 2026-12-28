@@ -99,6 +99,27 @@ namespace GameMod
     // early-outs when player segment + 8 m position cell
     // are unchanged, skipping the O(segments+renderers)
     // toggle loop on repeat calls.
+    //
+    // DEC 27 2026 FPS SLICE A (ranked 5, general): full
+    // runs were O(segments) binary searches + a fresh
+    // bool[] + a renderer walk of EVERY chunk even when
+    // nothing flipped, plus a repeat walk per active
+    // robot segment. Now: sparse levels iterate the
+    // 45 m neighbour row only, scratch/state arrays are
+    // cached, renderers are walked only on a state
+    // flip, robot force-on is deduped through the
+    // desired set and bounded to 180 m bounds distance
+    // (was unbounded: a distant active robot re-enabled
+    // its chunk at any range), and the D3 bounds cull
+    // gets hysteresis (on <=140 m, off >=155 m) so a
+    // chunk at the boundary stops flickering as the
+    // player crosses 8 m cells. Stock levels keep the
+    // exact 60 m rule and dense-table scan. Visible set
+    // is unchanged outside the 140-155 m hysteresis
+    // band and the >180 m robot-force-on bound (both
+    // intended; verifier checks the pure decision
+    // functions + set equality outside those bands).
+    // Full-run count/ms/flips are exposed for [D3Fps].
     [HarmonyPatch(typeof(ChunkManager), "ActivateChunks")]
     class MPFixGhostProjectiles_ChunkManager_ActivateChunks
     {
@@ -111,6 +132,15 @@ namespace GameMod
         // (see header). One-constant tune.
         private const float kWaferRenderRadiusStock = 60f;
         private const float kWaferRenderRadiusD3 = 140f;
+        // Hysteresis off-radius (D3 only): a chunk that
+        // is on stays on until its bounds are 155 m
+        // away; a chunk that is off turns on at 140 m.
+        private const float kChunkOffRadiusD3 = 155f;
+        // Robot force-on bound: an active robot keeps
+        // its chunk on only within 180 m (bounds
+        // closest point). Beyond chunk cull + margin,
+        // so a visible robot never loses its room.
+        private const float kRobotForceOnRadius = 180f;
 
         // Renderer cache keyed by the master chunk array, so
         // the per-call loops do not GetComponent every chunk.
@@ -142,6 +172,108 @@ namespace GameMod
         private static Vector3 s_lastCell;
         private static bool s_lastValid;
         private static float s_lastTime;
+        // Cached scratch + per-chunk applied state
+        // (FPS slice A): no per-run allocation, and
+        // renderer walks only where state flips.
+        private static bool[] s_oracleVisible;
+        private static bool[] s_desired;
+        private static bool[] s_chunkState;
+        private static bool s_stateValid;
+        // [D3Fps] instrumentation (cumulative).
+        private static long s_statRuns;
+        private static long s_statEarlyOuts;
+        private static long s_statFlips;
+        private static double s_statMsTotal;
+        private static double s_statMsMax;
+
+        internal static void ActivateStats(
+            out long runs, out long earlyOuts,
+            out long flips, out double msTotal,
+            out double msMax)
+        {
+            runs = s_statRuns;
+            earlyOuts = s_statEarlyOuts;
+            flips = s_statFlips;
+            msTotal = s_statMsTotal;
+            msMax = s_statMsMax;
+        }
+
+        // Chunk renderer counts from the cached
+        // registry (no scene scan) for [D3Fps].
+        internal static void ChunkRendererCounts(
+            out int renderersOn, out int renderersTotal,
+            out int chunksOn, out int chunksTotal)
+        {
+            renderersOn = 0;
+            renderersTotal = 0;
+            chunksOn = 0;
+            chunksTotal = 0;
+            if (s_cachedRenderers == null)
+                return;
+            chunksTotal = s_cachedRenderers.Length;
+            for (int i = 0; i < s_cachedRenderers.Length;
+                 i++)
+            {
+                Renderer[] rs = s_cachedRenderers[i];
+                if (rs == null) continue;
+                bool anyOn = false;
+                for (int j = 0; j < rs.Length; j++)
+                {
+                    if (rs[j] == null) continue;
+                    renderersTotal++;
+                    if (rs[j].enabled)
+                    {
+                        renderersOn++;
+                        anyOn = true;
+                    }
+                }
+                if (s_stateValid &&
+                    s_chunkState != null &&
+                    i < s_chunkState.Length)
+                {
+                    if (s_chunkState[i]) chunksOn++;
+                }
+                else if (anyOn)
+                    chunksOn++;
+            }
+        }
+
+        // Pure decision (offline-verifier driven).
+        // oracle/exempt/no-bounds always on; otherwise
+        // bounds distance with D3 hysteresis, stock
+        // exact 60 m.
+        internal static bool DecideChunkVisible(
+            bool oracleVisible, bool exempt,
+            bool hasBounds, float distSq, bool wasOn,
+            bool d3Level)
+        {
+            if (oracleVisible || exempt || !hasBounds)
+                return true;
+            float radius = d3Level
+                ? (wasOn ? kChunkOffRadiusD3
+                         : kWaferRenderRadiusD3)
+                : kWaferRenderRadiusStock;
+            return distSq <= radius * radius;
+        }
+
+        // Pure decision (offline-verifier driven):
+        // robot force-on bound.
+        internal static bool DecideRobotForceOn(
+            bool hasBounds, float distSq)
+        {
+            if (!hasBounds)
+                return true;
+            return distSq <=
+                kRobotForceOnRadius * kRobotForceOnRadius;
+        }
+
+        // External renderer toggles (ForceActivateAll)
+        // make the applied-state cache stale; the next
+        // full run re-walks every chunk once.
+        internal static void InvalidateChunkState()
+        {
+            s_stateValid = false;
+        }
 
         private static bool[] WaferChunksFor(int numChunks)
         {
@@ -180,6 +312,10 @@ namespace GameMod
                 s_cachedRenderers.Length != numChunks)
             {
                 s_cachedMaster = master;
+                s_stateValid = false;
+                s_chunkState = new bool[numChunks];
+                s_oracleVisible = new bool[numChunks];
+                s_desired = new bool[numChunks];
                 s_cachedRenderers = new Renderer[numChunks][];
                 s_cachedBounds = new Bounds[numChunks];
                 s_cachedHasBounds = new bool[numChunks];
@@ -265,6 +401,26 @@ namespace GameMod
             }
         }
 
+        // Flip-only apply: walk a chunk's renderers
+        // only when its applied state changes (or the
+        // state cache was invalidated externally).
+        private static void ApplyChunkState(
+            GameObject[] master, Renderer[][] renderers,
+            int chunk, bool visible)
+        {
+            if (s_stateValid && s_chunkState != null &&
+                chunk >= 0 &&
+                chunk < s_chunkState.Length &&
+                s_chunkState[chunk] == visible)
+                return;
+            SetChunkVisible(master, renderers, chunk,
+                visible);
+            if (s_chunkState != null && chunk >= 0 &&
+                chunk < s_chunkState.Length)
+                s_chunkState[chunk] = visible;
+            s_statFlips++;
+        }
+
         static bool Prefix(GameObject[] ___m_master_chunk_array, int ___m_num_chunks_in_level)
         {
             int numSegments = GameManager.m_level_data.NumSegments;
@@ -299,65 +455,107 @@ namespace GameMod
                 Mathf.Floor(cellPos.x / 8f),
                 Mathf.Floor(cellPos.y / 8f),
                 Mathf.Floor(cellPos.z / 8f));
-            if (s_lastValid &&
+            if (s_lastValid && s_stateValid &&
                 object.ReferenceEquals(s_lastMaster,
                     ___m_master_chunk_array) &&
                 s_lastSegment == segmentIndex &&
                 s_lastCell == cell)
+            {
+                s_statEarlyOuts++;
                 return false;
+            }
             s_lastMaster = ___m_master_chunk_array;
             s_lastSegment = segmentIndex;
             s_lastCell = cell;
             s_lastValid = true;
             s_lastTime = Time.time;
 
+            long t0 = System.Diagnostics.Stopwatch
+                .GetTimestamp();
+            s_statRuns++;
+
+            if (s_oracleVisible == null ||
+                s_oracleVisible.Length < numChunks)
+            {
+                s_oracleVisible = new bool[numChunks];
+                s_desired = new bool[numChunks];
+                s_chunkState = new bool[numChunks];
+                s_stateValid = false;
+            }
+            System.Array.Clear(s_oracleVisible, 0,
+                numChunks);
+            System.Array.Clear(s_desired, 0, numChunks);
+
             if (!GameplayManager.m_use_segment_visibility)
             {
                 // Stock: every chunk active. Renderer form:
                 // every chunk visible.
                 for (int l = 0; l < numChunks; l++)
-                    SetChunkVisible(___m_master_chunk_array,
+                    ApplyChunkState(
+                        ___m_master_chunk_array,
                         renderers, l, true);
+                s_stateValid = true;
+                RecordRunMs(t0);
                 return false;
             }
 
-            bool[] array = new bool[numChunks];
-            for (int k = 0; k < numSegments; k++)
+            // 45 m oracle-visible chunks. Sparse levels:
+            // iterate the neighbour row only. Dense/
+            // stock (and sparse fail-open): exact stock
+            // scan, unchanged semantics.
+            int[] row;
+            if (SparseSegmentVisibility
+                    .TryGetNeighbourRow(segmentIndex,
+                        out row))
             {
-                if (SparseSegmentVisibility.VisibleOrStock(GameManager.m_level_data.m_segment_visibility, segmentIndex, k) > 0)
+                for (int t = 0; t < row.Length; t++)
                 {
-                    int chunk = ChunkManager.Segments[k].ChunkNum;
+                    int k = row[t];
+                    if (k < 0 || k >= numSegments)
+                        continue;
+                    int chunk =
+                        ChunkManager.Segments[k].ChunkNum;
                     if (chunk >= 0 && chunk < numChunks)
-                        array[chunk] = true;
+                        s_oracleVisible[chunk] = true;
+                }
+            }
+            else
+            {
+                for (int k = 0; k < numSegments; k++)
+                {
+                    if (SparseSegmentVisibility.VisibleOrStock(GameManager.m_level_data.m_segment_visibility, segmentIndex, k) > 0)
+                    {
+                        int chunk = ChunkManager.Segments[k].ChunkNum;
+                        if (chunk >= 0 && chunk < numChunks)
+                            s_oracleVisible[chunk] = true;
+                    }
                 }
             }
 
-            bool[] waferChunks = WaferChunksFor(numChunks);
-            float waferRadius =
-                SparseSegmentVisibility.RenderAllActive()
-                    ? kWaferRenderRadiusD3
-                    : kWaferRenderRadiusStock;
-            Vector3 playerPos =
-                GameManager.m_player_ship.transform.position;
+            bool d3Level =
+                SparseSegmentVisibility.RenderAllActive();
+            Vector3 playerPos = cellPos;
             for (int l = 0; l < numChunks; l++)
             {
-                bool visible = array[l];
-                if (!visible)
-                {
-                    // Parked segment is ~300 m below the level;
-                    // judge by render bounds instead (see
-                    // header). Exempt = terrain/sky/no-bounds.
-                    visible = s_cachedExempt[l] ||
-                        !s_cachedHasBounds[l] ||
-                        s_cachedBounds[l].SqrDistance(playerPos)
-                             <= waferRadius * waferRadius;
-                }
-                SetChunkVisible(___m_master_chunk_array,
-                    renderers, l, visible);
+                bool wasOn = s_stateValid &&
+                    s_chunkState != null &&
+                    l < s_chunkState.Length &&
+                    s_chunkState[l];
+                float distSq = s_cachedHasBounds[l]
+                    ? s_cachedBounds[l]
+                        .SqrDistance(playerPos)
+                    : 0f;
+                s_desired[l] = DecideChunkVisible(
+                    s_oracleVisible[l],
+                    s_cachedExempt[l],
+                    s_cachedHasBounds[l], distSq, wasOn,
+                    d3Level);
             }
 
-            // Stock robot force-on: only segments flagged in
-            // m_active_robot_segments (bool[NumSegments]).
+            // Stock robot force-on: only segments flagged
+            // in m_active_robot_segments
+            // (bool[NumSegments]), deduped through the
+            // desired set and bounded to 180 m.
             bool[] activeRobotSegments =
                 RobotManager.m_active_robot_segments;
             if (activeRobotSegments != null)
@@ -367,17 +565,41 @@ namespace GameMod
                     num2 = numSegments;
                 for (int m = 0; m < num2; m++)
                 {
-                    if (activeRobotSegments[m])
-                    {
-                        SetChunkVisible(
-                            ___m_master_chunk_array, renderers,
-                            ChunkManager.Segments[m].ChunkNum,
-                            true);
-                    }
+                    if (!activeRobotSegments[m])
+                        continue;
+                    int chunk =
+                        ChunkManager.Segments[m].ChunkNum;
+                    if (chunk < 0 || chunk >= numChunks ||
+                        s_desired[chunk])
+                        continue;
+                    float distSq =
+                        s_cachedHasBounds[chunk]
+                            ? s_cachedBounds[chunk]
+                                .SqrDistance(playerPos)
+                            : 0f;
+                    if (DecideRobotForceOn(
+                            s_cachedHasBounds[chunk],
+                            distSq))
+                        s_desired[chunk] = true;
                 }
             }
 
+            for (int l = 0; l < numChunks; l++)
+                ApplyChunkState(___m_master_chunk_array,
+                    renderers, l, s_desired[l]);
+            s_stateValid = true;
+            RecordRunMs(t0);
             return false;
+        }
+
+        private static void RecordRunMs(long t0)
+        {
+            double ms = (System.Diagnostics.Stopwatch
+                    .GetTimestamp() - t0) * 1000.0 /
+                System.Diagnostics.Stopwatch.Frequency;
+            s_statMsTotal += ms;
+            if (ms > s_statMsMax)
+                s_statMsMax = ms;
         }
     }
 
@@ -386,6 +608,10 @@ namespace GameMod
     {
         static void SetEnabledTrue(GameObject go)
         {
+            // Applied-state cache no longer matches the
+            // renderers; next ActivateChunks re-walks.
+            MPFixGhostProjectiles_ChunkManager_ActivateChunks
+                .InvalidateChunkState();
             // Own + sm_* child renderers, matching the
             // ActivateChunks toggle set above; own-only left
             // converted level meshes culled after a force

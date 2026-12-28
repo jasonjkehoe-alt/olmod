@@ -125,9 +125,10 @@ namespace GameMod
                 if (Item.m_ItemList == null)
                     return;
                 int scaled = 0;
-                foreach (Item item in
-                         Item.m_ItemList.ToArray())
+                for (int ii = 0;
+                     ii < Item.m_ItemList.Count; ii++)
                 {
+                    Item item = Item.m_ItemList[ii];
                     if (item == null ||
                         item.transform == null)
                         continue;
@@ -271,9 +272,13 @@ namespace GameMod
 
     public class PickupVisualScaleDriver : MonoBehaviour
     {
-        private float m_next;
+        // FPS slice A phase offset 0.83 s (see
+        // D3GlobePickupsDriver). StartLevel applied.
+        private float m_next = -1f;
         private void Update()
         {
+            if (m_next < 0f)
+                m_next = Time.time + 0.83f;
             if (Time.time < m_next)
                 return;
             m_next = Time.time + 1f;

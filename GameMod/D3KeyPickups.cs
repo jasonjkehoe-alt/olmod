@@ -510,13 +510,17 @@ namespace GameMod
 
     public class D3KeyPickupsDriver : MonoBehaviour
     {
-        private float m_nextRescan;
+        // FPS slice A phase offset 0.37 s (see
+        // D3GlobePickupsDriver). StartLevel bound.
+        private float m_nextRescan = -1f;
         private void Update()
         {
             try
             {
                 // Item rescan 1 s (late spawns), same cadence
                 // as D3GlobePickups / PickupVisualScale.
+                if (m_nextRescan < 0f)
+                    m_nextRescan = Time.time + 0.37f;
                 if (Time.time >= m_nextRescan)
                 {
                     m_nextRescan = Time.time + 1f;
