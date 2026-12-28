@@ -180,6 +180,11 @@ namespace GameMod
         internal const int PrioStartLevelNavEdgeArrow = 750;
         internal const int PrioStartLevelGuidebotBeams = 740;
         internal const int PrioStartLevelGuidebotGoalRouter = 735;
+        // Dec 27 FPS slice C: entity renderer gate +
+        // light budget register after every D3 consumer
+        // above has built its grafts/lights, so base
+        // visible/enabled state is the settled state.
+        internal const int PrioStartLevelEntityGate = 728;
         // GuidebotSteering.StartLevelPatch: default 400, untouched.
         internal const int PrioStartLevelMpAutomap = 390;
         internal const int PrioStartLevelMpTweaks = 380;

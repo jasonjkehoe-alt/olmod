@@ -526,8 +526,13 @@ namespace GameMod
                         r.enabled = false;
                     continue;
                 }
-                if (!r.enabled)
+                if (!r.enabled &&
+                    !EntityDistanceGate.IsRendererGatedOff(r))
                 {
+                    // FPS slice C compose: a pane held off
+                    // by the entity distance gate is not a
+                    // repair -- base stays true and the
+                    // gate restores it on approach.
                     r.enabled = true;
                     repairs.Add("renderer-on");
                 }
@@ -1273,7 +1278,11 @@ namespace GameMod
                              go.GetComponentsInChildren<Renderer>(
                                  true))
                         if (r != null)
+                        {
                             r.enabled = false;
+                            EntityDistanceGate
+                                .NotifyRendererBase(r, false);
+                        }
                     foreach (Collider c in
                              go.GetComponentsInChildren<Collider>(
                                  true))
@@ -1455,7 +1464,11 @@ namespace GameMod
                              .GetComponentsInChildren<Renderer>(
                                  true))
                     if (r != null)
+                    {
                         r.enabled = false;
+                        EntityDistanceGate
+                            .NotifyRendererBase(r, false);
+                    }
                 string key = "pane-hidden:" +
                     Pos(best.Record.Pos);
                 if (best.Logged.Add(key))

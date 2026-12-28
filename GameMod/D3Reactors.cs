@@ -652,7 +652,11 @@ namespace GameMod
                 foreach (Renderer r in e.Go
                              .GetComponentsInChildren
                                  <Renderer>(true))
+                {
                     r.enabled = false;
+                    EntityDistanceGate.NotifyRendererBase(
+                        r, false);
+                }
                 foreach (Collider c in e.Go
                              .GetComponentsInChildren
                                  <Collider>(true))
@@ -671,9 +675,13 @@ namespace GameMod
                 // revive): bring it back.
                 e.DestroyedVisualApplied = false;
                 foreach (Renderer r in e.Go
-                             .GetComponentsInChildren
-                                 <Renderer>(true))
+                             .GetComponentsInChildren<Renderer>(
+                                 true))
+                {
                     r.enabled = true;
+                    EntityDistanceGate.NotifyRendererBase(
+                        r, true);
+                }
                 foreach (Collider c in e.Go
                              .GetComponentsInChildren
                                  <Collider>(true))
@@ -892,7 +900,11 @@ namespace GameMod
             foreach (Renderer r in e.Go
                          .GetComponentsInChildren<Renderer>(
                              true))
+            {
                 r.enabled = !hidden;
+                EntityDistanceGate.NotifyRendererBase(
+                    r, !hidden);
+            }
             foreach (Collider c in e.Go
                          .GetComponentsInChildren<Collider>(
                              true))
@@ -1090,7 +1102,12 @@ namespace GameMod
                                         e.Go
                                         .GetComponentsInChildren
                                         <Renderer>(true))
+                                    {
                                         r.enabled = !e.Hidden;
+                                        EntityDistanceGate
+                                            .NotifyRendererBase(
+                                                r, !e.Hidden);
+                                    }
                                     foreach (Collider c in
                                         e.Go
                                         .GetComponentsInChildren

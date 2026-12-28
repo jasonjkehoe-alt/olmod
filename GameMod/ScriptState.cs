@@ -10578,11 +10578,21 @@ namespace GameMod
                      go.GetComponentsInChildren<Renderer>(true))
                 if (r != null && !r.gameObject.name.StartsWith(
                         ThiefSteal.kStockHiddenPrefix))
-                    r.enabled =
+                {
+                    bool baseVisible =
                         D3PickupCoverage.DecideRendererVisible(
                             D3PickupCoverage.IsUnderGraft(
                                 r.transform, go.transform),
                             hasGraft, visible);
+                    r.enabled = baseVisible;
+                    // FPS slice C compose: record base so
+                    // the entity distance gate can never
+                    // resurrect a ghosted/cloaked entity on
+                    // approach, and unghost while far is
+                    // gated back off in the same call.
+                    EntityDistanceGate.NotifyRendererBase(
+                        r, baseVisible);
+                }
             // ALL colliders, triggers included (Dec 22
             // 2026 cartridge/thief slice): ghost = not in
             // the world. Leaving trigger colliders live
@@ -12370,7 +12380,15 @@ namespace GameMod
                             light.range = a.Value > 0f
                                 ? a.Value * 0.2f : 0.01f;
                             if (a.Value <= 0f)
+                            {
                                 light.intensity = 0f;
+                                // FPS slice C light budget:
+                                // idle intensity-0 light must
+                                // not stay enabled.
+                                light.enabled = false;
+                            }
+                            else if (light.intensity > 0.001f)
+                                light.enabled = true;
                             Debug.Log(kTag +
                                 " lighting_dist " +
                                 a.TargetName + "=" + a.Value +

@@ -453,6 +453,9 @@ namespace GameMod
                     m_light.color = kLightColor;
                     m_light.range = kLightRange;
                     m_light.intensity = 0f;
+                    // FPS slice C: ramp-start light disabled
+                    // until intensity rises.
+                    m_light.enabled = false;
                     m_lightStartIntensity = 0f;
                 }
                 m_time = 0f;
@@ -487,7 +490,10 @@ namespace GameMod
                 // 0 -> 1.5; a reused steady light ramps 0.5 -> 1.5
                 // (no dip).
                 if (m_light != null)
+                {
                     m_light.intensity = Mathf.Lerp(m_lightStartIntensity, kLightIntensity, Mathf.Clamp01(t / kLightRampTime));
+                    m_light.enabled = LightBudget.DecideOwnedLightEnabled(m_light.intensity, true);
+                }
                 if (m_time >= kDuration)
                 {
                     // Latched: the transforms keep their final values.

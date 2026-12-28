@@ -341,6 +341,13 @@ namespace GameMod
         internal static void Tick()
         {
             float t = Time.time - s_startTime;
+            // FPS slice C light budget: owned clutter
+            // lights disable at pulse-zero and beyond the
+            // safe bound (185m + range); fail-open near
+            // with no player ship.
+            Vector3 playerPos;
+            bool havePlayer = ParticleDistanceGate
+                .TryGetPlayerPos(out playerPos);
             foreach (Bound b in s_bound)
             {
                 if (b.Light == null)
@@ -349,6 +356,15 @@ namespace GameMod
                 b.Light.intensity = kBaseIntensity *
                     IntensityFactor(b.Record.LightFlags,
                         b.Record.TimeInterval, lt, b.Seed);
+                bool near = !havePlayer ||
+                    LightBudget.DecideLightGate(true,
+                        Vector3.Distance(
+                            b.Light.transform.position,
+                            playerPos),
+                        b.Light.range);
+                b.Light.enabled =
+                    LightBudget.DecideOwnedLightEnabled(
+                        b.Light.intensity, near);
                 if ((b.Record.LightFlags &
                         kOlfPulseToSecond) != 0)
                     b.Light.color = BaseColour(b.Record, lt);

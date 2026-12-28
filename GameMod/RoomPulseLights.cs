@@ -219,8 +219,11 @@ namespace GameMod
                     Light light = go.AddComponent<Light>();
                     light.type = LightType.Point;
                     light.color = Color.white;
-                    float diag = 2f * rec.Extents.magnitude;
-                    light.range = diag > 1f ? diag : 1f;
+                    // FPS slice C light budget: clamp
+                    // spawned range from room diagonal to
+                    // room max dimension (footprint).
+                    light.range = LightBudget
+                        .ClampRoomPulseRange(rec.Extents);
                     light.intensity = kSpawnIntensity;
                     light.shadows = LightShadows.None;
                     bound.Spawned = light;
@@ -259,8 +262,18 @@ namespace GameMod
                             b.BaseIntensity[i] * scalar;
                 }
                 if (b.Spawned != null)
+                {
                     b.Spawned.intensity =
                         kSpawnIntensity * scalar;
+                    // FPS slice C: spawned light is ours;
+                    // scalar-0 (strobe/flicker off) disables
+                    // it. Claimed lights stay intensity-
+                    // only above: DisableLights owns their
+                    // enabled flag.
+                    b.Spawned.enabled = LightBudget
+                        .DecideOwnedLightEnabled(
+                            b.Spawned.intensity, true);
+                }
             }
         }
     }

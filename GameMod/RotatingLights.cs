@@ -300,6 +300,9 @@ namespace GameMod
                 light.range = kLightRange;
                 light.spotAngle = kLightSpotAngle;
                 light.intensity = IsActiveNow() ? kLightIntensity : 0f;
+                // FPS slice C light budget: idle
+                // intensity-0 fixture light starts disabled.
+                light.enabled = light.intensity > 0.001f;
                 light.shadows = LightShadows.None;
                 m_light = light;
                 m_time = 0f;
@@ -326,7 +329,10 @@ namespace GameMod
                 if (!IsActiveNow())
                 {
                     if (m_light != null)
+                    {
                         m_light.intensity = 0f;
+                        m_light.enabled = false;
+                    }
                     return;
                 }
                 m_time += Time.deltaTime;
@@ -345,6 +351,19 @@ namespace GameMod
                     m_light.intensity = IsOutdoor
                         ? kLightIntensity
                         : kLightIntensity * LoginAlarmState.PulseTriangle(m_time);
+                    // FPS slice C: pulse-zero / far fixture
+                    // light disabled, not merely dark.
+                    // Safe bound: 185m + range (LightBudget).
+                    Vector3 playerPos;
+                    bool near = !ParticleDistanceGate
+                        .TryGetPlayerPos(out playerPos) ||
+                        LightBudget.DecideLightGate(true,
+                            Vector3.Distance(
+                                transform.position, playerPos),
+                            m_light.range);
+                    m_light.enabled =
+                        LightBudget.DecideOwnedLightEnabled(
+                            m_light.intensity, near);
                 }
                 // Siren: indoor fixtures start their looping siren once
                 // the alarm fires. State-driven (checked every frame),
@@ -374,7 +393,10 @@ namespace GameMod
                 m_light.range = rangeM > 0f
                     ? rangeM : 0.01f;
                 if (distD3 <= 0f)
+                {
                     m_light.intensity = 0f;
+                    m_light.enabled = false;
+                }
             }
             Debug.Log("[RotatingLights] lighting dist " +
                 distD3 + " -> range " + rangeM + "m at " +
