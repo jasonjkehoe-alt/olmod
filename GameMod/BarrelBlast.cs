@@ -583,6 +583,23 @@ namespace GameMod
         [HarmonyPatch(typeof(Destroyable), "ExplodeNow")]
         public static class ExplodeNowPatch
         {
+            // Suppression frame (Dec 27 flight2): bound
+            // props/switches double-exploded (stock
+            // particles + D3 fireball). Suppress stock
+            // burst/flash/core/shatter for the stock
+            // call; BlastBound emits ONE Overload burst.
+            static void Prefix(Destroyable __instance)
+            {
+                try
+                {
+                    if (__instance != null
+                        && s_byDestroyable.ContainsKey(
+                            __instance.GetInstanceID()))
+                        D3BotDeath.BeginSuppression();
+                }
+                catch (Exception) { }
+            }
+
             static void Postfix(Destroyable __instance)
             {
                 try
@@ -597,12 +614,24 @@ namespace GameMod
                         __instance.gameObject,
                         bound.Prop != null
                             ? bound.Prop.gameObject
-                            : __instance.gameObject);
+                            : __instance.gameObject,
+                        playClip: true);
                 }
                 catch (Exception ex)
                 {
                     Debug.Log(kTag + " ExplodeNow failed "
                         + "(fail open): " + ex.Message);
+                }
+                finally
+                {
+                    try
+                    {
+                        if (__instance != null
+                            && s_byDestroyable.ContainsKey(
+                                __instance.GetInstanceID()))
+                            D3BotDeath.EndSuppression();
+                    }
+                    catch (Exception) { }
                 }
             }
         }
@@ -613,7 +642,8 @@ namespace GameMod
         // walker tank blasts where it dies.
         private static void BlastBound(Bound bound,
             Vector3 center, GameObject owner,
-            GameObject renderSource)
+            GameObject renderSource,
+            bool playClip = false)
         {
                 if (bound.Blasted)
                     return;
@@ -660,8 +690,8 @@ namespace GameMod
                     // puff -- old Clamp(maxDim*2.2,1.2,4.0)
                     // cap). Centre is the bounds centre,
                     // not the transform origin.
-                    boomDia = Mathf.Clamp(maxDim * 1.2f,
-                        1.2f, 18f);
+                    boomDia = D3BotDeath
+                        .BoundVisualDiaM(maxDim);
                     boomCenter = bb.center;
                     Debug.Log(kTag + " death fireball " +
                         r.Gname + " maxDim=" +
@@ -670,8 +700,15 @@ namespace GameMod
                         boomDia.ToString("F2") +
                         " centre=" + boomCenter + ".");
                 }
-                D3DeathExplosion.Spawn(boomCenter, boomDia,
-                    r.Gname);
+                // One Overload burst (Dec 27 flight2);
+                // explode clip retained for Destroyable
+                // carriers, robot carriers already play
+                // theirs via DoorBotSounds.
+                D3BotDeath.SpawnOverloadBurst(boomCenter,
+                    Quaternion.identity, boomDia, r.Gname);
+                if (playClip)
+                    D3DeathExplosion.PlayExplodeClipAt(
+                        boomCenter, r.Gname);
                 if (r.ScriptWeaponRadiusM > 0f &&
                     (r.ScriptWeaponPlayerDamage > 0f ||
                      r.ScriptWeaponGenericDamage > 0f))

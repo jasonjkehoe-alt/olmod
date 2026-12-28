@@ -6,6 +6,14 @@ using UnityEngine;
 
 namespace GameMod
 {
+    // Dec 27 2026 L6 flight2 (Jason): D3 bot explosion
+    // ART removed -- Overload explosions instead. Death
+    // data retained (timing/size/sound/damage/delay/
+    // shockwave/debris); visual T2 waived-by-Jason,
+    // never green. SpawnOverloadBurst is the one burst
+    // consumer (bots, bound props/switches, buildings).
+    // Missile smoke trails untouched (not death FX).
+    //
     // D3 bot-death hybrid explosion (Dec 26 2026 fireball,
     // Dec 27 2026 C-lite trial, Jason go ~12:00 CT;
     // dec27-explosion-options.md).
@@ -160,6 +168,85 @@ namespace GameMod
         public static int SparkMainCount(int total)
         {
             return (total * 3 + 3) / 4;
+        }
+
+        // Overload burst sizing (Dec 27 flight2 spec):
+        // visualDia clamp(dia,0.5,3.5), total
+        // clamp(round(35*visualDia),40,120), ids
+        // 55/60/62/63/64/65 mix 30/15/15/15/10/15;
+        // small (<1.2) ids 55/62/64 at 50/30/20.
+        // Flash/core at most one each, scale
+        // clamp(visualDia/2.2,0.5,1.6) (probe: stock
+        // CreateRandomExplosionFlash/Core(Transform,
+        // scale=1, sim_speed=1) reflection-verified).
+        public static float VisualDiameterM(float diaM)
+        {
+            if (diaM < 0.5f) return 0.5f;
+            if (diaM > 3.5f) return 3.5f;
+            return diaM;
+        }
+        public static int BurstTotal(float visualDiaM)
+        {
+            int n = (int)Math.Round(
+                35.0 * VisualDiameterM(visualDiaM));
+            if (n < 40) n = 40;
+            if (n > 120) n = 120;
+            return n;
+        }
+        public static int[] BurstIds()
+        {
+            return new[] { 55, 60, 62, 63, 64, 65 };
+        }
+        public static int[] BurstCounts(float visualDiaM)
+        {
+            float v = VisualDiameterM(visualDiaM);
+            int total = BurstTotal(v);
+            double[] mix = v < 1.2f
+                ? new[] { 0.50, 0.0, 0.30, 0.0, 0.20, 0.0 }
+                : new[] { 0.30, 0.15, 0.15, 0.15, 0.10,
+                          0.15 };
+            var counts = new int[6];
+            var frac = new double[6];
+            int assigned = 0;
+            for (int i = 0; i < 6; i++)
+            {
+                double exact = total * mix[i];
+                counts[i] = (int)Math.Floor(exact);
+                frac[i] = exact - counts[i];
+                assigned += counts[i];
+            }
+            while (assigned < total)
+            {
+                int best = -1; double bf = -1;
+                for (int i = 0; i < 6; i++)
+                    if (mix[i] > 0 && frac[i] > bf)
+                    { bf = frac[i]; best = i; }
+                counts[best]++; frac[best] = -1;
+                assigned++;
+            }
+            return counts;
+        }
+        public static float FlashCoreScale(float visualDiaM)
+        {
+            float sc = VisualDiameterM(visualDiaM) / 2.2f;
+            if (sc < 0.5f) sc = 0.5f;
+            if (sc > 1.6f) sc = 1.6f;
+            return sc;
+        }
+        // Building/clutch vanish burst + bound prop burst.
+        public static float BuildingVisualDiaM(float maxDimM)
+        {
+            float v = maxDimM * 0.35f;
+            if (v < 1.2f) v = 1.2f;
+            if (v > 3.5f) v = 3.5f;
+            return v;
+        }
+        public static float BoundVisualDiaM(float maxDimM)
+        {
+            float v = maxDimM * 1.2f;
+            if (v < 1.2f) v = 1.2f;
+            if (v > 3.5f) v = 3.5f;
+            return v;
         }
 
         public static float DiameterM(float boundsMaxDimM,
@@ -323,9 +410,29 @@ namespace GameMod
         private static int s_suppressedTotal;
         private static GameObject s_driverGo;
 
+        private static int s_suppressDepth;
+        private static int s_burstEmitDepth;
         internal static bool SuppressionActive
         {
-            get { return s_frames.Count > 0; }
+            get
+            {
+                return s_frames.Count > 0
+                    || s_suppressDepth > 0;
+            }
+        }
+        // Suppression frame for bound Destroyable stock
+        // ExplodeNow (props/switches double explosion:
+        // stock particles + our burst). Caller brackets
+        // prefix/postfix; burst emits bypass below.
+        internal static void BeginSuppression()
+        { s_suppressDepth++; }
+        internal static void EndSuppression()
+        {
+            if (s_suppressDepth > 0) s_suppressDepth--;
+        }
+        internal static bool BurstEmitActive
+        {
+            get { return s_burstEmitDepth > 0; }
         }
 
         internal static void CountSuppressed(int n)
@@ -481,15 +588,14 @@ namespace GameMod
                 frame.DelayS);
             if (frame.BarrelOwnsFireball)
             {
-                // BarrelBlast owns fireball/shockwave/delay;
-                // sparks + debris at the death moment only.
-                SpawnSparks(frame.Pos, frame.Rot, sparks);
+                // BarrelBlast robot: ONE burst total
+                // (BlastBound), debris here, no second
+                // burst/sparks (Dec 27 flight2).
                 Debug.Log(kTag + " " + frame.Label
                     + " diameter=" + diameter.ToString("0.0")
-                    + "m sparks=" + sparks
-                    + " debris=" + debrisN
+                    + "m debris=" + debrisN
                     + " suppressed=" + suppressed
-                    + " fireball=BarrelBlast flags=0x"
+                    + " burst=BarrelBlast-one flags=0x"
                     + frame.Flags.ToString("X"));
                 return;
             }
@@ -521,17 +627,14 @@ namespace GameMod
             float diameter, int sparks, int debrisN,
             int suppressed)
         {
+            // DF_FIREBALL unset = no burst (D3 death
+            // data retained; art is Overload now).
             bool fireball = (frame.Flags & DF_FIREBALL) != 0;
+            int burst = 0;
             if (fireball)
-                D3DeathExplosion.Spawn(frame.Pos, diameter,
-                    frame.Label, playSound: false);
-            SpawnSparks(frame.Pos, frame.Rot, sparks);
+                burst = SpawnOverloadBurst(frame.Pos,
+                    frame.Rot, diameter, frame.Label);
             bool ring = (frame.Flags & DF_BLAST_RING) != 0;
-            if (ring)
-                D3DeathExplosion.SpawnBlastRing(frame.Pos,
-                    RingRadiusM(frame.Row != null
-                        ? frame.Row.SizeD3 : 0f, diameter),
-                    frame.Label);
             bool shock = frame.Row != null
                 && ShockwaveApplies(frame.Flags,
                     frame.Row.ImpactSizeD3,
@@ -544,15 +647,6 @@ namespace GameMod
                     frame.Row.ImpactDamage,
                     frame.Label + " death");
             int smokePuffs = 0;
-            if ((frame.Flags & DF_DEBRIS_SMOKES) != 0)
-            {
-                smokePuffs = 3;
-                for (int i = 0; i < smokePuffs; i++)
-                    D3DeathExplosion.SpawnSmoke(
-                        frame.Pos + UnityEngine.Random
-                            .insideUnitSphere * diameter * 0.3f,
-                        diameter * 0.6f, frame.Label);
-            }
             Debug.Log(kTag + " " + frame.Label
                 + " diameter=" + diameter.ToString("0.0")
                 + "m sparks=" + sparks
@@ -567,12 +661,176 @@ namespace GameMod
                         + "m dmg="
                         + frame.Row.ImpactDamage.ToString("0")
                     : "")
-                + " smokePuffs=" + smokePuffs
+                + " burst=" + burst
                 + " delay=" + frame.DelayS.ToString("0.00")
                 + " flags=0x" + frame.Flags.ToString("X")
                 + " default=" + frame.IsDefault
                 + " unknown=" + (frame.Row == null)
                 + " suppressed=" + suppressed);
+        }
+
+        private static readonly HashSet<int>
+            s_probedIds = new HashSet<int>();
+        private static readonly HashSet<int>
+            s_droppedIds = new HashSet<int>();
+
+        // Probe stock particle prefab blend/ZWrite/
+        // lifetime/radius once per id; drop failing
+        // ids (opaque blend, ZWrite on, lifetime >3 s,
+        // missing prefab/system). Reflection for
+        // particle_prefabs (field accessibility is not
+        // in the decompile contract).
+        private static bool ProbeBurstId(int id)
+        {
+            if (s_probedIds.Contains(id))
+                return !s_droppedIds.Contains(id);
+            s_probedIds.Add(id);
+            string why = null;
+            string detail = "";
+            try
+            {
+                object psm = ParticleManager.psm[0];
+                System.Reflection.FieldInfo fi = psm
+                    .GetType().GetField("particle_prefabs",
+                        System.Reflection.BindingFlags.Public
+                        | System.Reflection.BindingFlags
+                            .NonPublic
+                        | System.Reflection.BindingFlags
+                            .Instance);
+                GameObject[] prefabs = fi == null ? null
+                    : fi.GetValue(psm) as GameObject[];
+                GameObject prefab = prefabs != null
+                    && id >= 0 && id < prefabs.Length
+                    ? prefabs[id] : null;
+                if (prefab == null)
+                    why = "no prefab";
+                else
+                {
+                    ParticleSystem ps = prefab
+                        .GetComponentInChildren
+                            <ParticleSystem>(true);
+                    if (ps == null)
+                        why = "no ParticleSystem";
+                    else
+                    {
+                        float life = ps.main.startLifetime
+                            .constantMax;
+                        float size = ps.main.startSize
+                            .constantMax;
+                        float radius = ps.shape.radius;
+                        detail = "life=" + life.ToString(
+                                "0.00")
+                            + "s size=" + size.ToString(
+                                "0.00")
+                            + " radius=" + radius.ToString(
+                                "0.00");
+                        if (life > 3.0f)
+                            why = "lifetime>3s";
+                        ParticleSystemRenderer rend = ps
+                            .GetComponent
+                                <ParticleSystemRenderer>();
+                        Material mat = rend == null ? null
+                            : rend.sharedMaterial;
+                        if (mat != null)
+                        {
+                            detail += " shader="
+                                + mat.shader.name
+                                + " queue="
+                                + mat.renderQueue;
+                            if (mat.HasProperty("_ZWrite"))
+                            {
+                                float zw = mat.GetFloat(
+                                    "_ZWrite");
+                                detail += " zwrite=" + zw;
+                                if (zw > 0.5f)
+                                    why = "ZWrite on";
+                            }
+                            if (mat.HasProperty("_SrcBlend")
+                                && mat.HasProperty(
+                                    "_DstBlend"))
+                            {
+                                float src = mat.GetFloat(
+                                    "_SrcBlend");
+                                float dst = mat.GetFloat(
+                                    "_DstBlend");
+                                detail += " blend=" + src
+                                    + "/" + dst;
+                                // One/Zero = opaque.
+                                if (src == 1f && dst == 0f)
+                                    why = "opaque blend";
+                            }
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                why = "probe failed: " + ex.Message;
+            }
+            if (why != null)
+            {
+                s_droppedIds.Add(id);
+                Debug.Log(kTag + " burst probe id " + id
+                    + " DROPPED (" + why + ") " + detail);
+                return false;
+            }
+            Debug.Log(kTag + " burst probe id " + id
+                + " ok " + detail);
+            return true;
+        }
+
+        // One Overload explosion burst. flashCore =
+        // at most one stock flash + one core.
+        internal static int SpawnOverloadBurst(
+            Vector3 pos, Quaternion rot, float visualDiaM,
+            string label, bool flashCore = true)
+        {
+            float v = VisualDiameterM(visualDiaM);
+            int[] ids = BurstIds();
+            int[] counts = BurstCounts(v);
+            int emitted = 0;
+            s_burstEmitDepth++;
+            try
+            {
+                for (int i = 0; i < ids.Length; i++)
+                {
+                    if (counts[i] <= 0) continue;
+                    if (!ProbeBurstId(ids[i]))
+                        continue;
+                    ParticleManager.psm[0]
+                        .StartAndEmitParticleInstant(
+                            ids[i], pos, rot, counts[i]);
+                    emitted += counts[i];
+                }
+                if (flashCore)
+                {
+                    var go = new GameObject(
+                        "OverloadBurst_" + label);
+                    go.transform.position = pos;
+                    go.transform.rotation = rot;
+                    float sc = FlashCoreScale(v);
+                    ExplosionManager
+                        .CreateRandomExplosionFlash(
+                            go.transform, sc, 1f);
+                    ExplosionManager
+                        .CreateRandomExplosionCore(
+                            go.transform, sc, 1f);
+                    UnityEngine.Object.Destroy(go);
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " burst failed (fail "
+                    + "open): " + ex.Message);
+            }
+            finally { s_burstEmitDepth--; }
+            Debug.Log(kTag + " overload burst " + label
+                + " visualDia=" + v.ToString("0.0")
+                + "m emitted=" + emitted + "/"
+                + BurstTotal(v) + " flashCore="
+                + flashCore + " scale="
+                + FlashCoreScale(v).ToString("0.00"));
+            return emitted;
         }
 
         private static void SpawnSparks(Vector3 pos,
@@ -723,15 +981,14 @@ namespace GameMod
                             .StartAndEmitParticleInstant(
                                 kSparkIdMinor, frame.Pos,
                                 frame.Rot, 6);
-                    if ((frame.Flags & DF_DELAY_SMOKES) != 0
+                    if (((frame.Flags & DF_DELAY_SMOKES) != 0
+                        || (frame.Flags
+                            & DF_DELAY_FIREBALL) != 0)
                         && p.DelayFxCount % 2 == 0)
-                        D3DeathExplosion.SpawnSmoke(frame.Pos,
-                            1.2f, frame.Label + "-dying");
-                    if ((frame.Flags & DF_DELAY_FIREBALL) != 0
-                        && p.DelayFxCount % 2 == 0)
-                        D3DeathExplosion.Spawn(frame.Pos,
-                            1.0f, frame.Label + "-dying",
-                            playSound: false);
+                        SpawnOverloadBurst(frame.Pos,
+                            frame.Rot, 1.0f,
+                            frame.Label + "-dying",
+                            flashCore: false);
                 }
                 catch (Exception ex)
                 {
@@ -829,7 +1086,8 @@ namespace GameMod
     {
         static bool Prefix(int pp_idx, int emit_count)
         {
-            if (D3BotDeath.SuppressionActive
+            if (!D3BotDeath.BurstEmitActive
+                && D3BotDeath.SuppressionActive
                 && D3BotDeath.SuppressInstantEmitId(pp_idx))
             {
                 D3BotDeath.CountSuppressed(emit_count);
@@ -879,7 +1137,8 @@ namespace GameMod
     {
         static bool Prefix()
         {
-            if (!D3BotDeath.SuppressionActive)
+            if (D3BotDeath.BurstEmitActive
+                || !D3BotDeath.SuppressionActive)
                 return true;
             D3BotDeath.CountSuppressed(1);
             return false;
@@ -894,7 +1153,8 @@ namespace GameMod
     {
         static bool Prefix()
         {
-            if (!D3BotDeath.SuppressionActive)
+            if (D3BotDeath.BurstEmitActive
+                || !D3BotDeath.SuppressionActive)
                 return true;
             D3BotDeath.CountSuppressed(1);
             return false;
@@ -907,7 +1167,8 @@ namespace GameMod
     {
         static bool Prefix()
         {
-            if (!D3BotDeath.SuppressionActive)
+            if (D3BotDeath.BurstEmitActive
+                || !D3BotDeath.SuppressionActive)
                 return true;
             D3BotDeath.CountSuppressed(1);
             return false;
@@ -931,7 +1192,8 @@ namespace GameMod
     {
         static bool Prefix()
         {
-            if (!D3BotDeath.SuppressionActive)
+            if (D3BotDeath.BurstEmitActive
+                || !D3BotDeath.SuppressionActive)
                 return true;
             D3BotDeath.CountSuppressed(1);
             return false;

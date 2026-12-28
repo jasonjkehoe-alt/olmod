@@ -70,6 +70,58 @@ namespace GameMod
         }
         private static Dictionary<string, string>
             s_pendingRecorded;
+        // Dec 27 L6 flight2: portal renders arriving
+        // before gates exist (level-start script 28
+        // BPuzz1 DOWN, Priest init) queue + replay
+        // after MatchGates; recorded save state wins.
+        private class PendingRender
+        {
+            public string Room;
+            public int Portal;
+            public bool Up;
+        }
+        private static readonly List<PendingRender>
+            s_pendingRenders = new List<PendingRender>();
+        private static bool s_gatesBuilt;
+        internal static void ClearPendingPortalRenders()
+        {
+            s_pendingRenders.Clear();
+            s_gatesBuilt = false;
+        }
+        // Pure (verifier): alias identity match.
+        internal static bool AliasMatches(
+            string room, int portal, string[] aliases,
+            string wantRoom, int wantPortal)
+        {
+            if (wantRoom == null) return false;
+            if (portal == wantPortal && room != null
+                && (room == wantRoom
+                    || room.StartsWith(wantRoom)
+                    || wantRoom.StartsWith(room)))
+                return true;
+            if (aliases != null)
+                foreach (string a in aliases)
+                {
+                    if (a == null) continue;
+                    int bar = a.LastIndexOf('|');
+                    if (bar <= 0) continue;
+                    int ap;
+                    if (!int.TryParse(
+                            a.Substring(bar + 1), out ap)
+                        || ap != wantPortal)
+                        continue;
+                    string ar = a.Substring(0, bar);
+                    if (ar == wantRoom
+                        || ar.StartsWith(wantRoom)
+                        || wantRoom.StartsWith(ar))
+                        return true;
+                }
+            return false;
+        }
+        internal static bool IsScriptKind(string kind)
+        {
+            return kind == "script";
+        }
 
         private static bool s_active;
         private static GameObject s_driver;
@@ -261,7 +313,31 @@ namespace GameMod
                 string val;
                 if (!s_pendingRecorded.TryGetValue(key,
                         out val) || val == null)
-                    continue;
+                {
+                    // Old saves keyed by alias room.
+                    val = null;
+                    if (gate.Rec.Aliases != null)
+                        foreach (string a in
+                                 gate.Rec.Aliases)
+                        {
+                            int bar = a == null ? -1
+                                : a.LastIndexOf('|');
+                            if (bar <= 0) continue;
+                            string ak = GateKey(
+                                a.Substring(0, bar),
+                                gate.Rec.Portal,
+                                gate.Rec.Pos.x,
+                                gate.Rec.Pos.y,
+                                gate.Rec.Pos.z);
+                            if (s_pendingRecorded
+                                    .TryGetValue(ak, out val)
+                                && val != null)
+                                break;
+                            val = null;
+                        }
+                    if (val == null)
+                        continue;
+                }
                 string[] parts = val.Split(',');
                 bool up = parts.Length > 0 &&
                           parts[0] == "1";
@@ -285,6 +361,7 @@ namespace GameMod
         {
             StateRevision++;
             s_active = false;
+            s_gatesBuilt = false;
             s_data = null;
             s_gates.Clear();
             s_ownedPasses.Clear();
@@ -319,6 +396,24 @@ namespace GameMod
             ScaleAllFields(data);
             RefreshSegments();
             MatchGates(data);
+            s_gatesBuilt = true;
+            // Initial state from EVT_LEVELSTART events
+            // on every kind (script BPuzz1 DOWN, Priest
+            // DOWN via queued render below), then replay
+            // queued pre-Start renders, then recorded
+            // save state wins over both.
+            foreach (Gate gate in s_gates)
+            {
+                if (gate.Go == null) continue;
+                if (gate.Rec.InitialDown
+                    && gate.Rec.Kind != "initial_down")
+                    SetField(gate, false,
+                        "initial_state down");
+                else if (gate.Rec.InitialUp)
+                    SetField(gate, true,
+                        "initial_state up");
+            }
+            ReplayPendingRenders();
             // Dec 26 S1: recorded gate state wins; on a
             // v2 restore with no recorded state an
             // initial_down field is NOT stomped (a field
@@ -628,7 +723,11 @@ namespace GameMod
             {
                 if (rec.Kind != "pass" && rec.Kind != "trigger" &&
                     rec.Kind != "initial_down" &&
-                    rec.Kind != "timer")
+                    rec.Kind != "timer" &&
+                    rec.Kind != "script" &&
+                    !(rec.Kind == "permanent"
+                      && rec.Aliases != null
+                      && rec.Aliases.Length > 0))
                     continue;
                 GameObject best = null;
                 float bestDist = float.MaxValue;
@@ -769,22 +868,70 @@ namespace GameMod
             foreach (Gate gate in s_gates)
             {
                 var rec = gate.Rec;
-                if (rec.Portal != portal || rec.Room == null ||
-                    roomName == null)
-                    continue;
-                if (rec.Room != roomName &&
-                    !rec.Room.StartsWith(roomName) &&
-                    !roomName.StartsWith(rec.Room))
+                if (!AliasMatches(rec.Room, rec.Portal,
+                        rec.Aliases, roomName, portal))
                     continue;
                 SetField(gate, up, "aPortalRenderSet script");
+                return true;
+            }
+            // Known sidecar field with no gate here
+            // (switch/destroy_count stock-wired): stock
+            // wiring owns it, report done truthfully.
+            D3Sidecar.SidecarData data = s_data
+                ?? D3Sidecar.Get();
+            bool known = false;
+            if (data != null)
+                foreach (var rec in data.Forcefields)
+                    if (AliasMatches(rec.Room, rec.Portal,
+                            rec.Aliases, roomName, portal))
+                    { known = true; break; }
+            if (!s_gatesBuilt && known)
+            {
+                // Level-start render before gates exist:
+                // queue + replay after MatchGates.
+                s_pendingRenders.Add(new PendingRender
+                {
+                    Room = roomName, Portal = portal,
+                    Up = up,
+                });
+                Debug.Log(kTag + " aPortalRenderSet room "
+                    + (roomName ?? "?") + " portal "
+                    + portal + " -> " + (up ? "UP" : "DOWN")
+                    + ": queued pre-Start ("
+                    + s_pendingRenders.Count + " pending).");
+                return true;
+            }
+            if (known)
+            {
+                Debug.Log(kTag + " aPortalRenderSet room "
+                    + (roomName ?? "?") + " portal "
+                    + portal + " -> " + (up ? "UP" : "DOWN")
+                    + ": stock-wired field, no gate.");
                 return true;
             }
             Debug.Log(kTag + " aPortalRenderSet room " +
                 (roomName ?? "?") + " portal " + portal +
                 " -> " + (up ? "UP" : "DOWN") +
                 ": no gate matched (" + s_gates.Count +
-                " gates); stock wiring stands.");
-            return true;
+                " gates); FALSE.");
+            return false;
+        }
+
+        private static void ReplayPendingRenders()
+        {
+            if (s_pendingRenders.Count == 0)
+                return;
+            var pending = new List<PendingRender>(
+                s_pendingRenders);
+            s_pendingRenders.Clear();
+            int applied = 0;
+            foreach (PendingRender pr in pending)
+                if (SetPortalRender(pr.Room, pr.Portal,
+                        pr.Up))
+                    applied++;
+            Debug.Log(kTag + " replayed " + applied + "/"
+                + pending.Count
+                + " queued portal render(s).");
         }
 
         // External actor drop (Dec 18 2026 lightning tower):
@@ -799,12 +946,8 @@ namespace GameMod
             if (data != null)
                 foreach (var rec in data.Forcefields)
                 {
-                    if (rec.Room == null || roomName == null ||
-                        rec.Portal != portal)
-                        continue;
-                    if (rec.Room != roomName &&
-                        !rec.Room.StartsWith(roomName) &&
-                        !roomName.StartsWith(rec.Room))
+                    if (!AliasMatches(rec.Room, rec.Portal,
+                            rec.Aliases, roomName, portal))
                         continue;
                     pos = rec.Pos;
                     break;
@@ -899,7 +1042,12 @@ namespace GameMod
                         gate.RestoreCheckUntil = 0f;
                     }
                 }
-                if (gate.Done || gate.Rec.Kind == "timer")
+                // Script-kind fields: Dallas
+                // portal_render_set is sole driver, Tick
+                // never drops/raises (no one-shot Done).
+                if (gate.Done || gate.Rec.Kind == "timer"
+                    || gate.Rec.Kind == "script"
+                    || gate.Rec.Kind == "permanent")
                     continue;
                 allDone = false;
                 var rec = gate.Rec;

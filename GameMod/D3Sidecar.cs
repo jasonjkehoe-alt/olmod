@@ -346,6 +346,13 @@ namespace GameMod
             public string Kind; // may be null (older sidecar)
             public string Room; // D3 room name, may be null
             public int Portal = -1; // D3 portal index in Room
+            // Dec 27 L6 flight2: script-addressed
+            // identities (room|portal) centre-aliased
+            // onto this physical field (BPuzz shell
+            // rooms, PriestIconRoom faces). Room is
+            // own name or first alias.
+            public string[] Aliases;
+            public bool InitialUp;
             public string[] PassOwners; // kind=pass, else null
             public bool InitialDown;
             public bool HasDropTrigger;
@@ -4121,7 +4128,8 @@ namespace GameMod
                     if (kind != null && kind != "switch" &&
                         kind != "destroy_count" && kind != "pass" &&
                         kind != "trigger" && kind != "initial_down" &&
-                        kind != "timer" && kind != "permanent")
+                        kind != "timer" && kind != "permanent" &&
+                        kind != "script")
                     {
                         refusalReason = "forcefields[" + i +
                             "] kind is " + kind;
@@ -4165,6 +4173,14 @@ namespace GameMod
                             spec["initial_down"].Type ==
                                 JTokenType.Boolean &&
                             (bool)spec["initial_down"];
+                        string initState = spec[
+                            "initial_state"] == null
+                            ? null : (string)spec[
+                                "initial_state"];
+                        if (initState == "down")
+                            ffRec.InitialDown = true;
+                        else if (initState == "up")
+                            ffRec.InitialUp = true;
                         JObject dt = spec["drop_trigger"] as JObject;
                         if (dt != null)
                         {
@@ -4191,6 +4207,26 @@ namespace GameMod
                                         ? (float)rt["radius"] : 0f;
                             }
                         }
+                    }
+                    JArray aliasArr = rec["aliases"]
+                        as JArray;
+                    if (aliasArr != null)
+                    {
+                        var al = new List<string>();
+                        foreach (JToken t in aliasArr)
+                        {
+                            JObject ao = t as JObject;
+                            if (ao != null
+                                && ao["room"] != null
+                                && ao["portal"] != null)
+                                al.Add((string)ao["room"]
+                                    + "|" + ao["portal"]
+                                        .Value<int>());
+                            else if (t.Type
+                                == JTokenType.String)
+                                al.Add((string)t);
+                        }
+                        ffRec.Aliases = al.ToArray();
                     }
                     data.Forcefields.Add(ffRec);
                 }

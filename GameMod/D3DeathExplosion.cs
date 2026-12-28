@@ -345,6 +345,41 @@ namespace GameMod
             }
         }
 
+        // Explode clip only, no D3 sprite (Dec 27
+        // flight2 bound props/buildings: Overload
+        // burst visual, D3 explode sound retained).
+        internal static void PlayExplodeClipAt(
+            Vector3 pos, string label)
+        {
+            try
+            {
+                if (s_clips.Count == 0)
+                    PreloadPocAssets();
+                int pick = ClipIndex(
+                    UnityEngine.Random.value,
+                    s_clips.Count);
+                if (pick < 0) return;
+                var root = new GameObject(
+                    "D3ExplodeClip_" + label);
+                root.transform.position = pos;
+                AudioSource src =
+                    root.AddComponent<AudioSource>();
+                src.playOnAwake = false;
+                D3AudioFalloff.Configure(src,
+                    pick == 0 ? 30f : 28f,
+                    pick == 0 ? 60f : 62f);
+                src.volume = 1f;
+                src.PlayOneShot(s_clips[pick], 1f);
+                UnityEngine.Object.Destroy(root,
+                    s_clips[pick].length + 0.5f);
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " clip failed (fail "
+                    + "open): " + ex.Message);
+            }
+        }
+
         // Smoke-only puff (DF_DEBRIS_SMOKES / delay smokes):
         // alpha queue 3000 ZWrite off, sorting 20.
         internal static void SpawnSmoke(Vector3 pos,

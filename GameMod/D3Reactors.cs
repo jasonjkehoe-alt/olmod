@@ -615,6 +615,40 @@ namespace GameMod
             if (!solid && !e.DestroyedVisualApplied)
             {
                 e.DestroyedVisualApplied = true;
+                // Clutches/buildings vanished with no FX
+                // (Dec 27 flight2): one Overload burst
+                // at bounds centre + explode clip, once
+                // (this transition). Anim-guard bosses
+                // returned above, corpse stands.
+                try
+                {
+                    Bounds bb = new Bounds(
+                        e.Go.transform.position,
+                        Vector3.one);
+                    bool have = false;
+                    foreach (Renderer r in e.Go
+                                 .GetComponentsInChildren
+                                     <Renderer>(true))
+                    {
+                        if (!have)
+                        { bb = r.bounds; have = true; }
+                        else bb.Encapsulate(r.bounds);
+                    }
+                    float maxDim = Math.Max(bb.size.x,
+                        Math.Max(bb.size.y, bb.size.z));
+                    D3BotDeath.SpawnOverloadBurst(
+                        bb.center, Quaternion.identity,
+                        D3BotDeath.BuildingVisualDiaM(
+                            maxDim), e.Name);
+                    D3DeathExplosion.PlayExplodeClipAt(
+                        bb.center, e.Name);
+                }
+                catch (Exception ex)
+                {
+                    Debug.Log(kTag + " " + e.Name
+                        + " destroyed burst failed: "
+                        + ex.Message);
+                }
                 foreach (Renderer r in e.Go
                              .GetComponentsInChildren
                                  <Renderer>(true))
@@ -1362,6 +1396,14 @@ namespace GameMod
                     return true;
             }
             return false;
+        }
+
+        internal static bool InPuzzleActive(
+            ScriptStateCore.Store store)
+        {
+            return store != null &&
+                GetVar(store, "in_puzzle") != 0 &&
+                GetVar(store, "completed") == 0;
         }
 
         // Interval action drives this; Tick is a no-op

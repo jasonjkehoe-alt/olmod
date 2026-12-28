@@ -1214,8 +1214,19 @@ namespace GameMod
             try { NapalmStream.Tick(); }
             catch (Exception ex)
             {
-                Debug.Log("[D3NapalmStream] tick failed " +
-                    "(fail open): " + ex.Message);
+                // Log budget (Dec 27): 475 identical
+                // tick-failed lines in one session.
+                if (LevelSessionCore.ShouldLog(
+                        "napalm:tickfail", Time.time, 10f))
+                {
+                    int sup = LevelSessionCore
+                        .TakeSuppressed("napalm:tickfail");
+                    Debug.Log("[D3NapalmStream] tick " +
+                        "failed (fail open): " +
+                        ex.Message + (sup > 0
+                            ? " (+" + sup + " suppressed)"
+                            : ""));
+                }
             }
         }
 

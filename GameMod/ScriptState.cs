@@ -1936,6 +1936,178 @@ namespace GameMod
             return false;
         }
 
+        // Dec 27 2026 L6 flight2 icon serialization.
+        // Witness room bounds per held object, data-
+        // derived: EVT_INTERVAL object_in_room ==1
+        // conditions (L6 script 9 Collectors/Builders
+        // pedestals, script 14 Priest pedestal). No
+        // witness (L3/L4/L14) = no preference/heal.
+        public static Dictionary<string, float[]>
+            WitnessBounds(Store store,
+            List<D3Sidecar.ScriptStateActionRecord> actions)
+        {
+            var outDict = new Dictionary<string, float[]>();
+            if (store == null || actions == null)
+                return outDict;
+            InitHeldPlacement(store, actions);
+            foreach (D3Sidecar.ScriptStateActionRecord a
+                     in actions)
+            {
+                if (a.RootEvent != "EVT_INTERVAL" ||
+                    a.GuardConditions == null)
+                    continue;
+                foreach (D3Sidecar.GuardConditionRecord c
+                         in a.GuardConditions)
+                    if (c.Kind == "object_in_room" &&
+                        c.Name != null &&
+                        store.HeldNames.Contains(c.Name) &&
+                        c.Op == "==" && c.Value == 1f &&
+                        c.Bounds != null &&
+                        c.Bounds.Length == 6 &&
+                        !outDict.ContainsKey(c.Name))
+                        outDict[c.Name] = c.Bounds;
+            }
+            return outDict;
+        }
+
+        private static bool BoundsEqual(float[] a,
+            float[] b)
+        {
+            if (a == null || b == null ||
+                a.Length != 6 || b.Length != 6)
+                return false;
+            for (int i = 0; i < 6; i++)
+                if (Math.Abs(a[i] - b[i]) > 0.01f)
+                    return false;
+            return true;
+        }
+
+        private static bool PosInBounds(float[] pos,
+            float[] b)
+        {
+            return pos != null && pos.Length == 3 &&
+                b != null && b.Length == 6 &&
+                pos[0] >= b[0] && pos[1] >= b[1] &&
+                pos[2] >= b[2] && pos[0] <= b[3] &&
+                pos[1] <= b[4] && pos[2] <= b[5];
+        }
+
+        // True when this use root's passing place group
+        // is the witness-room destination for its held
+        // object (CollectorsKey in CollectorsPedestal),
+        // not a swapped destination (BuildersKey also
+        // passes in CollectorsPedestal by D3 design).
+        public static bool UseRootWitnessMatch(Store store,
+            List<D3Sidecar.ScriptStateActionRecord> actions,
+            int rootScript)
+        {
+            string rootName = null;
+            foreach (D3Sidecar.ScriptStateActionRecord a
+                     in actions)
+                if (a.RootScript == rootScript &&
+                    a.RootName != null)
+                { rootName = a.RootName; break; }
+            if (rootName == null)
+                return false;
+            float[] witness;
+            if (!WitnessBounds(store, actions)
+                    .TryGetValue(rootName, out witness))
+                return false;
+            if (!PosInBounds(store.PlayerPos, witness))
+                return false;
+            store.RawCounters = true;
+            try
+            {
+                foreach (D3Sidecar.ScriptStateActionRecord a
+                         in actions)
+                {
+                    if (a.RootScript != rootScript ||
+                        a.Script != rootScript ||
+                        !IsPlaceGroupAction(store, a) ||
+                        a.GuardConditions == null)
+                        continue;
+                    bool roomMatch = false;
+                    foreach (D3Sidecar.GuardConditionRecord c
+                             in a.GuardConditions)
+                        if (c.Kind == "event_in_room" &&
+                            BoundsEqual(c.Bounds, witness))
+                            roomMatch = true;
+                    if (roomMatch && GuardPasses(store, a))
+                        return true;
+                }
+            }
+            finally { store.RawCounters = false; }
+            return false;
+        }
+
+        // One use root per poll: witness-destination
+        // candidate wins; else lowest root (deterministic,
+        // never HashSet order). Losers are latched by
+        // the caller until their guard goes false, so
+        // the second held icon cannot place in the same
+        // room on the next poll while the player stands
+        // there; guard re-evaluation is serialized
+        // across polls after the winner's placement
+        // has applied.
+        public static int ChooseUseRoot(Store store,
+            List<D3Sidecar.ScriptStateActionRecord> actions,
+            List<int> candidates)
+        {
+            if (candidates == null || candidates.Count == 0)
+                return -1;
+            var sorted = new List<int>(candidates);
+            sorted.Sort();
+            foreach (int root in sorted)
+                if (UseRootWitnessMatch(store, actions, root))
+                    return root;
+            return sorted[0];
+        }
+
+        // Save heal: co-located placed held objects
+        // (both icons at one clipboard destination)
+        // where a placed pos is outside its witness
+        // room = the same-tick double-place soft-lock.
+        // Un-place only the mismatched (Builders back
+        // held, Collectors stays). A lone swapped
+        // placement is D3-authored and never healed.
+        public static List<string> PlacedHealNames(
+            Store store,
+            List<D3Sidecar.ScriptStateActionRecord> actions)
+        {
+            var heal = new List<string>();
+            if (store == null || actions == null)
+                return heal;
+            Dictionary<string, float[]> witness =
+                WitnessBounds(store, actions);
+            var names = new List<string>(
+                store.PlacedObjects.Keys);
+            foreach (string name in names)
+            {
+                float[] bounds;
+                if (!witness.TryGetValue(name, out bounds))
+                    continue;
+                float[] pos = store.PlacedObjects[name];
+                if (PosInBounds(pos, bounds))
+                    continue;
+                foreach (string other in names)
+                {
+                    if (other == name) continue;
+                    float[] opos =
+                        store.PlacedObjects[other];
+                    if (pos == null || opos == null ||
+                        pos.Length != 3 || opos.Length != 3)
+                        continue;
+                    float dx = pos[0] - opos[0];
+                    float dy = pos[1] - opos[1];
+                    float dz = pos[2] - opos[2];
+                    if (dx * dx + dy * dy + dz * dz
+                            <= 4.0f)
+                    { heal.Add(name); break; }
+                }
+            }
+            return heal;
+        }
+
         // Eaten goal ops (Dec 24 L2 perimeter): roots
         // fired under the old guard pre-eval, var reached
         // threshold, goal_complete/enable skipped and
@@ -3638,6 +3810,11 @@ namespace GameMod
         // root script -> fired already (transition observed)
         private static HashSet<int> s_firedRoots =
             new HashSet<int>();
+        // Dec 27 L6 flight2: use roots that lost the
+        // one-per-poll race, suppressed until their
+        // guard goes false (player leaves the room).
+        private static readonly HashSet<int>
+            s_suppressedUseRoots = new HashSet<int>();
         private class Retry
         {
             public D3Sidecar.ScriptStateActionRecord Action;
@@ -3708,7 +3885,8 @@ namespace GameMod
         // set by caller. Null = no graft spec for this
         // Dallas name (cartridges/lens bind tagged).
         private static GameObject EnsureHeldObject(
-            string name, Vector3 pos, bool visible)
+            string name, Vector3 pos, bool visible,
+            bool inertPlaced = false)
         {
             GameObject go = BindHeldObject(name);
             if (go == null)
@@ -3727,11 +3905,17 @@ namespace GameMod
             if (go == null)
                 return null;
             go.transform.position = pos;
-            SetVisible(go, visible);
+            // Placed held icon: visible but inert --
+            // colliders OFF and grant refused, else the
+            // stock KEY_SECURITY trigger re-fires
+            // KeyAcquired when the player touches the
+            // pedestal icon (Dec 27 L6 flight2).
+            SetVisible(go, visible, true, false,
+                visible && !inertPlaced);
             Item item = go.GetComponent<Item>();
             if (item != null)
             {
-                if (visible)
+                if (visible && !inertPlaced)
                     s_ghostedItems.Remove(
                         item.GetInstanceID());
                 else
@@ -4323,6 +4507,12 @@ namespace GameMod
             catch (Exception) { }
             try { ForcefieldGates.ClearPendingRecorded(); }
             catch (Exception) { }
+            try
+            {
+                ForcefieldGates
+                    .ClearPendingPortalRenders();
+            }
+            catch (Exception) { }
             DoorRevision++;
             ScriptSounds.Reset();
             s_store = null;
@@ -4333,6 +4523,7 @@ namespace GameMod
             s_pollTimer = 0f;
             s_ghostedItems.Clear();
             s_heldObjects.Clear();
+            s_suppressedUseRoots.Clear();
             ClearRobotObjectives();
             s_guardBindings.Clear();
             s_pendingLevelGoals.Clear();
@@ -5300,7 +5491,7 @@ namespace GameMod
                 {
                     GameObject go = EnsureHeldObject(name,
                         new Vector3(pos[0], pos[1], pos[2]),
-                        true);
+                        true, true);
                     Debug.Log(kTag + " held-placement " +
                         name + " placed reapplied at " +
                         pos[0] + "," + pos[1] + "," +
@@ -5769,8 +5960,39 @@ namespace GameMod
                         .Remove(a.RootScript);
                     continue;
                 }
-                Debug.Log(kTag + " script " + a.Script + " " +
-                    effect + ".");
+                // Log budget (Dec 27 L6 flight2, Jason
+                // framerate drop at first key placement):
+                // interval-repeatable consumers logged
+                // every poll -- priest_room_change
+                // 2,940x and reactor_display_update
+                // 3,173x in the icon/L5 sessions
+                // (~3.3 lines/s steady, plus consumer
+                // work). First line, then 60 s heartbeat
+                // with suppressed count; state-changing
+                // ops still log every time.
+                if (a.Op == "priest_room_change" ||
+                    a.Op == "reactor_display_update" ||
+                    a.Op == "reactor_display_init")
+                {
+                    string repKey = "repeat:" + a.Script +
+                        ":" + a.Op;
+                    if (LevelSessionCore.ShouldLog(
+                            repKey, Now(), 60f))
+                    {
+                        int suppressed =
+                            LevelSessionCore.TakeSuppressed(
+                                repKey);
+                        Debug.Log(kTag + " script " +
+                            a.Script + " " + effect +
+                            (suppressed > 0
+                                ? " (+" + suppressed +
+                                  " suppressed)"
+                                : "") + ".");
+                    }
+                }
+                else
+                    Debug.Log(kTag + " script " +
+                        a.Script + " " + effect + ".");
                 if (a.Route == "movie_end" &&
                     s_store.MovieEndPending.Remove(a.RootScript))
                 {
@@ -9263,9 +9485,22 @@ namespace GameMod
                     {
                         s_store.Shields[e.Name] =
                             Math.Max(0f, hp);
-                        Debug.Log(kTag + " building " +
-                            e.Name + " shields " + shields +
-                            " -> " + hp + " (stock damage).");
+                        // Log budget: stock-damage sync
+                        // logged ~3,800x in L5 session.
+                        string shKey = "shields:" + e.Name;
+                        if (LevelSessionCore.ShouldLog(
+                                shKey, Now(), 5f))
+                        {
+                            int sup = LevelSessionCore
+                                .TakeSuppressed(shKey);
+                            Debug.Log(kTag + " building " +
+                                e.Name + " shields " +
+                                shields + " -> " + hp +
+                                " (stock damage)" +
+                                (sup > 0 ? " (+" + sup +
+                                    " suppressed)" : "") +
+                                ".");
+                        }
                     }
                 }
                 var roots = new HashSet<int>();
@@ -9454,6 +9689,21 @@ namespace GameMod
 
         private static void FireRootRepeatable(int root)
         {
+            // Priest room-change consumer loop guard:
+            // interval root 46 scheduled + logged every
+            // poll even outside the puzzle (RoomChange
+            // no-ops on in_puzzle==0). Skip scheduling
+            // entirely until priest_enter sets the var;
+            // completed puzzle likewise.
+            bool priestOnly = true;
+            foreach (D3Sidecar.ScriptStateActionRecord a
+                     in s_actions)
+                if (a.RootScript == root &&
+                    a.Op != "priest_room_change")
+                { priestOnly = false; break; }
+            if (priestOnly && s_store != null &&
+                !PriestPuzzle.InPuzzleActive(s_store))
+                return;
             UpdatePlayerPos();
             int n = ScriptStateCore.ScheduleRoot(s_store,
                 s_actions, root, Now(), false);
@@ -9472,7 +9722,57 @@ namespace GameMod
         // (markers set), so this is idempotent.
         private static void HealSoftLockedUseRoots()
         {
-            if (s_store == null || s_firedRoots.Count == 0)
+            if (s_store == null)
+                return;
+            // Co-located mismatched placed icons (both
+            // placed at one pedestal same tick): un-place
+            // the mismatched back to held + re-arm its
+            // use root; the correctly placed icon stays.
+            try
+            {
+                foreach (string name in ScriptStateCore
+                             .PlacedHealNames(s_store,
+                                 s_actions))
+                {
+                    float[] pos;
+                    s_store.PlacedObjects.TryGetValue(
+                        name, out pos);
+                    s_store.PlacedObjects.Remove(name);
+                    if (!s_store.Inventory.Contains(name))
+                        s_store.Inventory.Add(name);
+                    foreach (D3Sidecar
+                                 .ScriptStateActionRecord a
+                             in s_actions)
+                        if (a.RootEvent == "EVT_USE" &&
+                            a.RootName == name &&
+                            s_firedRoots.Remove(
+                                a.RootScript))
+                        {
+                            int f;
+                            if (s_store.ScriptFires
+                                    .TryGetValue(
+                                        a.RootScript, out f)
+                                && f > 0)
+                                s_store.ScriptFires[
+                                    a.RootScript] = f - 1;
+                        }
+                    Vector3 stage = pos != null &&
+                        pos.Length == 3
+                        ? new Vector3(pos[0], pos[1], pos[2])
+                        : Vector3.zero;
+                    EnsureHeldObject(name, stage, false);
+                    Debug.Log(kTag + " HEAL co-located "
+                        + "mismatched placed " + name
+                        + " un-placed back to held; fly "
+                        + "to its own pedestal to place.");
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " placed heal failed: "
+                    + ex.Message);
+            }
+            if (s_firedRoots.Count == 0)
                 return;
             var heal = new List<int>();
             foreach (int root in s_firedRoots)
@@ -9710,10 +10010,48 @@ namespace GameMod
                     if (ScriptStateCore.RootGuardPasses(s_store,
                             s_actions, root))
                         FireRoot(root, false);
+                // One use root per poll (Dec 27 L6
+                // flight2): both icons held entering one
+                // pedestal room fired roots 4+5 same tick
+                // and both placed at the same clipboard
+                // destination. Witness-destination root
+                // wins; losers latch suppressed until
+                // their guard goes false, and the next
+                // poll re-evaluates guards serialized
+                // after the winner's placement applied.
+                var useCandidates = new List<int>();
                 foreach (int root in useRoots)
-                    if (ScriptStateCore.RootGuardPassesUse(
-                            s_store, s_actions, root))
-                        FireRoot(root, false);
+                {
+                    bool passes = ScriptStateCore
+                        .RootGuardPassesUse(s_store,
+                            s_actions, root);
+                    if (!passes)
+                    {
+                        s_suppressedUseRoots.Remove(root);
+                        continue;
+                    }
+                    if (s_suppressedUseRoots.Contains(root))
+                        continue;
+                    useCandidates.Add(root);
+                }
+                if (useCandidates.Count > 0)
+                {
+                    int chosen = ScriptStateCore
+                        .ChooseUseRoot(s_store, s_actions,
+                            useCandidates);
+                    foreach (int root in useCandidates)
+                        if (root != chosen)
+                        {
+                            s_suppressedUseRoots.Add(root);
+                            Debug.Log(kTag + " use root "
+                                + root + " suppressed "
+                                + "(one-per-poll, winner "
+                                + chosen + "); latched "
+                                + "until guard false.");
+                        }
+                    if (chosen >= 0)
+                        FireRoot(chosen, false);
+                }
                 foreach (int root in seeRoots.Keys)
                     if (ScriptStateCore.RootGuardPasses(s_store,
                             s_actions, root))
@@ -10168,7 +10506,8 @@ namespace GameMod
 
         private static void SetVisible(GameObject go,
             bool visible, bool ghosted = true,
-            bool cloaked = false)
+            bool cloaked = false,
+            bool collidersOn = true)
         {
             D3EntityTag entityTag = go == null
                 ? null
@@ -10255,7 +10594,7 @@ namespace GameMod
             foreach (Collider c in
                      go.GetComponentsInChildren<Collider>(true))
                 if (c != null)
-                    c.enabled = visible;
+                    c.enabled = visible && collidersOn;
         }
 
         private static string VisibilityCounts(GameObject go)
@@ -10762,7 +11101,12 @@ namespace GameMod
                                 : effPos;
                             heldGo = EnsureHeldObject(
                                 a.TargetName, heldPos,
-                                visible);
+                                visible,
+                                visible && s_store
+                                    .PlaceGroups.Contains(
+                                        a.RootScript + "|"
+                                        + (a.GuardGroup
+                                           ?? "")));
                             Debug.Log(kTag + " " + a.Op +
                                 " held " + a.TargetName +
                                 " visible=" + visible +
@@ -10972,7 +11316,7 @@ namespace GameMod
                             GameObject heldGo =
                                 EnsureHeldObject(
                                     a.TargetName, clipPos,
-                                    placed);
+                                    placed, placed);
                             Debug.Log(kTag +
                                 " clipboard_move held " +
                                 a.TargetName + " -> " +
