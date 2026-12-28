@@ -1231,9 +1231,13 @@ namespace GameMod
     {
         private const string kTag = "[D3Priest]";
         private static JObject s_rec;
-        private static bool s_loaded;
+        private static string s_loadedFor;
         private static int s_curX = -9, s_curY = -9;
         private static bool s_atSafe = true;
+        private static bool s_fieldsUp;
+        private static bool s_healLogged;
+        private static float s_lastHeartbeat;
+        private static string s_lastCell;
 
         // Pure transition (verifier). cell: x,y grid or
         // safe=true. Returns action name; mutates node/
@@ -1291,11 +1295,25 @@ namespace GameMod
 
         private static JObject Record()
         {
-            if (s_loaded) return s_rec;
-            s_loaded = true;
+            // Cache keyed by level identity: a stale null
+            // (or another level's record) must never leak
+            // across levels/sessions (Dec 27 priest heal).
+            D3Sidecar.SidecarData data = null;
+            try { data = D3Sidecar.Get(); }
+            catch (Exception) { }
+            string key = data == null ? null
+                : data.LevelTag;
+            if (key != null && key == s_loadedFor)
+                return s_rec;
+            s_loadedFor = key;
+            s_rec = null;
+            s_curX = s_curY = -9;
+            s_atSafe = true;
+            s_fieldsUp = false;
+            s_healLogged = false;
+            s_lastCell = null;
             try
             {
-                D3Sidecar.SidecarData data = D3Sidecar.Get();
                 JArray arr = data != null && data.Root != null
                     ? data.Root["custom_puzzles"] as JArray
                     : null;
@@ -1365,6 +1383,7 @@ namespace GameMod
                         ff["face"].Value<int>(), on))
                     bound++;
             }
+            s_fieldsUp = on;
             Debug.Log(kTag + " forcefields " +
                 (on ? "UP" : "DOWN") + " bound " + bound +
                 "/" + ffs.Count + ".");
@@ -1381,7 +1400,7 @@ namespace GameMod
                 case "priest_init":
                     SetVar(store, "in_puzzle", 0);
                     SetVar(store, "current_room", -1);
-                    SetVar(store, "node", -1);
+                    SetVar(store, "current_node", -1);
                     SetVar(store, "sound_node", -1);
                     SetVar(store, "completed", 0);
                     SetVar(store, "goofed", 0);
@@ -1393,7 +1412,7 @@ namespace GameMod
                     if (GetVar(store, "completed") > 0)
                         return true;
                     SetVar(store, "in_puzzle", 1);
-                    SetVar(store, "node", -1);
+                    SetVar(store, "current_node", -1);
                     SetVar(store, "goofed", 0);
                     SetVar(store, "sound_node", 0);
                     s_atSafe = true; s_curX = s_curY = -9;
@@ -1402,7 +1421,7 @@ namespace GameMod
                     return true;
                 case "priest_exit":
                     SetVar(store, "in_puzzle", 0);
-                    SetVar(store, "node", -1);
+                    SetVar(store, "current_node", -1);
                     SetVar(store, "goofed", 0);
                     SetVar(store, "sound_node", -1);
                     Forcefields(false);
@@ -1423,10 +1442,96 @@ namespace GameMod
                 GetVar(store, "completed") == 0;
         }
 
-        // Interval action drives this; Tick is a no-op
-        // hook kept for driver symmetry.
+        // Save-load / mid-puzzle heal (Dec 27): a save
+        // made inside the puzzle (or with the old sidecar
+        // that had no custom_puzzles record at all) never
+        // re-fires priest_enter, so in_puzzle stays 0 and
+        // the interval room_change root is never
+        // scheduled. General heal, data-driven only: if a
+        // consumer_active record exists, puzzle not
+        // completed, and the player is inside the safe
+        // room or any grid cell, enter the puzzle (fields
+        // UP, node reset) exactly as priest_enter would.
+        // If in_puzzle persisted but this session never
+        // raised the fields, re-raise them. Runs every
+        // driver tick; idempotent once healed.
         internal static void Tick(
-            ScriptStateCore.Store store) { }
+            ScriptStateCore.Store store)
+        {
+            try
+            {
+                if (store == null) return;
+                JObject rec = Record();
+                if (rec == null) return;
+                if (GetVar(store, "completed") > 0)
+                    return;
+                if (GetVar(store, "in_puzzle") != 0)
+                {
+                    if (!s_fieldsUp)
+                    {
+                        Debug.Log(kTag + " heal: " +
+                            "in_puzzle persisted, " +
+                            "re-raising forcefields.");
+                        Forcefields(true);
+                    }
+                    return;
+                }
+                if (!store.HasPlayerPos ||
+                    store.PlayerPos == null)
+                    return;
+                float[] p = store.PlayerPos;
+                JObject safe = rec["safe_room"]
+                    as JObject;
+                bool atSafe = safe != null &&
+                    InBounds(safe["bounds"] as JArray, p);
+                bool inGrid = false;
+                if (!atSafe)
+                {
+                    JArray grid = rec["grid"] as JArray;
+                    if (grid != null)
+                        foreach (JToken rowTok in grid)
+                        {
+                            JArray row = rowTok as JArray;
+                            if (row == null) continue;
+                            foreach (JToken cellTok
+                                     in row)
+                            {
+                                JObject cell = cellTok
+                                    as JObject;
+                                if (cell != null &&
+                                    InBounds(cell["bounds"]
+                                        as JArray, p))
+                                { inGrid = true; break; }
+                            }
+                            if (inGrid) break;
+                        }
+                }
+                if (!atSafe && !inGrid) return;
+                SetVar(store, "in_puzzle", 1);
+                SetVar(store, "current_node", -1);
+                SetVar(store, "goofed", 0);
+                SetVar(store, "sound_node", 0);
+                s_atSafe = atSafe;
+                s_curX = s_curY = -9;
+                s_lastCell = null;
+                if (!s_healLogged)
+                {
+                    s_healLogged = true;
+                    Debug.Log(kTag + " heal: player " +
+                        "inside puzzle bounds (" +
+                        (atSafe ? "safe room"
+                                : "grid cell") +
+                        ") with in_puzzle=0; entering " +
+                        "puzzle, forcefields UP.");
+                }
+                Forcefields(true);
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " heal failed: " +
+                    ex.Message);
+            }
+        }
 
         private static bool InBounds(
             JArray b, float[] p)
@@ -1467,12 +1572,14 @@ namespace GameMod
                 double best = double.MaxValue;
                 JArray grid = rec["grid"] as JArray;
                 if (grid != null)
-                    foreach (JToken rowTok in grid)
+                    for (int gy = 0; gy < grid.Count; gy++)
                     {
-                        JArray row = rowTok as JArray;
+                        JArray row = grid[gy] as JArray;
                         if (row == null) continue;
-                        foreach (JToken cellTok in row)
+                        for (int gx = 0; gx < row.Count;
+                             gx++)
                         {
+                            JToken cellTok = row[gx];
                             JObject cell =
                                 cellTok as JObject;
                             JArray b = cell == null ? null
@@ -1491,8 +1598,12 @@ namespace GameMod
                             if (d < best)
                             {
                                 best = d;
-                                x = cell["x"].Value<int>();
-                                y = cell["y"].Value<int>();
+                                x = cell["x"] != null
+                                    ? cell["x"].Value<int>()
+                                    : gx;
+                                y = cell["y"] != null
+                                    ? cell["y"].Value<int>()
+                                    : gy;
                                 roomName =
                                     (string)cell["name"];
                                 if (cell["room_num"] != null)
@@ -1514,16 +1625,42 @@ namespace GameMod
                     pt[0].Value<int>(),
                     pt[1].Value<int>() };
             }
-            int node = (int)GetVar(store, "node");
+            int node = (int)GetVar(store, "current_node");
             int goofed = (int)GetVar(store, "goofed");
             int completed =
                 (int)GetVar(store, "completed");
             string action = Transition(path, ref node,
                 ref goofed, ref completed, atSafe, x, y,
                 s_atSafe, s_curX, s_curY);
+            string cellKey = atSafe ? "safe"
+                : x + "," + y;
+            if (cellKey != s_lastCell)
+            {
+                // Every cell transition logged (Dec 27):
+                // first entry, good/bad/buffer/goofed.
+                Debug.Log(kTag + " cell " + cellKey +
+                    " room " + roomName + " action " +
+                    action + " node=" + node +
+                    " goofed=" + goofed + ".");
+                s_lastCell = cellKey;
+            }
             if (action.StartsWith("noop"))
+            {
+                float now = UnityEngine.Time.time;
+                if (now - s_lastHeartbeat >= 60f)
+                {
+                    s_lastHeartbeat = now;
+                    Debug.Log(kTag + " heartbeat cell " +
+                        cellKey + " node=" + node +
+                        " goofed=" + goofed + ".");
+                }
+                // Still track position so safe->first
+                // hack and same-cell checks stay true.
+                s_atSafe = atSafe;
+                s_curX = x; s_curY = y;
                 return;
-            SetVar(store, "node", node);
+            }
+            SetVar(store, "current_node", node);
             SetVar(store, "goofed", goofed);
             SetVar(store, "completed", completed);
             SetVar(store, "current_room", roomNum);
