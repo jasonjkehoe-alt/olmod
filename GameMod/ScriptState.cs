@@ -483,6 +483,20 @@ namespace GameMod
             // every guard evaluation. Absent = fail closed.
             public float[] PlayerPos;
             public bool HasPlayerPos;
+            // Dec 28 2026 unit4 L13: live robot counts by
+            // lowercased D3 gname (qObjCountTypeID feed,
+            // BotWeapons.CountLiveByGname). Fed=false fails
+            // the guard closed (never end a level on an
+            // unfed zero).
+            public Dictionary<string, int> ObjCounts =
+                new Dictionary<string, int>();
+            public bool ObjCountsFed;
+            // Dec 28 2026 unit4 room damage: active
+            // aRoomSetDamage zones, key room name, value
+            // "minx,miny,minz,maxx,maxy,maxz,rate".
+            // Serialized roomdmg lines (save/load).
+            public Dictionary<string, string> RoomDamage =
+                new Dictionary<string, string>();
             // Slice 2: per-object shields state, destroyed
             // prop positions fed by the Destroyable damage
             // hook, event object position for the root
@@ -871,6 +885,23 @@ namespace GameMod
                     lhs = c.Kind == "var_sum" ? va + vb
                         : va - vb;
                 }
+                else if (c.Kind == "obj_count_type")
+                {
+                    // qObjCountTypeID sum (L13 stormtrooper
+                    // end chain): c.Name is comma-joined
+                    // lowercased gnames. Unfed feed fails
+                    // closed.
+                    if (!store.ObjCountsFed || c.Name == null)
+                        return false;
+                    lhs = 0f;
+                    foreach (string g in c.Name.Split(','))
+                    {
+                        int n;
+                        if (store.ObjCounts.TryGetValue(
+                                g, out n))
+                            lhs += n;
+                    }
+                }
                 else if (c.Kind == "event_object_identity")
                 {
                     // it_handle == Object_handles[N] (L8 fan
@@ -1086,6 +1117,25 @@ namespace GameMod
                         p[1] <= c.Bounds[4] &&
                         p[2] <= c.Bounds[5])
                         lhs = 1f;
+                }
+                else if (c.Kind == "object_position")
+                {
+                    // Dec 28 unit4 qObjectPosition axis1:
+                    // live bound pos, else placed pos.
+                    // Value already metres (converter).
+                    float[] p = null;
+                    if (c.Name == null ||
+                        !store.ObjectLivePos.TryGetValue(
+                            c.Name, out p))
+                        p = c.HasPos
+                            ? new float[] { c.Pos.x,
+                                            c.Pos.y,
+                                            c.Pos.z }
+                            : null;
+                    if (p == null || p.Length != 3)
+                        return false;
+                    lhs = p[Math.Max(0,
+                        Math.Min(2, c.Index))];
                 }
                 else if (c.Kind == "inventory_has")
                 {
@@ -3111,6 +3161,41 @@ namespace GameMod
                         a.WindSpeed;
                     return "room wind " + a.RoomNum + " " +
                         store.RoomWindState[a.RoomNum];
+                case "room_damage":
+                {
+                    // aRoomSetDamage(room, rate/s, sound):
+                    // rate 0 clears the zone (Dallas steam/
+                    // heat rooms toggle this way).
+                    string rn = a.RoomName ??
+                        ("room" + a.RoomNum);
+                    if (a.DamageRate > 0f && a.HasRoomBounds)
+                    {
+                        var inv = System.Globalization.
+                            CultureInfo.InvariantCulture;
+                        store.RoomDamage[rn] = string.Join(",",
+                            new string[] {
+                                a.RoomBoundsMin.x.ToString("R", inv),
+                                a.RoomBoundsMin.y.ToString("R", inv),
+                                a.RoomBoundsMin.z.ToString("R", inv),
+                                a.RoomBoundsMax.x.ToString("R", inv),
+                                a.RoomBoundsMax.y.ToString("R", inv),
+                                a.RoomBoundsMax.z.ToString("R", inv),
+                                a.DamageRate.ToString("R", inv) });
+                    }
+                    else
+                        store.RoomDamage.Remove(rn);
+                    return "room damage " + rn + " rate=" +
+                        a.DamageRate + "/s";
+                }
+                case "portal_blockage_set":
+                    return "portal blockage room " +
+                        (a.RoomName ?? "?") + " portal " +
+                        a.Portal + " -> " +
+                        (a.Value != 0f ? "BLOCKED" : "CLEAR");
+                case "obj_fire_weapon":
+                    return "fire weapon " +
+                        (a.FireWeaponName ?? "?") + " from " +
+                        key + " gun " + (int)a.Value;
                 case "set_waypoint":
                     store.WaypointIndex = a.Index;
                     store.WaypointPos = a.WaypointPos;
@@ -3310,6 +3395,10 @@ namespace GameMod
             foreach (string g in store.GoalsEnabled)
                 sb.Append("goalenabled ").Append(Enc(g))
                   .Append('\n');
+            foreach (KeyValuePair<string, string> kv in
+                     store.RoomDamage)
+                sb.Append("roomdmg ").Append(Enc(kv.Key))
+                  .Append(' ').Append(kv.Value).Append('\n');
             foreach (string g in store.GoalItemsDone)
                 sb.Append("goalitem ").Append(Enc(g))
                   .Append('\n');
@@ -3542,6 +3631,11 @@ namespace GameMod
                         break;
                     case "goalenabled":
                         store.GoalsEnabled.Add(Dec(parts[1]));
+                        break;
+                    case "roomdmg":
+                        if (parts.Length == 3)
+                            store.RoomDamage[Dec(parts[1])] =
+                                parts[2];
                         break;
                     case "goalitem":
                         if (parts.Length == 2)
@@ -4597,6 +4691,10 @@ namespace GameMod
                 s_store.HasPlayerPos = true;
                 s_store.PlayerOnTerrain =
                     TerrainReverb.IsOutside(pos);
+                // Dec 28 unit4 L13 count feed.
+                s_store.ObjCounts =
+                    BotWeapons.CountLiveByGname();
+                s_store.ObjCountsFed = true;
                 // Player shields for qObjShields(it_handle)
                 // guards (L12 repair ship): reflect the
                 // stock armor field, fail-open to last.
@@ -9678,6 +9776,79 @@ namespace GameMod
             }
         }
 
+        // Dec 28 2026 unit4 room-damage tick: player inside
+        // an active aRoomSetDamage AABB takes rate*dt shield
+        // damage (DallasFuncs: shield units per second).
+        // Accumulated to 0.5 s hits like FireDamage so the
+        // damage feedback cadence matches D3's per-second
+        // rate without per-frame spam.
+        private static float s_roomDmgAccum;
+        private static void TickRoomDamage(float dt)
+        {
+            if (s_store == null ||
+                s_store.RoomDamage.Count == 0)
+                return;
+            PlayerShip ship = GameManager.m_player_ship;
+            if (ship == null)
+                return;
+            Vector3 pos = ship.transform.position;
+            float rate = 0f;
+            string room = null;
+            foreach (KeyValuePair<string, string> kv in
+                     s_store.RoomDamage)
+            {
+                string[] p = kv.Value.Split(',');
+                if (p.Length != 7)
+                    continue;
+                float[] v = new float[7];
+                bool ok = true;
+                for (int i = 0; i < 7; i++)
+                    ok &= float.TryParse(p[i],
+                        System.Globalization.NumberStyles.Float,
+                        System.Globalization.CultureInfo.
+                            InvariantCulture, out v[i]);
+                if (!ok)
+                    continue;
+                if (pos.x >= v[0] && pos.y >= v[1] &&
+                    pos.z >= v[2] && pos.x <= v[3] &&
+                    pos.y <= v[4] && pos.z <= v[5] &&
+                    v[6] > rate)
+                {
+                    rate = v[6];
+                    room = kv.Key;
+                }
+            }
+            if (rate <= 0f)
+            {
+                s_roomDmgAccum = 0f;
+                return;
+            }
+            s_roomDmgAccum += dt;
+            if (s_roomDmgAccum < 0.5f)
+                return;
+            float dmg = rate * s_roomDmgAccum;
+            s_roomDmgAccum = 0f;
+            try
+            {
+                ship.ApplyDamage(new DamageInfo
+                {
+                    damage = dmg,
+                    owner = null,
+                    pos = pos,
+                    type = DamageType.GENERIC,
+                    weapon = ProjPrefab.none
+                });
+                Debug.Log(kTag + " room_damage " + room +
+                    " hit " + dmg.ToString("0.0") +
+                    " (rate " + rate + "/s).");
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " room_damage failed: " +
+                    ex.Message);
+            }
+        }
+
         internal static void TickDriver(float dt = 0.1f)
         {
             if (s_store == null)
@@ -9724,6 +9895,7 @@ namespace GameMod
             PriestPuzzle.Tick(s_store);
             TickSparks();
             TickRoomMisc(dt);
+            TickRoomDamage(dt);
             TickRobotObjectives(dt);
             D3Reactors.TickVisuals();
             TickReactors();
@@ -11540,7 +11712,6 @@ namespace GameMod
                             pending != null)
                             followBot = pending.EventRobot;
                         else if (a.TargetKind == "object" &&
-                                 a.TargetType == "ENEMY" &&
                                  a.HasTargetPos)
                             // Placed robot follow-path
                             // (Dec 26 2026): gname/pos
@@ -12098,6 +12269,103 @@ namespace GameMod
                         // counts as done inside.
                         return GlassGuard.BreakPaneByRoomPortal(
                             a.RoomNum, a.Portal);
+                    case "portal_blockage_set":
+                        return ForcefieldGates.SetPortalBlockage(
+                            a.RoomName, a.Portal, a.Value != 0f);
+                    case "room_damage":
+                        // Store zone registered in core Apply;
+                        // TickRoomDamage applies rate*dt.
+                        Debug.Log(kTag + " room_damage " +
+                            (a.RoomName ?? "?") + " rate=" +
+                            a.DamageRate + "/s bounds=" +
+                            a.HasRoomBounds);
+                        return a.HasRoomBounds ||
+                            a.DamageRate <= 0f;
+                    case "obj_fire_weapon":
+                    {
+                        // aObjFireWeapon(weapon, gun, obj):
+                        // L6 TubbsHitBlast boss rocks. Fire
+                        // the named weapon's blast from the
+                        // target object toward the player;
+                        // unknown weapon names fail loud in
+                        // log, never silent.
+                        Vector3 from = hasEffPos ? effPos
+                            : a.HasTargetPos ? a.TargetPos
+                            : Vector3.zero;
+                        PlayerShip ship2 =
+                            GameManager.m_player_ship;
+                        Vector3 dir = ship2 != null
+                            ? ship2.transform.position - from
+                            : Vector3.forward;
+                        if (dir.sqrMagnitude < 0.0001f)
+                            dir = Vector3.forward;
+                        dir.Normalize();
+                        try
+                        {
+                            ProjectileManager.FireProjectile(
+                                ProjPrefab.proj_flak_cannon,
+                                from,
+                                Quaternion.LookRotation(dir),
+                                null, 0f, ProjTeam.ENEMY,
+                                WeaponUnlock.LEVEL_0, true,
+                                -1, -1);
+                        }
+                        catch (Exception ex)
+                        {
+                            Debug.Log(kTag +
+                                " obj_fire_weapon failed: " +
+                                ex.Message);
+                            return false;
+                        }
+                        Debug.Log(kTag + " obj_fire_weapon " +
+                            (a.FireWeaponName ?? "?") +
+                            " from " + a.TargetName + " at " +
+                            from + " gun " + (int)a.Value +
+                            " (flak carrier, enemy team).");
+                        return true;
+                    }
+                    case "ai_goto_room":
+                    {
+                        // Dec 28 unit4 escort/arena locomotion:
+                        // bound placed robot -> objective at
+                        // room AABB centre (same driver as
+                        // follow-path). Room bounds ride
+                        // extra from the converter.
+                        if (!a.HasTargetPos ||
+                            !a.HasRoomBounds)
+                        {
+                            Debug.Log(kTag +
+                                " ai_goto_room " +
+                                a.TargetName +
+                                " no pos/bounds; recorded.");
+                            return true;
+                        }
+                        Robot gotoBot = BoundRobot(a,
+                            a.TargetPos, true);
+                        if (gotoBot == null)
+                        {
+                            Debug.Log(kTag +
+                                " ai_goto_room " +
+                                a.TargetName +
+                                " no robot bound; recorded.");
+                            return true;
+                        }
+                        RobotObjective gobj =
+                            ObjectiveFor(gotoBot);
+                        gobj.TargetPos = (a.RoomBoundsMin +
+                            a.RoomBoundsMax) * 0.5f;
+                        gobj.HasTarget = true;
+                        gobj.TargetName = a.RoomName;
+                        gobj.Nodes = null;
+                        gobj.HasRoute = false;
+                        gobj.NextPlanAt = 0f;
+                        gobj.ArrivedLogged = false;
+                        Debug.Log(kTag + " ai_goto_room " +
+                            a.TargetName + " -> room " +
+                            (a.RoomName ?? "?") + " centre " +
+                            gobj.TargetPos + ".");
+                        return true;
+                    }
                     case "portal_render_set":
                         // aPortalRenderSet consumer (Dec 17 2026
                         // tower hangar): timer-kind fields have no

@@ -150,7 +150,7 @@ namespace GameMod
         {
             "Find Objective", "Return to Ship", "Escort/Wait",
             "Find Shield", "Find Energy", "Find Powerup",
-            "Find Robot", "Chatter", "Energy Center",
+            "Find Robot", "Chatter", "Find Energy",
             "Armor", "Go Away", "Cryotube",
         };
         private static int s_wheelSector = -1;
@@ -209,10 +209,13 @@ namespace GameMod
                 case 7: Command(8); break;
                 // Stock leftovers that still act.
                 case 8:
-                    GuidebotGoalRouter.Deactivate("wheel energy");
-                    Robot.m_guidebot_goal =
-                        AIGuidebotSubmodeType.GO_TO_ENERGY_CENTER;
-                    Robot.m_player_reached_energy_center = false;
+                    // Dec 28 2026 unit4 sector-8 remap: D3
+                    // levels have no energy centers, so the
+                    // stock GO_TO_ENERGY_CENTER goal routes
+                    // to nothing, ever (Dec 23 L4 flight).
+                    // Sector 8 = Find Energy (Command 5),
+                    // same as sector 4.
+                    Command(5);
                     break;
                 case 9:
                     GuidebotGoalRouter.Deactivate("wheel armor");
@@ -349,11 +352,104 @@ namespace GameMod
             }
         }
 
+        // Dec 28 2026 unit4 GuideBot powerup weapons
+        // (audit item 9; D3 AIGame.cpp GBM_RTYPE /
+        // GBM_EXTINGUISH, dec27-guidebot-fight.md):
+        // buddyassist = R-Type: GuideBot mimics player
+        // primary fire (AIF_GB_MIMIC_PLAYER_FIRING_HACK,
+        // robotfire.cpp) -- one player-team bolt from the
+        // bot along ship aim while FIRE_WEAPON is held,
+        // 0.22 s cadence (named tuning; D3 copy uses the
+        // player's weapon page, Omega/Napalm excluded --
+        // bolt carrier is the approximation, earmarked).
+        // buddyextinguisher: D3 starts with 3/level; ours
+        // requires the pickup grant (named deviation --
+        // grant recorded in D3PickupCoverage). When the
+        // player burns and the bot is within 20 D3 units
+        // (4 m, AIGame circle dist 20 x0.20) for 1.5 s of
+        // spray, the burn is extinguished.
+        private static float s_rtypeNextAt;
+        private static float s_extinguishSince = -1f;
+        internal static bool RTypeShouldFire(bool hasAssist,
+            bool fireHeld, float now, float nextAt)
+        {
+            return hasAssist && fireHeld && now >= nextAt;
+        }
+        internal static bool ExtinguishReady(bool hasExt,
+            bool burning, float distM, float sprayS)
+        {
+            return hasExt && burning && distM <= 4f &&
+                sprayS >= 1.5f;
+        }
+        private static void TickPowerups()
+        {
+            Robot bot = Bot();
+            if (bot == null || !Robot.GuidebotAlive)
+                return;
+            PlayerShip ship = GameManager.m_player_ship;
+            if (ship == null)
+                return;
+            if (RTypeShouldFire(
+                    D3PickupCoverage.HasBuddy("buddyassist"),
+                    Controls.IsPressed(CCInput.FIRE_WEAPON),
+                    Time.time, s_rtypeNextAt))
+            {
+                s_rtypeNextAt = Time.time + 0.22f;
+                Vector3 dir = ship.transform.forward;
+                try
+                {
+                    Player player = GameManager.m_local_player;
+                    if (player != null)
+                        ProjectileManager.PlayerFire(player,
+                            ProjPrefab.proj_beam,
+                            bot.transform.position +
+                                dir * 0.5f,
+                            Quaternion.LookRotation(dir),
+                            0f, WeaponUnlock.LEVEL_0, true, 0);
+                    Debug.Log("[GuideBotPowerup] R-Type mimic" +
+                        " fire from GuideBot.");
+                }
+                catch (Exception ex)
+                {
+                    Debug.Log("[GuideBotPowerup] R-Type " +
+                        "fire failed (fail open): " +
+                        ex.Message);
+                }
+            }
+            bool burning = PlayerWeapons.PlayerBurning;
+            float dist = Vector3.Distance(
+                bot.transform.position,
+                ship.transform.position);
+            if (D3PickupCoverage.HasBuddy(
+                    "buddyextinguisher") && burning &&
+                dist <= 4f)
+            {
+                if (s_extinguishSince < 0f)
+                    s_extinguishSince = Time.time;
+                if (ExtinguishReady(true, true, dist,
+                        Time.time - s_extinguishSince))
+                {
+                    PlayerWeapons.ExtinguishPlayerBurn(
+                        "GuideBot extinguisher");
+                    Hud("GUIDEBOT EXTINGUISHED FIRE");
+                    s_extinguishSince = -1f;
+                }
+            }
+            else
+                s_extinguishSince = -1f;
+        }
+
         private static void TickInner()
         {
             if (s_failed)
                 return;
             TickWheel();
+            try { TickPowerups(); }
+            catch (Exception ex)
+            {
+                Debug.Log("[GuideBotPowerup] tick failed " +
+                    "(fail open): " + ex.Message);
+            }
             // Dec 22 2026 A/B: F6 toggles universal <-> hand
             // GuideBot legs live (rollback without redeploy).
             if (Input.GetKeyDown(KeyCode.F6))

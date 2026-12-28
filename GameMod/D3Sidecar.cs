@@ -1913,6 +1913,11 @@ namespace GameMod
             public float ShakeDist;
             public string SpareType;
             public string BespokeActor;
+            // Dec 28 2026 unit4: aRoomSetDamage rate (shield
+            // units/s, DallasFuncs) + aObjFireWeapon weapon
+            // page name. Absent on older sidecars.
+            public float DamageRate;
+            public string FireWeaponName;
         }
 
         // Dec 26 2026 door-prop / actor-prop records: DOOR
@@ -8271,6 +8276,8 @@ namespace GameMod
                 "door_lock", "door_activate", "door_set_pos",
                 "door_stop", "play_anim",
                 "portal_break_glass", "portal_render_set",
+                "portal_blockage_set", "room_damage",
+                "obj_fire_weapon", "ai_goto_room",
                 "play_object_sound", "play_2d_sound",
                 "play_2d_obj_sound", "play_streaming_sound",
                 "play_streaming_obj_sound", "stop_object_sound",
@@ -8315,6 +8322,8 @@ namespace GameMod
                 "level_timer", "object_timer", "cancel_timer",
                 "save_handle", "vulnerable", "invulnerable",
                 "portal_break_glass", "portal_render_set",
+                "portal_blockage_set", "room_damage",
+                "obj_fire_weapon", "ai_goto_room",
                 "play_anim",
                 "play_object_sound", "play_2d_sound",
                 "play_2d_obj_sound", "play_streaming_sound",
@@ -8369,6 +8378,7 @@ namespace GameMod
                 "mission_secret_flag_set", "level_timer",
                 "cancel_timer", "timer_show", "give_invisible_key",
                 "portal_break_glass", "portal_render_set",
+                "portal_blockage_set", "room_damage",
                 "play_2d_sound", "play_streaming_sound",
                 "music_region", "music_region_all",
                 "goal_complete", "goal_enable", "goal_fail",
@@ -8827,6 +8837,12 @@ namespace GameMod
                         action.WaypointPos = wpPos;
                         action.HasWaypointPos = true;
                     }
+                    if (GetFloat(extra, "damage_rate", out rv))
+                        action.DamageRate = rv;
+                    string fireWpn;
+                    if (GetNullableString(extra,
+                            "weapon_name", out fireWpn))
+                        action.FireWeaponName = fireWpn;
                     if (GetFloat(extra, "shake_dist", out rv))
                         action.ShakeDist = rv;
                 }

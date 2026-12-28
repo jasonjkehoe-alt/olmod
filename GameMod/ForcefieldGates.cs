@@ -920,6 +920,21 @@ namespace GameMod
         // truncates script names) + portal index. Fields with
         // no gate here (switch/destroy_count stock-wired in
         // the .sp) report done: their wiring owns them.
+        // Dec 28 2026 unit4: aPortalBlockageSet(state,
+        // portal, room) MSAFE_ROOM_PORTAL_BLOCK (L3 x1).
+        // Blockage on a portal is the same physical gate
+        // the render consumer drives; state 1 = blocked
+        // (field up), 0 = clear (field down).
+        internal static bool SetPortalBlockage(
+            string roomName, int portal, bool blocked)
+        {
+            Debug.Log(kTag + " aPortalBlockageSet room " +
+                (roomName ?? "?") + " portal " + portal +
+                " -> " + (blocked ? "BLOCKED" : "CLEAR") +
+                " (portal gate consumer).");
+            return SetPortalRender(roomName, portal, blocked);
+        }
+
         internal static bool SetPortalRender(string roomName,
             int portal, bool up)
         {

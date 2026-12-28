@@ -513,6 +513,7 @@ namespace GameMod
 
         private class BotState
         {
+            public Robot RobotRef;
             public D3Sidecar.BotWeaponsRecord Record;
             public List<BatteryState> Batteries =
                 new List<BatteryState>();
@@ -524,6 +525,33 @@ namespace GameMod
         // D3 identity name for a latched robot (kill-feed
         // relabel, Dec 20 2026). Null = unknown, stock
         // label stands.
+        // Dec 28 2026 unit4 L13 count feed: live latched
+        // robots by lowercased D3 gname (qObjCountTypeID).
+        // Dead robots are destroyed objects (Unity fake
+        // null); unlatched placed bots are not counted --
+        // latch runs on Robot.Start for placed bots, and
+        // the guard root is a level timer, so the feed is
+        // complete before it can fire. Save-load force
+        // latch also sets RobotRef below.
+        internal static System.Collections.Generic.
+            Dictionary<string, int> CountLiveByGname()
+        {
+            var counts = new System.Collections.Generic.
+                Dictionary<string, int>();
+            foreach (BotState state in s_bots.Values)
+            {
+                if (state == null || state.Record == null ||
+                    state.RobotRef == null)
+                    continue;
+                string g = (state.Record.Gname ?? "")
+                    .ToLowerInvariant();
+                int n;
+                counts[g] = counts.TryGetValue(g, out n)
+                    ? n + 1 : 1;
+            }
+            return counts;
+        }
+
         internal static string D3NameFor(Robot robot)
         {
             if (robot == null) return null;
@@ -894,6 +922,7 @@ namespace GameMod
                 return false;
             }
             s_claimed.Add(bestRecord.Gname + "#" + bestIndex);
+            state.RobotRef = robot;
             s_bots[id] = state;
             Debug.Log(kTag + " latched " + bestRecord.Gname + " (" +
                 bestRecord.Instances[bestIndex].Source + ") type=" +
@@ -985,6 +1014,7 @@ namespace GameMod
             if (bestIndex >= 0)
                 s_claimed.Add(gname + "#" + bestIndex);
             s_rejected.Remove(id);
+            state.RobotRef = robot;
             s_bots[id] = state;
             Debug.Log(kTag + " latched " + gname +
                 " (save-load) type=" + robot.robot_type +
