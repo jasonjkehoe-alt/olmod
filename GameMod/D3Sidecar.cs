@@ -760,6 +760,20 @@ namespace GameMod
             public Color LightColor = Color.white;
             public float LightRangeM;
             public string VisualMeshKey;
+            // Dec 28 unit3: weapon_fields spawn/homing
+            // page data (additive; absent on older
+            // sidecars = null/0, consumer falls back to
+            // the player_secondaries Cyclone page).
+            public string SpawnName;
+            public int SpawnCount;
+            public float PageHomingFov;
+            public float PageThrustTimeS;
+            public int PhysFlags;
+            public float PhysMass;
+            public float PhysDrag;
+            public float PhysFullThrust;
+            public float PhysRotdrag;
+            public float PhysFullRotthrust;
         }
 
         internal class BotWeaponInstanceRecord
@@ -5113,6 +5127,8 @@ namespace GameMod
                                         new Color(wfLight.x,
                                             wfLight.y, wfLight.z,
                                             1f);
+                                ParseWeaponFieldsExtra(wf,
+                                    batRecord);
                             }
                             JToken overloadToken = bat["overload"];
                             if (overloadToken != null &&
@@ -7359,6 +7375,45 @@ namespace GameMod
         // validation as the battery-level recipe. Absent
         // overload = HasOverload false (caller marks the
         // battery not allMapped); malformed = refusal.
+        // weapon_fields spawn/homing page fields
+        // (unit3, optional/additive).
+        private static void ParseWeaponFieldsExtra(
+            JObject wf, BotWeaponBatteryRecord rec)
+        {
+            if (wf == null || rec == null)
+                return;
+            rec.SpawnName = GetString(wf, "spawn_name");
+            float v;
+            if (GetNonNegativeFloat(wf, "spawn_count",
+                    out v))
+                rec.SpawnCount = (int)v;
+            if (GetNonNegativeFloat(wf, "homing_fov",
+                    out v))
+                rec.PageHomingFov = v;
+            if (GetNonNegativeFloat(wf, "thrust_time",
+                    out v))
+                rec.PageThrustTimeS = v;
+            JToken pf = wf["phys_flags"];
+            if (pf != null &&
+                pf.Type == JTokenType.Integer)
+                rec.PhysFlags = (int)(long)pf;
+            if (GetNonNegativeFloat(wf, "phys_mass",
+                    out v))
+                rec.PhysMass = v;
+            if (GetNonNegativeFloat(wf, "phys_drag",
+                    out v))
+                rec.PhysDrag = v;
+            if (GetNonNegativeFloat(wf, "phys_full_thrust",
+                    out v))
+                rec.PhysFullThrust = v;
+            if (GetNonNegativeFloat(wf, "phys_rotdrag",
+                    out v))
+                rec.PhysRotdrag = v;
+            if (GetNonNegativeFloat(wf,
+                    "phys_full_rotthrust", out v))
+                rec.PhysFullRotthrust = v;
+        }
+
         private static bool TryParseBatteryRecipe(JObject src,
             BotWeaponBatteryRecord rec, int waitCount,
             out string refusal)
@@ -7380,6 +7435,7 @@ namespace GameMod
                 if (GetPosArray(wf["light_rgb"], out wfLight))
                     rec.LightColor = new Color(wfLight.x,
                         wfLight.y, wfLight.z, 1f);
+                ParseWeaponFieldsExtra(wf, rec);
             }
             JToken overloadToken = src["overload"];
             if (overloadToken == null ||

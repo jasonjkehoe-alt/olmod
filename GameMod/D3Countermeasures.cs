@@ -1247,6 +1247,21 @@ namespace GameMod
             return false;
         }
 
+        // Live chaff chunk positions (Dec 28 unit3):
+        // D3Homing enemy acquire rolls the D3 pre-lock
+        // chance per chunk in cone. Established D3Homing
+        // locks are never stolen (roll is acquire-only);
+        // the stock-field clear below remains for stock
+        // carrier homers (Stinger class), named deviation.
+        internal static List<Vector3> ChaffChunkPositions()
+        {
+            var outPos = new List<Vector3>();
+            foreach (Deployed d in s_deployed)
+                if (d.Type == kChaff && d.Go != null)
+                    outPos.Add(d.Go.transform.position);
+            return outPos;
+        }
+
         // Chaff decoy: clear stock homing target fields on
         // live non-player homing projectiles while any
         // chunk lives. Named deviation: breaks lock (D3

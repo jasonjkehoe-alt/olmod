@@ -270,6 +270,7 @@
     <Compile Include="D3Labels.cs" />
     <Compile Include="PlayerSecondaries.cs" />
     <Compile Include="D3Homing.cs" />
+    <Compile Include="D3Cyclone.cs" />
     <Compile Include="DoorBotSounds.cs" />
     <Compile Include="AfterburnerPickup.cs" />
     <Compile Include="ForcefieldGates.cs" />

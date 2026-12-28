@@ -88,6 +88,8 @@ namespace GameMod
             new HashSet<string>();
         private static readonly List<Projectile> s_guided =
             new List<Projectile>();
+        private static readonly Dictionary<int, float>
+            s_guidedSpeed = new Dictionary<int, float>();
         // Spawn-on-explode consumer (Dec 20 2026, Jason:
         // Frag "doesn't work quite right"). Stock
         // Projectile.Explode() hard-codes submunitions by
@@ -215,8 +217,25 @@ namespace GameMod
         // named earmark in the header.
         internal static bool SpawnConsumerKind(string kind)
         {
+            // Cyclone added Dec 28 unit3: shared
+            // D3Cyclone consumer spawns Swarm x6 on
+            // timeout both sides (carrier MISSILE_POD
+            // spawns nothing). Smart/Mega/Impact keep
+            // carrier behaviour, named earmark.
             return kind == "frag"
-                || kind == "napalm_rocket";
+                || kind == "napalm_rocket"
+                || kind == "cyclone";
+        }
+
+        // Guided steer cap (Dec 28 unit3, named tuning):
+        // D3 remote-pilot input rate is the player's
+        // hand; interim aim-direction steer caps turn
+        // at 120 deg/s. Pure, verifier driven.
+        internal const float kGuidedTurnDegPerSec = 120f;
+        internal static float GuidedMaxTurnRad(float dt)
+        {
+            return kGuidedTurnDegPerSec *
+                (float)Math.PI / 180f * dt;
         }
 
         // Wall-impact explode gate: stock creeper/timebomb
@@ -284,6 +303,10 @@ namespace GameMod
                     LoadArt("tex_" + key + "_hud");
                     LoadArt("tex_" + key + "_icon");
                 }
+                // Swarm model attempt (unit3): not in poc
+                // yet, logs the earmark once; a future poc
+                // export lights it up with no code change.
+                LoadMeshSet("swarm");
                 LoadClip("Missile1");
                 LoadClip("Missile3");
                 Debug.Log(kTag + " preloaded meshes=" +
@@ -409,7 +432,9 @@ namespace GameMod
             s_selected = -1;
             s_pendingIdentity = -1;
             s_guided.Clear();
+            s_guidedSpeed.Clear();
             D3Homing.Clear();
+            D3Cyclone.Clear();
             s_spawnTracked.Clear();
             s_pendingSpawn = null;
             s_origLights.Clear();
@@ -799,16 +824,22 @@ namespace GameMod
         internal static void Tick()
         {
             D3Homing.Tick(Time.deltaTime);
+            D3Cyclone.Tick();
             D3WeaponTrail.Tick();
-            if (!s_active)
-                return;
-            if (Time.time <= s_enforceUntil)
-                ApplyCarrierState("ticker");
-            // Guided steering: velocity bends toward the
-            // player's aim point at D3 speed (PF_GUIDED).
+            // Guided steering (Dec 28 unit3): ABOVE the
+            // s_active gate (mirror D3Homing.Tick), steer
+            // toward the ship aim DIRECTION, never a
+            // fixed point. The old cam+forward*60 point
+            // capped guidance at ~60 m and orbited it
+            // (audit sim, bad control). D3 truth: remote
+            // pilot, speed 14 m/s, thrust 30 s (~420 m);
+            // camera + input capture is the named
+            // earmark spec in the unit3 report. Interim:
+            // nose RotateTowards camera forward at
+            // kGuidedTurnDegPerSec, speed renormalised
+            // to the page speed every tick.
             if (s_guided.Count > 0)
             {
-                Player player = GameManager.m_local_player;
                 Camera cam = Camera.main;
                 for (int i = s_guided.Count - 1; i >= 0; i--)
                 {
@@ -816,27 +847,40 @@ namespace GameMod
                     if (proj == null || !proj.m_alive ||
                         proj.c_rigidbody == null)
                     {
+                        if (proj != null)
+                            s_guidedSpeed.Remove(
+                                proj.GetInstanceID());
                         s_guided.RemoveAt(i);
                         continue;
                     }
                     if (cam == null)
                         continue;
-                    Vector3 aim = cam.transform.position +
-                        cam.transform.forward * 60f;
-                    Vector3 toAim = aim -
-                        proj.transform.position;
-                    float speed =
-                        proj.c_rigidbody.velocity.magnitude;
-                    if (toAim.sqrMagnitude < 0.01f ||
-                        speed < 0.01f)
+                    Vector3 vel = proj.c_rigidbody.velocity;
+                    float speed = vel.magnitude;
+                    if (speed < 0.01f)
                         continue;
+                    float pageSpeed;
+                    if (!s_guidedSpeed.TryGetValue(
+                            proj.GetInstanceID(),
+                            out pageSpeed) || pageSpeed <= 0f)
+                        pageSpeed = speed;
                     D3Homing.SuppressCarrier(proj);
-                    Vector3 want = toAim.normalized * speed;
-                    proj.c_rigidbody.velocity = Vector3.Slerp(
-                        proj.c_rigidbody.velocity, want,
-                        Mathf.Clamp01(Time.deltaTime * 2.5f));
+                    Vector3 nose = vel / speed;
+                    Vector3 want = cam.transform.forward;
+                    Vector3 dir = Vector3.RotateTowards(
+                        nose, want,
+                        GuidedMaxTurnRad(Time.deltaTime),
+                        0f);
+                    proj.c_rigidbody.velocity =
+                        dir.normalized * pageSpeed;
+                    proj.transform.rotation =
+                        Quaternion.LookRotation(dir);
                 }
             }
+            if (!s_active)
+                return;
+            if (Time.time <= s_enforceUntil)
+                ApplyCarrierState("ticker");
         }
 
         internal static string HudName()
@@ -1341,6 +1385,20 @@ namespace GameMod
         {
             if (proj == null)
                 return;
+            // Cyclone Swarm shot (unit3 shared consumer):
+            // graft page numbers + D3Homing + rsa trail,
+            // hide stock carrier (pool reuse re-enables
+            // via HideVisual below).
+            if (team == ProjTeam.PLAYER &&
+                D3Cyclone.TryApplySwarmShot(proj, team))
+            {
+                foreach (Renderer mr in
+                         proj.GetComponentsInChildren<
+                             Renderer>(true))
+                    mr.enabled = false;
+                RestoreOrigLight(proj);
+                return;
+            }
             // Submunition fired by SpawnSubmunitions: apply
             // the D3 spawn page numbers.  Visual: real D3
             // spawn art billboard following the shot
@@ -1397,15 +1455,14 @@ namespace GameMod
                 // converter now emits spawn phys).
                 if (s_active && team == ProjTeam.PLAYER &&
                     s_data != null &&
-                    (proj.m_type ==
-                        ProjPrefab.missile_smart_mini ||
-                     proj.m_type ==
-                        ProjPrefab.missile_pod))
+                    proj.m_type ==
+                        ProjPrefab.missile_smart_mini)
                 {
-                    bool smartMini = proj.m_type ==
-                        ProjPrefab.missile_smart_mini;
+                    // Cyclone Swarm is D3Cyclone-owned
+                    // (unit3); only Smart carrier minis
+                    // track here.
                     D3Sidecar.PlayerSecondaryRecord parent =
-                        Record(s_data, smartMini ? 3 : 8);
+                        Record(s_data, 3);
                     if (parent != null &&
                         parent.SpawnCount > 0)
                     {
@@ -1547,7 +1604,25 @@ namespace GameMod
                 // Cyclone/Mega/Impact spawn is the carrier's
                 // own swarm/blast class; count stands.
             }
-            if (SpawnConsumerKind(rec.Kind)
+            if (rec.Kind == "cyclone" &&
+                rec.SpawnCount > 0)
+            {
+                // Shared Swarm spawn consumer (unit3):
+                // timeout ring, both sides. Carrier
+                // physics neutralised like other spawn
+                // kinds; main homing already tracked
+                // above via PF_HOMING page fields.
+                if (proj.c_rigidbody != null)
+                {
+                    proj.c_rigidbody.drag = 0f;
+                    proj.c_rigidbody.angularVelocity =
+                        Vector3.zero;
+                }
+                proj.m_acceleration = 0f;
+                D3Cyclone.TrackMain(proj, false, owner,
+                    rec);
+            }
+            else if (SpawnConsumerKind(rec.Kind)
                 && rec.SpawnCount > 0)
             {
                 // Neutralise the mine/lobbed carrier physics
@@ -1585,7 +1660,15 @@ namespace GameMod
                     };
             }
             if (rec.Guided && !s_guided.Contains(proj))
+            {
                 s_guided.Add(proj);
+                s_guidedSpeed[proj.GetInstanceID()] =
+                    rec.SpeedMps;
+                Debug.Log(kTag + " guided tracked speed=" +
+                    rec.SpeedMps + " life=" + rec.LifeS +
+                    " steer=direction turn_cap=" +
+                    kGuidedTurnDegPerSec + "dps");
+            }
             // First shot consumes the pending identity:
             // spawn submunitions firing later in the same
             // MaybeFireMissile call are not the main missile.
@@ -1630,6 +1713,10 @@ namespace GameMod
             // D3 explode_image visual (Dec 21 2026) for
             // every tracked secondary, spawn-kind or not.
             D3WeaponTrail.Untrack(proj);
+            // Cyclone main (unit3): timeout spawns Swarm
+            // ring, impact does not. Either way handled.
+            bool cycloneMain =
+                D3Cyclone.AfterExplode(proj);
             ExplodeState ex;
             if (s_explodeTracked.TryGetValue(
                     proj.GetInstanceID(), out ex))

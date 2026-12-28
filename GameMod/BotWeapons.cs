@@ -1524,6 +1524,13 @@ namespace GameMod
                 case "massdrivertracer.oof":
                     return "massdriver";
                 case "emdspinner.oof": return "emd";
+                // Dec 28 unit3: CycloneProjectile.OOF is
+                // mesh_cyclone in poc (player preload);
+                // BotWeapons never loaded it, so Hood
+                // Cyclone fired a tinted proj_beam streak.
+                case "cycloneprojectile.oof":
+                    return "cyclone";
+                case "swarm.oof": return "swarm";
                 default: return null;
             }
         }
@@ -1916,7 +1923,8 @@ namespace GameMod
                             s_napalmMats);
                     }
                     foreach (string key in new string[]
-                        { "plasma", "concussion" })
+                        { "plasma", "concussion", "cyclone",
+                          "swarm" })
                     {
                         if (s_modelMeshes.ContainsKey(key))
                             continue;
@@ -2321,6 +2329,73 @@ namespace GameMod
                 homing);
         }
 
+        // Enemy Cyclone main (Dec 28 unit3, reversing
+        // Dec 27 dumbfire): stock homing stays zeroed by
+        // ApplyRecipeHoming; D3Homing enemy-team mode
+        // acquires the player ship at the D3 page rate
+        // and D3Cyclone spawns Swarm x6 on timeout --
+        // same page/consumer as the player Cyclone.
+        // Missing page = fail open dumbfire, logged.
+        private static void TrackCycloneMain(
+            Projectile proj, GameObject owner,
+            D3Sidecar.BotWeaponBatteryRecord rec)
+        {
+            if (rec == null || rec.Weapon != "Cyclone Pack")
+                return;
+            D3Sidecar.PlayerSecondaryRecord page =
+                D3Cyclone.Page();
+            if (page == null)
+            {
+                Debug.Log(kTag + " Cyclone page missing; " +
+                    "enemy main dumbfire (fail open)");
+                return;
+            }
+            D3Homing.Track(proj, "Cyclone",
+                page.HasHoming
+                    ? page.HomingFovDot
+                    : page.PageHomingFov,
+                page.HasHoming
+                    ? page.HomingMaxDistM : 100f,
+                page.HomingThrustTimeS > 0f
+                    ? page.HomingThrustTimeS
+                    : page.PageThrustTimeS,
+                page.SpeedMps,
+                page.PhysFullRotthrust,
+                page.PhysRotdrag,
+                page.PhysMass,
+                page.PhysDrag,
+                page.PhysFullThrust,
+                true);
+            D3Cyclone.TrackMain(proj, true, owner, page);
+        }
+
+        // Hide stock carrier renderers for an enemy
+        // Swarm shot, captured for pool restore by
+        // RemoveVisual (mesh_swarm poc earmark).
+        internal static void HideSwarmStock(Projectile proj)
+        {
+            int instId = proj.GetInstanceID();
+            List<KeyValuePair<Renderer, bool>> hidden;
+            bool captured =
+                s_hiddenRenderers.TryGetValue(instId,
+                    out hidden);
+            if (!captured)
+                hidden = new List<
+                    KeyValuePair<Renderer, bool>>();
+            foreach (Renderer mr in
+                     proj.GetComponentsInChildren<
+                         Renderer>(true))
+            {
+                if (mr == null)
+                    continue;
+                if (!captured)
+                    hidden.Add(new KeyValuePair<
+                        Renderer, bool>(mr, mr.enabled));
+                mr.enabled = false;
+            }
+            s_hiddenRenderers[instId] = hidden;
+        }
+
         // ---- MaybeFire gate ----
 
         [HarmonyPatch(typeof(Robot), "MaybeFire")]
@@ -2552,6 +2627,18 @@ namespace GameMod
                 {
                     if (__instance == null)
                         return;
+                    // Enemy Swarm shot (unit3 shared
+                    // D3Cyclone consumer): graft + hide
+                    // stock, pool restore via RemoveVisual
+                    // on reuse.
+                    if (team == ProjTeam.ENEMY &&
+                        D3Cyclone.TryApplySwarmShot(
+                            __instance, team))
+                    {
+                        SuppressTrails(__instance);
+                        HideSwarmStock(__instance);
+                        return;
+                    }
                     bool ours = false;
                     if (s_pendingBattery != null && owner != null &&
                         team == ProjTeam.ENEMY)
@@ -2611,6 +2698,8 @@ namespace GameMod
                                 "m_lifetime", rec.LifeS);
                         ApplyRecipeHoming(__instance, rec,
                             extraDifficulty);
+                        TrackCycloneMain(__instance, owner,
+                            rec);
                         if (rec.SpeedMps > 0f &&
                             __instance.c_rigidbody != null)
                         {
@@ -2717,6 +2806,7 @@ namespace GameMod
                     // it (Dec 27 2026 L7 Cyclone flight).
                     ApplyRecipeHoming(__instance, rec,
                         difficulty);
+                    TrackCycloneMain(__instance, owner, rec);
                     if (rec.SpeedMps > 0f &&
                         __instance.c_rigidbody != null)
                     {

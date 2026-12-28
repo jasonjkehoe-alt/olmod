@@ -59,6 +59,24 @@ namespace GameMod
     // L3/L4) is unmapped in the converter recipe table
     // (consumer inactive, stock carrier stands) --
     // named earmark, separate weapon-mapping job.
+    //
+    // Dec 28 unit3 (Jason go, weapon renders audit):
+    // (1) candidate UNION: m_robot_list alone silently
+    // missed grafted bots in whole sessions (masterList
+    // =0 beside 61-108 active robots, 0 locks Dec 27eve
+    // -28); Acquire now unions m_robot_list +
+    // m_master_robot_list + cached FindObjectsOfType
+    // <Robot> (refresh <=0.5 s), deduped, and every
+    // NO-LOCK end logs a reject tally (dead/cloaked/
+    // guidebot/range/cone/los/chaff + candidate counts
+    // per source + nearest dist/dot) so one flight
+    // names the reject class. Turn numbers unchanged
+    // (63.2 deg/s Homing is D3; do not mask with turn).
+    // (2) enemy-team shots (Cyclone main + Swarm, see
+    // D3Cyclone) acquire the PLAYER ship with the same
+    // cone/range/LOS rules; chaff pre-empts acquisition
+    // only (D3: 25% per chunk in cone, established lock
+    // never stolen -- the roll runs in Acquire only).
     internal static class D3Homing
     {
         private const string kTag = "[D3Homing]";
@@ -91,10 +109,60 @@ namespace GameMod
             public float TargetRadiusM;
             public bool EverLocked;
             public bool NoLockLogged;
+            // Dec 28 unit3: enemy-team shot targets the
+            // player ship, not robots.
+            public bool EnemyTeam;
+            public bool TargetIsPlayer;
+            // Reject tally (unit3): cumulative over every
+            // acquire attempt of this shot.
+            public int AcquireAttempts;
+            public int CandList;
+            public int CandMaster;
+            public int CandFind;
+            public int CandUnion;
+            public int RejDead;
+            public int RejCloaked;
+            public int RejGuidebot;
+            public int RejRange;
+            public int RejCone;
+            public int RejLos;
+            public int RejChaff;
+            public float NearestDistM = -1f;
+            public float NearestDot = -2f;
+            public bool ChaffLogged;
+        }
+
+        // Pure (offline-verifier driven): D3 chaff
+        // pre-lock chance for n chunks in the acquire
+        // cone, 25% each independent.
+        internal static float ChaffPreLockChance(int chunks)
+        {
+            if (chunks <= 0)
+                return 0f;
+            return 1f - (float)Math.Pow(0.75, chunks);
+        }
+
+        // Pure: union size of three candidate sources
+        // given their counts and pairwise overlaps is
+        // not derivable -- the runtime dedupes by
+        // instance id; this is the harness-checkable
+        // bound the log must satisfy.
+        internal static bool UnionCountSane(int list,
+            int master, int find, int union)
+        {
+            int max = Math.Max(list,
+                Math.Max(master, find));
+            return union >= max
+                && union <= list + master + find;
         }
 
         private static readonly List<Shot> s_shots =
             new List<Shot>();
+        // Cached FindObjectsOfType<Robot> fallback
+        // source (unit3), refreshed at most every 0.5 s
+        // and only while a player-team shot is acquiring.
+        private static Robot[] s_findCache;
+        private static float s_findCacheAt = -10f;
         private static readonly Dictionary<string, FieldInfo>
             s_fieldCache = new Dictionary<string, FieldInfo>();
 
@@ -132,12 +200,15 @@ namespace GameMod
         internal static void Clear()
         {
             s_shots.Clear();
+            s_findCache = null;
+            s_findCacheAt = -10f;
         }
 
         internal static void Track(Projectile proj, string name,
             float fovDot, float maxDistM, float thrustTimeS,
             float speedMps, float fullRotthrust, float rotdrag,
-            float mass, float drag, float fullThrust)
+            float mass, float drag, float fullThrust,
+            bool enemyTeam = false)
         {
             if (proj == null)
                 return;
@@ -164,6 +235,7 @@ namespace GameMod
                 AgeS = 0f,
                 OmegaDegPerSec = rotdrag > 0f ? 0f : turn,
                 NextAcquireS = kAcquireDelayS,
+                EnemyTeam = enemyTeam,
             };
             s_shots.Add(shot);
             SuppressCarrier(proj);
@@ -174,7 +246,8 @@ namespace GameMod
                 " speed=" + speedMps +
                 " terminal=" +
                 shot.TerminalSpeedMps.ToString("0.0") +
-                " thrust=" + thrustTimeS);
+                " thrust=" + thrustTimeS +
+                " team=" + (enemyTeam ? "enemy" : "player"));
         }
 
         // Stock carrier behaviours D3 does not have:
@@ -281,35 +354,110 @@ namespace GameMod
             return hit.distance >= distM - radiusM;
         }
 
+        // Candidate union (unit3): stock lists plus a
+        // cached scene scan, deduped by instance id.
+        // Counts per source land on the shot for the
+        // NO-LOCK tally.
+        private static List<Robot> Candidates(Shot shot)
+        {
+            var seen = new HashSet<int>();
+            var union = new List<Robot>();
+            var list = RobotManager.m_robot_list;
+            shot.CandList = list == null ? 0 : list.Count;
+            if (list != null)
+                foreach (Robot r in list)
+                    if (r != null &&
+                        seen.Add(r.GetInstanceID()))
+                        union.Add(r);
+            var master = RobotManager.m_master_robot_list;
+            shot.CandMaster =
+                master == null ? 0 : master.Count;
+            if (master != null)
+                foreach (Robot r in master)
+                    if (r != null &&
+                        seen.Add(r.GetInstanceID()))
+                        union.Add(r);
+            if (s_findCache == null ||
+                Time.time - s_findCacheAt > 0.5f)
+            {
+                s_findCache =
+                    UnityEngine.Object
+                        .FindObjectsOfType<Robot>();
+                s_findCacheAt = Time.time;
+            }
+            shot.CandFind =
+                s_findCache == null ? 0 : s_findCache.Length;
+            if (s_findCache != null)
+                foreach (Robot r in s_findCache)
+                    if (r != null &&
+                        seen.Add(r.GetInstanceID()))
+                        union.Add(r);
+            shot.CandUnion = union.Count;
+            return union;
+        }
+
         private static Robot Acquire(Shot shot, Vector3 pos,
             Vector3 nose, out Vector3 center,
             out float radiusM)
         {
             center = Vector3.zero;
             radiusM = 1f;
+            shot.AcquireAttempts++;
+            if (shot.EnemyTeam)
+                return AcquirePlayer(shot, pos, nose,
+                    out center, out radiusM);
             Robot best = null;
             float bestDot = -2f;
-            var list = RobotManager.m_robot_list;
-            if (list == null)
-                return null;
-            for (int i = 0; i < list.Count; i++)
+            foreach (Robot robot in Candidates(shot))
             {
-                Robot robot = list[i];
-                if (robot == null || !robot.alive ||
-                    robot.m_cloaked_robot ||
-                    robot.m_is_guide_bot)
+                if (robot == null || !robot.alive)
+                {
+                    shot.RejDead++;
                     continue;
+                }
+                if (robot.m_cloaked_robot)
+                {
+                    shot.RejCloaked++;
+                    continue;
+                }
+                if (robot.m_is_guide_bot)
+                {
+                    shot.RejGuidebot++;
+                    continue;
+                }
                 Vector3 c;
                 float r;
                 TargetCenter(robot, out c, out r);
                 Vector3 to = c - pos;
                 float dist = to.magnitude;
-                if (dist - r >= shot.MaxDistM || dist < 0.01f)
+                if (dist < 0.01f)
+                {
+                    shot.RejRange++;
                     continue;
+                }
                 float dot = Vector3.Dot(nose, to / dist);
-                if (dot <= shot.FovDot || dot <= bestDot)
+                if (shot.NearestDistM < 0f ||
+                    dist < shot.NearestDistM)
+                {
+                    shot.NearestDistM = dist;
+                    shot.NearestDot = dot;
+                }
+                if (dist - r >= shot.MaxDistM)
+                {
+                    shot.RejRange++;
                     continue;
+                }
+                if (dot <= shot.FovDot)
+                {
+                    shot.RejCone++;
+                    continue;
+                }
                 if (!HasLos(pos, robot, c, r, dist))
+                {
+                    shot.RejLos++;
+                    continue;
+                }
+                if (dot <= bestDot)
                     continue;
                 best = robot;
                 bestDot = dot;
@@ -317,6 +465,139 @@ namespace GameMod
                 radiusM = r;
             }
             return best;
+        }
+
+        // Enemy-team acquire (unit3 Cyclone/Swarm): the
+        // player ship under the same cone/range/LOS
+        // rules, chaff pre-lock roll first (D3: chaff
+        // pre-empts acquisition, never steals a lock --
+        // this runs only while unlocked).
+        private static Robot AcquirePlayer(Shot shot,
+            Vector3 pos, Vector3 nose, out Vector3 center,
+            out float radiusM)
+        {
+            center = Vector3.zero;
+            radiusM = 1f;
+            shot.CandList = shot.CandMaster =
+                shot.CandFind = 0;
+            shot.CandUnion = 1;
+            Player player = GameManager.m_local_player;
+            PlayerShip ship = player == null
+                ? null : player.c_player_ship;
+            if (ship == null || ship.m_dying)
+            {
+                shot.RejDead++;
+                return null;
+            }
+            center = ship.transform.position;
+            Vector3 to = center - pos;
+            float dist = to.magnitude;
+            if (dist < 0.01f)
+            {
+                shot.RejRange++;
+                return null;
+            }
+            float dot = Vector3.Dot(nose, to / dist);
+            shot.NearestDistM = dist;
+            shot.NearestDot = dot;
+            if (dist - radiusM >= shot.MaxDistM)
+            {
+                shot.RejRange++;
+                return null;
+            }
+            if (dot <= shot.FovDot)
+            {
+                shot.RejCone++;
+                return null;
+            }
+            // Chaff pre-lock: chunks inside the acquire
+            // cone each pre-empt at 25% (D3 AIGame).
+            int chunksInCone = 0;
+            foreach (Vector3 chunk in
+                     D3Countermeasures
+                         .ChaffChunkPositions())
+            {
+                Vector3 tc = chunk - pos;
+                float cd = tc.magnitude;
+                if (cd > 0.01f && cd - 1f < shot.MaxDistM &&
+                    Vector3.Dot(nose, tc / cd) >
+                        shot.FovDot)
+                    chunksInCone++;
+            }
+            if (chunksInCone > 0 &&
+                UnityEngine.Random.value <
+                    ChaffPreLockChance(chunksInCone))
+            {
+                shot.RejChaff++;
+                if (!shot.ChaffLogged)
+                {
+                    shot.ChaffLogged = true;
+                    Debug.Log(kTag + " " + shot.Name +
+                        " chaff pre-lock chunks=" +
+                        chunksInCone + " chance=" +
+                        ChaffPreLockChance(chunksInCone)
+                            .ToString("0.00") +
+                        " dist=" + dist.ToString("0.0"));
+                }
+                return null;
+            }
+            if (!HasLosPoint(pos, center, radiusM, dist,
+                    ship.gameObject))
+            {
+                shot.RejLos++;
+                return null;
+            }
+            shot.TargetIsPlayer = true;
+            return null; // lock carried by TargetIsPlayer
+        }
+
+        // LOS to a point target (player ship): blocker
+        // counts only in front of the target body,
+        // same margin rule as robot HasLos.
+        private static bool HasLosPoint(Vector3 from,
+            Vector3 center, float radiusM, float distM,
+            GameObject targetGo)
+        {
+            if (distM - radiusM < kCloseDistM)
+                return true;
+            Vector3 dir = center - from;
+            if (dir.sqrMagnitude < 0.0001f)
+                return true;
+            dir.Normalize();
+            int mask = 1 | 0x4000 | 0x4000000 | 0x20000;
+            if (targetGo != null)
+                mask |= 1 << targetGo.layer;
+            RaycastHit hit;
+            if (!Physics.Raycast(from, dir, out hit,
+                    distM, mask))
+                return true;
+            if (hit.collider != null && targetGo != null &&
+                hit.collider.transform.IsChildOf(
+                    targetGo.transform))
+                return true;
+            return hit.distance >= distM - radiusM;
+        }
+
+        private static string RejectTally(Shot shot)
+        {
+            return "attempts=" + shot.AcquireAttempts +
+                " cand=list:" + shot.CandList +
+                "/master:" + shot.CandMaster +
+                "/find:" + shot.CandFind +
+                "/union:" + shot.CandUnion +
+                " rej=dead:" + shot.RejDead +
+                ",cloaked:" + shot.RejCloaked +
+                ",guidebot:" + shot.RejGuidebot +
+                ",range:" + shot.RejRange +
+                ",cone:" + shot.RejCone +
+                ",los:" + shot.RejLos +
+                ",chaff:" + shot.RejChaff +
+                " nearest=" +
+                (shot.NearestDistM < 0f
+                    ? "none"
+                    : shot.NearestDistM.ToString("0.0") +
+                      "m dot=" +
+                      shot.NearestDot.ToString("0.00"));
         }
 
         internal static void Tick(float dt)
@@ -333,7 +614,8 @@ namespace GameMod
                     if (!shot.EverLocked && !shot.NoLockLogged)
                         Debug.Log(kTag + " " + shot.Name +
                             " ended with NO LOCK age=" +
-                            shot.AgeS.ToString("0.00"));
+                            shot.AgeS.ToString("0.00") +
+                            " " + RejectTally(shot));
                     s_shots.RemoveAt(i);
                     continue;
                 }
@@ -372,6 +654,54 @@ namespace GameMod
                 if (thrusting && shot.AgeS >= kAcquireDelayS)
                 {
                     Vector3 pos = proj.transform.position;
+                    if (shot.TargetIsPlayer)
+                    {
+                        Player pl = GameManager
+                            .m_local_player;
+                        PlayerShip ship = pl == null
+                            ? null : pl.c_player_ship;
+                        bool keepP = ship != null &&
+                            !ship.m_dying;
+                        Vector3 cP = keepP
+                            ? ship.transform.position
+                            : Vector3.zero;
+                        float distP = keepP
+                            ? (cP - pos).magnitude : 0f;
+                        float dotP = keepP && distP > 0.01f
+                            ? Vector3.Dot(nose,
+                                (cP - pos) / distP)
+                            : -1f;
+                        keepP = keepP &&
+                            dotP > shot.FovDot &&
+                            distP - shot.TargetRadiusM <
+                                shot.MaxDistM;
+                        if (keepP &&
+                            shot.AgeS >= shot.NextLosS)
+                        {
+                            shot.NextLosS =
+                                shot.AgeS + kLosRecheckS;
+                            keepP = HasLosPoint(pos, cP,
+                                shot.TargetRadiusM, distP,
+                                ship.gameObject);
+                        }
+                        if (keepP)
+                        {
+                            shot.TargetCenter = cP;
+                        }
+                        else
+                        {
+                            Debug.Log(kTag + " " +
+                                shot.Name +
+                                " lock dropped target=player" +
+                                " dist=" +
+                                distP.ToString("0.0") +
+                                " dot=" +
+                                dotP.ToString("0.00"));
+                            shot.TargetIsPlayer = false;
+                            shot.NextAcquireS = shot.AgeS +
+                                kAcquireIntervalS;
+                        }
+                    }
                     if (shot.Target != null)
                     {
                         Robot robot = shot.Target;
@@ -410,6 +740,7 @@ namespace GameMod
                         }
                     }
                     if (shot.Target == null &&
+                        !shot.TargetIsPlayer &&
                         shot.AgeS >= shot.NextAcquireS)
                     {
                         shot.NextAcquireS = shot.AgeS +
@@ -418,7 +749,8 @@ namespace GameMod
                         float r;
                         Robot robot = Acquire(shot, pos, nose,
                             out c, out r);
-                        if (robot != null)
+                        if (robot != null ||
+                            shot.TargetIsPlayer)
                         {
                             shot.Target = robot;
                             shot.TargetCenter = c;
@@ -430,26 +762,49 @@ namespace GameMod
                                 (c - pos).magnitude;
                             Debug.Log(kTag + " " + shot.Name +
                                 " LOCK target=" +
-                                robot.gameObject.name +
+                                (robot != null
+                                    ? robot.gameObject.name
+                                    : "player") +
                                 " dist=" +
                                 dist.ToString("0.0") +
                                 " age=" +
-                                shot.AgeS.ToString("0.00"));
+                                shot.AgeS.ToString("0.00") +
+                                " cand=union:" +
+                                shot.CandUnion);
                         }
                     }
                 }
-                else if (!thrusting && shot.Target != null)
+                else if (!thrusting &&
+                    (shot.Target != null ||
+                     shot.TargetIsPlayer))
                 {
                     shot.Target = null;
+                    shot.TargetIsPlayer = false;
                 }
 
                 Vector3 dir = nose;
-                if (shot.Target != null)
+                if (shot.Target != null ||
+                    shot.TargetIsPlayer)
                 {
                     Vector3 targetVel = Vector3.zero;
-                    if (shot.Target.c_rigidbody != null)
+                    if (shot.Target != null &&
+                        shot.Target.c_rigidbody != null)
                         targetVel =
                             shot.Target.c_rigidbody.velocity;
+                    else if (shot.TargetIsPlayer)
+                    {
+                        Player pl2 = GameManager
+                            .m_local_player;
+                        PlayerShip ship2 = pl2 == null
+                            ? null : pl2.c_player_ship;
+                        if (ship2 != null &&
+                            ship2.c_rigidbody != null)
+                            targetVel =
+                                ship2.c_rigidbody.velocity;
+                        if (ship2 != null)
+                            shot.TargetCenter =
+                                ship2.transform.position;
+                    }
                     Vector3 aim = shot.TargetCenter +
                         targetVel * kLeadS -
                         proj.transform.position;
