@@ -55,11 +55,36 @@ namespace GameMod
     // Compose: base enabled/shadows re-observed while
     // near; external on while far is captured as base
     // and gated back off; the gate only restores what
-    // it turned off with base still true. Consumer-
-    // owned lights (clutter/room-pulse/rotating/console
-    // by name, anything under a Robot/Door/Prop/Item/
-    // Forcefield/PlayerShip root) are excluded here --
-    // their owners gate them (item 1) or stock does.
+    // it turned off with base still true. Owner-driven
+    // lights (clutter/room-pulse/rotating/console by
+    // name, D3BuildingGlow, PlayerShip) are excluded
+    // here -- their owners gate them (item 1).
+    //
+    // DEC 27 OVERNIGHT FPS (on Priest 0effc05, live
+    // 26173EC2): Jason Priest-puzzle ~10 fps report;
+    // first [D3Fps] session (olmod 0.5.14, RTX 3060)
+    // L6 avg 12.4-17.2 ms p95 20.7-29.3, then L8 avg
+    // 21.4-33.4 ms p95 58.2-67.3 -- sustained 10 fps
+    // NOT in the 10 s windows, but lightsOn stayed
+    // 763-957 (L6) / 965-1088 (L8) while this budget
+    // registered only 54 / 276: consumerOwnedSkipped
+    // 876 / 1025. Root class: the Dec 19 all-visible
+    // render oracle means stock relevance never
+    // disables entity lights (SetDoorRenderers even
+    // re-enables them), EntityGate re-gated entity
+    // RENDERERS at 160/185 m, but entity LIGHTS under
+    // Robot/Door/Prop/Item/Forcefield roots stayed
+    // enabled at any distance. This slice gates those
+    // entity lights at the same safe 185 m + range
+    // bound (invisible proof above), composing base
+    // exactly like unmanaged lights, plus the idle
+    // rule: an entity light at intensity ~0 stays
+    // disabled even near (hidden-door / matcen lights
+    // must never be resurrected by a gate restore --
+    // DoorPropMirror re-hide reads enabled+intensity).
+    // Spawned entity lights register through
+    // EntityGate.RegisterRoot (no scene scan added).
+    // Every D3 light stays; gate, never cut.
     public static class LightBudget
     {
         public const float VisibleBoundM = 185f;
@@ -105,30 +130,60 @@ namespace GameMod
             return intensity > 0.001f && gateNear;
         }
 
+        // Pure entity-light compose (verifier-driven):
+        // enabled iff base on, gate near, and intensity
+        // above idle. The idle term is what keeps a
+        // hidden-door/matcen light (intensity 0) from
+        // being resurrected by a near restore.
+        public static bool ComposeEntityLightEnabled(
+            bool baseEnabled, bool gateNear,
+            float intensity)
+        {
+            return baseEnabled && gateNear &&
+                intensity > 0.001f;
+        }
+
         private class Entry
         {
             public Light Light;
             public bool Near = true;
-            public bool GateEnabled; // unmanaged
+            public bool GateEnabled; // unmanaged/entity
             public bool GateShadows; // shadow-casting
+            public bool Entity; // under entity root
             public bool BaseEnabled;
             public bool EnabledGatedOff;
+            public bool IdleGatedOff; // entity, intensity~0
             public LightShadows BaseShadows;
             public bool ShadowsGatedOff;
         }
 
         private static readonly List<Entry> s_entries =
             new List<Entry>();
+        private static readonly HashSet<int> s_known =
+            new HashSet<int>();
+        private static HashSet<int> s_managed =
+            new HashSet<int>();
         private static bool s_active;
+        private static int s_gatedOffCount;
+
+        // Lights currently held off by this budget
+        // (far gate + entity idle), for [D3Fps].
+        internal static int GatedOffCount
+        {
+            get { return s_gatedOffCount; }
+        }
 
         internal static void StartLevel()
         {
             s_entries.Clear();
+            s_known.Clear();
+            s_managed = new HashSet<int>();
+            s_gatedOffCount = 0;
             s_active = SparseSegmentVisibility
                 .RenderAllActive();
             if (!s_active)
                 return;
-            var managed = new HashSet<int>();
+            var managed = s_managed;
             try
             {
                 LevelData ld = GameManager.m_level_data;
@@ -148,7 +203,7 @@ namespace GameMod
                 return;
             }
             int unmanaged = 0, shadow = 0, skySkipped = 0;
-            int ownedSkipped = 0;
+            int ownedSkipped = 0, entity = 0;
             foreach (Light light in UnityEngine.Object
                          .FindObjectsOfType<Light>())
             {
@@ -169,10 +224,15 @@ namespace GameMod
                     light.shadows != LightShadows.None;
                 if (isManaged && !castsShadow)
                     continue; // DisableLights owns it
-                if (!isManaged && IsConsumerOwned(light))
+                bool isEntity = false;
+                if (!isManaged)
                 {
-                    ownedSkipped++;
-                    continue;
+                    if (IsOwnerDriven(light))
+                    {
+                        ownedSkipped++;
+                        continue;
+                    }
+                    isEntity = IsEntityLight(light);
                 }
                 s_entries.Add(new Entry
                 {
@@ -180,23 +240,31 @@ namespace GameMod
                     Near = true,
                     GateEnabled = !isManaged,
                     GateShadows = castsShadow,
+                    Entity = isEntity,
                     BaseEnabled = light.enabled,
                     BaseShadows = light.shadows,
                 });
+                s_known.Add(light.GetInstanceID());
                 if (!isManaged) unmanaged++;
+                if (isEntity) entity++;
                 if (castsShadow) shadow++;
             }
             Debug.Log(kTag + " registered unmanaged=" +
-                unmanaged + " shadow=" + shadow +
+                unmanaged + " entity=" + entity +
+                " shadow=" + shadow +
                 " managed=" + managed.Count +
                 " skyRigSkipped=" + skySkipped +
-                " consumerOwnedSkipped=" + ownedSkipped +
-                " (gate off>185m+range, sky rig left " +
+                " ownerDrivenSkipped=" + ownedSkipped +
+                " (gate off>185m+range, entity idle " +
+                "intensity~0 disabled, sky rig left " +
                 "alone named).");
             Tick();
         }
 
-        private static bool IsConsumerOwned(Light light)
+        // Owner-driven lights: a named consumer toggles
+        // enabled/intensity on its own tick (slice C
+        // item 1); gating them here would fight it.
+        private static bool IsOwnerDriven(Light light)
         {
             string name = light.gameObject.name ?? "";
             if (name.StartsWith("clutter_light_") ||
@@ -205,13 +273,70 @@ namespace GameMod
                 name == "console_light" ||
                 name == "D3BuildingGlow")
                 return true;
+            return light.transform
+                .GetComponentInParent<PlayerShip>() != null;
+        }
+
+        // Prefab lights under an entity root. Stock
+        // relevance would toggle these, but the Dec 19
+        // all-visible render oracle keeps relevance
+        // always on, so nothing ever disables them.
+        // GuideBot is exempt, matching EntityGate.
+        private static bool IsEntityLight(Light light)
+        {
             Transform t = light.transform;
-            return t.GetComponentInParent<Robot>() != null ||
-                   t.GetComponentInParent<DoorBase>() != null ||
+            Robot robot = t.GetComponentInParent<Robot>();
+            if (robot != null)
+                return !robot.m_is_guide_bot;
+            return t.GetComponentInParent<DoorBase>() != null ||
                    t.GetComponentInParent<PropGeneric>() != null ||
                    t.GetComponentInParent<Item>() != null ||
-                   t.GetComponentInParent<Forcefield>() != null ||
-                   t.GetComponentInParent<PlayerShip>() != null;
+                   t.GetComponentInParent<Forcefield>() != null;
+        }
+
+        // Spawned entity lights (matcen bots, grafted
+        // props/doors): EntityGate.RegisterRoot calls
+        // this for every root it registers after
+        // StartLevel, so no scene scan is added. At
+        // StartLevel itself s_active is still false
+        // (LightBudget starts after EntityGate) and
+        // the StartLevel scan above catches those.
+        internal static void RegisterRootLights(
+            Transform root)
+        {
+            if (!s_active || root == null)
+                return;
+            foreach (Light light in root
+                         .GetComponentsInChildren<Light>(true))
+            {
+                if (light == null ||
+                    light.gameObject == null)
+                    continue;
+                int id = light.GetInstanceID();
+                if (s_known.Contains(id) ||
+                    s_managed.Contains(id))
+                    continue;
+                if (SkyLightGate.IsSkyRigLight(
+                        light.gameObject.name, light.range,
+                        light.intensity, light.shadows,
+                        light.color))
+                    continue;
+                if (IsOwnerDriven(light) ||
+                    !IsEntityLight(light))
+                    continue;
+                s_entries.Add(new Entry
+                {
+                    Light = light,
+                    Near = true,
+                    GateEnabled = true,
+                    GateShadows = light.shadows !=
+                        LightShadows.None,
+                    Entity = true,
+                    BaseEnabled = light.enabled,
+                    BaseShadows = light.shadows,
+                });
+                s_known.Add(id);
+            }
         }
 
         internal static void Tick()
@@ -248,7 +373,31 @@ namespace GameMod
                 }
                 if (near)
                 {
-                    if (e.GateEnabled)
+                    if (e.GateEnabled && e.Entity)
+                    {
+                        // Entity compose: base && near &&
+                        // intensity above idle. Base is
+                        // re-observed only when neither
+                        // gate is holding the light off,
+                        // so an idle-held light keeps its
+                        // base for when intensity returns,
+                        // and a hidden-door light at
+                        // intensity 0 is never restored.
+                        if (!e.EnabledGatedOff &&
+                            !e.IdleGatedOff)
+                            e.BaseEnabled = e.Light.enabled;
+                        bool want = ComposeEntityLightEnabled(
+                            e.BaseEnabled, true,
+                            e.Light.intensity);
+                        if (e.Light.enabled != want)
+                            e.Light.enabled = want;
+                        e.EnabledGatedOff = false;
+                        e.IdleGatedOff = e.BaseEnabled &&
+                            e.Light.intensity <= 0.001f;
+                        if (e.IdleGatedOff)
+                            gatedOff++;
+                    }
+                    else if (e.GateEnabled)
                     {
                         if (e.EnabledGatedOff)
                         {
@@ -291,6 +440,8 @@ namespace GameMod
                         if (e.EnabledGatedOff &&
                             e.BaseEnabled)
                             gatedOff++;
+                        if (e.Entity)
+                            e.IdleGatedOff = false;
                     }
                     if (e.GateShadows)
                     {
@@ -310,10 +461,11 @@ namespace GameMod
                     }
                 }
             }
+            s_gatedOffCount = gatedOff;
             if (flippedOff > 0 || flippedOn > 0)
                 Debug.Log(kTag + " gate: " + flippedOff +
                     " gated off, " + flippedOn + " resumed, " +
-                    gatedOff + " unmanaged held off / " +
+                    gatedOff + " lights held off / " +
                     s_entries.Count + " registered.");
         }
     }

@@ -310,6 +310,8 @@ namespace GameMod
                 transpTotal +
                 " lights=" + lightsOn + "/" + lightsTotal +
                 " shadowLights=" + lightsShadow +
+                " lightGated=" +
+                LightBudget.GatedOffCount +
                 " particleSystems=" + psActive + "/" +
                 psTotal +
                 " particles=" + particles +

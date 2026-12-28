@@ -279,9 +279,16 @@ namespace GameMod
                 foreach (RendererState st in entry.States)
                     s_byRenderer.Remove(
                         st.R.GetInstanceID());
+                LightBudget.RegisterRootLights(root);
                 return false;
             }
             s_entries[id] = entry;
+            // Dec 27 overnight FPS: spawned entity
+            // lights join the light budget here (no
+            // scene scan); StartLevel roots are caught
+            // by LightBudget's own scan (it starts
+            // after EntityGate, s_active still false).
+            LightBudget.RegisterRootLights(root);
             return true;
         }
 
