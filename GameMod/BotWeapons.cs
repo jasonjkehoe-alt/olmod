@@ -31,8 +31,13 @@
 // the bolt (_CoreColor, streak texture kept -- dropping it was the
 // Dec 11 orange blob), sets damage/speed/lifetime from the recipe
 // (Projectile.Fire recomputes all three per shot, verified in IL,
-// so per-shot overrides are pool-safe), and zeroes homing for the
-// dumbfire concussion. Damage is the D3 player_damage; stock
+// so per-shot overrides are pool-safe), and applies the recipe
+// homing EXPLICITLY on every driven shot (Dec 27 2026 L7
+// Hood/shop turret Cyclone flight: homing=None meant
+// leave-stock, so a dumbfire D3 weapon could inherit stock
+// carrier homing; now a missing/null recipe homing zeroes
+// both homing fields, and the converter emits an explicit
+// value on every recipe). Damage is the D3 player_damage; stock
 // difficulty scaling still applies hit-side (PlayerShip x
 // dl_player_damage -- the override never removed it, Wave 1C
 // control finding; D3 Diff_player_damage is unused in D3
@@ -40,7 +45,7 @@
 // Speed is D3 velocity x converter SCALE x D3
 // Diff_ai_weapon_speed[difficulty] (Wave 1C; Hotshot 1.0 =
 // the flight-proven baseline), homing likewise x
-// Diff_homing_strength when the recipe carries homing.
+// Diff_homing_strength (0 stays 0 at every difficulty).
 //
 // Microwave ring (Dec 13 2026, closing the v1 earmark): D3
 // Robot Microwave is a WF_IMAGE_BITMAP+WF_PLANAR+WF_SATURATE
@@ -2290,6 +2295,32 @@ namespace GameMod
             }
         }
 
+        // Explicit homing (Dec 27 2026): every driven shot
+        // gets its recipe homing, never the stock carrier's.
+        // A recipe with no homing value (older sidecar null)
+        // is dumbfire 0, not leave-stock. Pure decision for
+        // the offline verifier; Apply writes both fields
+        // Projectile.Fire recomputes per shot (pool-safe).
+        internal static float HomingForRecipe(bool hasHoming,
+            float recipeHoming, int difficulty)
+        {
+            if (!hasHoming)
+                return 0f;
+            return D3Difficulty.DrivenHoming(recipeHoming,
+                difficulty);
+        }
+
+        private static void ApplyRecipeHoming(
+            Projectile proj,
+            D3Sidecar.BotWeaponBatteryRecord rec, int difficulty)
+        {
+            float homing = HomingForRecipe(rec.HasHoming,
+                rec.Homing, difficulty);
+            proj.m_homing_strength = homing;
+            SetPrivateFloat(proj, "m_homing_cur_strength",
+                homing);
+        }
+
         // ---- MaybeFire gate ----
 
         [HarmonyPatch(typeof(Robot), "MaybeFire")]
@@ -2565,6 +2596,33 @@ namespace GameMod
                         else
                             RemoveVisual(__instance);
                         ApplyWeaponLight(__instance, bat.Record);
+                        // Same battery, same recipe: an extra
+                        // stock shot must not keep stock
+                        // damage/life/speed/homing either
+                        // (Dec 27 2026 explicit-homing fix;
+                        // this branch used to return with
+                        // stock homing intact).
+                        int extraDifficulty =
+                            D3Difficulty.CurrentDifficulty();
+                        SetPrivateFloat(__instance, "m_damage",
+                            rec.Damage);
+                        if (rec.LifeS > 0f)
+                            SetPrivateFloat(__instance,
+                                "m_lifetime", rec.LifeS);
+                        ApplyRecipeHoming(__instance, rec,
+                            extraDifficulty);
+                        if (rec.SpeedMps > 0f &&
+                            __instance.c_rigidbody != null)
+                        {
+                            Vector3 extraVel =
+                                __instance.c_rigidbody.velocity;
+                            if (extraVel.sqrMagnitude > 0.0001f)
+                                __instance.c_rigidbody.velocity =
+                                    extraVel.normalized *
+                                    D3Difficulty.DrivenSpeed(
+                                        rec.SpeedMps,
+                                        extraDifficulty);
+                        }
                         return;
                     }
                     s_pendingExtraShots++;
@@ -2652,14 +2710,13 @@ namespace GameMod
                             rec.LifeS);
                     int difficulty =
                         D3Difficulty.CurrentDifficulty();
-                    if (rec.HasHoming)
-                    {
-                        float homing = D3Difficulty.DrivenHoming(
-                            rec.Homing, difficulty);
-                        __instance.m_homing_strength = homing;
-                        SetPrivateFloat(__instance,
-                            "m_homing_cur_strength", homing);
-                    }
+                    // Explicit homing on EVERY driven shot:
+                    // dumbfire recipes (and older sidecars
+                    // with homing null) zero the stock
+                    // carrier homing instead of inheriting
+                    // it (Dec 27 2026 L7 Cyclone flight).
+                    ApplyRecipeHoming(__instance, rec,
+                        difficulty);
                     if (rec.SpeedMps > 0f &&
                         __instance.c_rigidbody != null)
                     {
@@ -2693,7 +2750,10 @@ namespace GameMod
                                 rec.SpeedMps, difficulty) +
                             " (recipe " + rec.SpeedMps +
                             " difficulty " + difficulty +
-                            ") visual=" +
+                            ") homing=" +
+                            HomingForRecipe(rec.HasHoming,
+                                rec.Homing, difficulty) +
+                            " visual=" +
                             (effKind != null
                                 ? effKind +
                                   (effKind == "bolt"
