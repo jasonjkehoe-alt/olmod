@@ -96,6 +96,11 @@ namespace GameMod
             public float BaseRate;
             public int BaseCap;
             public float BaseAlpha;
+            // FPS slice B distance gate (ranked 4):
+            // gate-owned emission state, composed with
+            // the static density tuning above, which the
+            // gate never rewrites.
+            public bool GateNear = true;
         }
 
         internal class FogRoomState
@@ -109,6 +114,7 @@ namespace GameMod
             new List<FogRoomState>();
         private static GameObject s_driver;
         private static float s_rescanTimer;
+        private static float s_gateTimer;
 
         internal static void StartLevel()
         {
@@ -151,6 +157,7 @@ namespace GameMod
             s_driver = new GameObject("StaticFogDriver");
             s_driver.AddComponent<StaticFogDriver>();
             s_rescanTimer = 0f;
+            s_gateTimer = 0f;
             ScanCarriers();
         }
 
@@ -197,9 +204,13 @@ namespace GameMod
                         carrier.BaseRate = 10f;
                     if (carrier.BaseCap <= 0)
                         carrier.BaseCap = 60;
+                    carrier.GateNear =
+                        ParticleDistanceGate.DecideAtClaim(pos);
                     room.Carriers.Add(carrier);
                     claimed++;
                     ApplyCarrier(room.Record, carrier);
+                    ParticleDistanceGate.ApplyCarrierGate(
+                        carrier.Ps, carrier.GateNear);
                 }
                 if (claimed > 0)
                     Debug.Log("[StaticFog] room " +
@@ -235,8 +246,61 @@ namespace GameMod
                         rec.B, carrier.BaseAlpha, density)));
         }
 
+        // FPS slice B gate tick, riding the existing
+        // driver Update at 4 Hz: per-carrier hysteresis
+        // decision, native state touched only on flips,
+        // one summary log line per flip tick (never per
+        // carrier). Fail-open near with no player ship.
+        private static void TickGate(float dt)
+        {
+            s_gateTimer += dt;
+            if (s_gateTimer <
+                    ParticleDistanceGate.TickIntervalS)
+                return;
+            s_gateTimer = 0f;
+            Vector3 playerPos;
+            bool havePlayer =
+                ParticleDistanceGate.TryGetPlayerPos(
+                    out playerPos);
+            int gatedOff = 0, resumed = 0;
+            int near = 0, total = 0;
+            foreach (FogRoomState room in s_rooms)
+                foreach (Carrier carrier in room.Carriers)
+                {
+                    if (carrier.Ps == null)
+                        continue;
+                    total++;
+                    bool wasNear = carrier.GateNear;
+                    bool nowNear = havePlayer
+                        ? ParticleDistanceGate.DecideForPos(
+                            wasNear,
+                            carrier.Ps.transform.position,
+                            playerPos)
+                        : true;
+                    if (nowNear)
+                        near++;
+                    if (nowNear == wasNear)
+                        continue;
+                    carrier.GateNear = nowNear;
+                    ParticleDistanceGate.ApplyCarrierGate(
+                        carrier.Ps, nowNear);
+                    if (nowNear) resumed++;
+                    else gatedOff++;
+                }
+            if (gatedOff > 0 || resumed > 0)
+                Debug.Log("[StaticFog] particle gate: " +
+                    gatedOff + " gated off, " + resumed +
+                    " resumed, near " + near + "/" + total +
+                    " (off>" +
+                    ParticleDistanceGate.OffRadiusM +
+                    "m resume<" +
+                    ParticleDistanceGate.ResumeRadiusM +
+                    "m).");
+        }
+
         internal static void Tick(float dt)
         {
+            TickGate(dt);
             s_rescanTimer += dt;
             bool needScan = false;
             foreach (FogRoomState room in s_rooms)

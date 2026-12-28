@@ -198,7 +198,14 @@ namespace GameMod
         private class State
         {
             public D3Sidecar.SpewerRecord Record;
+            // Scripted on/off (Dallas/route/expiry). The
+            // FPS slice B distance gate never writes
+            // this; FireZoneLive/TryGetFireStateNear
+            // read it exactly as before.
             public bool On;
+            // FPS slice B gate decision (ranked 4):
+            // effective emission = On AND GateNear.
+            public bool GateNear = true;
             public List<ParticleSystem> Carriers =
                 new List<ParticleSystem>();
             // Dec 27 2026 panel C: hero fireball billboard
@@ -511,6 +518,9 @@ namespace GameMod
                         "); state tracked, nothing toggled.");
                 }
                 ArmExpiry(state);
+                state.GateNear =
+                    ParticleDistanceGate.DecideAtClaim(
+                        rec.Pos);
                 s_states.Add(state);
                 Apply(state);
             }
@@ -801,16 +811,24 @@ namespace GameMod
 
         private static void Apply(State state)
         {
+            // Compose scripted on/off with the distance
+            // gate: scripted ON while gated far emits
+            // nothing and resumes on approach; scripted
+            // OFF (or spew_life expiry) while near stays
+            // off and gate resume cannot resurrect it.
+            bool effective =
+                ParticleDistanceGate.ComposeParticleEmission(
+                    state.On, state.GateNear);
             if (state.Hero != null)
-                state.Hero.SetOn(state.On);
+                state.Hero.SetOn(effective);
             foreach (ParticleSystem ps in state.Carriers)
             {
                 if (ps == null)
                     continue;
                 ParticleSystem.EmissionModule emission =
                     ps.emission;
-                emission.enabled = state.On;
-                if (state.On)
+                emission.enabled = effective;
+                if (effective)
                 {
                     if (!ps.isPlaying)
                         ps.Play();
@@ -1001,6 +1019,43 @@ namespace GameMod
                         " -> OFF (D3 spew_life expired)");
                 }
             }
+            // FPS slice B gate tick, riding this existing
+            // 4 Hz proximity tick: per-spewer hysteresis
+            // on the record position (carrier + hero
+            // share one decision), Apply only on flips,
+            // one summary log line per flip tick.
+            // Fail-open near with no player ship.
+            Vector3 playerPos;
+            bool havePlayer =
+                ParticleDistanceGate.TryGetPlayerPos(
+                    out playerPos);
+            int gatedOff = 0, resumed = 0;
+            int near = 0;
+            foreach (State state in s_states)
+            {
+                bool wasNear = state.GateNear;
+                bool nowNear = havePlayer
+                    ? ParticleDistanceGate.DecideForPos(
+                        wasNear, state.Record.Pos, playerPos)
+                    : true;
+                if (nowNear)
+                    near++;
+                if (nowNear == wasNear)
+                    continue;
+                state.GateNear = nowNear;
+                Apply(state);
+                if (nowNear) resumed++;
+                else gatedOff++;
+            }
+            if (gatedOff > 0 || resumed > 0)
+                Debug.Log("[SpewerState] particle gate: " +
+                    gatedOff + " gated off, " + resumed +
+                    " resumed, near " + near + "/" +
+                    s_states.Count + " (off>" +
+                    ParticleDistanceGate.OffRadiusM +
+                    "m resume<" +
+                    ParticleDistanceGate.ResumeRadiusM +
+                    "m).");
             PlayerShip ship = GameManager.m_player_ship;
             if (ship == null)
                 return;
@@ -1130,7 +1185,10 @@ namespace GameMod
 
         private void Update()
         {
-            if (m_frames == 0)
+            // Off (scripted or distance-gated) already
+            // killed every blob in SetOn; skip the pool
+            // scan + Camera.main lookup entirely.
+            if (m_frames == 0 || !m_on)
                 return;
             float dt = Time.deltaTime;
             if (m_on)

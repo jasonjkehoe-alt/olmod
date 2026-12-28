@@ -166,6 +166,7 @@
     <Compile Include="ScriptedFaceSwaps.cs" />
     <Compile Include="RoomFog.cs" />
     <Compile Include="StaticFog.cs" />
+    <Compile Include="ParticleDistanceGate.cs" />
     <Compile Include="LevelGoals.cs" />
     <Compile Include="ScriptState.cs" />
     <Compile Include="RoomAmbient.cs" />

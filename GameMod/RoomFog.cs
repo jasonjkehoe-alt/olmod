@@ -200,6 +200,17 @@ namespace GameMod
             public int BaseCap;
             public float BaseAlpha;
             public float LastDensity = -1f;
+            // FPS slice B distance gate (ranked 4):
+            // GateNear is the hysteresis decision,
+            // GateApplied the emission state last pushed
+            // to the carrier. The gate composes with the
+            // scripted density/Enabled state (rate 0 =
+            // scripted clear) and never rewrites it: a
+            // fog transition while gated far updates
+            // rate/cap/colour exactly as today and only
+            // becomes visible on gate resume.
+            public bool GateNear = true;
+            public bool GateApplied = true;
         }
 
         internal class FogTransition
@@ -242,6 +253,7 @@ namespace GameMod
             new List<FogGroup>();
         private static GameObject s_driver;
         private static float s_rescanTimer;
+        private static float s_gateTimer;
 
         internal static void StartLevel()
         {
@@ -397,6 +409,9 @@ namespace GameMod
             s_driver = new GameObject("RoomFogDriver");
             s_driver.AddComponent<RoomFogDriver>();
             s_rescanTimer = 0f;
+            // Phase offset vs StaticFog/SpewerState gate
+            // ticks so flip native calls do not stack.
+            s_gateTimer = 0.12f;
             RestoreFiredTransitions();
             ScanCarriers();
             ApplyAll(true);
@@ -706,6 +721,8 @@ namespace GameMod
                         carrier.BaseRate = 10f;
                     if (carrier.BaseCap <= 0)
                         carrier.BaseCap = 60;
+                    carrier.GateNear =
+                        ParticleDistanceGate.DecideAtClaim(pos);
                     group.Carriers.Add(carrier);
                     claimed++;
                 }
@@ -771,8 +788,70 @@ namespace GameMod
             return true;
         }
 
+        // FPS slice B gate tick, riding the existing
+        // driver Update at 4 Hz: per-carrier hysteresis
+        // decision, native state touched only on flips,
+        // one summary log line per flip tick. Scripted
+        // group state (Current/Enabled/transitions) is
+        // never touched here. Fail-open near with no
+        // player ship.
+        private static void TickGate(float dt)
+        {
+            s_gateTimer += dt;
+            if (s_gateTimer <
+                    ParticleDistanceGate.TickIntervalS)
+                return;
+            s_gateTimer = 0f;
+            Vector3 playerPos;
+            bool havePlayer =
+                ParticleDistanceGate.TryGetPlayerPos(
+                    out playerPos);
+            int gatedOff = 0, resumed = 0;
+            int near = 0, total = 0;
+            foreach (FogGroup group in s_groups)
+                foreach (Carrier carrier in group.Carriers)
+                {
+                    if (carrier.Ps == null)
+                        continue;
+                    total++;
+                    bool wasNear = carrier.GateNear;
+                    bool nowNear = havePlayer
+                        ? ParticleDistanceGate.DecideForPos(
+                            wasNear,
+                            carrier.Ps.transform.position,
+                            playerPos)
+                        : true;
+                    if (nowNear)
+                        near++;
+                    if (nowNear == wasNear &&
+                        carrier.GateApplied == nowNear)
+                        continue;
+                    carrier.GateNear = nowNear;
+                    ApplyGate(carrier);
+                    if (nowNear && !wasNear) resumed++;
+                    else if (!nowNear && wasNear) gatedOff++;
+                }
+            if (gatedOff > 0 || resumed > 0)
+                Debug.Log("[RoomFog] particle gate: " +
+                    gatedOff + " gated off, " + resumed +
+                    " resumed, near " + near + "/" + total +
+                    " (off>" +
+                    ParticleDistanceGate.OffRadiusM +
+                    "m resume<" +
+                    ParticleDistanceGate.ResumeRadiusM +
+                    "m).");
+        }
+
+        private static void ApplyGate(Carrier carrier)
+        {
+            ParticleDistanceGate.ApplyCarrierGate(
+                carrier.Ps, carrier.GateNear);
+            carrier.GateApplied = carrier.GateNear;
+        }
+
         internal static void TickAll(float dt)
         {
+            TickGate(dt);
             s_rescanTimer += dt;
             bool needScan = false;
             foreach (FogGroup group in s_groups)
@@ -831,22 +910,38 @@ namespace GameMod
             {
                 if (carrier.Ps == null)
                     continue;
-                if (!force &&
+                bool gateFlip = carrier.GateNear !=
+                    carrier.GateApplied;
+                if (!force && !gateFlip &&
                     Math.Abs(density - carrier.LastDensity) < 0.001f)
                     continue;
-                bool wasClear = carrier.LastDensity == 0f;
-                carrier.LastDensity = density;
-                var emission = carrier.Ps.emission;
-                emission.rateOverTime = carrier.BaseRate * density;
-                var main = carrier.Ps.main;
-                main.maxParticles = Math.Max(1,
-                    (int)Math.Round(carrier.BaseCap * density));
-                main.startColor =
-                    new ParticleSystem.MinMaxGradient(new Color(
-                        colour.r, colour.g, colour.b,
-                        carrier.BaseAlpha));
-                if (density == 0f && !wasClear)
-                    carrier.Ps.Clear();
+                if (force ||
+                    Math.Abs(density - carrier.LastDensity) >=
+                        0.001f)
+                {
+                    bool wasClear =
+                        carrier.LastDensity == 0f;
+                    carrier.LastDensity = density;
+                    var emission = carrier.Ps.emission;
+                    emission.rateOverTime =
+                        carrier.BaseRate * density;
+                    var main = carrier.Ps.main;
+                    main.maxParticles = Math.Max(1,
+                        (int)Math.Round(
+                            carrier.BaseCap * density));
+                    main.startColor =
+                        new ParticleSystem.MinMaxGradient(
+                            new Color(colour.r, colour.g,
+                                colour.b, carrier.BaseAlpha));
+                    if (density == 0f && !wasClear)
+                        carrier.Ps.Clear();
+                }
+                // Gate last: far Stop+Clear wins over the
+                // scripted rate above; resume Play emits
+                // at the current scripted density (0 =
+                // scripted clear stays clear).
+                if (gateFlip)
+                    ApplyGate(carrier);
             }
         }
     }
