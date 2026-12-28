@@ -2840,10 +2840,82 @@ namespace GameMod
                     ? (data.Nav.Handoffs.Count + "h/" +
                        data.Nav.Chains.Count + "c")
                     : "none") +
+                ", energy_centers " + EnergyCenterCount(data) +
                 ", sp_sha256 " + (data.SpHashVerified
                     ? "verified against " + spHashSource
                     : "NOT verified (hash gap, see warning)"));
+            WarnOnStaleCopy(levelName, spHash, spHashSource);
             return data;
+        }
+
+        // Dec 28 tubefps cycle: the engine scans the DLC
+        // folder BEFORE ProgramData and the first mission
+        // registration wins, so a deploy that updates only
+        // ProgramData silently flies the stale DLC copy
+        // (Wave1 L4/L6: tube fix never reached the game).
+        // Fail loud in the log when the two roots disagree.
+        public static bool IsStaleCopy(string loadedHash,
+            string otherHash)
+        {
+            return !string.IsNullOrEmpty(loadedHash) &&
+                !string.IsNullOrEmpty(otherHash) &&
+                !string.Equals(loadedHash, otherHash,
+                    StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static int EnergyCenterCount(SidecarData data)
+        {
+            try
+            {
+                var arr = data.Root["energy_centers"] as
+                    Newtonsoft.Json.Linq.JArray;
+                return arr != null ? arr.Count : 0;
+            }
+            catch { return 0; }
+        }
+
+        private static void WarnOnStaleCopy(string levelName,
+            string loadedHash, string loadedSource)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(loadedHash))
+                    return;
+                string[] roots = new string[] {
+                    Path.Combine(Environment.CurrentDirectory,
+                        "DLC"),
+                    Path.Combine(Environment.GetFolderPath(
+                        Environment.SpecialFolder
+                            .CommonApplicationData),
+                        Path.Combine("Revival", "Overload")),
+                };
+                for (int i = 0; i < roots.Length; i++)
+                {
+                    string cand = Path.Combine(roots[i],
+                        levelName + ".sp");
+                    if (!File.Exists(cand))
+                        continue;
+                    if (string.Equals(cand, loadedSource,
+                            StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    string h = Sha256HexOfFile(cand);
+                    if (IsStaleCopy(loadedHash, h))
+                        Log("[D3Sidecar] WARNING STALE COPY: " +
+                            levelName + " loaded .sp " +
+                            loadedHash.Substring(0, 8) +
+                            " from " + loadedSource +
+                            " but " + cand + " is " +
+                            h.Substring(0, 8) +
+                            " -- the two deploy roots " +
+                            "disagree; the DLC copy wins " +
+                            "in the engine. Sync both roots.");
+                }
+            }
+            catch (Exception ex)
+            {
+                Log("[D3Sidecar] stale-copy check failed: " +
+                    ex.Message);
+            }
         }
 
         private static SidecarData Refuse(string key, string levelName,

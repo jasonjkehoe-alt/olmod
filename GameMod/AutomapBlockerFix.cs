@@ -285,8 +285,13 @@ namespace GameMod
         internal const float kExploreRadiusM = 35f;
         private static float s_nextMark;
         private static bool s_logged;
-        private static FieldInfo s_fCenter;
-        private static bool s_centerResolved;
+        // Dec 28 tubefps cycle: RuntimeChunkData has no
+        // centre field (flight log: explored marking
+        // inert). Centre = ChunkRootGameObject renderer
+        // bounds, cached per chunk index for the level.
+        private static readonly Dictionary<int, Vector3>
+            s_centers = new Dictionary<int, Vector3>();
+        private static object s_centerArray;
 
         // Pure decision (harness).
         public static bool ShouldMark(float distM,
@@ -312,6 +317,13 @@ namespace GameMod
                 ship == null)
                 return;
             Vector3 pos = ship.transform.position;
+            if (!object.ReferenceEquals(s_centerArray,
+                    map.RuntimeChunk))
+            {
+                s_centerArray = map.RuntimeChunk;
+                s_centers.Clear();
+                s_logged = false;
+            }
             int marked = 0;
             for (int i = 0; i < map.RuntimeChunk.Length; i++)
             {
@@ -319,7 +331,7 @@ namespace GameMod
                 if (chunk == null || chunk.VisibleOnMap)
                     continue;
                 Vector3 center;
-                if (!ChunkCenter(chunk, out center))
+                if (!ChunkCenter(chunk, i, out center))
                     continue;
                 if (ShouldMark(Vector3.Distance(pos, center),
                         false))
@@ -337,40 +349,51 @@ namespace GameMod
             }
         }
 
-        private static bool ChunkCenter(object chunk,
-            out Vector3 center)
+        // Pure decision (harness): a usable centre is
+        // finite on every axis.
+        public static bool IsUsableCenter(float x, float y,
+            float z)
+        {
+            return !float.IsNaN(x) && !float.IsInfinity(x) &&
+                !float.IsNaN(y) && !float.IsInfinity(y) &&
+                !float.IsNaN(z) && !float.IsInfinity(z);
+        }
+
+        private static bool ChunkCenter(object chunkObj,
+            int index, out Vector3 center)
         {
             center = Vector3.zero;
+            if (s_centers.TryGetValue(index, out center))
+                return true;
             try
             {
-                if (!s_centerResolved)
-                {
-                    s_centerResolved = true;
-                    BindingFlags bf = BindingFlags.Instance |
-                        BindingFlags.Public |
-                        BindingFlags.NonPublic;
-                    foreach (string name in new string[] {
-                        "Center", "m_center", "Position",
-                        "m_position", "center" })
-                    {
-                        FieldInfo f = chunk.GetType()
-                            .GetField(name, bf);
-                        if (f != null &&
-                            f.FieldType == typeof(Vector3))
-                        {
-                            s_fCenter = f;
-                            break;
-                        }
-                    }
-                    if (s_fCenter == null)
-                        Debug.Log(kTag + " WARNING: chunk " +
-                            "centre field not found on " +
-                            chunk.GetType().Name +
-                            "; explored marking inert");
-                }
-                if (s_fCenter == null)
+                var chunk =
+                    chunkObj as Automap.RuntimeChunkData;
+                GameObject root = chunk != null
+                    ? chunk.ChunkRootGameObject : null;
+                if (root == null)
                     return false;
-                center = (Vector3)s_fCenter.GetValue(chunk);
+                bool have = false;
+                Bounds b = new Bounds();
+                MeshRenderer[] rs = root
+                    .GetComponentsInChildren<MeshRenderer>(
+                        true);
+                for (int i = 0; i < rs.Length; i++)
+                {
+                    if (rs[i] == null)
+                        continue;
+                    Bounds rb = rs[i].bounds;
+                    if (rb.size.sqrMagnitude <= 0f)
+                        continue;
+                    if (!have) { b = rb; have = true; }
+                    else b.Encapsulate(rb);
+                }
+                center = have ? b.center
+                    : root.transform.position;
+                if (!IsUsableCenter(center.x, center.y,
+                        center.z))
+                    return false;
+                s_centers[index] = center;
                 return true;
             }
             catch { return false; }
