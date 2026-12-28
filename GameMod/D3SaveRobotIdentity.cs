@@ -153,15 +153,16 @@ namespace GameMod
                 return 0;
             if (alreadyGrafted)
                 return 1;
-            if (IsStockCloneName(liveName))
-                return 2;
-            // Live name already the D3 prefab name (placed
-            // bot deserialize kept, or a previous restore):
-            // no graft needed.
-            if (string.Equals(liveName,
-                    PrefabNameFromSavedName(savedName),
-                    StringComparison.OrdinalIgnoreCase))
-                return 1;
+            // Dec 28 2026: name equality is NOT body proof.
+            // D3SaveState.ApplyObjectMappingTags renames the
+            // stock respawn to the saved D3 prefab name
+            // before restore runs, so the old name-equality
+            // shortcut decided already-d3 for every bot and
+            // the poc graft never ran (L4 140/140, L6 74/74
+            // already-d3, 0 grafted; only per-gname-model
+            // bots regained a D3 body). alreadyGrafted must
+            // be body inspection (D3LoadReconciler.
+            // BodyDressed); anything else grafts.
             return 2;
         }
 
@@ -776,94 +777,15 @@ namespace GameMod
             {
                 string prefabName =
                     PrefabNameFromSavedName(saved.Name);
-                bool grafted = MatcenD3BotFix.HasGraft(robot);
-                int decision = DecideRestore(saved.Name,
-                    robot.gameObject.name,
-                    robot.m_is_guide_bot, grafted);
-                if (decision == 0)
-                    return true; // nothing to do, counts done
-                string graftResult = "already-d3";
-                if (decision == 2)
-                {
-                    GameObject poc;
-                    if (!MatcenD3BotFix.TryGetPrefab(
-                            prefabName, out poc) &&
-                        !MatcenD3BotFix.TryGetPrefab(
-                            MatcenD3BotFix.PrefabNameFor(
-                                robot.robot_type), out poc))
-                    {
-                        Debug.Log(kTag + " no poc prefab " +
-                            prefabName + " for " +
-                            (gname ?? saved.Name) +
-                            " -- stock body stands, " +
-                            "consumers still latched");
-                        graftResult = "no-prefab";
-                    }
-                    else
-                    {
-                        string fail;
-                        MatcenD3BotFix.GraftCounts? g =
-                            MatcenD3BotFix.GraftD3Body(
-                                robot, poc, out fail);
-                        graftResult = g.HasValue
-                            ? "grafted renderers=" +
-                              g.Value.renderers +
-                              " hidden_stock=" +
-                              g.Value.hiddenBody
-                            : "graft-failed:" + fail;
-                    }
-                }
-                // Rename back to the D3 prefab name so the
-                // next save carries D3 identity (stock
-                // serialize writes the GO name; deserialize
-                // ignores it, we stash it).
-                try { robot.gameObject.name = prefabName; }
-                catch (Exception) { }
-                bool weapons = false, ai = false,
-                     hp = false, sounds = false;
-                if (!string.IsNullOrEmpty(gname))
-                {
-                    try
-                    {
-                        weapons = BotWeapons
-                            .ForceLatchSaveLoad(robot, gname);
-                    }
-                    catch (Exception ex)
-                    {
-                        Debug.Log(kTag + " weapons latch " +
-                            "failed: " + ex.Message);
-                    }
-                    try
-                    {
-                        ai = RobotAi.ForceApplySaveLoad(
-                            robot, gname);
-                    }
-                    catch (Exception ex)
-                    {
-                        Debug.Log(kTag + " ai apply " +
-                            "failed: " + ex.Message);
-                    }
-                    try
-                    {
-                        hp = RobotHp.ForceRestoreSaveLoad(
-                            robot, gname, saved.Hp);
-                    }
-                    catch (Exception ex)
-                    {
-                        Debug.Log(kTag + " hp restore " +
-                            "failed: " + ex.Message);
-                    }
-                    try
-                    {
-                        sounds = DoorBotSounds
-                            .ForceLatchSaveLoad(robot, gname);
-                    }
-                    catch (Exception ex)
-                    {
-                        Debug.Log(kTag + " sounds latch " +
-                            "failed: " + ex.Message);
-                    }
-                }
+                // Dec 28: dress by body inspection via the
+                // general reconciler (poc carrier graft when
+                // undressed, then consumer force-latch).
+                bool weapons, ai, hp, sounds;
+                string graftResult =
+                    D3LoadReconciler.ReconcileRobot(robot,
+                        prefabName, gname, saved.Hp,
+                        out weapons, out ai, out hp,
+                        out sounds);
                 Vector3 p = robot.transform.position;
                 Debug.Log(kTag + " restored " +
                     (gname ?? "<no-gname>") + " prefab=" +

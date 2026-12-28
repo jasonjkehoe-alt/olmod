@@ -1298,6 +1298,24 @@ namespace GameMod
                     string.IsNullOrEmpty(tag.Gname))
                     return;
                 tag.SaveApplied = true;
+                // Dec 28: Robot.Start is the last dressing
+                // chance for a respawn the saved-set matcher
+                // missed. Dress by body inspection first
+                // (poc carrier graft if undressed); the
+                // force-latches below then ride the same
+                // gname. Idempotent: dressed bots skip.
+                if (!D3LoadReconciler.BodyDressed(robot))
+                {
+                    bool bw, ba, bh, bs;
+                    string body = D3LoadReconciler
+                        .ReconcileRobot(robot, tag.PrefabName,
+                            tag.Gname,
+                            tag.SaveHp > 0 ? tag.SaveHp
+                                : robot.m_hp,
+                            out bw, out ba, out bh, out bs);
+                    Debug.Log(kTag + " robot Start dress " +
+                        tag.Gname + " body=" + body);
+                }
                 bool weapons = false, ai = false,
                      hp = false, sounds = false;
                 try

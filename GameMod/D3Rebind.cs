@@ -334,6 +334,12 @@ namespace GameMod
                 PlayerSecondaries.StartLevel);
             Run("ClutterAnimation",
                 ClutterAnimation.StartLevel);
+            // Dec 28: save-load identity reconciler sweep
+            // (undressed tagged robots get the poc carrier
+            // graft + consumer latch; dressed skip).
+            Run("D3LoadReconciler", delegate {
+                D3LoadReconciler.SweepUndressed("rebind");
+            });
             Run("PickupVisualScale",
                 delegate { PickupVisualScale.ApplyAll(
                     "rebind"); });
