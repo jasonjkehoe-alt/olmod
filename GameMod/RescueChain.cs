@@ -690,6 +690,129 @@ namespace GameMod
             return "the Minimum Security cell level";
         }
 
+
+        // Dec 28 unit2 S5: chain phase persistence.
+        internal static JObject SnapshotJson()
+        {
+            try
+            {
+                if (s_spec == null) return null;
+                var o = new JObject();
+                o["phase"] = s_phase.ToString();
+                o["timer_s"] = s_timer;
+                o["phase_elapsed_s"] = s_phaseElapsed;
+                o["escort_timer_s"] = s_escortTimer;
+                o["node"] = s_node;
+                o["found_max"] = s_foundMax;
+                o["found_min"] = s_foundMin;
+                o["evac_seen"] = s_evacSeen;
+                o["upper_seen"] = s_upperSeen;
+                if (s_shuttle != null)
+                {
+                    Vector3 p =
+                        s_shuttle.transform.position;
+                    o["shuttle_pos"] =
+                        new JArray(p.x, p.y, p.z);
+                }
+                if (s_actor != null)
+                {
+                    Vector3 p =
+                        s_actor.transform.position;
+                    o["actor_pos"] =
+                        new JArray(p.x, p.y, p.z);
+                    o["actor_active"] =
+                        s_actor.activeSelf;
+                }
+                o["sweitzer_max_active"] =
+                    s_sweitzerMax != null &&
+                    s_sweitzerMax.activeSelf;
+                o["sweitzer_min_active"] =
+                    s_sweitzerMin != null &&
+                    s_sweitzerMin.activeSelf;
+                return o;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " snapshot failed " +
+                    "(fail open): " + ex.Message);
+                return null;
+            }
+        }
+        internal static void RestoreJson(JObject o,
+            out int restored, out int degraded)
+        {
+            restored = 0; degraded = 0;
+            if (o == null) return;
+            try
+            {
+                if (s_spec == null)
+                {
+                    degraded = 1;
+                    return;
+                }
+                string phase = (string)o["phase"];
+                if (!D3SaveSectionsCore.PhaseKnown(phase,
+                        "Idle,WaitingTurrets,StartPath," +
+                        "Impatient,CinematicDelay,Enter," +
+                        "Loading,LoadedWait,Escape," +
+                        "EndPath,AwaitExit,Ending"))
+                {
+                    degraded = 1;
+                    return;
+                }
+                s_phase = (Phase)Enum.Parse(
+                    typeof(Phase), phase);
+                s_timer = Flt(o, "timer_s", 0f);
+                s_phaseElapsed =
+                    Flt(o, "phase_elapsed_s", 0f);
+                s_escortTimer =
+                    Flt(o, "escort_timer_s", 0f);
+                s_node = Int(o, "node", 0);
+                s_foundMax = o["found_max"] != null &&
+                    o["found_max"].Value<bool>();
+                s_foundMin = o["found_min"] != null &&
+                    o["found_min"].Value<bool>();
+                s_evacSeen = o["evac_seen"] != null &&
+                    o["evac_seen"].Value<bool>();
+                s_upperSeen = o["upper_seen"] != null &&
+                    o["upper_seen"].Value<bool>();
+                if (s_shuttle != null &&
+                    o["shuttle_pos"] != null)
+                    s_shuttle.transform.position =
+                        Pos(o["shuttle_pos"]);
+                if (s_actor != null)
+                {
+                    if (o["actor_pos"] != null)
+                        s_actor.transform.position =
+                            Pos(o["actor_pos"]);
+                    s_actor.SetActive(
+                        o["actor_active"] != null &&
+                        o["actor_active"].Value<bool>());
+                }
+                if (s_sweitzerMax != null)
+                    s_sweitzerMax.SetActive(
+                        o["sweitzer_max_active"] == null ||
+                        o["sweitzer_max_active"]
+                            .Value<bool>());
+                if (s_sweitzerMin != null)
+                    s_sweitzerMin.SetActive(
+                        o["sweitzer_min_active"] != null &&
+                        o["sweitzer_min_active"]
+                            .Value<bool>());
+                restored = 1;
+                Debug.Log(kTag + " [D3Reconcile] " +
+                    "rescue phase=" + s_phase +
+                    " node=" + s_node + " timer=" +
+                    s_timer.ToString("F1"));
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " restore failed " +
+                    "(fail open): " + ex.Message);
+                degraded = 1;
+            }
+        }
+
         private static void TickAnim(float dt)
         {
             s_phaseElapsed += dt;

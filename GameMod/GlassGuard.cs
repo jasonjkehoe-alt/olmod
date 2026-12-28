@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using HarmonyLib;
+using Newtonsoft.Json.Linq;
 using Overload;
 using UnityEngine;
 
@@ -889,6 +890,114 @@ namespace GameMod
         // pane near pos already broken (edge through it
         // is passable again)? Unknown pane = not broken
         // (safe: edge stays impassable).
+
+        // Dec 28 unit2 census fix: broken-pane state.
+        // Identity = record pos; restore applies the
+        // broken latch + prop off without break FX.
+        internal static JObject SnapshotJson()
+        {
+            try
+            {
+                if (s_panes.Count == 0) return null;
+                var o = new JObject();
+                o["v"] = 1;
+                var arr = new JArray();
+                foreach (Pane pane in s_panes)
+                {
+                    if (pane == null ||
+                        pane.Record == null)
+                        continue;
+                    var e = new JObject();
+                    Vector3 pos = pane.Record.Pos;
+                    e["pos"] = new JArray(pos.x, pos.y,
+                        pos.z);
+                    e["broken"] = pane.Broken;
+                    arr.Add(e);
+                }
+                o["panes"] = arr;
+                return o;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " snapshot failed " +
+                    "(fail open): " + ex.Message);
+                return null;
+            }
+        }
+        internal static void RestoreJson(JObject o,
+            out int restored, out int degraded)
+        {
+            restored = 0; degraded = 0;
+            if (o == null) { degraded = 1; return; }
+            try
+            {
+                var arr = o["panes"] as JArray;
+                if (arr == null) return;
+                foreach (JToken tok in arr)
+                {
+                    JObject e = tok as JObject;
+                    if (e == null) { degraded++; continue; }
+                    bool broken = e["broken"] != null &&
+                        e["broken"].Value<bool>();
+                    if (!broken) continue;
+                    var pa = e["pos"] as JArray;
+                    if (pa == null || pa.Count < 3)
+                    {
+                        degraded++;
+                        continue;
+                    }
+                    Vector3 pos = new Vector3(
+                        pa[0].Value<float>(),
+                        pa[1].Value<float>(),
+                        pa[2].Value<float>());
+                    Pane best = null;
+                    float bestDist = 2.0f;
+                    foreach (Pane pane in s_panes)
+                    {
+                        if (pane == null ||
+                            pane.Record == null)
+                            continue;
+                        float d = Vector3.Distance(
+                            pane.Record.Pos, pos);
+                        if (d < bestDist)
+                        {
+                            bestDist = d;
+                            best = pane;
+                        }
+                    }
+                    if (best == null)
+                    {
+                        degraded++;
+                        continue;
+                    }
+                    if (!best.Broken)
+                    {
+                        best.Broken = true;
+                        GameObject go = best.Prop == null
+                            ? null
+                            : best.Prop.gameObject;
+                        if (go != null)
+                        {
+                            best.Prop.m_active = false;
+                            go.SetActive(false);
+                        }
+                    }
+                    restored++;
+                }
+                if (restored > 0 || degraded > 0)
+                    Debug.Log(kTag + " [D3Reconcile] " +
+                        "glass broken restored=" +
+                        restored + " degraded=" +
+                        degraded);
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " restore failed " +
+                    "(fail open): " + ex.Message);
+                degraded++;
+            }
+        }
+
         internal static bool IsBrokenPaneNear(
             Vector3 pos, float radiusM)
         {

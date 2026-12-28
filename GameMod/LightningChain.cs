@@ -543,6 +543,140 @@ namespace GameMod
             s_audio.spatialBlend = 0f;
         }
 
+
+        // Dec 28 unit2 S5: chain phase persistence.
+        internal static JObject SnapshotJson()
+        {
+            try
+            {
+                if (s_spec == null) return null;
+                var o = new JObject();
+                o["phase"] = s_phase.ToString();
+                o["timer_s"] = s_timer;
+                o["ambient_timer_s"] = s_ambientTimer;
+                o["hot"] = s_hot;
+                o["selected"] = s_selected == null
+                    ? null : s_selected.Name;
+                var arr = new JArray();
+                foreach (Collector col in
+                         s_spec.Collectors)
+                {
+                    var e = new JObject();
+                    e["name"] = col.Name;
+                    e["dead"] = col.Dead;
+                    e["hp"] = col.TargetDest == null
+                        ? -1f : col.TargetDest.m_hp;
+                    arr.Add(e);
+                }
+                o["collectors"] = arr;
+                return o;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " snapshot failed " +
+                    "(fail open): " + ex.Message);
+                return null;
+            }
+        }
+        internal static void RestoreJson(JObject o,
+            out int restored, out int degraded)
+        {
+            restored = 0; degraded = 0;
+            if (o == null) return;
+            try
+            {
+                if (s_spec == null)
+                {
+                    degraded = 1;
+                    return;
+                }
+                string phase = (string)o["phase"];
+                if (!D3SaveSectionsCore.PhaseKnown(phase,
+                        "Idle,Ambient,WaitSky,WaitBase," +
+                        "WaitDischarge,Dying,Done"))
+                {
+                    degraded = 1;
+                    return;
+                }
+                s_phase = (Phase)Enum.Parse(
+                    typeof(Phase), phase);
+                s_timer = Flt(o, "timer_s", 0f);
+                s_ambientTimer =
+                    Flt(o, "ambient_timer_s", 0f);
+                s_hot = o["hot"] != null &&
+                    o["hot"].Value<bool>();
+                string sel = (string)o["selected"];
+                s_selected = null;
+                var arr = o["collectors"] as JArray;
+                if (arr != null)
+                    foreach (JToken tok in arr)
+                    {
+                        JObject e = tok as JObject;
+                        if (e == null) continue;
+                        string name = (string)e["name"];
+                        foreach (Collector col in
+                                 s_spec.Collectors)
+                        {
+                            if (col.Name != name)
+                                continue;
+                            if (sel != null &&
+                                col.Name == sel)
+                                s_selected = col;
+                            bool dead =
+                                e["dead"] != null &&
+                                e["dead"].Value<bool>();
+                            float hp = Flt(e, "hp", -1f);
+                            if (col.TargetDest != null &&
+                                hp >= 0f)
+                                col.TargetDest.m_hp = hp;
+                            if (dead && !col.Dead)
+                            {
+                                // Wreck state without
+                                // re-firing explosion.
+                                col.Dead = true;
+                                if (col.Rod != null)
+                                    col.Rod.SetActive(
+                                        false);
+                                if (col.Target != null)
+                                    col.Target.SetActive(
+                                        false);
+                                if (col.Ball != null)
+                                    col.Ball.SetActive(
+                                        false);
+                                if (col.TargetDest !=
+                                        null)
+                                    col.TargetDest.m_hp =
+                                        0f;
+                            }
+                        }
+                    }
+                if (s_phase == Phase.Done)
+                {
+                    // Tower wreck visuals, no script
+                    // re-fire / explosion.
+                    if (s_gun != null)
+                        s_gun.SetActive(false);
+                    if (s_towerBody != null)
+                        s_towerBody.SetActive(false);
+                    if (s_gone != null)
+                        s_gone.SetActive(true);
+                    if (s_towerBall != null)
+                        s_towerBall.SetActive(false);
+                }
+                restored = 1;
+                Debug.Log(kTag + " [D3Reconcile] " +
+                    "lightning phase=" + s_phase +
+                    " hot=" + s_hot + " timer=" +
+                    s_timer.ToString("F1"));
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " restore failed " +
+                    "(fail open): " + ex.Message);
+                degraded = 1;
+            }
+        }
+
         internal static void OnDestroyableDamage(
             Destroyable instance)
         {

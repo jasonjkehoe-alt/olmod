@@ -194,6 +194,8 @@ namespace GameMod
                     WheelLabels[sector].ToUpper());
             }
             catch (Exception) { }
+            if (sector >= 8 && sector <= 11)
+                s_lastCommand = 101 + sector - 8;
             switch (sector)
             {
                 // D3-first sectors 0-7 = wired F4 Command(1..8).
@@ -270,6 +272,49 @@ namespace GameMod
         private static bool s_open;
         private static bool s_chatter = true;
         internal static bool ChatterEnabled { get { return s_chatter; } }
+        // Dec 28 unit2: F4 command persistence.
+        // 1..8 F4, 101..104 wheel stock leftovers.
+        private static int s_lastCommand;
+        private static int s_pendingCommand;
+        internal static int LastCommand
+        {
+            get { return s_lastCommand; }
+        }
+        internal static void ResetForLevel()
+        {
+            s_lastCommand = 0;
+            s_pendingCommand = 0;
+        }
+        internal static void RestoreCommand(int n,
+            bool chatter)
+        {
+            s_chatter = chatter;
+            if (!D3SaveSectionsCore.CommandKnown(n))
+                return;
+            s_lastCommand = n;
+            if (n == 8) return; // chatter set above
+            s_pendingCommand = n;
+            EnsureDriver();
+            Debug.Log("[GuideBotCommands] " +
+                "[D3Reconcile] F4 command " + n +
+                " pending re-issue, chatter=" +
+                chatter);
+        }
+        private static void ApplyPendingCommand()
+        {
+            if (s_pendingCommand == 0) return;
+            Robot bot = Bot();
+            if (bot == null || !Robot.GuidebotAlive)
+                return;
+            int n = s_pendingCommand;
+            s_pendingCommand = 0;
+            Debug.Log("[GuideBotCommands] re-issuing " +
+                "restored F4 command " + n);
+            if (n >= 101)
+                ExecuteWheelSector(n - 101 + 8);
+            else
+                Command(n);
+        }
         private static bool s_failed;
 
         internal static void EnsureDriver()
@@ -285,6 +330,14 @@ namespace GameMod
 
         internal static void Tick()
         {
+            try { ApplyPendingCommand(); }
+            catch (Exception ex)
+            {
+                Debug.Log("[GuideBotCommands] pending " +
+                    "command failed (fail open): " +
+                    ex.Message);
+                s_pendingCommand = 0;
+            }
             try { TickInner(); }
             catch (Exception ex)
             {
@@ -500,6 +553,8 @@ namespace GameMod
 
         private static void Command(int n)
         {
+            if (D3SaveSectionsCore.CommandKnown(n))
+                s_lastCommand = n;
             Robot bot = Bot();
             switch (n)
             {

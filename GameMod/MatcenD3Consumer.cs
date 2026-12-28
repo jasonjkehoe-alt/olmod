@@ -1,4 +1,5 @@
 using HarmonyLib;
+using Newtonsoft.Json.Linq;
 using Overload;
 using System;
 using System.Collections.Generic;
@@ -333,6 +334,121 @@ namespace GameMod
                 if (b.Matcen == matcen)
                     return b;
             return null;
+        }
+
+
+        // ---- Dec 28 unit2 S3: bound matcen counters --
+        // Stock m_total_spawns is the enemy re-farm
+        // counter; script cadence + activation ride
+        // along. Identity = name|pos.
+        private static string BoundKey(Bound b)
+        {
+            return D3SaveSectionsCore.Key(b.Record.Name,
+                b.Record.Pos.x, b.Record.Pos.y,
+                b.Record.Pos.z);
+        }
+        internal static JObject SnapshotJson()
+        {
+            try
+            {
+                if (s_bounds.Count == 0) return null;
+                var o = new JObject();
+                var arr = new JArray();
+                foreach (Bound b in s_bounds)
+                {
+                    if (b.Record == null ||
+                        b.Matcen == null)
+                        continue;
+                    var e = new JObject();
+                    e["key"] = BoundKey(b);
+                    e["name"] = b.Record.Name;
+                    e["total_spawns"] =
+                        TotalSpawns(b.Matcen);
+                    e["activated"] =
+                        b.Matcen.m_matcen_activated;
+                    e["script_controlled"] =
+                        b.ScriptControlled;
+                    e["next_rem_s"] =
+                        D3SaveSectionsCore.RelRemain(
+                            b.NextScriptSpawnAt,
+                            Time.time);
+                    e["cap_logged"] = b.CapLogged;
+                    arr.Add(e);
+                }
+                o["bounds"] = arr;
+                return o;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " snapshot failed " +
+                    "(fail open): " + ex.Message);
+                return null;
+            }
+        }
+        internal static void RestoreJson(JObject o,
+            out int restored, out int degraded)
+        {
+            restored = 0; degraded = 0;
+            if (o == null) { degraded = 1; return; }
+            try
+            {
+                var arr = o["bounds"] as JArray;
+                if (arr == null) return;
+                foreach (JToken tok in arr)
+                {
+                    JObject e = tok as JObject;
+                    if (e == null) { degraded++; continue; }
+                    string key = (string)e["key"];
+                    Bound b = null;
+                    foreach (Bound cand in s_bounds)
+                        if (cand.Record != null &&
+                            BoundKey(cand) == key)
+                            b = cand;
+                    if (b == null || b.Matcen == null)
+                    {
+                        degraded++;
+                        continue;
+                    }
+                    int total = e["total_spawns"] == null
+                        ? 0
+                        : e["total_spawns"].Value<int>();
+                    try
+                    {
+                        if (s_totalSpawnsField != null)
+                            s_totalSpawnsField.SetValue(
+                                b.Matcen, total);
+                    }
+                    catch (Exception) { degraded++; }
+                    if (e["activated"] != null)
+                        b.Matcen.m_matcen_activated =
+                            e["activated"].Value<bool>();
+                    b.ScriptControlled =
+                        e["script_controlled"] != null &&
+                        e["script_controlled"]
+                            .Value<bool>();
+                    float rem = e["next_rem_s"] == null
+                        ? -1f
+                        : e["next_rem_s"].Value<float>();
+                    b.NextScriptSpawnAt =
+                        D3SaveSectionsCore.AbsFromRemain(
+                            rem, Time.time);
+                    b.CapLogged = e["cap_logged"] != null &&
+                        e["cap_logged"].Value<bool>();
+                    restored++;
+                    Debug.Log(kTag + " [D3Reconcile] " +
+                        "bound " + key +
+                        " total_spawns=" + total +
+                        " activated=" +
+                        b.Matcen.m_matcen_activated +
+                        " script=" + b.ScriptControlled);
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " restore failed " +
+                    "(fail open): " + ex.Message);
+                degraded++;
+            }
         }
 
         internal static void StartLevel()

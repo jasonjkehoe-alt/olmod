@@ -103,20 +103,28 @@ namespace GameMod
                 return "LOAD_BETWEEN_LEVELS|between-levels " +
                     "save carries player loadout only";
             if (!liveSidecarValid)
-                return "REFUSE_LOUD|D3 sidecar missing/" +
-                    "mismatched for " + (liveLevel ?? "?") +
-                    " (" + (liveSidecarReason ?? "unknown") +
-                    ") -- refusing to load into stock " +
-                    "Overload content";
+                // Dec 28 unit2 (Jason: never refuse a
+                // save, Slot 1 class): soft-load loud,
+                // sections degrade per entity. Refusing
+                // bricked the save; stock-looking bots
+                // are visible and re-savable, a refused
+                // load is not recoverable in game.
+                return "LOAD_MIGRATED_SOFT|SOFT sidecar " +
+                    "missing/mismatched for " +
+                    (liveLevel ?? "?") + " (" +
+                    (liveSidecarReason ?? "unknown") +
+                    "); loading soft, D3 sections " +
+                    "degrade per entity";
             if (!hasD3State)
                 return "LOAD_LEGACY|legacy pre-v2 save: D3 " +
                     "bots/loadout restored, script/goal " +
                     "state approximated -- re-save to upgrade";
             if (!string.Equals(saveLevel, liveLevel,
                     StringComparison.OrdinalIgnoreCase))
-                return "REFUSE_LOUD|level_tag " +
-                    (saveLevel ?? "?") + " -> " +
-                    (liveLevel ?? "?");
+                return "LOAD_MIGRATED_SOFT|SOFT " +
+                    "level_tag " + (saveLevel ?? "?") +
+                    " -> " + (liveLevel ?? "?") +
+                    "; loading soft";
             if (!string.IsNullOrEmpty(saveSp) &&
                 string.Equals(saveSp, liveSp,
                     StringComparison.OrdinalIgnoreCase))
@@ -125,15 +133,19 @@ namespace GameMod
             if (!string.Equals(saveSource ?? "",
                     liveSource ?? "",
                     StringComparison.OrdinalIgnoreCase))
-                return "REFUSE_LOUD|source_d3l_sha256 " +
-                    "changed " + Short(saveSource) + " -> " +
+                return "LOAD_MIGRATED_SOFT|SOFT " +
+                    "source_d3l_sha256 changed " +
+                    Short(saveSource) + " -> " +
                     Short(liveSource) + " (different D3 " +
                     "level source; doors " + saveDoors +
-                    "->" + liveDoors + ", goals " + saveGoals +
-                    "->" + liveGoals + ")";
+                    "->" + liveDoors + ", goals " +
+                    saveGoals + "->" + liveGoals +
+                    "); loading soft, entities " +
+                    "re-derived";
             if (Math.Abs(saveScale - liveScale) > 0.000001)
-                return "REFUSE_LOUD|scale changed " +
-                    saveScale + " -> " + liveScale;
+                return "LOAD_MIGRATED_SOFT|SOFT scale " +
+                    "changed " + saveScale + " -> " +
+                    liveScale + "; loading soft";
             if (!string.Equals(saveManifest ?? "",
                     liveManifest ?? "",
                     StringComparison.OrdinalIgnoreCase))
@@ -207,6 +219,111 @@ namespace GameMod
         }
     }
 
+
+    // Pure S3-S5 section decisions (Dec 28 unit2;
+    // offline checkpoint harness driven, no Unity).
+    public static class D3SaveSectionsCore
+    {
+        // Absolute Time.time -> relative seconds.
+        // Sentinel <= -0.5 (spew/mode unset) stays -1.
+        public static float RelRemain(float absAt,
+            float now)
+        {
+            if (absAt <= -0.5f) return -1f;
+            float r = absAt - now;
+            return r < 0f ? 0f : r;
+        }
+        public static float AbsFromRemain(float remain,
+            float now)
+        {
+            return remain < 0f ? -1f : now + remain;
+        }
+        // No re-farm: total-ever cap already reached
+        // from restored counters alone.
+        public static bool CapDone(int produced,
+            int stockSpawns, int maxProd)
+        {
+            return maxProd > 0 &&
+                produced + stockSpawns >= maxProd;
+        }
+        public static float ClampFrac(float f)
+        {
+            if (float.IsNaN(f) || f < 0f) return 0f;
+            return f > 1f ? 1f : f;
+        }
+        // Door state 0 closed 1 opening 2 open
+        // 3 closing; invalid state derives from frac.
+        public static int DoorStateFor(float frac,
+            int state)
+        {
+            if (state >= 0 && state <= 3) return state;
+            float f = ClampFrac(frac);
+            return f <= 0f ? 0 : f >= 1f ? 2 : 1;
+        }
+        public static string Key(string name, float x,
+            float y, float z)
+        {
+            return (name ?? "?") + "|" +
+                x.ToString("0.0",
+                    System.Globalization.CultureInfo
+                        .InvariantCulture) + "," +
+                y.ToString("0.0",
+                    System.Globalization.CultureInfo
+                        .InvariantCulture) + "," +
+                z.ToString("0.0",
+                    System.Globalization.CultureInfo
+                        .InvariantCulture);
+        }
+        public static bool PhaseKnown(string phase,
+            string csv)
+        {
+            if (string.IsNullOrEmpty(phase) ||
+                string.IsNullOrEmpty(csv))
+                return false;
+            foreach (string p in csv.Split(','))
+                if (p == phase) return true;
+            return false;
+        }
+        // F4 1..8; wheel stock leftovers 101..104.
+        public static bool CommandKnown(int n)
+        {
+            return (n >= 1 && n <= 8) ||
+                (n >= 101 && n <= 104);
+        }
+        public static string LootEncode(int kind, int id,
+            int amount, float timer, string name)
+        {
+            return kind + "," + id + "," + amount + "," +
+                timer.ToString("0.###",
+                    System.Globalization.CultureInfo
+                        .InvariantCulture) + "," +
+                (name ?? "");
+        }
+        public static bool LootDecodeOk(string s,
+            out int kind, out int id, out int amount)
+        {
+            kind = id = amount = 0;
+            if (string.IsNullOrEmpty(s)) return false;
+            string[] p = s.Split(new[] { ',' }, 5);
+            if (p.Length < 4) return false;
+            return int.TryParse(p[0], out kind) &&
+                int.TryParse(p[1], out id) &&
+                int.TryParse(p[2], out amount) &&
+                kind >= 0 && kind <= 2 && amount >= 0;
+        }
+        // Checkpoint line per section; missing section
+        // (old save) is degraded, never a refusal.
+        public static string SectionVerdict(bool present,
+            int restored, int degraded)
+        {
+            if (!present)
+                return "restored=0 degraded=1 " +
+                    "(section absent, legacy heal)";
+            return "restored=" + restored +
+                " degraded=" + degraded;
+        }
+    }
+
     internal static class D3SaveState
     {
         internal const string kTag = "[D3SaveCompat]";
@@ -220,6 +337,16 @@ namespace GameMod
         internal static string RefusalMessage;
         // Migration shim state (LOAD_MIGRATED only).
         private static Dictionary<string, int> s_doorPortals;
+        // Dec 28 unit2 S3-S5: sections survive
+        // ClearPending("restore-complete") until both
+        // restore entry points (CompleteGameLoad +
+        // StartLevel postfix) had a chance -- order
+        // between them is engine-internal, consumers
+        // build in StartLevel postfixes, transient
+        // entities deserialize in CompleteGameLoad.
+        private static JObject s_sections;
+        private static string s_sectionsLevel;
+        private static int s_sectionCalls;
 
         internal static bool HasPendingRestore(string levelTag)
         {
@@ -228,6 +355,11 @@ namespace GameMod
                  string.IsNullOrEmpty(levelTag) ||
                  string.Equals(s_pendingLevel, levelTag,
                      StringComparison.OrdinalIgnoreCase));
+        }
+
+        internal static bool HasSectionsPending
+        {
+            get { return s_sections != null; }
         }
 
         internal static string PendingVerdict
@@ -259,6 +391,12 @@ namespace GameMod
             s_pendingLevel = null;
             s_verdict = null;
             s_doorPortals = null;
+            if (why != "restore-complete")
+            {
+                s_sections = null;
+                s_sectionsLevel = null;
+                s_sectionCalls = 0;
+            }
         }
 
         // ---- Compat fingerprint from sidecar Root ----
@@ -451,6 +589,46 @@ namespace GameMod
                 JObject vehicles = D3Vehicles.SnapshotJson();
                 if (vehicles != null)
                     state["vehicles"] = vehicles;
+                // Dec 28 unit2 S3-S5 additive sections
+                // (schema stays 2; old DLL ignores them,
+                // new DLL on old save degrades loud).
+                JObject matcen = MatcenProduction
+                    .SnapshotJson();
+                JObject bounds = MatcenD3Consumer
+                    .SnapshotJson();
+                if (bounds != null && matcen != null)
+                    matcen["bounds"] = bounds["bounds"];
+                if (matcen != null)
+                    state["matcen_prod"] = matcen;
+                JObject thieves = ThiefSteal.SnapshotJson();
+                if (thieves != null)
+                    state["thieves"] = thieves;
+                JObject doors = CircularDoorPatch
+                    .SnapshotJson();
+                if (doors != null)
+                {
+                    JObject ff = ForcefieldGates
+                        .SnapshotJson();
+                    if (ff != null)
+                        doors["forcefields"] =
+                            ff["forcefields"];
+                    state["doors_custom"] = doors;
+                }
+                var chains = new JObject();
+                JObject rescue = RescueChain.SnapshotJson();
+                if (rescue != null)
+                    chains["rescue"] = rescue;
+                JObject vat = VatChain.SnapshotJson();
+                if (vat != null) chains["vat"] = vat;
+                JObject lightning = LightningChain
+                    .SnapshotJson();
+                if (lightning != null)
+                    chains["lightning"] = lightning;
+                if (chains.Count > 0)
+                    state["chains"] = chains;
+                JObject glass = GlassGuard.SnapshotJson();
+                if (glass != null)
+                    state["glass"] = glass;
                 JObject ss = state["script_state"] as JObject;
                 var world = new JObject();
                 if (ss != null)
@@ -550,7 +728,9 @@ namespace GameMod
                     if (item == null ||
                         item.gameObject == null ||
                         item.gameObject.scene.name == null ||
-                        item.transform == null)
+                        item.transform == null ||
+                        item.gameObject.name ==
+                            "D3ThiefLoot")
                         continue;
                     D3EntityTag tag =
                         item.gameObject
@@ -617,6 +797,8 @@ namespace GameMod
             p["sec_selected"] = ssel;
             p["afterburner"] =
                 AfterburnerPickup.CampaignCollected;
+            p["rapidfire_rem_s"] =
+                D3Rapidfire.RemainingSeconds;
             p["counters"] = new JArray(
                 D3PickupCoverage.CampaignSnapshotCounters());
             p["mission"] = new JArray(
@@ -633,6 +815,10 @@ namespace GameMod
             var g = new JObject();
             try
             {
+                g["command"] =
+                    GuideBotCommands.LastCommand;
+                g["chatter"] =
+                    GuideBotCommands.ChatterEnabled;
                 g["phase"] =
                     GuidebotGoalRouter.Phase.ToString();
                 g["goal_index"] =
@@ -956,7 +1142,11 @@ namespace GameMod
                 }
                 s_verdict = code;
                 s_legacyNoticePending =
-                    code == "LOAD_LEGACY";
+                    code == "LOAD_LEGACY" ||
+                    code == "LOAD_MIGRATED_SOFT";
+                s_sections = type == 1 ? null : state;
+                s_sectionsLevel = levelTag;
+                s_sectionCalls = 0;
                 if (state != null && type != 1)
                 {
                     s_pending = state;
@@ -1006,14 +1196,15 @@ namespace GameMod
                 if (s_legacyNoticePending)
                 {
                     s_legacyNoticePending = false;
-                    Debug.Log(kTag + " LEGACY PRE-V2 SAVE: " +
-                        "D3 BOTS RESTORED; SCRIPT/GOAL " +
-                        "STATE APPROXIMATED -- RE-SAVE TO " +
+                    Debug.Log(kTag + " SOFT/LEGACY SAVE " +
+                        "verdict=" + s_verdict + ": D3 " +
+                        "STATE RESTORED SOFT, DEGRADED " +
+                        "SECTIONS LOGGED -- RE-SAVE TO " +
                         "UPGRADE.");
                     try
                     {
                         GameplayManager.AddHUDMessage(
-                            "LEGACY SAVE: RE-SAVE TO " +
+                            "SOFT SAVE LOAD: RE-SAVE TO " +
                             "UPGRADE SAVE STATE", -1, true);
                     }
                     catch (Exception) { }
@@ -1044,6 +1235,7 @@ namespace GameMod
                             : gb["phase"].ToString(),
                         gb["goal_index"] == null ? -1
                             : gb["goal_index"].Value<int>());
+                ApplySections("complete-load");
                 Debug.Log(kTag + " D3State v2 restored " +
                     "verdict=" + s_verdict + " level=" +
                     s_pendingLevel);
@@ -1055,6 +1247,145 @@ namespace GameMod
             {
                 Debug.Log(kTag + " restore failed (fail " +
                     "open): " + ex);
+            }
+        }
+
+
+        // Dec 28 unit2 S3-S5 restore. Called from
+        // CompleteGameLoad postfix and StartLevel
+        // postfix (688, after 8xx consumers); each
+        // consumer restore is idempotent, degraded
+        // counts shrink on the second call once its
+        // entities exist. Consumed after a clean call
+        // or both calls -- a later fresh StartLevel
+        // never reapplies a stale save's sections.
+        internal static void ApplySections(string why)
+        {
+            if (s_sections == null) return;
+            s_sectionCalls++;
+            bool finalCall = s_sectionCalls >= 2;
+            int degradedTotal = 0;
+            try
+            {
+                JObject matcen = s_sections["matcen_prod"]
+                    as JObject;
+                int r = 0, d = 0;
+                if (matcen != null)
+                {
+                    MatcenProduction.RestoreJson(matcen,
+                        out r, out d);
+                    int r2, d2;
+                    MatcenD3Consumer.RestoreJson(matcen,
+                        out r2, out d2);
+                    r += r2; d += d2;
+                }
+                else d = 1;
+                degradedTotal += d;
+                Debug.Log(kTag + " [D3Reconcile] " +
+                    "matcen_prod " +
+                    D3SaveSectionsCore.SectionVerdict(
+                        matcen != null, r, d) +
+                    " (" + why + ")");
+                JObject thieves = s_sections["thieves"]
+                    as JObject;
+                r = 0; d = 0;
+                if (thieves != null)
+                    ThiefSteal.RestoreJson(thieves,
+                        finalCall, out r, out d);
+                else d = 1;
+                degradedTotal += d;
+                Debug.Log(kTag + " [D3Reconcile] thieves " +
+                    D3SaveSectionsCore.SectionVerdict(
+                        thieves != null, r, d) +
+                    " (" + why + ")");
+                JObject doors = s_sections["doors_custom"]
+                    as JObject;
+                r = 0; d = 0;
+                if (doors != null)
+                {
+                    CircularDoorPatch.RestoreJson(doors,
+                        out r, out d);
+                    int r2, d2;
+                    ForcefieldGates.RestoreJson(doors,
+                        out r2, out d2);
+                    r += r2; d += d2;
+                }
+                else d = 1;
+                degradedTotal += d;
+                Debug.Log(kTag + " [D3Reconcile] " +
+                    "doors_custom " +
+                    D3SaveSectionsCore.SectionVerdict(
+                        doors != null, r, d) +
+                    " (" + why + ")");
+                JObject chains = s_sections["chains"]
+                    as JObject;
+                r = 0; d = 0;
+                if (chains != null)
+                {
+                    int r2, d2;
+                    RescueChain.RestoreJson(
+                        chains["rescue"] as JObject,
+                        out r2, out d2);
+                    r += r2; d += d2;
+                    VatChain.RestoreJson(
+                        chains["vat"] as JObject,
+                        out r2, out d2);
+                    r += r2; d += d2;
+                    LightningChain.RestoreJson(
+                        chains["lightning"] as JObject,
+                        out r2, out d2);
+                    r += r2; d += d2;
+                }
+                else d = 1;
+                degradedTotal += d;
+                Debug.Log(kTag + " [D3Reconcile] chains " +
+                    D3SaveSectionsCore.SectionVerdict(
+                        chains != null, r, d) +
+                    " (" + why + ")");
+                JObject glass = s_sections["glass"]
+                    as JObject;
+                r = 0; d = 0;
+                if (glass != null)
+                    GlassGuard.RestoreJson(glass,
+                        out r, out d);
+                else d = 1;
+                degradedTotal += d;
+                Debug.Log(kTag + " [D3Reconcile] glass " +
+                    D3SaveSectionsCore.SectionVerdict(
+                        glass != null, r, d) +
+                    " (" + why + ")");
+                JObject gb = s_sections["guidebot"]
+                    as JObject;
+                if (gb != null && gb["command"] != null)
+                    GuideBotCommands.RestoreCommand(
+                        gb["command"].Value<int>(),
+                        gb["chatter"] == null ||
+                        gb["chatter"].Value<bool>());
+                JObject player = s_sections["player"]
+                    as JObject;
+                if (player != null &&
+                    player["rapidfire_rem_s"] != null)
+                    D3Rapidfire.RestoreRemaining(
+                        player["rapidfire_rem_s"]
+                            .Value<float>());
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " sections restore " +
+                    "failed (fail open, " + why + "): " +
+                    ex);
+                degradedTotal++;
+            }
+            if (finalCall || degradedTotal == 0)
+            {
+                Debug.Log(kTag + " [D3Reconcile] " +
+                    "sections consumed level=" +
+                    s_sectionsLevel + " calls=" +
+                    s_sectionCalls + " degraded=" +
+                    degradedTotal);
+                s_sections = null;
+                s_sectionsLevel = null;
+                s_sectionCalls = 0;
             }
         }
 
@@ -1416,6 +1747,22 @@ namespace GameMod
         {
             try { D3SaveState.TagSceneEntities(); }
             catch (Exception) { }
+            // Dec 28 unit2: second sections entry
+            // (consumers built by now); fresh start
+            // resets the GuideBot F4 command instead.
+            try
+            {
+                if (D3SaveState.HasSectionsPending)
+                    D3SaveState.ApplySections(
+                        "startlevel");
+                else
+                    GuideBotCommands.ResetForLevel();
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[D3SaveCompat] sections " +
+                    "startlevel failed: " + ex.Message);
+            }
         }
     }
 

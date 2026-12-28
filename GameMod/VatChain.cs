@@ -460,6 +460,131 @@ namespace GameMod
             Debug.Log(kTag + " HUD: " + msg);
         }
 
+
+        // Dec 28 unit2 S5: chain phase persistence.
+        internal static JObject SnapshotJson()
+        {
+            try
+            {
+                if (s_spec == null) return null;
+                var o = new JObject();
+                o["phase"] = s_phase.ToString();
+                o["timer_s"] = s_timer;
+                o["drop_vel"] = s_dropVel;
+                o["ball_spawned"] = s_ballSpawned;
+                o["spud_spawned"] = s_spudSpawned;
+                o["crossed"] = s_crossed;
+                o["over_vat_prompted"] =
+                    s_overVatPrompted;
+                if (s_spud != null)
+                {
+                    Vector3 p = s_spud.transform.position;
+                    o["spud_pos"] =
+                        new JArray(p.x, p.y, p.z);
+                }
+                if (s_capsule != null)
+                {
+                    Vector3 p =
+                        s_capsule.transform.position;
+                    o["capsule_pos"] =
+                        new JArray(p.x, p.y, p.z);
+                }
+                return o;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " snapshot failed " +
+                    "(fail open): " + ex.Message);
+                return null;
+            }
+        }
+        internal static void RestoreJson(JObject o,
+            out int restored, out int degraded)
+        {
+            restored = 0; degraded = 0;
+            if (o == null) return;
+            try
+            {
+                if (s_spec == null)
+                {
+                    degraded = 1;
+                    return;
+                }
+                string phase = (string)o["phase"];
+                if (!D3SaveSectionsCore.PhaseKnown(phase,
+                        "Idle,Producing,ToBall,Carry," +
+                        "Dropping,Contaminated,Resetting"))
+                {
+                    degraded = 1;
+                    return;
+                }
+                s_phase = (Phase)Enum.Parse(
+                    typeof(Phase), phase);
+                s_timer = Flt(o, "timer_s", 0f);
+                s_dropVel = Flt(o, "drop_vel", 0f);
+                s_ballSpawned =
+                    o["ball_spawned"] != null &&
+                    o["ball_spawned"].Value<bool>();
+                s_spudSpawned =
+                    o["spud_spawned"] != null &&
+                    o["spud_spawned"].Value<bool>();
+                s_crossed = o["crossed"] != null &&
+                    o["crossed"].Value<bool>();
+                s_overVatPrompted =
+                    o["over_vat_prompted"] != null &&
+                    o["over_vat_prompted"].Value<bool>();
+                // Rebuild actors the phase needs.
+                if (s_spud != null)
+                {
+                    UnityEngine.Object.Destroy(s_spud);
+                    s_spud = null;
+                }
+                if (s_capsule != null)
+                {
+                    UnityEngine.Object.Destroy(s_capsule);
+                    s_capsule = null;
+                }
+                bool needCapsule = s_ballSpawned &&
+                    s_phase != Phase.Contaminated &&
+                    s_phase != Phase.Idle;
+                bool needSpud = s_spudSpawned &&
+                    (s_phase == Phase.ToBall ||
+                     s_phase == Phase.Carry);
+                if (needCapsule)
+                    s_capsule = BuildActor(
+                        "chemicalbarrel", "VatCapsule",
+                        o["capsule_pos"] != null
+                            ? Pos(o["capsule_pos"])
+                            : s_spec.Ball);
+                if (needSpud)
+                    s_spud = BuildActor("chemicaldroid",
+                        "VatSpud",
+                        o["spud_pos"] != null
+                            ? Pos(o["spud_pos"])
+                            : s_spec.Spawn);
+                TiltLever(s_startLever,
+                    s_phase == Phase.Idle ||
+                    s_phase == Phase.Contaminated
+                        ? 0f : -35f);
+                TiltLever(s_killLever,
+                    s_phase == Phase.Dropping ||
+                    s_phase == Phase.Contaminated
+                        ? -35f : 0f);
+                restored = 1;
+                Debug.Log(kTag + " [D3Reconcile] vat " +
+                    "phase=" + s_phase + " timer=" +
+                    s_timer.ToString("F1") +
+                    " spud=" + (s_spud != null) +
+                    " capsule=" + (s_capsule != null));
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " restore failed " +
+                    "(fail open): " + ex.Message);
+                degraded = 1;
+            }
+        }
+
         // Returns false to swallow damage to a vat switch.
         internal static bool OnDamage(Destroyable instance,
             DamageInfo di)

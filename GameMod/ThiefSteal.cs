@@ -1,4 +1,5 @@
 using HarmonyLib;
+using Newtonsoft.Json.Linq;
 using Overload;
 using System;
 using System.Collections.Generic;
@@ -348,6 +349,394 @@ namespace GameMod
             {
                 Debug.Log(kTag + " OnLatched failed "
                     + "(fail open): " + ex.Message);
+            }
+        }
+
+
+        // ---- Dec 28 unit2 S4: thief loot persistence --
+        // Loot/mode/timers per thief (custom_name +
+        // gname + pos identity), dropped loot with its
+        // return payload, automap/headlight stolen
+        // flags. Restore replaces same-process state
+        // silently (ClearAll would return the loot to
+        // the player -- the save is the truth).
+        private static JObject LootJson(Stolen s)
+        {
+            var e = new JObject();
+            e["kind"] = s.Kind;
+            e["id"] = s.Id;
+            e["amount"] = s.Amount;
+            e["timer"] = s.Timer;
+            e["name"] = s.Name;
+            e["enc"] = D3SaveSectionsCore.LootEncode(
+                s.Kind, s.Id, s.Amount, s.Timer, s.Name);
+            return e;
+        }
+        private static Stolen LootFrom(JObject e)
+        {
+            if (e == null) return null;
+            int kind, id, amount;
+            string enc = (string)e["enc"];
+            if (enc != null &&
+                !D3SaveSectionsCore.LootDecodeOk(enc,
+                    out kind, out id, out amount))
+                return null;
+            return new Stolen
+            {
+                Kind = e["kind"] == null ? 0
+                    : e["kind"].Value<int>(),
+                Id = e["id"] == null ? 0
+                    : e["id"].Value<int>(),
+                Amount = e["amount"] == null ? 0
+                    : e["amount"].Value<int>(),
+                Timer = e["timer"] == null ? 0f
+                    : e["timer"].Value<float>(),
+                Name = (string)e["name"],
+            };
+        }
+        internal static JObject SnapshotJson()
+        {
+            try
+            {
+                bool anyLoot = s_dropped.Count > 0;
+                foreach (KeyValuePair<int, ThiefState> kv
+                         in s_thieves)
+                    if (kv.Value.Loot.Count > 0 ||
+                        kv.Value.Super)
+                        anyLoot = true;
+                if (s_thieves.Count == 0 && !anyLoot)
+                    return null;
+                var o = new JObject();
+                o["v"] = 1;
+                o["automap_stolen"] = s_automapStolen;
+                if (s_automapSnapshot != null)
+                {
+                    var bits = new System.Text
+                        .StringBuilder();
+                    foreach (bool b in s_automapSnapshot)
+                        bits.Append(b ? '1' : '0');
+                    o["automap_bits"] = bits.ToString();
+                }
+                o["headlight_stolen"] = s_headlightStolen;
+                var arr = new JArray();
+                foreach (KeyValuePair<int, ThiefState> kv
+                         in s_thieves)
+                {
+                    ThiefState st = kv.Value;
+                    var e = new JObject();
+                    e["super"] = st.Super;
+                    e["gname"] = st.Super
+                        ? "superthief" : "Thiefbot";
+                    string custom = null;
+                    Vector3 pos = st.LastPos;
+                    if (st.Robot != null &&
+                        st.Robot.gameObject != null)
+                    {
+                        pos = st.Robot.transform.position;
+                        D3EntityTag tag = st.Robot
+                            .gameObject
+                            .GetComponent<D3EntityTag>();
+                        if (tag != null)
+                            custom = tag.CustomName;
+                    }
+                    e["custom_name"] = custom;
+                    e["pos"] = new JArray(pos.x, pos.y,
+                        pos.z);
+                    e["mode"] = st.Mode;
+                    e["mode_rem_s"] =
+                        D3SaveSectionsCore.RelRemain(
+                            st.ModeUntil, Time.time);
+                    e["rearm_rem_s"] =
+                        D3SaveSectionsCore.RelRemain(
+                            st.RearmAt, Time.time);
+                    e["spew_rem_s"] =
+                        D3SaveSectionsCore.RelRemain(
+                            st.SpewAt, Time.time);
+                    e["last_hp"] = st.LastHp;
+                    var loot = new JArray();
+                    foreach (Stolen s in st.Loot)
+                        loot.Add(LootJson(s));
+                    e["loot"] = loot;
+                    arr.Add(e);
+                }
+                o["states"] = arr;
+                var darr = new JArray();
+                foreach (Dropped d in s_dropped)
+                {
+                    if (d.Go == null) continue;
+                    var e = new JObject();
+                    Vector3 pos = d.Go.transform.position;
+                    e["pos"] = new JArray(pos.x, pos.y,
+                        pos.z);
+                    e["loot"] = LootJson(d.Loot);
+                    darr.Add(e);
+                }
+                o["dropped"] = darr;
+                return o;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " snapshot failed " +
+                    "(fail open): " + ex.Message);
+                return null;
+            }
+        }
+        private static Robot FindThiefRobot(string gname,
+            string custom, Vector3 pos)
+        {
+            Robot best = null;
+            float bestDist = float.MaxValue;
+            Robot[] robots =
+                Resources.FindObjectsOfTypeAll<Robot>();
+            if (robots == null) return null;
+            foreach (Robot r in robots)
+            {
+                if (r == null || r.gameObject == null ||
+                    r.gameObject.scene.name == null ||
+                    r.m_is_guide_bot || r.m_dying ||
+                    r.m_hp <= 0f ||
+                    !r.gameObject.activeInHierarchy)
+                    continue;
+                D3EntityTag tag = r.gameObject
+                    .GetComponent<D3EntityTag>();
+                bool gnameMatch = tag != null &&
+                    string.Equals(tag.Gname, gname,
+                        StringComparison
+                            .OrdinalIgnoreCase);
+                bool customMatch = custom != null &&
+                    tag != null &&
+                    string.Equals(tag.CustomName, custom,
+                        StringComparison
+                            .OrdinalIgnoreCase);
+                string n = r.gameObject.name == null
+                    ? "" : r.gameObject.name
+                        .ToLowerInvariant();
+                bool nameMatch = n.Contains("thief");
+                if (!gnameMatch && !customMatch &&
+                    !nameMatch)
+                    continue;
+                float d = Vector3.Distance(
+                    r.transform.position, pos);
+                if (customMatch) d -= 1000f;
+                else if (gnameMatch) d -= 100f;
+                if (d < bestDist)
+                {
+                    bestDist = d;
+                    best = r;
+                }
+            }
+            return best;
+        }
+        internal static void RestoreJson(JObject o,
+            bool finalCall, out int restored,
+            out int degraded)
+        {
+            restored = 0; degraded = 0;
+            if (o == null) { degraded = 1; return; }
+            try
+            {
+                // Silent replace: no loot return.
+                foreach (Dropped d in s_dropped)
+                    if (d.Go != null)
+                        UnityEngine.Object.Destroy(d.Go);
+                s_dropped.Clear();
+                s_thieves.Clear();
+                s_spewCleanup.Clear();
+                s_automapStolen =
+                    o["automap_stolen"] != null &&
+                    o["automap_stolen"].Value<bool>();
+                s_headlightStolen =
+                    o["headlight_stolen"] != null &&
+                    o["headlight_stolen"].Value<bool>();
+                string bits = (string)o["automap_bits"];
+                if (bits != null)
+                {
+                    s_automapSnapshot =
+                        new bool[bits.Length];
+                    for (int i = 0; i < bits.Length; i++)
+                        s_automapSnapshot[i] =
+                            bits[i] == '1';
+                    if (s_automapStolen)
+                    {
+                        Automap map =
+                            GameplayManager.m_automap;
+                        if (map != null &&
+                            map.RuntimeChunk != null)
+                            foreach (var chunk in
+                                     map.RuntimeChunk)
+                                if (chunk != null)
+                                    chunk.VisibleOnMap =
+                                        false;
+                    }
+                }
+                if (s_headlightStolen)
+                {
+                    Player player =
+                        GameManager.m_local_player;
+                    if (player != null)
+                    {
+                        player.m_unlock_headlight = false;
+                        if (player.c_player_ship != null)
+                            player.c_player_ship
+                                .DeactivateHeadlights();
+                    }
+                }
+                var arr = o["states"] as JArray;
+                if (arr != null)
+                    foreach (JToken tok in arr)
+                    {
+                        JObject e = tok as JObject;
+                        if (e == null)
+                        {
+                            degraded++;
+                            continue;
+                        }
+                        string gname = (string)e["gname"]
+                            ?? "Thiefbot";
+                        string custom =
+                            (string)e["custom_name"];
+                        Vector3 pos = Vector3.zero;
+                        var pa = e["pos"] as JArray;
+                        if (pa != null && pa.Count >= 3)
+                            pos = new Vector3(
+                                pa[0].Value<float>(),
+                                pa[1].Value<float>(),
+                                pa[2].Value<float>());
+                        var loot = new List<Stolen>();
+                        var larr = e["loot"] as JArray;
+                        if (larr != null)
+                            foreach (JToken lt in larr)
+                            {
+                                Stolen s = LootFrom(
+                                    lt as JObject);
+                                if (s != null) loot.Add(s);
+                                else degraded++;
+                            }
+                        Robot robot = FindThiefRobot(
+                            gname, custom, pos);
+                        if (robot == null)
+                        {
+                            degraded++;
+                            if (finalCall)
+                            {
+                                // Never vanish: thief
+                                // gone at load, gear
+                                // returns to player.
+                                foreach (Stolen s in loot)
+                                    ReturnLoot(s);
+                                if (loot.Count > 0)
+                                    Debug.Log(kTag +
+                                        " [D3Reconcile] " +
+                                        "thief " + gname +
+                                        " not found at " +
+                                        "load; returned " +
+                                        loot.Count +
+                                        " loot item(s)");
+                            }
+                            continue;
+                        }
+                        OnLatched(robot, gname);
+                        ThiefState st;
+                        if (!s_thieves.TryGetValue(
+                                robot.GetInstanceID(),
+                                out st))
+                        {
+                            degraded++;
+                            continue;
+                        }
+                        st.Loot.Clear();
+                        st.Loot.AddRange(loot);
+                        st.Mode = e["mode"] == null ? 0
+                            : e["mode"].Value<int>();
+                        st.ModeUntil =
+                            D3SaveSectionsCore
+                                .AbsFromRemain(
+                                    e["mode_rem_s"] == null
+                                        ? -1f
+                                        : e["mode_rem_s"]
+                                            .Value<float>(),
+                                    Time.time);
+                        st.RearmAt = Time.time +
+                            Math.Max(0f,
+                                e["rearm_rem_s"] == null
+                                    ? 0f
+                                    : e["rearm_rem_s"]
+                                        .Value<float>());
+                        st.SpewAt =
+                            D3SaveSectionsCore
+                                .AbsFromRemain(
+                                    e["spew_rem_s"] == null
+                                        ? -1f
+                                        : e["spew_rem_s"]
+                                            .Value<float>(),
+                                    Time.time);
+                        st.LastHp = e["last_hp"] == null
+                            ? -1f
+                            : e["last_hp"].Value<float>();
+                        st.LastPos =
+                            robot.transform.position;
+                        st.HasLastPos = true;
+                        restored++;
+                        Debug.Log(kTag +
+                            " [D3Reconcile] thief " +
+                            gname + " custom=" +
+                            (custom ?? "-") + " loot=" +
+                            loot.Count + " mode=" +
+                            st.Mode);
+                    }
+                // Dropped loot: kill strays stock
+                // deserialize may have respawned, then
+                // respawn with return payload.
+                Item[] items =
+                    Resources.FindObjectsOfTypeAll<Item>();
+                if (items != null)
+                    foreach (Item item in items)
+                        if (item != null &&
+                            item.gameObject != null &&
+                            item.gameObject.name ==
+                                "D3ThiefLoot" &&
+                            item.gameObject.scene.name !=
+                                null)
+                            UnityEngine.Object.Destroy(
+                                item.gameObject);
+                var darr = o["dropped"] as JArray;
+                if (darr != null)
+                    foreach (JToken tok in darr)
+                    {
+                        JObject e = tok as JObject;
+                        if (e == null)
+                        {
+                            degraded++;
+                            continue;
+                        }
+                        Stolen s = LootFrom(
+                            e["loot"] as JObject);
+                        var pa = e["pos"] as JArray;
+                        if (s == null || pa == null ||
+                            pa.Count < 3)
+                        {
+                            degraded++;
+                            continue;
+                        }
+                        Vector3 pos = new Vector3(
+                            pa[0].Value<float>(),
+                            pa[1].Value<float>(),
+                            pa[2].Value<float>());
+                        if (SpawnDrop(s, pos))
+                            restored++;
+                        else
+                        {
+                            ReturnLoot(s);
+                            degraded++;
+                        }
+                    }
+                EnsureTicker();
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " restore failed " +
+                    "(fail open): " + ex.Message);
+                degraded++;
             }
         }
 

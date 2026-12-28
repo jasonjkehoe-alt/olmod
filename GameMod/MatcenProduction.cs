@@ -1,4 +1,5 @@
 using HarmonyLib;
+using Newtonsoft.Json.Linq;
 using Overload;
 using System;
 using System.Collections.Generic;
@@ -405,6 +406,183 @@ namespace GameMod
                     s_producers.Count + " rotations=" +
                     s_rotations.Count + " level=" +
                     (data.LevelTag ?? "?"));
+        }
+
+
+        // ---- Dec 28 unit2 S3: production counters ----
+        // Cursor/Produced/PendingSlot/Done + relative
+        // NextAt per producer, rotation cursor per
+        // enemy rotation. Identity = name|pos (stable
+        // across reconverts that keep the matcen).
+        private static string ProdKey(
+            D3Sidecar.MatcenRecord rec)
+        {
+            return D3SaveSectionsCore.Key(rec.Name,
+                rec.Pos.x, rec.Pos.y, rec.Pos.z);
+        }
+        internal static JObject SnapshotJson()
+        {
+            try
+            {
+                if (s_producers.Count == 0 &&
+                    s_rotations.Count == 0)
+                    return null;
+                var o = new JObject();
+                o["v"] = 1;
+                var arr = new JArray();
+                foreach (Producer p in s_producers)
+                {
+                    var e = new JObject();
+                    e["key"] = ProdKey(p.Record);
+                    e["name"] = p.Record.Name;
+                    e["cursor"] = p.Cursor;
+                    e["produced"] = p.Produced;
+                    e["pending_slot"] = p.PendingSlot;
+                    e["next_rem_s"] =
+                        D3SaveSectionsCore.RelRemain(
+                            p.NextAt, Time.time);
+                    e["done"] = p.Done;
+                    e["cap_logged"] = p.CapLogged;
+                    arr.Add(e);
+                }
+                o["producers"] = arr;
+                var rarr = new JArray();
+                foreach (Rotation r in s_rotations)
+                {
+                    var e = new JObject();
+                    e["key"] = ProdKey(r.Record);
+                    e["name"] = r.Record.Name;
+                    e["cursor"] = r.Cursor;
+                    rarr.Add(e);
+                }
+                o["rotations"] = rarr;
+                return o;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " snapshot failed " +
+                    "(fail open): " + ex.Message);
+                return null;
+            }
+        }
+        internal static void RestoreJson(JObject o,
+            out int restored, out int degraded)
+        {
+            restored = 0; degraded = 0;
+            if (o == null) { degraded = 1; return; }
+            try
+            {
+                var parr = o["producers"] as JArray;
+                if (parr != null)
+                    foreach (JToken tok in parr)
+                    {
+                        JObject e = tok as JObject;
+                        if (e == null) { degraded++; continue; }
+                        string key = (string)e["key"];
+                        Producer p = null;
+                        foreach (Producer cand in s_producers)
+                            if (ProdKey(cand.Record) == key)
+                                p = cand;
+                        if (p == null) { degraded++; continue; }
+                        p.Cursor = e["cursor"] == null ? 0
+                            : e["cursor"].Value<int>();
+                        p.Produced = e["produced"] == null
+                            ? 0 : e["produced"].Value<int>();
+                        p.PendingSlot =
+                            e["pending_slot"] == null ? -1
+                            : e["pending_slot"].Value<int>();
+                        float rem = e["next_rem_s"] == null
+                            ? 0f
+                            : e["next_rem_s"].Value<float>();
+                        p.NextAt = Time.time +
+                            Math.Max(0f, rem);
+                        p.Done = e["done"] != null &&
+                            e["done"].Value<bool>();
+                        p.CapLogged =
+                            e["cap_logged"] != null &&
+                            e["cap_logged"].Value<bool>();
+                        if (D3SaveSectionsCore.CapDone(
+                                p.Produced, 0,
+                                p.Record.MaxProd))
+                            p.Done = true;
+                        RebindAlive(p);
+                        restored++;
+                        Debug.Log(kTag + " [D3Reconcile] " +
+                            "producer " + key +
+                            " produced=" + p.Produced +
+                            " cursor=" + p.Cursor +
+                            " pending=" + p.PendingSlot +
+                            " done=" + p.Done +
+                            " alive=" + p.Alive.Count);
+                    }
+                var rarr = o["rotations"] as JArray;
+                if (rarr != null)
+                    foreach (JToken tok in rarr)
+                    {
+                        JObject e = tok as JObject;
+                        if (e == null) { degraded++; continue; }
+                        string key = (string)e["key"];
+                        Rotation r = null;
+                        foreach (Rotation cand in s_rotations)
+                            if (ProdKey(cand.Record) == key)
+                                r = cand;
+                        if (r == null) { degraded++; continue; }
+                        r.Cursor = e["cursor"] == null ? 0
+                            : e["cursor"].Value<int>();
+                        restored++;
+                    }
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " restore failed " +
+                    "(fail open): " + ex.Message);
+                degraded++;
+            }
+        }
+        // Alive powerups ride the stock item save;
+        // rebind them so per-slot alive caps hold.
+        private static void RebindAlive(Producer p)
+        {
+            p.Alive.Clear();
+            try
+            {
+                Item[] items =
+                    Resources.FindObjectsOfTypeAll<Item>();
+                if (items == null) return;
+                foreach (Item item in items)
+                {
+                    if (item == null ||
+                        item.gameObject == null ||
+                        item.gameObject.scene.name == null ||
+                        !item.gameObject.activeInHierarchy)
+                        continue;
+                    if (Vector3.Distance(
+                            item.transform.position,
+                            p.Record.Pos) > 5f)
+                        continue;
+                    string slotName = null;
+                    PickupIdentity.Bound bound =
+                        PickupIdentity.ForItem(item);
+                    if (bound != null &&
+                        bound.Record != null)
+                        slotName = bound.Record.D3Name;
+                    bool known = false;
+                    foreach (D3Sidecar.ProdSlot s in p.Slots)
+                        if (s.Name == slotName)
+                            known = true;
+                    if (!known &&
+                        item.gameObject.name !=
+                            "D3MatcenPowerup")
+                        continue;
+                    if (!known && p.Slots.Count > 0)
+                        slotName = p.Slots[0].Name;
+                    p.Alive.Add(new Spawned
+                    {
+                        Item = item, Name = slotName,
+                    });
+                }
+            }
+            catch (Exception) { }
         }
 
         private static void RegisterProducer(

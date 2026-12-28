@@ -96,6 +96,7 @@
 // exception in the postfix), the slab behaves exactly as it does today.
 
 using HarmonyLib;
+using Newtonsoft.Json.Linq;
 using Overload;
 using UnityEngine;
 
@@ -238,6 +239,132 @@ namespace GameMod
                     // Never break level load: no disc is better than no level.
                     Debug.Log("[CircularDoor] StartLevel scan failed (fail open): " + ex.ToString());
                 }
+            }
+        }
+
+
+        // Dec 28 unit2 S5: prop/circular door phase.
+        // Identity = name + closed pos; frac/state/
+        // locked/stay-timer restore exact (lock also
+        // rides script door_locked; this wins last).
+        internal static Newtonsoft.Json.Linq.JObject
+            SnapshotJson()
+        {
+            try
+            {
+                CircularDoorController[] all =
+                    UnityEngine.Object.FindObjectsOfType<
+                        CircularDoorController>();
+                if (all == null || all.Length == 0)
+                    return null;
+                var o = new Newtonsoft.Json.Linq.JObject();
+                o["v"] = 1;
+                var arr =
+                    new Newtonsoft.Json.Linq.JArray();
+                foreach (CircularDoorController ctl in all)
+                {
+                    if (ctl == null ||
+                        ctl.gameObject == null)
+                        continue;
+                    var e =
+                        new Newtonsoft.Json.Linq.JObject();
+                    e["name"] = ctl.gameObject.name;
+                    Vector3 pos = ctl.ClosedPosition;
+                    e["pos"] =
+                        new Newtonsoft.Json.Linq.JArray(
+                            pos.x, pos.y, pos.z);
+                    e["frac"] = ctl.Fraction;
+                    e["state"] = ctl.DoorState;
+                    e["locked"] = ctl.Locked;
+                    e["far_timer_s"] = ctl.FarTimer;
+                    arr.Add(e);
+                }
+                o["doors"] = arr;
+                return o;
+            }
+            catch (System.Exception ex)
+            {
+                Debug.Log("[CircularDoor] snapshot " +
+                    "failed (fail open): " + ex.Message);
+                return null;
+            }
+        }
+        internal static void RestoreJson(
+            Newtonsoft.Json.Linq.JObject o,
+            out int restored, out int degraded)
+        {
+            restored = 0; degraded = 0;
+            if (o == null) { degraded = 1; return; }
+            try
+            {
+                var arr = o["doors"] as
+                    Newtonsoft.Json.Linq.JArray;
+                if (arr == null) return;
+                CircularDoorController[] all =
+                    UnityEngine.Object.FindObjectsOfType<
+                        CircularDoorController>();
+                foreach (Newtonsoft.Json.Linq.JToken tok
+                         in arr)
+                {
+                    var e = tok as
+                        Newtonsoft.Json.Linq.JObject;
+                    if (e == null) { degraded++; continue; }
+                    var pa = e["pos"] as
+                        Newtonsoft.Json.Linq.JArray;
+                    if (pa == null || pa.Count < 3)
+                    {
+                        degraded++;
+                        continue;
+                    }
+                    Vector3 pos = new Vector3(
+                        pa[0].Value<float>(),
+                        pa[1].Value<float>(),
+                        pa[2].Value<float>());
+                    string name = (string)e["name"];
+                    CircularDoorController best = null;
+                    float bestDist = 3.0f;
+                    if (all != null)
+                        foreach (CircularDoorController ctl
+                                 in all)
+                        {
+                            if (ctl == null) continue;
+                            float d = Vector3.Distance(
+                                ctl.ClosedPosition, pos);
+                            if (name != null &&
+                                ctl.gameObject.name == name)
+                                d -= 0.5f;
+                            if (d < bestDist)
+                            {
+                                bestDist = d;
+                                best = ctl;
+                            }
+                        }
+                    if (best == null)
+                    {
+                        degraded++;
+                        continue;
+                    }
+                    best.RestoreSaveState(
+                        e["frac"] == null ? 0f
+                            : e["frac"].Value<float>(),
+                        e["state"] == null ? -1
+                            : e["state"].Value<int>(),
+                        e["locked"] != null &&
+                            e["locked"].Value<bool>(),
+                        e["far_timer_s"] == null ? 0f
+                            : e["far_timer_s"]
+                                .Value<float>());
+                    restored++;
+                }
+                Debug.Log("[CircularDoor] " +
+                    "[D3Reconcile] doors restored=" +
+                    restored + " degraded=" + degraded);
+            }
+            catch (System.Exception ex)
+            {
+                Debug.Log("[CircularDoor] restore " +
+                    "failed (fail open): " + ex.Message);
+                degraded++;
             }
         }
 
@@ -880,6 +1007,20 @@ namespace GameMod
             .List<CircularDoorPatch.PropTrack> m_rani;
         private float m_rectW, m_rectH, m_animFrames;
         public float Fraction { get { return m_f; } }
+        // Dec 28 unit2 S5 save state.
+        public int DoorState { get { return m_state; } }
+        public float FarTimer { get { return m_farTimer; } }
+        internal void RestoreSaveState(float frac,
+            int state, bool locked, float farTimer)
+        {
+            m_f = D3SaveSectionsCore.ClampFrac(frac);
+            m_state = D3SaveSectionsCore.DoorStateFor(
+                m_f, state);
+            m_farTimer = farTimer < 0f ? 0f : farTimer;
+            Locked = locked;
+            ApplyF();
+            CircularDoorPatch.StateRevision++;
+        }
 
         // D3 DF_LOCKED equivalent. Set only via SetLocked (script bridge).
         public bool Locked { get; private set; }

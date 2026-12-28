@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+using Newtonsoft.Json.Linq;
 using HarmonyLib;
 using Overload;
 using UnityEngine;
@@ -284,6 +285,63 @@ namespace GameMod
                     (gate.Done ? "1" : "0");
             }
             return outDict;
+        }
+        // Dec 28 unit2 S5: explicit forcefield phase
+        // section (same up/done truth as store_text
+        // ffgate lines; section wins last, checkpoint
+        // assertable). Script/timer/permanent-alias
+        // gates included via ExportRecorded.
+        internal static JObject SnapshotJson()
+        {
+            try
+            {
+                Dictionary<string, string> rec =
+                    ExportRecorded();
+                if (rec.Count == 0) return null;
+                var o = new JObject();
+                var gates = new JObject();
+                foreach (KeyValuePair<string, string> kv
+                         in rec)
+                    gates[kv.Key] = kv.Value;
+                o["forcefields"] = gates;
+                return o;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " snapshot failed " +
+                    "(fail open): " + ex.Message);
+                return null;
+            }
+        }
+        internal static void RestoreJson(JObject o,
+            out int restored, out int degraded)
+        {
+            restored = 0; degraded = 0;
+            if (o == null) { degraded = 1; return; }
+            try
+            {
+                JObject gates = o["forcefields"]
+                    as JObject;
+                if (gates == null) return;
+                var rec =
+                    new Dictionary<string, string>();
+                foreach (JProperty prop in gates
+                             .Properties())
+                    rec[prop.Name] =
+                        prop.Value.ToString();
+                if (rec.Count == 0) return;
+                RestoreRecorded(rec);
+                restored = Math.Min(rec.Count,
+                    s_gates.Count);
+                degraded = rec.Count - restored;
+                if (degraded < 0) degraded = 0;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " restore failed " +
+                    "(fail open): " + ex.Message);
+                degraded++;
+            }
         }
         internal static void ClearPendingRecorded()
         {
