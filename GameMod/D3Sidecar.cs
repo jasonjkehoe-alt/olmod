@@ -8189,7 +8189,8 @@ namespace GameMod
                 "set_movement_type", "gravity_enable",
                 "priest_init", "priest_enter",
                 "priest_exit", "priest_room_change",
-                "var_set", "var_inc", "var_dec", "flag_set",
+                "var_set", "var_inc", "var_dec", "var_add",
+                "var_sub", "flag_set",
                 "mission_flag_set", "mission_level_flag_set",
                 "mission_secret_flag_set",
                 "level_timer", "object_timer", "cancel_timer",
@@ -8213,6 +8214,7 @@ namespace GameMod
                 "volume_object_sound",
                 "music_region", "music_region_all",
                 "goal_complete", "goal_enable", "goal_fail",
+                "goal_item_complete",
                 "fail_level", "matcen_state", "matcen_enable",
                 "spew_on", "spew_off", "ai_set_target",
                 "end_level",
@@ -8243,7 +8245,8 @@ namespace GameMod
                 "ai_power", "ai_max_speed", "ai_fov",
                 "inv_add", "inv_add_named", "inv_remove",
                 "give_key", "give_invisible_key",
-                "var_set", "var_inc", "var_dec", "flag_set",
+                "var_set", "var_inc", "var_dec", "var_add",
+                "var_sub", "flag_set",
                 "mission_flag_set", "mission_level_flag_set",
                 "mission_secret_flag_set",
                 "level_timer", "object_timer", "cancel_timer",
@@ -8255,6 +8258,7 @@ namespace GameMod
                 "play_streaming_obj_sound", "stop_object_sound",
                 "volume_object_sound",
                 "goal_complete", "goal_enable", "goal_fail",
+                "goal_item_complete",
                 "fail_level", "matcen_state", "matcen_enable",
                 "spew_on", "spew_off", "end_level",
                 "hud_message", "hud_message_i",
@@ -8296,7 +8300,8 @@ namespace GameMod
         private static readonly HashSet<string> kTargetlessOps =
             new HashSet<string>
             {
-                "var_set", "var_inc", "var_dec", "flag_set",
+                "var_set", "var_inc", "var_dec", "var_add",
+                "var_sub", "flag_set",
                 "mission_flag_set", "mission_level_flag_set",
                 "mission_secret_flag_set", "level_timer",
                 "cancel_timer", "timer_show", "give_invisible_key",
@@ -8304,6 +8309,7 @@ namespace GameMod
                 "play_2d_sound", "play_streaming_sound",
                 "music_region", "music_region_all",
                 "goal_complete", "goal_enable", "goal_fail",
+                "goal_item_complete",
                 "fail_level", "matcen_state", "matcen_enable",
                 "spew_off", "end_level",
                 "hud_message", "hud_message_i",
@@ -8841,7 +8847,8 @@ namespace GameMod
                         derivableActive = false;
                 }
                 if ((op == "var_set" || op == "var_inc" ||
-                     op == "var_dec" || op == "flag_set" ||
+                     op == "var_dec" || op == "var_add" ||
+                     op == "var_sub" || op == "flag_set" ||
                      op == "mission_flag_set" ||
                      op == "mission_level_flag_set") && index < 0)
                     derivableActive = false;
@@ -8861,7 +8868,8 @@ namespace GameMod
                     derivableActive = false;
                 if ((op == "goal_complete" ||
                      op == "goal_enable" ||
-                     op == "goal_fail") &&
+                     op == "goal_fail" ||
+                     op == "goal_item_complete") &&
                     string.IsNullOrEmpty(action.GoalName))
                     derivableActive = false;
                 if ((op == "matcen_state" ||

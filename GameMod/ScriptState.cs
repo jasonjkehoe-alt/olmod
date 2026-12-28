@@ -534,6 +534,10 @@ namespace GameMod
             public bool EventIsBump;
             public HashSet<string> GoalsCompleted =
                 new HashSet<string>();
+            // Dec 27 2026 L7-beyond: aGoalItemCompleted
+            // (goal|item) set, serialized goalitem lines.
+            public HashSet<string> GoalItemsDone =
+                new HashSet<string>();
             public bool EndLevelFired;
             // Cinematic/movie-end chain (Dec 23 2026 L4):
             // movie_end roots already scheduled by a
@@ -853,6 +857,44 @@ namespace GameMod
                 else if (c.Kind == "const")
                 {
                     lhs = 1f;
+                }
+                else if (c.Kind == "var_sum" ||
+                         c.Kind == "var_diff")
+                {
+                    // qMathAdd/SubInt(var, var) cmp const
+                    // (L14 bypass connector goal).
+                    float va, vb;
+                    va = store.Vars.TryGetValue(c.Index,
+                        out va) ? va : 0f;
+                    vb = store.Vars.TryGetValue(c.Index2,
+                        out vb) ? vb : 0f;
+                    lhs = c.Kind == "var_sum" ? va + vb
+                        : va - vb;
+                }
+                else if (c.Kind == "event_object_identity")
+                {
+                    // it_handle == Object_handles[N] (L8 fan
+                    // controller, L11 GoLeft): EventIdentity
+                    // is the placed-object name key space.
+                    // Unknown identity fails closed.
+                    if (store.EventIdentity == null ||
+                        c.Name == null)
+                        return false;
+                    lhs = store.EventIdentity == c.Name
+                        ? 1f : 0f;
+                }
+                else if (c.Kind == "door_openable")
+                {
+                    // qDoorOpenable(door, it_handle) (L15
+                    // Inner Stronghold goal-enable): locked
+                    // in the script-state store refuses;
+                    // key possession is the named earmark.
+                    bool locked2;
+                    string dn = c.Name ?? a.RootName;
+                    lhs = dn != null &&
+                        store.DoorLocked.TryGetValue(dn,
+                            out locked2) && locked2
+                        ? 0f : 1f;
                 }
                 else if (c.Kind == "var_var")
                 {
@@ -2346,7 +2388,8 @@ namespace GameMod
             D3Sidecar.ScriptStateActionRecord a)
         {
             if (a.Op != "var_inc" && a.Op != "var_dec" &&
-                a.Op != "var_set" && a.Op != "flag_set")
+                a.Op != "var_set" && a.Op != "var_add" &&
+                a.Op != "var_sub" && a.Op != "flag_set")
                 return false;
             return (a.GuardConditions == null ||
                     a.GuardConditions.Count == 0) &&
@@ -2378,7 +2421,8 @@ namespace GameMod
             D3Sidecar.ScriptStateActionRecord a)
         {
             return a.Op == "var_inc" || a.Op == "var_dec" ||
-                   a.Op == "var_set" || a.Op == "flag_set";
+                   a.Op == "var_set" || a.Op == "var_add" ||
+                   a.Op == "var_sub" || a.Op == "flag_set";
         }
         private static bool GuardSubsetOf(
             D3Sidecar.ScriptStateActionRecord mutator,
@@ -2686,6 +2730,18 @@ namespace GameMod
                     store.Vars[a.Index] = v - 1f;
                     return "var[" + a.Index + "]=" + (v - 1f);
                 }
+                case "var_add":
+                case "var_sub":
+                {
+                    // DallasFuncs aUserVarAdd/Sub(value,
+                    // varnum): L9 Covert escort var2.
+                    float v;
+                    store.Vars.TryGetValue(a.Index, out v);
+                    float nv = a.Op == "var_add"
+                        ? v + a.Value : v - a.Value;
+                    store.Vars[a.Index] = nv;
+                    return "var[" + a.Index + "]=" + nv;
+                }
                 case "flag_set":
                     store.Flags[a.Index] = a.Value != 0f;
                     return "flag[" + a.Index + "]=" +
@@ -2864,6 +2920,16 @@ namespace GameMod
                         store.GoalsCompleted.Add(a.GoalName);
                     return "goal " + a.GoalName + " completed=" +
                         a.Value;
+                case "goal_item_complete":
+                {
+                    string gk = a.GoalName + "|" + a.Index;
+                    if (a.Value != 0f)
+                        store.GoalItemsDone.Add(gk);
+                    else
+                        store.GoalItemsDone.Remove(gk);
+                    return "goal item " + gk + " done=" +
+                        (a.Value != 0f);
+                }
                 case "goal_enable":
                     if (a.GoalName != null)
                     {
@@ -3186,6 +3252,9 @@ namespace GameMod
             foreach (string g in store.GoalsEnabled)
                 sb.Append("goalenabled ").Append(Enc(g))
                   .Append('\n');
+            foreach (string g in store.GoalItemsDone)
+                sb.Append("goalitem ").Append(Enc(g))
+                  .Append('\n');
             if (store.EndLevelFired)
                 sb.Append("endlevel 1\n");
             sb.Append("music ").Append(store.MusicRegion)
@@ -3415,6 +3484,11 @@ namespace GameMod
                         break;
                     case "goalenabled":
                         store.GoalsEnabled.Add(Dec(parts[1]));
+                        break;
+                    case "goalitem":
+                        if (parts.Length == 2)
+                            store.GoalItemsDone.Add(
+                                Dec(parts[1]));
                         break;
                     case "endlevel":
                         store.EndLevelFired = parts[1] == "1";
@@ -11844,6 +11918,11 @@ namespace GameMod
                             Debug.Log(kTag + " goal_complete " +
                                 a.GoalName + " value 0 " +
                                 "(un-complete unbuilt, recorded)");
+                        return true;
+                    case "goal_item_complete":
+                        Debug.Log(kTag + " goal_item_complete " +
+                            a.GoalName + " item " + a.Index +
+                            " done=" + (a.Value != 0f));
                         return true;
                     case "goal_enable":
                         LevelGoals.SetEnabledExternal(a.GoalName,
