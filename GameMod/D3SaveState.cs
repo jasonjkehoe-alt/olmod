@@ -987,68 +987,64 @@ namespace GameMod
         {
             root = null;
             reason = null;
-            var dirs = new List<string>();
-            try
-            {
-                string common = Environment.GetFolderPath(
-                    Environment.SpecialFolder
-                        .CommonApplicationData);
-                if (!string.IsNullOrEmpty(common))
-                {
-                    dirs.Add(Path.Combine(common,
-                        "Revival\\Overload"));
-                    dirs.Add(Path.Combine(common,
-                        "Revival\\Overload\\DLC"));
-                }
-            }
-            catch (Exception) { }
-            dirs.Add(
-                "C:\\ProgramData\\Revival\\Overload");
-            dirs.Add(
-                "C:\\ProgramData\\Revival\\Overload\\DLC");
-            foreach (string dir in dirs)
+            // Dec 29 2026 triage loader unify: unified
+            // search order (bound dir, Steam DLC,
+            // ProgramData) and FALLTHROUGH on unreadable
+            // or sp_sha256-mismatched candidates -- the
+            // old code never searched Steam DLC (where
+            // the engine loads first) and a mismatch in
+            // ProgramData refused the load outright even
+            // when the DLC pair was consistent.
+            var reasons = new List<string>();
+            foreach (string dir in
+                     D3Sidecar.LoaderSearchDirs())
             {
                 string path = Path.Combine(dir,
                     levelTag + "-sidecar.json");
                 if (!File.Exists(path)) continue;
+                JObject candidate;
                 try
                 {
-                    root = JObject.Parse(
+                    candidate = JObject.Parse(
                         File.ReadAllText(path));
                 }
                 catch (Exception ex)
                 {
-                    reason = "sidecar unreadable " + path +
-                        ": " + ex.Message;
-                    return false;
+                    reasons.Add("sidecar unreadable " +
+                        path + ": " + ex.Message);
+                    continue;
                 }
-                // Live .sp <-> sidecar binding.
                 string spPath = Path.Combine(dir,
                     levelTag + ".sp");
                 if (File.Exists(spPath))
                 {
                     string sidecarSp =
-                        Str(root["sp_sha256"]);
-                    string actual = Sha256HexOfFile(spPath);
+                        Str(candidate["sp_sha256"]);
+                    string actual =
+                        Sha256HexOfFile(spPath);
                     if (!string.Equals(sidecarSp, actual,
                             StringComparison
                                 .OrdinalIgnoreCase))
                     {
-                        reason = "sidecar sp_sha256 " +
-                            sidecarSp.Substring(0,
+                        reasons.Add(
+                            "sidecar sp_sha256 " +
+                            (sidecarSp ?? "").Substring(0,
                                 Math.Min(12,
-                                    sidecarSp.Length)) +
+                                    (sidecarSp ?? "")
+                                        .Length)) +
                             " != .sp on disk " +
                             actual.Substring(0, 12) +
-                            " (" + spPath + ")";
-                        root = null;
-                        return false;
+                            " (" + spPath + ")");
+                        continue;
                     }
                 }
+                root = candidate;
                 return true;
             }
-            reason = "no " + levelTag +
-                "-sidecar.json beside the .sp";
+            reason = reasons.Count > 0
+                ? string.Join("; ", reasons.ToArray())
+                : "no " + levelTag +
+                    "-sidecar.json in loader search dirs";
             return false;
         }
 

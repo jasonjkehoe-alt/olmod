@@ -664,10 +664,13 @@ namespace GameMod
                 if (string.IsNullOrEmpty(tag))
                     return null;
                 string file = "face_" + texName.ToLowerInvariant() + ".png";
+                // Dec 29 2026 triage loader unify: Steam
+                // DLC before ProgramData (engine order);
+                // was reversed.
                 string[] roots = new string[]
                 {
-                    @"C:\ProgramData\Revival\Overload",
                     @"C:\Program Files (x86)\Steam\steamapps\common\Overload\DLC",
+                    @"C:\ProgramData\Revival\Overload",
                     Application.persistentDataPath,
                 };
                 foreach (string root in roots)
