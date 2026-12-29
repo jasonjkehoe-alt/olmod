@@ -446,11 +446,61 @@ namespace GameMod
             }
         }
 
+        private float m_farAccumDt;
+        private float m_nextFarTickAt;
+
         private void LateUpdateInner()
         {
             if (m_robot == null || m_robot.m_dying ||
                 m_robot.m_hp <= 0f)
                 return;
+            // Dec 28 squeeze2: far walkers (>120 m from
+            // player, not seen within the aware window)
+            // run the crawl step at 10 Hz with accumulated
+            // dt instead of raycasting every frame.
+            // Movement speed/heading preserved; step size
+            // grows, edge probes still gate each step.
+            // Near or aware walkers are untouched.
+            {
+                float frameDt = Time.deltaTime;
+                if (frameDt <= 0f || frameDt > 0.25f)
+                    frameDt = 0.016f;
+                bool recentlyAware = Time.time -
+                    m_lastSeeTime <=
+                    SurfaceWalker.kAwareWindowS;
+                PlayerShip ship = null;
+                try
+                {
+                    if (GameManager.m_local_player != null)
+                        ship = GameManager.m_local_player
+                            .c_player_ship;
+                }
+                catch { ship = null; }
+                bool far = ship != null &&
+                    Vector3.Distance(m_pos,
+                        ship.transform.position) > 120f;
+                if (far && !recentlyAware)
+                {
+                    m_farAccumDt += frameDt;
+                    Enforce();
+                    transform.position = m_pos;
+                    if (Time.time < m_nextFarTickAt)
+                        return;
+                    m_nextFarTickAt = Time.time + 0.1f +
+                        (Math.Abs(GetInstanceID()) % 10)
+                        * 0.01f;
+                    float accum = m_farAccumDt;
+                    m_farAccumDt = 0f;
+                    LateUpdateStep(accum);
+                    return;
+                }
+                m_farAccumDt = 0f;
+            }
+            LateUpdateStep(0f);
+        }
+
+        private void LateUpdateStep(float dtOverride)
+        {
             // Dec 21: NaN-quarantined walker must not crawl
             // while the guard holds it (visible statue /
             // re-NaN source). Guard owns position till
@@ -459,8 +509,11 @@ namespace GameMod
                     m_robot.GetInstanceID()))
                 return;
             Enforce();
-            float dt = Time.deltaTime;
-            if (dt <= 0f || dt > 0.25f)
+            float dt = dtOverride > 0f
+                ? dtOverride : Time.deltaTime;
+            if (dt <= 0f)
+                dt = 0.016f;
+            if (dtOverride <= 0f && dt > 0.25f)
                 dt = 0.016f;
             if (!m_standOffProbed)
                 ProbeStandOff();

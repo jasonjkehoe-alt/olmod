@@ -203,6 +203,7 @@ namespace GameMod
                 return;
             }
             int unmanaged = 0, shadow = 0, skySkipped = 0;
+            int managedGated = 0;
             int ownedSkipped = 0, entity = 0;
             foreach (Light light in UnityEngine.Object
                          .FindObjectsOfType<Light>())
@@ -222,8 +223,17 @@ namespace GameMod
                     light.GetInstanceID());
                 bool castsShadow =
                     light.shadows != LightShadows.None;
-                if (isManaged && !castsShadow)
-                    continue; // DisableLights owns it
+                // Dec 28 squeeze2: managed segment lights
+                // were skipped trusting stock DisableLights,
+                // but census L6 shows 682/929 lights ON
+                // (gated only 213) -- the all-visible oracle
+                // defeats segment culling. Gate managed
+                // lights at the same proven-invisible bound
+                // (185 m + range). Compose re-observes base
+                // while near and not gated, so DisableLights
+                // still owns near state; far state is
+                // invisible by the bound proof above.
+                // Flight-eye verdict owed; named earmark.
                 bool isEntity = false;
                 if (!isManaged)
                 {
@@ -238,7 +248,7 @@ namespace GameMod
                 {
                     Light = light,
                     Near = true,
-                    GateEnabled = !isManaged,
+                    GateEnabled = true,
                     GateShadows = castsShadow,
                     Entity = isEntity,
                     BaseEnabled = light.enabled,
@@ -246,6 +256,7 @@ namespace GameMod
                 });
                 s_known.Add(light.GetInstanceID());
                 if (!isManaged) unmanaged++;
+                else managedGated++;
                 if (isEntity) entity++;
                 if (castsShadow) shadow++;
             }
@@ -253,6 +264,7 @@ namespace GameMod
                 unmanaged + " entity=" + entity +
                 " shadow=" + shadow +
                 " managed=" + managed.Count +
+                " managedGated=" + managedGated +
                 " skyRigSkipped=" + skySkipped +
                 " ownerDrivenSkipped=" + ownedSkipped +
                 " (gate off>185m+range, entity idle " +

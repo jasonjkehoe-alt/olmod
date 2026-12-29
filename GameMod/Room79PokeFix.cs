@@ -145,6 +145,23 @@ namespace GameMod
                 GameObject.Destroy(s_manager);
             s_manager = null;
 
+            // Dec 28 squeeze2: room-79 meshes exist only on
+            // D3 L1. On every other level the scan+retry ran
+            // FindObjectsOfType<MeshRenderer> up to 11x in
+            // the first 5 s (census: top consumer, 30-177 ms
+            // scans averaged into the first windows). Gate on
+            // level identity; unknown name fails open to the
+            // old scan path (never skip a level we cannot name).
+            string levelName = null;
+            try { levelName = GameplayManager.Level.FileName; }
+            catch (System.Exception) { levelName = null; }
+            if (levelName != null &&
+                levelName.ToLowerInvariant() != "d3_sp_level01")
+            {
+                Debug.Log("[Room79Poke] not D3 L1 (" +
+                    levelName + "); scan skipped.");
+                return;
+            }
             List<Renderer> renderers = Scan();
             if (renderers.Count > 0)
             {

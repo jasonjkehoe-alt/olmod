@@ -9849,7 +9849,40 @@ namespace GameMod
             }
         }
 
+        private static double s_tickMsTotal;
+        private static double s_tickMsMax;
+        private static int s_tickCount;
+        private static float s_tickLogAt;
+
         internal static void TickDriver(float dt = 0.1f)
+        {
+            long tickT0 = System.Diagnostics.Stopwatch
+                .GetTimestamp();
+            try { TickDriverInner(dt); }
+            finally
+            {
+                double ms = (System.Diagnostics.Stopwatch
+                    .GetTimestamp() - tickT0) * 1000.0 /
+                    System.Diagnostics.Stopwatch.Frequency;
+                s_tickMsTotal += ms;
+                if (ms > s_tickMsMax) s_tickMsMax = ms;
+                s_tickCount++;
+                if (Now() >= s_tickLogAt && s_tickCount > 0)
+                {
+                    s_tickLogAt = Now() + 10f;
+                    Debug.Log(kTag + " tickMs avg=" +
+                        (s_tickMsTotal / s_tickCount)
+                            .ToString("0.00") +
+                        " max=" + s_tickMsMax.ToString("0.00") +
+                        " ticks=" + s_tickCount +
+                        " retries=" + s_retries.Count);
+                    s_tickMsTotal = 0; s_tickMsMax = 0;
+                    s_tickCount = 0;
+                }
+            }
+        }
+
+        private static void TickDriverInner(float dt)
         {
             if (s_store == null)
                 return;

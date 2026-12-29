@@ -244,6 +244,7 @@ namespace GameMod
         private float m_nextAnimSoundAt;
         private float m_nextQuirkAt;
         private float m_quirkUntil;
+        private float m_nextFarEvalAt;
 
         internal void Bind(Robot robot,
             D3Sidecar.KeyframeRecord rec, string gname)
@@ -311,6 +312,21 @@ namespace GameMod
                     transform.position, playerPos);
                 bool alert = dist <= m_robot.AI_awaken_dist
                     || hp < m_robot.m_hp_starting - 0.01f;
+                // Dec 28 squeeze2: far + unalerted bots
+                // evaluate anim state at 4 Hz staggered
+                // (pose itself is KeyframeMotion far-gated
+                // at 160 m since squeeze1). Alert/hurt/
+                // flinch always evaluate this frame, so
+                // approach behaviour is unchanged.
+                if (!alert && dist > 120f &&
+                    Time.time >= m_flinchUntil)
+                {
+                    if (Time.time < m_nextFarEvalAt)
+                        return;
+                    m_nextFarEvalAt = Time.time + 0.25f +
+                        (Math.Abs(GetInstanceID()) % 10)
+                        * 0.025f;
+                }
                 bool meleeRange = dist <= 3.5f;
                 int overrideAnim =
                     BotKeyframeDriver.AnimOverrideFor(m_robot);

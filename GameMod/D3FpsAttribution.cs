@@ -663,6 +663,23 @@ namespace GameMod
                         return;
                     }
                     if (now < m_nextAt) return;
+                    // Dec 28 squeeze2: census LoadLevel path
+                    // bypasses the StartLevel postfix that
+                    // spawns the attr driver, so the all15
+                    // sweep measured nothing (attrWin=0 on
+                    // 11/15). Spawn it here, census-only.
+                    if (UnityEngine.Object.FindObjectOfType<
+                            D3FpsAttrDriver>() == null)
+                    {
+                        var ago = new GameObject(
+                            "D3FpsAttrDriver");
+                        UnityEngine.Object
+                            .DontDestroyOnLoad(ago);
+                        ago.AddComponent<D3FpsAttrDriver>();
+                        UnityEngine.Debug.Log(
+                            "[D3FpsCensus] attr driver " +
+                            "spawned by census");
+                    }
                     BuildRoute();
                     m_phase = 2;
                     m_idx = -1;
