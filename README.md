@@ -1,3 +1,68 @@
+# OLMod-D3 (private fork of OLMod)
+
+This is **OLMod-D3**, a private fork of
+[OLMod](https://github.com/overload-development-community/olmod) by
+Arne de Bruijn and contributors, extended to run Descent 3 levels
+converted by the companion Descent 3 → Overload converter. It is not
+the upstream OLMod, it is not published, and nothing here is pushed
+to or proposed to upstream. The original OLMod README follows below,
+unchanged, for reference.
+
+## Status (Dec 29, 2026)
+
+Private development build. All 15 Descent 3 single-player levels
+convert and deploy as a campaign in Overload; Levels 1–5 are
+flight-proven end-to-end, Level 6 is in progress (boss activation
+fix cycle), Levels 7–15 are deployed but largely unflown. The mod
+requires the converted levels plus their JSON sidecars and asset
+bundle; it does nothing useful on its own. You must supply your own
+copies of Descent 3 and Overload. No Descent 3 game data or assets
+are in this repository, and Descent 3 assets never go public.
+
+## What OLMod-D3 adds beyond vanilla OLMod
+
+Grouped summary (detail in the converter repo's `docs/reports/`):
+
+- **Sidecar consumers:** reads the converter's per-level JSON sidecar
+  at runtime (robots, doors, forcefields/glass, wind rooms, goals,
+  script state, templates, energy centers) with per-record loud
+  degradation instead of whole-sidecar refusal.
+- **Descent 3 bots:** real Descent 3 bodies/skins grafted onto
+  Overload robots, Descent 3 AI behaviors, teams/flags
+  (neutral-until-shot), matcen spawning, container/attach children,
+  difficulty tiers matched to Descent 3 delivered damage/HP.
+- **Descent 3 weapons:** primaries and all ten secondaries with real
+  Descent 3 models, homing lock, guided steering, Cyclone bursting
+  into six homing Swarm missiles, chaff/mines/Gunboy. By the project
+  owner's explicit choice, bot explosions and missile trails use
+  Overload's stock effects.
+- **Doors, scripts, goals:** prop/script/circular/massive doors with
+  Descent 3 stay times, Dallas/Osiris script consumers (unknown calls
+  fail loud), objective chains, consoles/terminals, switches.
+- **GuideBot:** Descent 3 GuideBot with BNode navigation, command
+  wheel (Find Objective, Find Energy, Return to Ship, and more),
+  energy-center routing.
+- **Save/load identity:** loaded saves reconcile respawned robots back
+  to their Descent 3 bodies/skins and restore script/prop state.
+- **HUD/automap:** Descent 3-style HUD elements and automap
+  explored-area marking (full-map powerup reveals the rest).
+- **Performance:** FPS attribution probe, per-class frame budgets,
+  distance gating for lights/entities/particles, hot/cold scan
+  chunking — tuned so gating never makes bots inert or
+  wake-on-damage-only.
+- **Audio/music:** Descent 3 sounds and ambient/combat music regions.
+
+## License and attribution
+
+MIT License, Copyright (c) 2019 Arne de Bruijn — see `LICENSE`,
+kept intact. This fork is modified from vanilla OLMod as described
+above; attribution to Arne de Bruijn and the OLMod contributors
+stands. Overload is a registered trademark of Revival Productions,
+LLC; Descent 3 is a trademark of its respective owners. Unaffiliated,
+unsupported, use at your own risk.
+
+---
+
 ## olmod 0.5.14 - Overload mod
 
 **Community mods for Overload**
