@@ -526,6 +526,65 @@ namespace GameMod
             return Math.Min(speed, cap);
         }
 
+        // Dec 29 2026 Jason L1 Tubbs flight: melee
+        // charge was gingerly, no swing/burst until
+        // contact finally happened (log: 2 swings,
+        // 2 bursts, 1 hit in the whole L1 segment).
+        // D3 truth: the melee goal is AIG_GET_TO_OBJ,
+        // which calls AIMoveTowardsPosition with
+        // stop_at_end_point=FALSE (AImain.cpp:4886) --
+        // no braking curve at all; the bot charges at
+        // GF_SPEED_ATTACK speed (attack_vel_percent x
+        // max_velocity, AIDetermineSpeed) and
+        // AIMoveTowardsDir scales the accel cap by
+        // acc_scale = max(1, scale) (AImain.cpp:
+        // 1712-1726). Our BrakingSpeed on the contact
+        // approach was invented: Tubbs combat 18 m/s,
+        // accel 4 m/s^2 (max_delta_vel 20 x 0.20,
+        // D3-true) was capped to sqrt(2*4*gap)+0.5 =
+        // 8.1 m/s at 7.3 m gap-to-contact, 4.8 at
+        // 2.3 m -- half speed, easing in, exactly
+        // Jason's report. The Dec 29 all-bot awaken
+        // 120 m exposed it over a long visible
+        // approach stock pathfind used to mask.
+        // Fix, general by kind: contact-charge kinds
+        // (melee-eligible Melee1, AIS melee-home,
+        // AIS get-to-obj) approach at full goal
+        // speed with no braking cap; band/standoff
+        // kinds keep BrakingSpeed (stop-at-band).
+        // Pure, offline-verifier driven.
+        internal static bool IsContactCharge(int kind,
+            bool meleeEligible)
+        {
+            return (kind == kKindMelee &&
+                    meleeEligible) ||
+                kind == kKindAisMeleeHome ||
+                kind == kKindAisGetTo;
+        }
+
+        internal static float ChargeSpeed(int kind,
+            bool meleeEligible, float speed,
+            float accel, float gapM)
+        {
+            if (IsContactCharge(kind, meleeEligible))
+                return speed > 0f ? speed : 0f;
+            return BrakingSpeed(speed, accel, gapM);
+        }
+
+        // AIMoveTowardsDir acc_scale = max(1, scale)
+        // where scale = goal speed / max_velocity
+        // (attack_vel_percent on a charge). Our
+        // combat/normal ratio is that percent
+        // (difficulty scalar cancels). Pure.
+        internal static float AccelScaleFor(float speed,
+            float normalSpeed)
+        {
+            if (speed <= 0f || normalSpeed <= 0f)
+                return 1f;
+            float scale = speed / normalSpeed;
+            return scale > 1f ? scale : 1f;
+        }
+
         internal static float WanderRadiusM(int kind,
             float circleM, float scale)
         {
@@ -1464,10 +1523,16 @@ namespace GameMod
                           dist >= EvaderDriver
                               .kStingerMeleeDistM))
                         ? standoff : contact;
+                    float approachSpeed =
+                        ApproachSpeedForKind();
                     Steer(rb, toTarget / dist,
-                          EvaderDriver.BrakingSpeed(
-                              ApproachSpeedForKind(),
-                              m_accel, dist - stop));
+                          EvaderDriver.ChargeSpeed(
+                              m_kind, m_meleeEligible,
+                              approachSpeed,
+                              m_accel, dist - stop),
+                          EvaderDriver.AccelScaleFor(
+                              approachSpeed,
+                              m_normalSpeed));
                     return;
                 }
                 case EvaderDriver.kActRetreat:
@@ -1547,7 +1612,8 @@ namespace GameMod
         }
 
         private void Steer(Rigidbody rb, Vector3 desired,
-                           float speed)
+                           float speed,
+                           float accelScale = 1f)
         {
             if (!m_loggedDrive)
             {
@@ -1570,10 +1636,13 @@ namespace GameMod
                 return;
             }
             Vector3 goalVel = desired * speed;
+            float accScale = accelScale > 1f
+                ? accelScale : 1f;
             rb.velocity = Vector3.MoveTowards(
                 rb.velocity, goalVel,
                 m_accel > 0f
-                    ? m_accel * Time.fixedDeltaTime
+                    ? m_accel * accScale *
+                      Time.fixedDeltaTime
                     : float.MaxValue);
         }
 
