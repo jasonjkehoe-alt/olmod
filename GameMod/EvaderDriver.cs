@@ -562,13 +562,109 @@ namespace GameMod
                 kind == kKindAisGetTo;
         }
 
+        // Dec 29 2026 bot-behavior audit (Jason: anything
+        // else like the Tubbs braking?): every goal leg
+        // this driver flies is stop_at_end_point=FALSE
+        // in D3 -- GET_TO_OBJ (AImain.cpp:4886, incl.
+        // standoff circle_distance script goals),
+        // MOVE_RELATIVE outside circle (5056),
+        // GUARD_AREA return (4756); retreat/strafe are
+        // blend directions at goal speed, no braking
+        // curve anywhere. The sqrt braking cap left on
+        // band/retreat/home legs after the Tubbs fix
+        // was the same invented curve. Full goal speed
+        // on every leg; the accel cap (x acc_scale)
+        // is the only limiter, exactly as D3. Pure.
         internal static float ChargeSpeed(int kind,
             bool meleeEligible, float speed,
             float accel, float gapM)
         {
-            if (IsContactCharge(kind, meleeEligible))
-                return speed > 0f ? speed : 0f;
-            return BrakingSpeed(speed, accel, gapM);
+            return speed > 0f ? speed : 0f;
+        }
+
+        // D3 stop-at-end-point taper, the one braking
+        // shape D3 actually has (AImain.cpp:1747-1770,
+        // GET_TO_POS/WANDER with circle_distance ~0):
+        // linear speed = goal x gap / d_to_stop inside
+        // d_to_stop = goal^2 / (accel x acc_scale).
+        // Used for wander legs only. Pure.
+        internal static float StopTaperSpeed(float speed,
+            float normalSpeed, float accel, float gapM)
+        {
+            if (speed <= 0f)
+                return 0f;
+            if (accel <= 0f || gapM <= 0f)
+                return 0f;
+            float dStop = speed * speed /
+                (accel * AccelScaleFor(speed,
+                                       normalSpeed));
+            if (gapM >= dStop)
+                return speed;
+            return speed * (gapM / dStop) + 0.02f;
+        }
+
+        // Goal speed by kind/action (Dec 29 audit):
+        // MOVE_RELATIVE goals carry GF_SPEED_ATTACK
+        // (Evader1 AIGoal.cpp:1343; Stinger/Sixgun/
+        // SpyHunter script classes likewise), so
+        // approach, strafe AND the flee band all run
+        // at attack speed -- move_away's flee scale
+        // argument is dead in D3 (commented out,
+        // AImain.cpp:1849-1860; highest_speed comes
+        // from the goal flags). Melee1 move-relative
+        // has no speed flag = normal. Nest attack is
+        // GF_SPEED_ATTACK, Skiff circle-back 1.6x
+        // base, guard/stalker/get-to normal. Pure.
+        internal static float ApproachSpeedForKind(
+            int kind, bool meleeEligible,
+            float combatSpeed, float normalSpeed)
+        {
+            if (kind == kKindMelee)
+                return meleeEligible ? combatSpeed
+                                     : normalSpeed;
+            if (kind == kKindAisMeleeHome ||
+                kind == kKindAisNest ||
+                kind == kKindAisStinger ||
+                kind == kKindAisSixgun ||
+                kind == kKindAisSpyHunter)
+                return combatSpeed;
+            return normalSpeed;
+        }
+
+        internal static float StrafeSpeedForKind(
+            int kind, bool meleeEligible,
+            float combatSpeed, float normalSpeed)
+        {
+            if (kind == kKindAisStinger ||
+                kind == kKindAisSixgun ||
+                kind == kKindAisSpyHunter)
+                return combatSpeed;
+            if (kind == kKindMelee && meleeEligible)
+                return combatSpeed;
+            return normalSpeed;
+        }
+
+        internal static float RetreatSpeedForKind(
+            int kind, float combatSpeed,
+            float normalSpeed)
+        {
+            if (kind == kKindAisSkiff)
+                return 1.6f * normalSpeed;
+            if (kind == kKindAisNest)
+                return combatSpeed;
+            return normalSpeed;
+        }
+
+        // Dodge blend speed (AImain.cpp:4619 +
+        // 5085-5095): dodge direction blends with the
+        // goal direction and speed is the MAX of the
+        // goal and dodge percents, never dodge alone
+        // replacing a faster goal. Pure.
+        internal static float DodgeGoalSpeed(
+            float dodgeSpeed, float goalSpeed)
+        {
+            return dodgeSpeed > goalSpeed
+                ? dodgeSpeed : goalSpeed;
         }
 
         // AIMoveTowardsDir acc_scale = max(1, scale)
@@ -1254,7 +1350,14 @@ namespace GameMod
             if (Time.time < m_dodgeTill)
             {
                 desired = m_dodgeDir;
-                speed = m_dodgeSpeed;
+                speed = EvaderDriver.DodgeGoalSpeed(
+                    m_dodgeSpeed,
+                    m_goal ? EvaderDriver
+                        .ApproachSpeedForKind(
+                            m_kind, m_meleeEligible,
+                            m_combatSpeed,
+                            m_normalSpeed)
+                        : 0f);
             }
             else if (m_goal && !m_suppressGoal &&
                      m_kind != EvaderDriver.kKindEvader &&
@@ -1292,16 +1395,24 @@ namespace GameMod
                     speed = m_kind ==
                             EvaderDriver.kKindMelee
                         ? m_normalSpeed : m_combatSpeed;
-                    Steer(rb, desired, speed);
+                    Steer(rb, desired, speed,
+                          EvaderDriver.AccelScaleFor(
+                              speed, m_normalSpeed));
                     return;
                 }
                 Vector3 dir;
                 if (gap < EvaderDriver.kFleeBandFactor *
                            m_circleM)
                 {
-                    // MOVE_RELATIVE flee band.
+                    // MOVE_RELATIVE flee band: goal
+                    // speed is GF_SPEED_ATTACK for
+                    // Evader1, normal for Melee1
+                    // (Dec 29 audit, ApproachSpeedForKind
+                    // note) -- not flee_vel_percent.
                     dir = -toTarget / dist;
-                    speed = m_fleeSpeed;
+                    speed = m_kind ==
+                            EvaderDriver.kKindMelee
+                        ? m_normalSpeed : m_combatSpeed;
                 }
                 else
                 {
@@ -1344,7 +1455,9 @@ namespace GameMod
                 return;
             }
 
-            Steer(rb, desired, speed);
+            Steer(rb, desired, speed,
+                  EvaderDriver.AccelScaleFor(
+                      speed, m_normalSpeed));
         }
 
         private float BotSizeM()
@@ -1457,9 +1570,9 @@ namespace GameMod
                 return;
             }
             Steer(rb, to.normalized,
-                  EvaderDriver.BrakingSpeed(
-                      m_normalSpeed, m_accel,
-                      to.magnitude - 0.5f));
+                  EvaderDriver.StopTaperSpeed(
+                      m_normalSpeed, m_normalSpeed,
+                      m_accel, to.magnitude - 0.5f));
         }
 
         // Slice 2 kind dispatch. DecideAction is the
@@ -1485,8 +1598,16 @@ namespace GameMod
             float dist = toTarget.magnitude;
             float distHome = m_hasHome
                 ? Vector3.Distance(pos, m_homePos) : 0f;
-            float contact = EvaderDriver.ContactDistM(
+            // Dec 29 audit: D3 band distances are GAP
+            // distances (dist_to_target_actual =
+            // centre - bot size - target size,
+            // AImain.cpp:3901); DriveKind decided on
+            // centre distance, so every band flipped
+            // one bot+player radius early. Contact
+            // is gap <= 0.
+            float gap = EvaderDriver.GapDistM(dist,
                 BotSizeM());
+            float contact = 0f;
             float standoff = EvaderDriver.StandoffM(
                 m_kind, m_circleM, m_scale);
             float getAround =
@@ -1495,7 +1616,7 @@ namespace GameMod
             float hold = EvaderDriver.HomeHoldM(
                 m_kind, m_scale);
             int act = EvaderDriver.DecideAction(
-                m_kind, m_meleeEligible, dist, m_circleM,
+                m_kind, m_meleeEligible, gap, m_circleM,
                 distHome, age, contact, standoff,
                 getAround, hold);
             switch (act)
@@ -1504,32 +1625,13 @@ namespace GameMod
                 {
                     if (!visible || dist < 0.01f)
                         return;
-                    float stop =
-                        (m_kind ==
-                             EvaderDriver.kKindAisNest ||
-                         m_kind ==
-                             EvaderDriver.kKindAisSkiff ||
-                         m_kind ==
-                             EvaderDriver.kKindAisMantaRay ||
-                         ((m_kind ==
-                               EvaderDriver
-                                   .kKindAisSixgun ||
-                           m_kind ==
-                               EvaderDriver
-                                   .kKindAisSpyHunter ||
-                           m_kind ==
-                               EvaderDriver
-                                   .kKindAisStinger) &&
-                          dist >= EvaderDriver
-                              .kStingerMeleeDistM))
-                        ? standoff : contact;
                     float approachSpeed =
                         ApproachSpeedForKind();
                     Steer(rb, toTarget / dist,
                           EvaderDriver.ChargeSpeed(
                               m_kind, m_meleeEligible,
                               approachSpeed,
-                              m_accel, dist - stop),
+                              m_accel, gap),
                           EvaderDriver.AccelScaleFor(
                               approachSpeed,
                               m_normalSpeed));
@@ -1541,10 +1643,13 @@ namespace GameMod
                         HoldSteer(rb);
                         return;
                     }
+                    float retreatSpeed =
+                        RetreatSpeedForKind();
                     Steer(rb, -toTarget / dist,
-                          EvaderDriver.BrakingSpeed(
-                              RetreatSpeedForKind(),
-                              m_accel, getAround - dist));
+                          retreatSpeed,
+                          EvaderDriver.AccelScaleFor(
+                              retreatSpeed,
+                              m_normalSpeed));
                     return;
                 case EvaderDriver.kActReturnHome:
                 {
@@ -1559,18 +1664,25 @@ namespace GameMod
                             m_circleM, hold))
                         return;
                     Steer(rb, toHome.normalized,
-                          EvaderDriver.BrakingSpeed(
-                              m_normalSpeed, m_accel,
-                              distHome - hold));
+                          m_normalSpeed);
                     return;
                 }
                 case EvaderDriver.kActWander:
                     DriveWander(rb, pos);
                     return;
                 case EvaderDriver.kActStrafe:
-                    Steer(rb, StrafeDir(),
-                          m_normalSpeed);
+                {
+                    float strafeSpeed =
+                        EvaderDriver.StrafeSpeedForKind(
+                            m_kind, m_meleeEligible,
+                            m_combatSpeed,
+                            m_normalSpeed);
+                    Steer(rb, StrafeDir(), strafeSpeed,
+                          EvaderDriver.AccelScaleFor(
+                              strafeSpeed,
+                              m_normalSpeed));
                     return;
+                }
                 case EvaderDriver.kActHold:
                     HoldSteer(rb);
                     return;
@@ -1581,24 +1693,15 @@ namespace GameMod
 
         private float ApproachSpeedForKind()
         {
-            // GF_SPEED_ATTACK kinds charge at combat
-            // speed; GET_TO_OBJ without the flag
-            // (Seeker, Skiff attack) is normal speed.
-            if (m_kind == EvaderDriver.kKindMelee ||
-                m_kind ==
-                    EvaderDriver.kKindAisMeleeHome ||
-                m_kind == EvaderDriver.kKindAisNest)
-                return m_combatSpeed;
-            return m_normalSpeed;
+            return EvaderDriver.ApproachSpeedForKind(
+                m_kind, m_meleeEligible,
+                m_combatSpeed, m_normalSpeed);
         }
 
         private float RetreatSpeedForKind()
         {
-            if (m_kind == EvaderDriver.kKindAisSkiff)
-                return 1.6f * m_normalSpeed;
-            if (m_kind == EvaderDriver.kKindAisNest)
-                return m_combatSpeed;
-            return m_normalSpeed;
+            return EvaderDriver.RetreatSpeedForKind(
+                m_kind, m_combatSpeed, m_normalSpeed);
         }
 
         private static bool FiniteVec(Vector3 v)
