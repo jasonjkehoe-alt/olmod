@@ -1264,5 +1264,109 @@ namespace GameMod
                 return false;
             }
         }
+
+        // Dec 29 2026 triage exception guards. Live logs:
+        // ChargerPrepareToChargeAnimation NRE 56x +
+        // ChargerDoneChargingAnimation 11x on grafted
+        // CLAWBOT carriers (no Animator; same root as
+        // the claw guards above, different stock entry
+        // points the Dec 22 guard missed), and
+        // Robot.PrepareForDamageRH ArgumentOutOfRange
+        // 21-62x/flight inside Robot.Start (stock
+        // damage-material list indexing past the grafted
+        // renderer's material count; the throw aborts
+        // Start, half-initializing the robot).
+        // Charger: skip stock anim call with no Animator
+        // (charge AI state is caller-owned), finalizer
+        // swallows residual NRE. PrepareForDamageRH:
+        // finalizer swallows the material-index throw
+        // so Start completes; damage visuals degrade,
+        // robot does not. Log once per robot each.
+        internal static bool ShouldSwallowDamagePrep(
+            Exception ex)
+        {
+            return ex is ArgumentOutOfRangeException ||
+                ex is NullReferenceException;
+        }
+
+        [HarmonyPatch(typeof(Robot),
+            "ChargerPrepareToChargeAnimation")]
+        internal static class ChargerPreparePatch
+        {
+            private static bool Prefix(Robot __instance)
+            {
+                return Guard(__instance,
+                    "ChargerPrepareToChargeAnimation");
+            }
+            private static Exception Finalizer(
+                Robot __instance, Exception __exception)
+            {
+                if (__exception is NullReferenceException)
+                {
+                    if (__instance != null &&
+                        s_logged.Add(
+                            __instance.GetInstanceID()))
+                        Debug.Log(kTag +
+                            " swallowed ChargerPrepare" +
+                            " NRE for " +
+                            __instance.robot_type);
+                    return null;
+                }
+                return __exception;
+            }
+        }
+
+        [HarmonyPatch(typeof(Robot),
+            "ChargerDoneChargingAnimation")]
+        internal static class ChargerDonePatch
+        {
+            private static bool Prefix(Robot __instance)
+            {
+                return Guard(__instance,
+                    "ChargerDoneChargingAnimation");
+            }
+            private static Exception Finalizer(
+                Robot __instance, Exception __exception)
+            {
+                if (__exception is NullReferenceException)
+                {
+                    if (__instance != null &&
+                        s_logged.Add(
+                            __instance.GetInstanceID()))
+                        Debug.Log(kTag +
+                            " swallowed ChargerDone" +
+                            " NRE for " +
+                            __instance.robot_type);
+                    return null;
+                }
+                return __exception;
+            }
+        }
+
+        [HarmonyPatch(typeof(Robot),
+            "PrepareForDamageRH")]
+        internal static class PrepareForDamageRHPatch
+        {
+            private static Exception Finalizer(
+                Robot __instance, Exception __exception)
+            {
+                if (ShouldSwallowDamagePrep(__exception))
+                {
+                    if (__instance != null &&
+                        s_logged.Add(
+                            __instance.GetInstanceID()))
+                        Debug.Log(kTag +
+                            " swallowed PrepareFor" +
+                            "DamageRH " +
+                            __exception.GetType().Name +
+                            " for " +
+                            __instance.robot_type +
+                            " (grafted materials;" +
+                            " Start completes)");
+                    return null;
+                }
+                return __exception;
+            }
+        }
     }
 }
