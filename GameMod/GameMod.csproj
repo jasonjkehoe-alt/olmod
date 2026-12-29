@@ -303,6 +303,7 @@
     <Compile Include="D3FpsAttribution.cs" />
     <Compile Include="D3FrameBudget.cs" />
     <Compile Include="D3HotCold.cs" />
+    <Compile Include="D3ObjectSleep.cs" />
     <Compile Include="D3BotProbe.cs" />
     <Compile Include="DestroyableNullMaterialFix.cs" />
     <Compile Include="GlassGuard.cs" />
@@ -805,6 +806,7 @@
     <LangVersion>7.0</LangVersion>
   </PropertyGroup>
 </Project>
+
 
 
 

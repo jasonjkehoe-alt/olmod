@@ -289,6 +289,11 @@ namespace GameMod
             {
                 if (!m_bound || m_robot == null || m_rec == null)
                     return;
+                // Bundle C: far/idle/unaware sleep
+                // (default off) skips cosmetic anim eval;
+                // stock AI/damage untouched.
+                if (D3ObjectSleep.IsSleeping(m_robot))
+                    return;
                 if (m_robot.m_dying)
                 {
                     if (m_currentAnim != -1)
