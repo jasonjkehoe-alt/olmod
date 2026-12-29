@@ -894,10 +894,19 @@ namespace GameMod
 
         private static void ApplyGroup(FogGroup group, bool force)
         {
+            // Dec 29 2026: absolute D3-alpha density
+            // (StaticFogMath law), not normalised to
+            // the group's thickest scripted depth --
+            // that delivered full rate at depth 300
+            // where D3 alpha at 20 m is 0.33. Clear
+            // floor kept: at/below it the room is
+            // actually clear.
             float density = !group.Enabled ? 0f
-                : group.ReferenceDepth <= 0f ? 1f
-                : RoomFogMath.Density(group.Current[3],
-                    group.ReferenceDepth);
+                : StaticFogMath.Density(
+                    group.Current[3]);
+            if (density <= RoomFogMath.ClearFloor &&
+                group.Current[3] > 1000f)
+                density = 0f;
             Color colour = new Color(group.Current[0],
                 group.Current[1], group.Current[2]);
             if (!force &&

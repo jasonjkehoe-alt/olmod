@@ -9632,9 +9632,24 @@ namespace GameMod
                 {
                     if (robot == null || robot.m_hp <= 0f)
                         continue;
+                    // Dec 29 2026 (Jason L6: Old Scratch
+                    // sitting, not attacking): sitting
+                    // STILL/STATION bots are the same
+                    // defect class as ASLEEP/COWARD --
+                    // stock never wakes them and the
+                    // Evader melee driver requires
+                    // m_has_seen_player, so a melee bot
+                    // the stock AI has not registered
+                    // sits forever inside awaken range.
+                    // Wake-heal covers every sitting
+                    // mode; moving/engaged modes and
+                    // noMove turrets stay excluded by
+                    // PlacedWakeShouldHeal.
                     bool asleepOrCoward =
                         robot.AI_mode == AIModeType.ASLEEP ||
-                        robot.AI_mode == AIModeType.COWARD;
+                        robot.AI_mode == AIModeType.COWARD ||
+                        robot.AI_mode == AIModeType.STILL ||
+                        robot.AI_mode == AIModeType.STATION;
                     if (!asleepOrCoward) continue;
                     Vector3 pos =
                         robot.transform.position;

@@ -1506,6 +1506,10 @@ namespace GameMod
             public int CarrierIndex;
             public bool Scripted;
             public bool ConsumerActive;
+            // Dec 29 fog density: room half-extents
+            // (metres) cap carrier density by the
+            // in-room sightline. Zero = unknown.
+            public Vector3 Extents;
             public List<Vector3> CarrierPositions =
                 new List<Vector3>();
         }
@@ -10246,6 +10250,10 @@ namespace GameMod
                         "] malformed record";
                     return false;
                 }
+                Vector3 fogExtents;
+                if (!GetPosArray(rec["extents"],
+                        out fogExtents))
+                    fogExtents = Vector3.zero;
                 var carrier = new FogCarrierRecord
                 {
                     RoomNum = roomNum,
@@ -10256,6 +10264,7 @@ namespace GameMod
                     CarrierIndex = carrierIndex,
                     Scripted = scripted,
                     ConsumerActive = active,
+                    Extents = fogExtents,
                 };
                 JArray positions =
                     rec["carrier_positions"] as JArray;
