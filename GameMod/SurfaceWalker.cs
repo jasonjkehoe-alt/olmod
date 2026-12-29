@@ -186,6 +186,27 @@ namespace GameMod
             return D3BotSpeed.AccelMps2(ai);
         }
 
+        // Flee-band speed by type (Dec 29 2026 audit):
+        // Evader1 MOVE_RELATIVE is GF_SPEED_ATTACK in
+        // every band incl. flee (AIGoal.cpp:1343;
+        // move_away's flee scale is dead code,
+        // AImain.cpp:1849); Evader2 guard retreat is
+        // the normal-speed get-around blend; other
+        // walkers keep the D3 flee percent (script
+        // GF_SPEED_FLEE wander/fear goals). Pure.
+        internal static float FleeBandSpeed(int? aiType,
+            float attackSpeed, float normalSpeed,
+            float fleeSpeed)
+        {
+            if (aiType.HasValue &&
+                aiType.Value == kAiTypeEvader1)
+                return attackSpeed;
+            if (aiType.HasValue &&
+                aiType.Value == kAiTypeEvader2)
+                return normalSpeed;
+            return fleeSpeed;
+        }
+
         // Tangent projection (aipath.cpp walker dir):
         // strip the up component, normalize; zero when
         // the goal is straight off the surface.
@@ -316,14 +337,16 @@ namespace GameMod
             float? combatTruth = D3BotSpeed.CombatMps(ai);
             m_attackSpeed = combatTruth.HasValue
                 ? combatTruth.Value : 0f;
-            float? flee = SurfaceWalker.FleeSpeedMps(ai);
-            m_fleeSpeed = flee.HasValue
-                ? flee.Value : m_attackSpeed;
             float? approachTruth =
                 D3BotSpeed.ApproachMps(ai);
             m_wanderSpeed = approachTruth.HasValue &&
                             approachTruth.Value > 0f
                 ? approachTruth.Value : m_attackSpeed;
+            float? flee = SurfaceWalker.FleeSpeedMps(ai);
+            m_fleeSpeed = SurfaceWalker.FleeBandSpeed(
+                m_aiType, m_attackSpeed, m_wanderSpeed,
+                flee.HasValue ? flee.Value
+                              : m_attackSpeed);
             float? accel = SurfaceWalker.AccelMps2(ai);
             m_accel = accel.HasValue ? accel.Value : 0f;
             float? circleTruth = D3BotSpeed.CircleM(ai);

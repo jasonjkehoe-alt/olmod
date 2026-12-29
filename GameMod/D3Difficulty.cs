@@ -1,3 +1,4 @@
+using System;
 using Overload;
 
 namespace GameMod
@@ -568,6 +569,32 @@ namespace GameMod
             if (overall <= 0f)
                 return 0f;
             return 2f * leadAccuracy / overall;
+        }
+
+        // D3 fire gate (Dec 29 2026 audit): ai_fire
+        // fires when gun-normal dot target >=
+        // DEFAULT_FIRE_DOT 0.93 (AImain.cpp:5114,
+        // 5380) = 21.57 degrees, seen/heard < 2 s.
+        // Stock MaybeFire gates m_target_angle_diff
+        // < AI_fire_angle, where the carrier preset
+        // value (25-45 deg) is doubled in effect
+        // because UpdateTargetInfo halves the angle
+        // diff whenever AI_target_lead_scale > 0 --
+        // bots fired up to ~90 deg off-axis. Deliver
+        // the D3 gate: fire_angle = 21.57, halved
+        // when our lead field is positive so the
+        // raw-angle gate stays 21.57 at every tier.
+        // Custom per-battery aiming dots
+        // (WBF_USE_CUSTOM_FOV) are not in the
+        // sidecar; the D3 default is the general
+        // value. Pure.
+        internal const float kD3FireDot = 0.93f;
+        internal static float FireAngleDeg(
+            float leadField)
+        {
+            float deg = (float)(Math.Acos(kD3FireDot)
+                                * 180.0 / Math.PI);
+            return leadField > 0f ? deg * 0.5f : deg;
         }
 
         internal static int CurrentDifficulty()

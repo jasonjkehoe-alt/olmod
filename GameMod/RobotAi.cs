@@ -241,6 +241,7 @@ namespace GameMod
                 : kAwakenFloorM;
         }
 
+
         // Latched D3 AI record for a robot (SuperThief
         // mode driver reads circle/combat/accel from the
         // same sidecar record RobotAi applied).
@@ -329,6 +330,8 @@ namespace GameMod
             // by input scaling (Seeker, named earmark).
             bool rebel = D3Difficulty.IsRebelTeam(
                 ai.AiFlags);
+            float appliedLeadField =
+                robot.AI_target_lead_scale;
             if (ai.LeadScale.HasValue)
             {
                 float leadField =
@@ -337,7 +340,11 @@ namespace GameMod
                         difficulty);
                 robot.AI_target_lead_scale = leadField;
                 robot.AI_target_lead_insane = leadField;
+                appliedLeadField = leadField;
             }
+            robot.AI_fire_angle =
+                D3Difficulty.FireAngleDeg(
+                    appliedLeadField);
             float? spreadFrac = ai.FireSpreadRaw;
             if (!spreadFrac.HasValue &&
                 ai.FiringSpreadDeg.HasValue)
@@ -434,6 +441,7 @@ namespace GameMod
                                 ai.MovementType,
                                 difficulty).ToString("0.0")
                           : "null") +
+                      " fireang=" + robot.AI_fire_angle +
                       " spread=" + robot.m_firing_spread +
                       " awaken=" + robot.AI_awaken_dist +
                       " fire=" + robot.AI_fire_dist +

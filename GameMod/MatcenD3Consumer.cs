@@ -118,12 +118,16 @@ namespace GameMod
                 mean = prod2Time;
             else
                 return 0f;
-            float interval = mean + Math.Max(0f, postprodTime);
-            if (interval < 0.5f)
-                interval = 0.5f;
-            if (interval > 10f)
-                interval = 10f;
-            return interval;
+            // Dec 29 2026 audit: the [0.5, 10] clamp
+            // was invented -- D3 matcen cycle is
+            // prod_time wait + preprod + postprod
+            // (matcen.cpp:1120, 1367-1374) with no
+            // cap. Census: 13 of 85 matcens have a
+            // D3 cycle over 10 s (up to 601 s, Bay 36
+            // Supertrooper) and produced up to 60x
+            // too often. No clamp; preprod is added
+            // by the script-spawn path.
+            return mean + Math.Max(0f, postprodTime);
         }
 
         // Pure: is the matcen producing (damage/push live)?
@@ -134,6 +138,16 @@ namespace GameMod
                    !TotalCapReached(totalSpawns, maxProd) &&
                    playerDistM >= 0f &&
                    playerDistM < kStockGateM;
+        }
+
+        // Script-spawn wait: the D3 cycle as set on
+        // the matcen, no invented floor (Dec 29
+        // audit); a missing/nonpositive wait falls
+        // back to 0.5 s so a malformed record can
+        // never spin-spawn. Pure.
+        internal static float ScriptWait(float wait)
+        {
+            return wait > 0f ? wait : 0.5f;
         }
 
         private class Bound
@@ -320,7 +334,7 @@ namespace GameMod
             if (on && best.NextScriptSpawnAt <= 0f)
                 best.NextScriptSpawnAt = Time.time +
                     best.Record.PreprodTime +
-                    Math.Max(0.5f,
+                    ScriptWait(
                         best.Matcen.m_matcen_spawn_wait);
             Debug.Log(kTag + " script matcen " +
                 (best.Record != null ? best.Record.Name : name) +
@@ -540,7 +554,7 @@ namespace GameMod
                         bound.ScriptControlled = true;
                         bound.NextScriptSpawnAt = Time.time +
                             rec.PreprodTime +
-                            Math.Max(0.5f,
+                            ScriptWait(
                                 m.m_matcen_spawn_wait);
                         Debug.Log(kTag + " reapplied " +
                             "recorded script state " +
@@ -638,7 +652,7 @@ namespace GameMod
                         playerPos, b.Record.Pos);
                     if (distP < kStockGateM)
                         continue;
-                    float wait = Math.Max(0.5f,
+                    float wait = ScriptWait(
                         b.Matcen.m_matcen_spawn_wait);
                     if (b.NextScriptSpawnAt <= 0f)
                         b.NextScriptSpawnAt = Time.time +
@@ -825,7 +839,7 @@ namespace GameMod
                     if (b == null)
                         return;
                     b.LastSpawnAt = Time.time;
-                    float waitS = Math.Max(0.5f,
+                    float waitS = ScriptWait(
                         __instance.m_matcen_spawn_wait);
                     if (b.NextScriptSpawnAt <
                         Time.time + waitS)
