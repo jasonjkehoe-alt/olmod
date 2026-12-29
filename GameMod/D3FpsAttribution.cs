@@ -621,18 +621,31 @@ namespace GameMod
                         Application.Quit();
                         return;
                     }
+                    string err = null;
+                    mission = GameManager.OpenMission(mission,
+                        ref err);
+                    UnityEngine.Debug.Log("[D3FpsCensus] " +
+                        "mission opened levels=" +
+                        (mission != null
+                            ? mission.NumLevels.ToString()
+                            : "null") + " err=" + err);
+                    if (mission == null)
+                    {
+                        Application.Quit();
+                        return;
+                    }
                     UnityEngine.Debug.Log("[D3FpsCensus] " +
                         "CreateNewGame level " + m_levelNum);
                     GameplayManager.CreateNewGame(mission,
                         m_levelNum - 1);
-                    GameplayManager.SwitchToMenu(
-                        MenuState.PLAY_GAME);
+                    GameplayManager.LoadLevel(GameplayManager.m_level_info); GameplayManager.AllowSceneActivation(); MenuManager.ChangeMenuState(MenuState.PLAY_GAME);
                     m_phase = 1;
                     m_nextAt = now + 20f;
                 }
                 else if (m_phase == 1)
                 {
-                    if (GameManager.m_player_ship == null ||
+                    if (!GameplayManager.LevelIsLoaded ||
+                        GameManager.m_player_ship == null ||
                         D3Sidecar.Get() == null)
                     {
                         if (now > m_nextAt + 120f)

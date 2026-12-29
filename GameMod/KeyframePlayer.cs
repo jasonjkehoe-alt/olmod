@@ -710,6 +710,19 @@ namespace GameMod
             try
             {
                 m_elapsed += Time.deltaTime;
+                // Dec 28 FPS squeeze: far carriers are
+                // entity-gated invisible anyway; advance
+                // the cycle clock, skip pose sampling
+                // beyond 160 m (pose exact on return).
+                if (GameManager.m_player_ship != null &&
+                    (transform.position -
+                     GameManager.m_player_ship.transform
+                         .position).sqrMagnitude > 160f * 160f)
+                {
+                    if (!m_loop && m_elapsed >= m_cycleS)
+                        m_playing = false;
+                    return;
+                }
                 Apply(m_elapsed);
                 if (!m_loop && m_elapsed >= m_cycleS)
                     m_playing = false; // final pose latched
