@@ -55,14 +55,59 @@ namespace GameMod
     // drives this exact shipped code via reflection.
     public static class StaticFogMath
     {
-        public const float ReferenceDepth = 400f;
+        // Dec 29 2026 (Jason L6 energy-centre whiteout,
+        // many levels too thick): D3 fog alpha =
+        // clamp(distance_into_fog / fog_depth)
+        // (render.cpp RenderFogFaces), distance in D3
+        // units (5 per Overload metre at SCALE 0.20).
+        // The old law min(1,400/depth) delivered full
+        // carrier rate for every depth <= 400 -- the
+        // L6 energy centre (depth 300, room ~6 m
+        // across) ran 4 full-rate carriers where D3
+        // alpha across the whole room is at most
+        // 31/300 = 0.10. New law: density = D3 alpha
+        // at a 20 m reference sightline (100 D3 units),
+        // capped by the alpha at the room's own
+        // diameter (no in-room sightline is longer):
+        //   density = min(1, min(100, diam_u)/depth)
+        // Depth 70/100 stay 1 (D3 alpha at 20 m is 1,
+        // genuinely thick); 300 large -> 0.333, 300 in
+        // a 6 m room -> 0.105, 2000 -> 0.05, 4000 ->
+        // 0.025. Converter mirror: d3_fog.fog_density.
+        public const float ReferenceDepth = 100f;
+        public const float D3UnitsPerMetre = 5f;
 
         public static float Density(float depthD3)
         {
+            return Density(depthD3, 0f);
+        }
+
+        // roomDiameterM <= 0 = unknown/large room: the
+        // 20 m reference sightline alone caps density.
+        public static float Density(float depthD3,
+            float roomDiameterM)
+        {
             if (depthD3 <= 0f)
                 return 0f;
-            float d = ReferenceDepth / depthD3;
+            float sightU = ReferenceDepth;
+            if (roomDiameterM > 0f)
+            {
+                float diamU = roomDiameterM *
+                    D3UnitsPerMetre;
+                if (diamU < sightU)
+                    sightU = diamU;
+            }
+            float d = sightU / depthD3;
             return d > 1f ? 1f : d;
+        }
+
+        // Room diameter from sidecar extents (half
+        // extents, metres): longest horizontal axis.
+        public static float RoomDiameterM(float extX,
+            float extZ)
+        {
+            float d = 2f * (extX > extZ ? extX : extZ);
+            return d > 0f ? d : 0f;
         }
 
         // Dec 24 2026 black fog (L4: 16 rooms colour
@@ -233,7 +278,10 @@ namespace GameMod
         private static void ApplyCarrier(
             D3Sidecar.FogCarrierRecord rec, Carrier carrier)
         {
-            float density = StaticFogMath.Density(rec.DepthD3);
+            float density = StaticFogMath.Density(
+                rec.DepthD3,
+                StaticFogMath.RoomDiameterM(
+                    rec.Extents.x, rec.Extents.z));
             var emission = carrier.Ps.emission;
             emission.rateOverTime = carrier.BaseRate * density;
             var main = carrier.Ps.main;
