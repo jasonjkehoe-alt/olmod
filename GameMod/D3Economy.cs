@@ -109,6 +109,59 @@ namespace GameMod
         private static bool s_loggedLevel;
         private static bool s_loggedEmpty;
         private static bool s_loggedNoEnergy;
+        // Dec 29 2026 (Jason L6): depletion alarm latch.
+        // Stock hud_notify_ab_ready fired every fixed
+        // tick: BeforeControls re-armed the empty-tank
+        // gate timer at 0.001 s and stock decremented
+        // it through zero (dt x energy>0?1:0.5, Player-
+        // Ship.cs:3531-3535) playing the ready alarm,
+        // forever while the tank could not refill
+        // (energy <= 5 gate, esp. energy = 0). Fix:
+        // gate timer = full 5 s overheat span (never
+        // crosses zero inside one tick), one depletion
+        // alarm on the tank->empty edge, re-arm only
+        // after refill resumes (tank > 0.5 s).
+        private static bool s_depletionAlarmed;
+
+        // Pure (verifier): empty-tank stock gate timer.
+        internal static float EmptyGateTimer()
+        {
+            return kTankSeconds;
+        }
+
+        // Pure (verifier): stock ready-alarm crossings
+        // over N ticks when the gate timer is re-armed
+        // to gateTimer every tick and stock decrements
+        // dt*(energy>0?1:0.5) (PlayerShip.cs:3531).
+        internal static int StockReadyAlarmCrossings(
+            float gateTimer, float dt, float energy,
+            int ticks)
+        {
+            int crossings = 0;
+            for (int i = 0; i < ticks; i++)
+            {
+                float timer = gateTimer -
+                    dt * (energy > 0f ? 1f : 0.5f);
+                if (gateTimer > 0f && timer <= 0f)
+                    crossings++;
+            }
+            return crossings;
+        }
+
+        // Pure (verifier): alarm only on depletion
+        // edge; suppressed while empty (any energy,
+        // incl. 0); re-arms when refill resumes.
+        internal static bool DepletionAlarmDecision(
+            float prevTank, float newTank, bool alarmed)
+        {
+            return !alarmed && prevTank > 0.001f &&
+                   newTank <= 0.001f;
+        }
+        internal static bool DepletionAlarmRearm(
+            float tank)
+        {
+            return tank > 0.5f;
+        }
 
         internal static float Tank { get { return s_tank; } }
 
@@ -233,7 +286,7 @@ namespace GameMod
                 // stock already checks before boosting.
                 ship.m_boost_heat = 0f;
                 ship.m_boost_overheat_timer =
-                    s_tank > 0.001f ? 0f : 0.001f;
+                    s_tank > 0.001f ? 0f : EmptyGateTimer();
                 if (!s_loggedLevel)
                 {
                     s_loggedLevel = true;
@@ -296,8 +349,29 @@ namespace GameMod
                             " (D3 gate), tank=" +
                             s_tank.ToString("F2"));
                     }
+                    if (DepletionAlarmDecision(
+                            s_tank, newTank,
+                            s_depletionAlarmed))
+                    {
+                        s_depletionAlarmed = true;
+                        try
+                        {
+                            SFXCueManager
+                                .PlayRawSoundEffect2D(
+                                SoundEffect
+                                    .hud_notify_ab_overheat,
+                                0.35f);
+                        }
+                        catch (Exception) { }
+                        Debug.Log(kTag + " tank depleted" +
+                            " (one alarm; suppressed" +
+                            " until refill, energy=" +
+                            energy.ToString("F1") + ")");
+                    }
                     s_tank = newTank;
                     energy = newEnergy;
+                    if (DepletionAlarmRearm(s_tank))
+                        s_depletionAlarmed = false;
                 }
                 if (s_tank <= 0.001f && pressed &&
                     !s_loggedEmpty)

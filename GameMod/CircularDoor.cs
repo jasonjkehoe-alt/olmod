@@ -139,6 +139,55 @@ namespace GameMod
                 || layer == 13 || layer == 15;
         }
 
+        // Dec 29 2026 (Jason L6 BossDoor fly-through):
+        // prop-door models do not all share one plane.
+        // lvl5bossdoorway.oof frontface is YZ (normal
+        // = model X, width = model Z +-14 m, height
+        // Y); BuildPropDoor rotated the root as if XY
+        // (normal Z), so the visual slab stood 28 m
+        // deep along the door normal while the fill
+        // box cleared at f>=0.9 -- a closed-looking
+        // far wall with no collision. General rule:
+        // plane axis = thinnest model axis (frontface
+        // dims from converter record, else graft
+        // geometry extents for old sidecars); remap
+        // model axes onto door right/up/forward.
+        // Pure (verifier): thinnest axis 0/1/2.
+        internal static int PropDoorPlaneAxis(
+            float dx, float dy, float dz)
+        {
+            if (dx <= dy && dx <= dz) return 0;
+            if (dy <= dx && dy <= dz) return 1;
+            return 2;
+        }
+        // Pure (verifier): local remap Euler for the
+        // plane axis, applied inside LookRotation
+        // (fwd, up). Axis 2 (XY) identity; axis 0
+        // (YZ) yaw 90 (model Z width -> door right,
+        // model X normal -> door forward); axis 1
+        // (XZ hatch) pitch 90 (model Y normal ->
+        // door forward, model Z -> door up).
+        internal static float PropDoorRemapYawDeg(
+            int planeAxis)
+        {
+            return planeAxis == 0 ? 90f : 0f;
+        }
+        internal static float PropDoorRemapPitchDeg(
+            int planeAxis)
+        {
+            return planeAxis == 1 ? 90f : 0f;
+        }
+        // Pure (verifier): script-set-open door holds
+        // open until the player has actually been
+        // near (D3 aDoorSetPos(1) during the boss
+        // cinematic; auto-close slammed it 0.3 s
+        // after the 8 s stay, long before arrival).
+        internal static bool ScriptHeldOpenBlocksClose(
+            bool scriptHeld, bool playerBeenNear)
+        {
+            return scriptHeld && !playerBeenNear;
+        }
+
         internal static void AttachHitReceiver(GameObject go,
             CircularDoorController ctl)
         {
@@ -469,8 +518,50 @@ namespace GameMod
             }
             if (fwd.sqrMagnitude < 0.25f) fwd = Vector3.forward;
             if (up.sqrMagnitude < 0.25f) up = Vector3.up;
+            // Model plane axis: converter record
+            // (model_dims_m raw frontface dims) first,
+            // graft geometry extents for old sidecars.
+            int planeAxis = 2;
+            var mdims = rec["model_dims_m"] as
+                Newtonsoft.Json.Linq.JArray;
+            if (mdims != null && mdims.Count >= 3)
+                planeAxis = PropDoorPlaneAxis(
+                    (float)mdims[0], (float)mdims[1],
+                    (float)mdims[2]);
+            else
+            {
+                Bounds bb = new Bounds(pos, Vector3.zero);
+                bool have = false;
+                foreach (MeshFilter mf in root
+                    .GetComponentsInChildren<MeshFilter>(true))
+                {
+                    if (mf == null || mf.sharedMesh == null)
+                        continue;
+                    // Raw mesh extents (mesh.bounds is
+                    // the generous 80 m culling box).
+                    Vector3[] vs = mf.sharedMesh.vertices;
+                    for (int vi = 0; vi < vs.Length; vi++)
+                    {
+                        Vector3 w = vs[vi] +
+                            mf.transform.localPosition;
+                        if (!have) { bb = new Bounds(w, Vector3.zero); have = true; }
+                        else bb.Encapsulate(w);
+                    }
+                }
+                if (have)
+                    planeAxis = PropDoorPlaneAxis(
+                        bb.size.x, bb.size.y, bb.size.z);
+            }
             root.transform.rotation = Quaternion.LookRotation(
-                fwd.normalized, up.normalized);
+                fwd.normalized, up.normalized) *
+                Quaternion.Euler(
+                    PropDoorRemapPitchDeg(planeAxis),
+                    PropDoorRemapYawDeg(planeAxis), 0f);
+            Debug.Log("[CircularDoor] prop door " + model +
+                " plane_axis=" + planeAxis +
+                " (0=YZ 1=XZ 2=XY) fill layer=17 " +
+                width.ToString("F2") + "x" +
+                height.ToString("F2") + "m.");
             // Fill collider: rectangular, layer 17, cleared
             // at f>=0.9 by the controller.
             float thick = rec["thickness_m"] != null
@@ -479,7 +570,10 @@ namespace GameMod
             var fill = new GameObject("PropDoorFill");
             fill.layer = 17;
             fill.transform.position = pos;
-            fill.transform.rotation = root.transform.rotation;
+            // Fill stays in the door plane: root carries
+            // the model-axis remap, fill must not.
+            fill.transform.rotation = Quaternion.LookRotation(
+                fwd.normalized, up.normalized);
             BoxCollider bc = fill.AddComponent<BoxCollider>();
             bc.center = Vector3.zero;
             bc.size = new Vector3(width, height, thick);
@@ -1006,6 +1100,8 @@ namespace GameMod
         private System.Collections.Generic
             .List<CircularDoorPatch.PropTrack> m_rani;
         private float m_rectW, m_rectH, m_animFrames;
+        private bool m_scriptHeldOpen;
+        private bool m_playerBeenNear;
         public float Fraction { get { return m_f; } }
         // Dec 28 unit2 S5 save state.
         public int DoorState { get { return m_state; } }
@@ -1150,6 +1246,9 @@ namespace GameMod
         {
             m_f = Mathf.Clamp01(f);
             m_state = m_f <= 0f ? 0 : m_f >= 1f ? 2 : 1;
+            // Script-set open holds until arrival.
+            m_scriptHeldOpen = m_f >= 1f;
+            m_playerBeenNear = false;
             m_farTimer = 0f;
             ApplyF();
             CircularDoorPatch.StateRevision++;
@@ -1459,7 +1558,15 @@ namespace GameMod
                 bool near = NearDoor(pos,
                     CircularDoorPatch.kCloseDistance, 3.0f) ||
                     GuideBotNear();
-                if (!near)
+                if (near) m_playerBeenNear = true;
+                if (CircularDoorPatch
+                        .ScriptHeldOpenBlocksClose(
+                            m_scriptHeldOpen,
+                            m_playerBeenNear))
+                {
+                    m_farTimer = 0f;
+                }
+                else if (!near)
                 {
                     m_farTimer += Time.deltaTime;
                     if (m_farTimer >= m_stayS)

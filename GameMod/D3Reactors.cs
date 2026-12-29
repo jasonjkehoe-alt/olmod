@@ -79,6 +79,22 @@ namespace GameMod
             public bool Grounded;
             public bool Hidden;
             public bool Deleted;
+            // Dec 29 2026 anim-guard boss activation
+            // (AIGame.cpp Humonculous): 0 idle hold,
+            // 1 intro cutscene, 2 combat (melee/ranged
+            // charge), 3 death-charge (post fake
+            // death). Idle frame range from class-0
+            // anim; wake advances AnimFrame off the
+            // hold frame so Dallas != guards fire
+            // (L6 script51 BlowUpSlagHeap).
+            public int BossMode;
+            public float BossTimer;
+            public float BossDur;
+            public float IdleStart;
+            public float IdleEnd;
+            public Vector3 BossVel;
+            public float AttackTimer;
+            public bool Rose;
         }
 
         // Pure (verifier): next anim-frame guard above the
@@ -93,6 +109,88 @@ namespace GameMod
                         (best < 0f || g < best))
                         best = g;
             return best;
+        }
+
+        // Pure (verifier) Dec 29 boss decisions,
+        // AIGame.cpp Humonculous constants scaled
+        // 0.20: door wait 8 s, rise vel 65 -> 13 m/s,
+        // melee dist 50 -> 10 m, fake-death getup
+        // vel 40 -> 8 m/s, death-charge shields 20.
+        internal static float BossDoorWaitS()
+        { return 8f; }
+        internal static float BossRiseVelMs()
+        { return 65f * 0.2f; }
+        internal static float BossMeleeRangeM()
+        { return 50f * 0.2f; }
+        internal static float BossReviveShields(
+            float initial)
+        {
+            return Math.Min(20f, initial);
+        }
+        // Wake frame: advance off hold frame at anim
+        // fps, clamp at idle end (never into death
+        // guard territory before death).
+        internal static float BossWakeFrame(
+            float frame, float idleEnd, float fps,
+            float dt)
+        {
+            float f = frame + fps * dt;
+            return f > idleEnd ? idleEnd : f;
+        }
+        // Combat mode from distance/shields: melee
+        // inside melee range or shields < 1/3
+        // (force_melee), else ranged charge.
+        internal static int BossCombatMode(
+            float distM, float shields, float initial)
+        {
+            if (distM <= BossMeleeRangeM() ||
+                shields < initial / 3f)
+                return 1; // melee
+            return 2; // ranged
+        }
+        internal static bool IsAnimGuardDestroyable(
+            Destroyable d)
+        {
+            Entity e = ByDestroyable(d);
+            return e != null && e.AnimGuards != null &&
+                   e.AnimGuards.Length > 0;
+        }
+        internal static string NameForDestroyable(
+            Destroyable d)
+        {
+            Entity e = ByDestroyable(d);
+            return e == null ? null : e.Name;
+        }
+
+        // Cinematic wake (AIN_MOVIE_START): anim-guard
+        // building leaves idle hold, glow on, intro
+        // timer runs; rise at door-wait, combat at
+        // movie end. Non-boss targets ignored.
+        internal static void OnCinematicStart(
+            string name, float durS)
+        {
+            try
+            {
+                Entity e = ByName(name);
+                if (e == null || e.AnimGuards == null ||
+                    e.AnimGuards.Length == 0 ||
+                    e.BossMode != 0)
+                    return;
+                e.BossMode = 1;
+                e.BossTimer = 0f;
+                e.BossDur = durS > 0f ? durS : 14f;
+                e.Rose = false;
+                SetAnimState(name, true);
+                Debug.Log(kTag + " " + name +
+                    " WAKE intro cutscene dur=" +
+                    e.BossDur + "s frame=" + e.AnimFrame +
+                    " glow ON (AIN_MOVIE_START).");
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " cinematic wake " +
+                    "failed (fail open): " + ex.Message);
+            }
         }
 
         // Pure (verifier): gravity fall step. D3 gravity
@@ -710,7 +808,8 @@ namespace GameMod
             {
                 bool alive = e.Destroyable != null &&
                     e.Destroyable.m_alive;
-                bool on = e.AnimOn && alive;
+                bool on = e.AnimOn &&
+                    (alive || e.BossMode != 0);
                 float pulse = on
                     ? 0.85f + 0.3f * Mathf.Sin(
                         Time.time * 2.4f +
@@ -804,6 +903,8 @@ namespace GameMod
                             && an.CycleS > 0f)
                         {
                             e.AnimFrame = an.Start;
+                            e.IdleStart = an.Start;
+                            e.IdleEnd = an.End;
                             e.AnimFps = (an.End - an.Start)
                                 / an.CycleS;
                             break;
@@ -1028,6 +1129,141 @@ namespace GameMod
                     }
                     e.Go.transform.position = pos;
                 }
+                // Dec 29 2026 boss activation tick.
+                if (e.AnimGuards != null &&
+                    e.AnimGuards.Length > 0 &&
+                    e.BossMode != 0 && e.AnimTarget < 0f)
+                {
+                    e.BossTimer += dt;
+                    PlayerShip ship =
+                        GameManager.m_player_ship;
+                    Vector3 playerPos = ship != null
+                        ? ship.transform.position : pos;
+                    if (e.BossMode == 1) // intro
+                    {
+                        e.AnimFrame = BossWakeFrame(
+                            e.AnimFrame, e.IdleEnd,
+                            e.AnimFps, dt);
+                        if (!e.Rose && e.BossTimer >=
+                            Math.Min(BossDoorWaitS(),
+                                     e.BossDur))
+                        {
+                            e.Rose = true;
+                            e.BossVel = new Vector3(0f,
+                                BossRiseVelMs(), 0f);
+                            Debug.Log(kTag + " " + e.Name +
+                                " RISE velY=" +
+                                BossRiseVelMs() +
+                                " m/s frame=" +
+                                e.AnimFrame + ".");
+                        }
+                        if (e.BossTimer >= e.BossDur)
+                        {
+                            e.BossMode = 2;
+                            e.BossTimer = 0f;
+                            Debug.Log(kTag + " " + e.Name +
+                                " COMBAT (movie end -> " +
+                                "melee/ranged charge).");
+                        }
+                    }
+                    // Rise/getup velocity decay.
+                    if (e.BossVel.sqrMagnitude > 0.01f)
+                    {
+                        pos += e.BossVel * dt;
+                        e.BossVel *= Math.Max(0f,
+                            1f - 1.2f * dt);
+                        e.Go.transform.position = pos;
+                    }
+                    if (e.BossMode == 2 ||
+                        e.BossMode == 3)
+                    {
+                        float shieldsNow;
+                        if (!store.Shields.TryGetValue(
+                                e.Name, out shieldsNow))
+                            shieldsNow = e.InitialShields;
+                        Vector3 to = playerPos - pos;
+                        float dist = to.magnitude;
+                        int cmode = BossCombatMode(dist,
+                            shieldsNow, e.InitialShields);
+                        // Charge the player (melee
+                        // faster; death-charge fastest).
+                        float speed = e.BossMode == 3
+                            ? 9f : cmode == 1 ? 7f : 5f;
+                        if (dist > BossMeleeRangeM() * 0.7f)
+                        {
+                            Vector3 step = to / Math.Max(
+                                0.01f, dist) * speed * dt;
+                            pos += step;
+                            e.Go.transform.position = pos;
+                        }
+                        // Face player (levelled).
+                        Vector3 flat = new Vector3(
+                            to.x, 0f, to.z);
+                        if (flat.sqrMagnitude > 0.01f)
+                            e.Go.transform.rotation =
+                                Quaternion.LookRotation(
+                                    flat.normalized,
+                                    Vector3.up);
+                        e.AttackTimer -= dt;
+                        if (e.AttackTimer <= 0f &&
+                            ship != null)
+                        {
+                            if (dist <=
+                                BossMeleeRangeM() + 4f)
+                            {
+                                e.AttackTimer = 1.2f;
+                                ship.ApplyDamage(
+                                    new DamageInfo
+                                    {
+                                        damage = 12f,
+                                        owner = e.Go,
+                                        pos = playerPos,
+                                        type = DamageType
+                                            .GENERIC,
+                                        weapon = ProjPrefab
+                                            .none
+                                    });
+                                Debug.Log(kTag + " " +
+                                    e.Name + " MELEE hit" +
+                                    " dist=" +
+                                    dist.ToString("F1") +
+                                    "m dmg=12.");
+                            }
+                            else if (cmode == 2 &&
+                                     dist < 90f)
+                            {
+                                // Ranged: Joshbot guns
+                                // abstracted as a bolt
+                                // hit with travel-time
+                                // telegraph log; real
+                                // Joshbot launch/taunt/
+                                // wall-hit named earmark.
+                                e.AttackTimer = 2.0f;
+                                ship.ApplyDamage(
+                                    new DamageInfo
+                                    {
+                                        damage = 6f,
+                                        owner = e.Go,
+                                        pos = playerPos,
+                                        type = DamageType
+                                            .GENERIC,
+                                        weapon = ProjPrefab
+                                            .none
+                                    });
+                                Debug.Log(kTag + " " +
+                                    e.Name + " RANGED hit" +
+                                    " dist=" +
+                                    dist.ToString("F1") +
+                                    "m dmg=6 (Joshbot " +
+                                    "earmark).");
+                            }
+                            else e.AttackTimer = 0.5f;
+                        }
+                    }
+                    store.AnimFrames[
+                        ScriptStateCore.PosKey(e.Pos)] =
+                        e.AnimFrame;
+                }
                 store.ObjectLivePos[e.Name] =
                     new float[] { pos.x, pos.y, pos.z };
                 // Death anim clock.
@@ -1044,6 +1280,14 @@ namespace GameMod
                             e.AnimGuards, e.AnimFrame);
                         if (next > 0f)
                         {
+                            // Death anim starts at idle
+                            // end (167->210 fake, then
+                            // 242->350 real; AIGame
+                            // Obj_SetCustomAnim ranges).
+                            if (e.DeathStage == 0 &&
+                                e.IdleEnd > e.AnimFrame)
+                                e.AnimFrame = e.IdleEnd;
+                            e.BossMode = 0;
                             e.AnimTarget = next;
                             e.DeathStage++;
                             float cycle = (next -
@@ -1094,8 +1338,16 @@ namespace GameMod
                                     // guard so != guards
                                     // fire; shields full.
                                     e.AnimFrame += 1f;
+                                    // D3 death-charge:
+                                    // shields = 20, not
+                                    // full (AIGame.cpp
+                                    // HM_DEATH_CHARGE).
                                     store.Shields[e.Name] =
-                                        e.InitialShields;
+                                        BossReviveShields(
+                                            e.InitialShields);
+                                    e.BossMode = 3;
+                                    e.BossVel = new Vector3(
+                                        0f, 40f * 0.2f, 0f);
                                     e.DestroyedVisualApplied =
                                         false;
                                     foreach (Renderer r in
@@ -1118,8 +1370,10 @@ namespace GameMod
                                         " REVIVED (fake " +
                                         "death), frame " +
                                         e.AnimFrame +
-                                        ", shields restored " +
-                                        e.InitialShields +
+                                        ", death-charge " +
+                                        "shields " +
+                                        BossReviveShields(
+                                            e.InitialShields) +
                                         ".");
                                 }
                                 else

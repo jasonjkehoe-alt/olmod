@@ -6253,6 +6253,16 @@ namespace GameMod
                 {
                     float dur = a.HasValue && a.Value > 0f
                         ? a.Value : 5f;
+                    // Dec 29 2026 boss activation: D3
+                    // object scripts wake on AIN_MOVIE_
+                    // START (AIGame Humonculous HM_IDLE
+                    // -> HM_INTRO_CUTSCENE). A cinematic
+                    // targeting an anim-guard building
+                    // is its wake event; no Dallas
+                    // play_anim exists for it (L6
+                    // play_anim_active_count = 0).
+                    D3Reactors.OnCinematicStart(
+                        a.TargetName, dur);
                     List<int> movieRoots = ScriptStateCore
                         .ScheduleMovieEnds(s_store, s_actions,
                             a.TargetName, Now(), dur);
@@ -11375,7 +11385,8 @@ namespace GameMod
                     Debug.Log(kTag + " room wind force " +
                         "active speed=" + wind.Speed +
                         " terminal=" +
-                        (wind.Speed * 0.2f).ToString("F1") +
+                        D3WindCore.TerminalMs(wind.Speed)
+                            .ToString("F1") +
                         " m/s dir=" + dir + ".");
                 }
             }
@@ -13114,9 +13125,30 @@ namespace GameMod
                     {
                         if (!hasEffPos)
                             return true;
+                        // Dec 29 2026: never let a
+                        // script destroy of a prop
+                        // (SlagHeap) land on the anim-
+                        // guard boss standing at the
+                        // same spot when the prop
+                        // carrier is missing.
                         Destroyable prop =
                             Nearest<Destroyable>(effPos,
                                 kTargetRadius);
+                        if (prop != null &&
+                            D3Reactors.IsAnimGuardDestroyable(
+                                prop) &&
+                            a.TargetName !=
+                                D3Reactors.NameForDestroyable(
+                                    prop))
+                        {
+                            Debug.Log(kTag + " destroy " +
+                                a.TargetName +
+                                " nearest is anim-guard " +
+                                "boss; recorded, boss " +
+                                "not destroyed (script " +
+                                a.Script + ").");
+                            return true;
+                        }
                         if (prop != null)
                         {
                             prop.ApplyDamage(new DamageInfo
@@ -13157,11 +13189,29 @@ namespace GameMod
     // Plain pure core (harness-loadable, no Unity fields).
     internal static class D3WindCore
     {
+        // Dec 29 2026 (Jason L6 wind tunnel felt
+        // nothing at terminal 6.0 m/s): D3 truth
+        // physics.cpp:668 wind force = wind*drag*16,
+        // terminal = force/drag = speed*16 D3 u/s;
+        // DallasFuncs aRoomSetWind: "speed 10 is
+        // faster than the player ship". Delivered
+        // result, not the raw scaled number: speed 30
+        // is a one-way chute at ~3x ship speed, speed
+        // 10 already outruns the ship. Compensate the
+        // engine-mismatch class generally: terminal
+        // 0.9 m/s per Dallas speed unit (10 -> 9 m/s
+        // drift on top of thrust, 30 -> 27 m/s chute,
+        // 45 -> 40.5, 1 -> 0.9 gentle), approach
+        // 2.5/s so a tunnel transit actually carries.
+        public static float TerminalMs(float windSpeedD3)
+        {
+            return windSpeedD3 * 0.9f;
+        }
         public static float WindVelocityDelta(
             float velAlongDir, float windSpeedD3, float dt)
         {
-            float terminal = windSpeedD3 * 0.2f;
-            float k = 1f - (float)Math.Exp(-1.5f * dt);
+            float terminal = TerminalMs(windSpeedD3);
+            float k = 1f - (float)Math.Exp(-2.5f * dt);
             return (terminal - velAlongDir) * k;
         }
     }
