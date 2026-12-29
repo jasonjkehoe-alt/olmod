@@ -1918,6 +1918,17 @@ namespace GameMod
             // page name. Absent on older sidecars.
             public float DamageRate;
             public string FireWeaponName;
+            // Dec 28 bundle6 attach identity: child object
+            // (attach_existing) / spawn gname (attach) /
+            // pickup object, from converter extra.
+            public string AttachChildName;
+            public string AttachChildGname;
+            public Vector3 AttachChildPos;
+            public bool HasAttachChildPos;
+            public string AttachGname;
+            public string PickupObjectName;
+            public Vector3 PickupObjectPos;
+            public bool HasPickupObjectPos;
         }
 
         // Dec 26 2026 door-prop / actor-prop records: DOOR
@@ -8389,6 +8400,8 @@ namespace GameMod
                 // consumer (D3AiFlags), narrowed below to
                 // bindable robots + implemented bits.
                 "ai_team", "ai_flags",
+                // Dec 28 bundle6 attach-existing parenting.
+                "attach_existing",
                 "inv_add", "inv_add_named", "inv_remove",
                 "give_key", "give_invisible_key",
                 "var_set", "var_inc", "var_dec", "var_add",
@@ -8915,6 +8928,37 @@ namespace GameMod
                     }
                     if (GetFloat(extra, "damage_rate", out rv))
                         action.DamageRate = rv;
+                    string attachChild;
+                    if (GetNullableString(extra,
+                            "attach_child_name",
+                            out attachChild))
+                        action.AttachChildName = attachChild;
+                    if (GetNullableString(extra,
+                            "attach_child_gname",
+                            out attachChild))
+                        action.AttachChildGname = attachChild;
+                    Vector3 attachPos;
+                    if (GetPosArray(
+                            extra["attach_child_pos"],
+                            out attachPos))
+                    {
+                        action.AttachChildPos = attachPos;
+                        action.HasAttachChildPos = true;
+                    }
+                    if (GetNullableString(extra,
+                            "attach_gname", out attachChild))
+                        action.AttachGname = attachChild;
+                    if (GetNullableString(extra,
+                            "pickup_object_name",
+                            out attachChild))
+                        action.PickupObjectName = attachChild;
+                    if (GetPosArray(
+                            extra["pickup_object_pos"],
+                            out attachPos))
+                    {
+                        action.PickupObjectPos = attachPos;
+                        action.HasPickupObjectPos = true;
+                    }
                     string fireWpn;
                     if (GetNullableString(extra,
                             "weapon_name", out fireWpn))
@@ -9240,6 +9284,10 @@ namespace GameMod
                     derivablePhysical = active && bindable &&
                         implemented;
                 }
+                if (op == "attach_existing")
+                    derivablePhysical = active &&
+                        action.HasAttachChildPos &&
+                        action.HasTargetPos;
                 // Dec 26 2026 narrowing mirror: face needs
                 // overlay record, fog needs active carrier,
                 // destroy needs placed prop/door target.
@@ -9279,7 +9327,8 @@ namespace GameMod
                 // over the upgrade. A physical=true lie on
                 // an unbindable target still skips.
                 bool aiSoftCompat =
-                    (op == "ai_team" || op == "ai_flags") &&
+                    (op == "ai_team" || op == "ai_flags" ||
+                     op == "attach_existing") &&
                     !physical && derivablePhysical;
                 if (physical != derivablePhysical &&
                     !aiSoftCompat)

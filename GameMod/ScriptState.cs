@@ -10981,6 +10981,34 @@ namespace GameMod
         // then nearest at the placed position. A roamed
         // ghosted bot is never at its placed position, so
         // nearest-only silently gave up (Dec 22 flight).
+        // Attach binding (Dec 28 bundle6): entity tag by
+        // Dallas custom name first, else nearest
+        // Destroyable/Item at placed pos. Never a robot
+        // or the player ship.
+        private static Transform AttachTransform(
+            string name, Vector3 pos, bool hasPos)
+        {
+            if (name != null)
+                foreach (D3EntityTag tag in Resources
+                         .FindObjectsOfTypeAll<D3EntityTag>())
+                {
+                    if (tag == null ||
+                        tag.gameObject == null ||
+                        tag.gameObject.scene.name == null)
+                        continue;
+                    if (tag.CustomName == name)
+                        return tag.transform;
+                }
+            if (!hasPos)
+                return null;
+            Destroyable prop = Nearest<Destroyable>(pos,
+                kTargetRadius);
+            if (prop != null)
+                return prop.transform;
+            Item item = Nearest<Item>(pos, kTargetRadius);
+            return item != null ? item.transform : null;
+        }
+
         private static Robot BoundRobot(
             D3Sidecar.ScriptStateActionRecord a,
             Vector3 effPos, bool hasEffPos)
@@ -12439,6 +12467,44 @@ namespace GameMod
                         // report done inside.
                         return ForcefieldGates.SetPortalRender(
                             a.RoomName, a.Portal, a.Value != 0f);
+                    case "attach_existing":
+                    {
+                        // Dec 28 bundle6 parenting consumer:
+                        // aAttachExistingObject(child, gp,
+                        // parent, gp) L8 FlamePurge/Cooling.
+                        // World-preserving SetParent: child
+                        // follows parent motion exactly as
+                        // D3 attach; gunpoint offsets are
+                        // identity here because placed
+                        // positions already encode them.
+                        Transform parentT = AttachTransform(
+                            a.TargetName, a.TargetPos,
+                            a.HasTargetPos);
+                        Transform childT = AttachTransform(
+                            a.AttachChildName,
+                            a.AttachChildPos,
+                            a.HasAttachChildPos);
+                        if (parentT == null || childT == null ||
+                            parentT == childT)
+                        {
+                            Debug.Log(kTag +
+                                " attach_existing " +
+                                a.AttachChildName + " -> " +
+                                a.TargetName +
+                                " unbound parent=" +
+                                (parentT != null) +
+                                " child=" +
+                                (childT != null) +
+                                "; recorded.");
+                            return true;
+                        }
+                        childT.SetParent(parentT, true);
+                        Debug.Log(kTag + " attach_existing " +
+                            a.AttachChildName + " (" +
+                            a.AttachChildGname + ") parented" +
+                            " to " + a.TargetName + ".");
+                        return true;
+                    }
                     case "ai_team":
                     case "ai_flags":
                     {
