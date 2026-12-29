@@ -41,7 +41,9 @@ namespace GameMod
     // set staged in poc (Dec 21 2026 D3WeaponExplosion;
     // smoke trail rsa consumed Dec 22 class 11 via
     // D3WeaponTrail, five smoke identities),
-    // Smart/Cyclone/Mega/Impact spawn
+    // Smart burst is capped to the D3 spawn_count with
+    // spawn-page numbers (Dec 29; stock Nova pattern
+    // spawns 15/18 minis); Cyclone/Mega/Impact spawn
     // is the carrier's hard-coded pattern (Explode() spawns
     // by prefab type only; m_spawn_proj_* is never read),
     // homing strength is the primaries named tuning, mines
@@ -159,6 +161,17 @@ namespace GameMod
                 new Dictionary<int, ExplodeState>();
         private static SpawnState s_pendingSpawn;
         private static bool s_spawnLogged;
+        // Smart burst cap (Dec 29 2026): carrier instance
+        // -> D3 spawn_count, armed in the Explode prefix
+        // (minis fire synchronously inside stock Explode,
+        // before any postfix). Kept minis get the spawn
+        // page; extras over the cap are killed trail-first.
+        private static readonly Dictionary<int, int>
+            s_smartCarriers = new Dictionary<int, int>();
+        private static int s_smartBurstRemaining;
+        private static float s_smartBurstUntil;
+        private static int s_smartBurstKept;
+        private static int s_smartBurstKilled;
 
         private class OrigLight
         {
@@ -329,6 +342,10 @@ namespace GameMod
                 // yet, logs the earmark once; a future poc
                 // export lights it up with no code change.
                 LoadMeshSet("swarm");
+                // SmartPlasmaHomers fire_image plasma.OOF
+                // (Dec 29): green plasma mesh for the kept
+                // Smart minis.
+                LoadMeshSet("plasma");
                 LoadClip("Missile1");
                 LoadClip("Missile3");
                 Debug.Log(kTag + " preloaded meshes=" +
@@ -455,6 +472,10 @@ namespace GameMod
             s_pendingIdentity = -1;
             s_guided.Clear();
             s_guidedSpeed.Clear();
+            D3GuidedPilot.Exit("level start/load");
+            s_smartCarriers.Clear();
+            s_smartBurstRemaining = 0;
+            s_smartBurstUntil = 0f;
             D3Homing.Clear();
             D3Cyclone.Clear();
             s_spawnTracked.Clear();
@@ -887,6 +908,11 @@ namespace GameMod
                             out pageSpeed) || pageSpeed <= 0f)
                         pageSpeed = speed;
                     D3Homing.SuppressCarrier(proj);
+                    // Remote-pilot owns this missile
+                    // (Dec 29); aim-steer is the VR/MP
+                    // fallback for unpiloted guided shots.
+                    if (D3GuidedPilot.IsPiloting(proj))
+                        continue;
                     Vector3 nose = vel / speed;
                     Vector3 want = cam.transform.forward;
                     Vector3 dir = Vector3.RotateTowards(
@@ -1417,7 +1443,9 @@ namespace GameMod
                 foreach (Renderer mr in
                          proj.GetComponentsInChildren<
                              Renderer>(true))
-                    mr.enabled = false;
+                    if (!D3MissileTrail.IsTrailChild(
+                            proj, mr))
+                        mr.enabled = false;
                 RestoreOrigLight(proj);
                 return;
             }
@@ -1475,6 +1503,7 @@ namespace GameMod
                 // sidecars: fall back to the main page
                 // phys + carrier speed (named earmark,
                 // converter now emits spawn phys).
+                bool smartKept = false;
                 if (s_active && team == ProjTeam.PLAYER &&
                     s_data != null &&
                     proj.m_type ==
@@ -1485,9 +1514,75 @@ namespace GameMod
                     // track here.
                     D3Sidecar.PlayerSecondaryRecord parent =
                         Record(s_data, 3);
+                    // Smart burst cap (Dec 29): stock Nova
+                    // Explode spawns 15 minis (18 at
+                    // LEVEL_2B); D3 Smart spawns exactly
+                    // spawn_count (5) green homers. Extras
+                    // die trail-first so no stale streak
+                    // detaches into the world.
+                    bool burstArmed =
+                        D3TrailSyncCore.BurstArmed(
+                            Time.time, s_smartBurstUntil);
+                    if (D3TrailSyncCore
+                            .SmartMiniDecision(burstArmed,
+                                s_smartBurstRemaining) == 0)
+                    {
+                        s_smartBurstKilled++;
+                        D3MissileTrail.KillTrails(proj);
+                        HideVisual(proj);
+                        proj.DieNoExplode();
+                        return;
+                    }
+                    if (burstArmed)
+                    {
+                        s_smartBurstRemaining--;
+                        s_smartBurstKept++;
+                        smartKept = true;
+                    }
                     if (parent != null &&
                         parent.SpawnCount > 0)
                     {
+                        // Spawn-page numbers (Dec 29):
+                        // dmg 30 / player 20, speed
+                        // 16 m/s, life 6 s, green plasma
+                        // mesh + light -- stock Nova mini
+                        // numbers/visual no longer stand.
+                        if (burstArmed)
+                        {
+                            SetPrivateFloat(proj,
+                                "m_damage",
+                                parent.SpawnGenericDamage);
+                            proj.m_damage_robot =
+                                parent.SpawnGenericDamage;
+                            proj.m_damage_player =
+                                parent.SpawnPlayerDamage > 0f
+                                ? parent.SpawnPlayerDamage
+                                : parent
+                                    .SpawnGenericDamage;
+                            if (parent.SpawnLifeS > 0f)
+                                SetPrivateFloat(proj,
+                                    "m_lifetime",
+                                    parent.SpawnLifeS);
+                            if (parent.SpawnSpeedMps > 0f &&
+                                proj.c_rigidbody != null)
+                            {
+                                Vector3 mvel =
+                                    proj.c_rigidbody
+                                        .velocity;
+                                if (mvel.sqrMagnitude >
+                                    0.0001f)
+                                    proj.c_rigidbody
+                                        .velocity =
+                                        mvel.normalized *
+                                        parent
+                                            .SpawnSpeedMps;
+                            }
+                            ApplyMeshVisual(proj,
+                                "plasma");
+                            ApplyWeaponLight(proj,
+                                parent.LightColor,
+                                parent.LightRangeM);
+                        }
                         float velMag = proj.c_rigidbody !=
                             null
                             ? proj.c_rigidbody.velocity
@@ -1524,8 +1619,11 @@ namespace GameMod
                                 : 0f);
                     }
                 }
-                HideVisual(proj);
-                RestoreOrigLight(proj);
+                if (!smartKept)
+                {
+                    HideVisual(proj);
+                    RestoreOrigLight(proj);
+                }
                 return;
             }
             D3Sidecar.PlayerSecondaryRecord rec =
@@ -1687,14 +1785,24 @@ namespace GameMod
                         OwnerPlayer = ownerPlayer,
                     };
             }
+            if (rec.Kind == "smart" &&
+                rec.SpawnCount > 0)
+                s_smartCarriers[proj.GetInstanceID()] =
+                    rec.SpawnCount;
             if (rec.Guided && !s_guided.Contains(proj))
             {
                 s_guided.Add(proj);
                 s_guidedSpeed[proj.GetInstanceID()] =
                     rec.SpeedMps;
+                // Remote-pilot camera (Dec 29); VR/MP
+                // fall back to aim-direction steer.
+                bool piloting = D3GuidedPilot.Begin(
+                    proj, rec.SpeedMps);
                 Debug.Log(kTag + " guided tracked speed=" +
                     rec.SpeedMps + " life=" + rec.LifeS +
-                    " steer=direction turn_cap=" +
+                    " steer=" + (piloting
+                        ? "remote-pilot" : "direction") +
+                    " turn_cap=" +
                     kGuidedTurnDegPerSec + "dps");
             }
             // First shot consumes the pending identity:
@@ -1729,6 +1837,28 @@ namespace GameMod
             return false;
         }
 
+        // Explode prefix (Dec 29): arm the Smart burst
+        // cap before stock Explode spawns its 15/18 minis
+        // synchronously; guided pilot exits on explode.
+        internal static void BeforeExplode(Projectile proj)
+        {
+            if (proj == null)
+                return;
+            int count;
+            if (s_smartCarriers.TryGetValue(
+                    proj.GetInstanceID(), out count))
+            {
+                s_smartCarriers.Remove(
+                    proj.GetInstanceID());
+                s_smartBurstRemaining = count;
+                s_smartBurstUntil = Time.time +
+                    D3TrailSyncCore
+                        .kSmartBurstWindowS;
+                s_smartBurstKept = 0;
+                s_smartBurstKilled = 0;
+            }
+        }
+
         // Explode postfix: spawn the D3 submunitions once.
         // Directions are a uniform sphere burst (D3 frag
         // particles / napalm blobs spray outward from the
@@ -1741,6 +1871,19 @@ namespace GameMod
             // D3 explode_image visual (Dec 21 2026) for
             // every tracked secondary, spawn-kind or not.
             D3WeaponTrail.Untrack(proj);
+            D3GuidedPilot.OnMissileExploded(proj);
+            if (s_smartBurstKept + s_smartBurstKilled > 0 &&
+                proj.m_type == ProjPrefab.missile_smart)
+            {
+                Debug.Log(kTag + " smart burst kept=" +
+                    s_smartBurstKept + " killed=" +
+                    s_smartBurstKilled +
+                    " (D3 spawn_count cap)");
+                s_smartBurstKept = 0;
+                s_smartBurstKilled = 0;
+                s_smartBurstUntil = 0f;
+                s_smartBurstRemaining = 0;
+            }
             // Cyclone main (unit3): timeout spawns Swarm
             // ring, impact does not. Either way handled.
             bool cycloneMain =
@@ -1855,7 +1998,8 @@ namespace GameMod
             child.gameObject.SetActive(false);
             foreach (Renderer mr in
                      proj.GetComponentsInChildren<Renderer>(true))
-                if (mr.transform != child)
+                if (mr.transform != child &&
+                    !D3MissileTrail.IsTrailChild(proj, mr))
                     mr.enabled = true;
         }
 
@@ -1894,7 +2038,10 @@ namespace GameMod
             go.SetActive(true);
             foreach (Renderer mr in
                      proj.GetComponentsInChildren<Renderer>(true))
-                if (mr.gameObject != go)
+                if (D3TrailSyncCore.HideRenderer(
+                        mr.gameObject == go,
+                        D3MissileTrail.IsTrailChild(
+                            proj, mr)))
                     mr.enabled = false;
             return true;
         }
@@ -2119,6 +2266,20 @@ namespace GameMod
     [HarmonyPatch(typeof(Projectile), "Explode")]
     public class PlayerSecondaries_Explode
     {
+        [HarmonyPriority(600)]
+        static void Prefix(Projectile __instance)
+        {
+            try
+            {
+                PlayerSecondaries.BeforeExplode(__instance);
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[D3Missiles] Explode prefix " +
+                    "failed (fail open): " + ex.Message);
+            }
+        }
+
         [HarmonyPriority(500)]
         static void Postfix(Projectile __instance)
         {
