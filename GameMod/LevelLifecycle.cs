@@ -108,6 +108,10 @@ namespace GameMod
         internal const int PrioPostLoadPostfixMatcenSkin = 540;
         // Track F matcen ghost: after skin/light settle.
         internal const int PrioPostLoadPostfixMatcenGhost = 535;
+        // Dec 29 envelope barrier: after CageCollision
+        // (535) so barrier colliders never enter its
+        // bounds-fingerprint match.
+        internal const int PrioPostLoadPostfixEnvelopeBarrier = 534;
         internal const int PrioPostLoadPostfixMatcenD3Bot = 530;
         // StartLevel postfixes: laser lifecycle first, then D3
         // consumers, sky, nav/beams; GuideBot default 400 untouched;
@@ -174,6 +178,9 @@ namespace GameMod
         internal const int PrioStartLevelDoorActorProps = 809;
         internal const int PrioStartLevelTextureMotion = 800;
         internal const int PrioStartLevelSkyboxFix = 790;
+        // Dec 29 envelope barrier: after CageCollision
+        // StartLevel re-assert (790, same slot as skybox).
+        internal const int PrioStartLevelEnvelopeBarrier = 789;
         internal const int PrioStartLevelSkyFarClip = 780;
         internal const int PrioStartLevelSkyLightGate = 770;
         internal const int PrioStartLevelRoom79 = 760;

@@ -687,6 +687,22 @@ namespace GameMod
             public Vector3 BoundsMax;
         }
 
+        // envelope_barriers[] records (Dec 29 2026 envelope
+        // ceiling): exact D3 placeholder PF_BLOCK portal
+        // polygons (invisible solid barriers, L4 city
+        // ceiling y=156.4-156.6). Additive section, schema
+        // stays 1; absent in older sidecars = empty list.
+        // EnvelopeBarrier builds the invisible solid.
+        internal class EnvelopeBarrierRecord
+        {
+            public int Room;
+            public int Face;
+            public int TargetRoom;
+            public int Flags;
+            public string Texture;
+            public Vector3[] Verts;
+        }
+
         // bot_weapons[] records (contract section 4, added Dec 13
         // 2026 -- additive section, schema stays 1; absent in older
         // sidecars, which parse as an empty list). One record per D3
@@ -2224,6 +2240,8 @@ namespace GameMod
             public AlarmRecord Alarm; // null = level has no alarm
             public TerrainBoundsRecord TerrainBounds; // null = no terrain
             public CageRecord Cage; // null = no cage / older sidecar
+            public List<EnvelopeBarrierRecord> EnvelopeBarriers =
+                new List<EnvelopeBarrierRecord>();
             public List<GuidebotLegRecord> GuidebotLegs =
                 new List<GuidebotLegRecord>();
             public int GuidebotLegsRejected;
@@ -3211,6 +3229,77 @@ namespace GameMod
                         BoundsMin = cageMin,
                         BoundsMax = cageMax,
                     };
+                }
+
+                // envelope_barriers[] (Dec 29 2026): additive;
+                // absent = empty. Present must be a list of
+                // {role, room, face, target_room, flags,
+                // texture, verts[[x,y,z],...>=3]}; malformed
+                // refuses whole, never a guessed barrier.
+                JToken barrierToken = root["envelope_barriers"];
+                if (barrierToken != null
+                    && barrierToken.Type != JTokenType.Null)
+                {
+                    JArray barriers = barrierToken as JArray;
+                    if (barriers == null)
+                    {
+                        refusalReason =
+                            "envelope_barriers not a list";
+                        return null;
+                    }
+                    for (int i = 0; i < barriers.Count; i++)
+                    {
+                        JObject rec = barriers[i] as JObject;
+                        JArray verts = rec != null
+                            ? rec["verts"] as JArray : null;
+                        int room, face, target, flags;
+                        if (rec == null
+                            || GetString(rec, "role")
+                                != "envelope_barrier"
+                            || !GetInt(rec, "room", out room)
+                            || !GetInt(rec, "face", out face)
+                            || !GetInt(rec, "target_room",
+                                out target)
+                            || !GetInt(rec, "flags", out flags)
+                            || (flags & 32) == 0
+                            || verts == null || verts.Count < 3)
+                        {
+                            refusalReason =
+                                "envelope_barriers[" + i
+                                + "] malformed";
+                            return null;
+                        }
+                        Vector3[] pts =
+                            new Vector3[verts.Count];
+                        bool ok = true;
+                        for (int j = 0; j < verts.Count; j++)
+                        {
+                            if (!GetPosArray(verts[j],
+                                    out pts[j]))
+                            {
+                                ok = false;
+                                break;
+                            }
+                        }
+                        if (!ok)
+                        {
+                            refusalReason =
+                                "envelope_barriers[" + i
+                                + "] vert not 3 finite numbers";
+                            return null;
+                        }
+                        data.EnvelopeBarriers.Add(
+                            new EnvelopeBarrierRecord
+                            {
+                                Room = room,
+                                Face = face,
+                                TargetRoom = target,
+                                Flags = flags,
+                                Texture = GetString(rec,
+                                    "texture"),
+                                Verts = pts,
+                            });
+                    }
                 }
 
                 JArray swatters = (JArray)root["swatters"];
