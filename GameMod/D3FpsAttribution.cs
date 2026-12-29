@@ -680,6 +680,49 @@ namespace GameMod
                             "[D3FpsCensus] attr driver " +
                             "spawned by census");
                     }
+                    // Dec 28 census validity: direct
+                    // LoadLevel sometimes leaves game_state
+                    // non-GAMEPLAY and StartLevel postfixes
+                    // unfired (ScriptState/EntityGate/
+                    // LightBudget absent -> consum under-
+                    // measured, invalid A/B). Census-only:
+                    // force GAMEPLAY and init any missing
+                    // StartLevel consumer, loud in log.
+                    try
+                    {
+                        UnityEngine.Debug.Log(
+                            "[D3FpsCensus] validity game_state=" +
+                            GameManager.m_game_state +
+                            " inGameplay=" +
+                            LevelSession.InGameplay());
+                        GameManager.m_game_state =
+                            GameManager.GameState.GAMEPLAY;
+                        if (UnityEngine.Object
+                                .FindObjectOfType<
+                                    EntityGateDriver>() == null)
+                        {
+                            EntityDistanceGate.StartLevel();
+                            LightBudget.StartLevel();
+                            UnityEngine.Debug.Log(
+                                "[D3FpsCensus] EntityGate+" +
+                                "LightBudget init by census");
+                        }
+                        if (UnityEngine.Object
+                                .FindObjectOfType<
+                                    ScriptStateDriver>() == null)
+                        {
+                            ScriptState.StartLevel();
+                            UnityEngine.Debug.Log(
+                                "[D3FpsCensus] ScriptState " +
+                                "init by census");
+                        }
+                    }
+                    catch (Exception vex)
+                    {
+                        UnityEngine.Debug.Log(
+                            "[D3FpsCensus] validity init " +
+                            "failed: " + vex.Message);
+                    }
                     BuildRoute();
                     m_phase = 2;
                     m_idx = -1;
