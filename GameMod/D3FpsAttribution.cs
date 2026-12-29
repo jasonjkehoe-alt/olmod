@@ -548,6 +548,7 @@ namespace GameMod
     {
         private int m_levelNum = 1;
         private float m_dwell = 12f;
+        private int m_maxPts = 99;
         private float m_t0;
         private int m_phase; // 0 wait menu, 1 loading, 2 route
         private readonly List<Vector3> m_points =
@@ -558,9 +559,9 @@ namespace GameMod
         private float m_nextAt;
 
         public static bool TryParseArg(out int level,
-            out float dwell)
+            out float dwell, out int maxPts)
         {
-            level = 1; dwell = 12f;
+            level = 1; dwell = 12f; maxPts = 99;
             foreach (string a in
                 Environment.GetCommandLineArgs())
             {
@@ -577,6 +578,10 @@ namespace GameMod
                         System.Globalization.CultureInfo
                             .InvariantCulture, out dw))
                     dwell = dw;
+                int mp;
+                if (parts.Length >= 3 &&
+                    int.TryParse(parts[2], out mp))
+                    maxPts = mp;
                 return true;
             }
             return false;
@@ -584,13 +589,13 @@ namespace GameMod
 
         private void Start()
         {
-            int lv; float dw;
-            if (!TryParseArg(out lv, out dw))
+            int lv; float dw; int mp;
+            if (!TryParseArg(out lv, out dw, out mp))
             {
                 Destroy(gameObject);
                 return;
             }
-            m_levelNum = lv; m_dwell = dw;
+            m_levelNum = lv; m_dwell = dw; m_maxPts = mp;
             m_t0 = Time.unscaledTime;
             UnityEngine.Debug.Log("[D3FpsCensus] ACTIVE " +
                 "level=" + lv + " dwell=" + dw +
@@ -746,6 +751,11 @@ namespace GameMod
                 UnityEngine.Debug.Log("[D3FpsCensus] route " +
                     "build partial: " + ex.Message);
             }
+            while (m_points.Count > m_maxPts)
+            {
+                m_points.RemoveAt(m_points.Count - 1);
+                m_names.RemoveAt(m_names.Count - 1);
+            }
             UnityEngine.Debug.Log("[D3FpsCensus] route " +
                 m_points.Count + " points: " +
                 string.Join(",", m_names.ToArray()));
@@ -789,9 +799,9 @@ namespace GameMod
         {
             try
             {
-                int lv; float dw;
+                int lv; float dw; int mp;
                 if (!D3FpsCensusDriver.TryParseArg(out lv,
-                        out dw))
+                        out dw, out mp))
                     return;
                 var go = new GameObject("D3FpsCensusDriver");
                 UnityEngine.Object.DontDestroyOnLoad(go);
