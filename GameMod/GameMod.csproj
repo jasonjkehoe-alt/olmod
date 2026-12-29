@@ -251,6 +251,7 @@
     <Compile Include="D3Reticle.cs" />
     <Compile Include="SwatterHp.cs" />
     <Compile Include="SwatterAim.cs" />
+    <Compile Include="TurretAim.cs" />
     <Compile Include="TextureMotionManager.cs" />
     <Compile Include="GlowColorMath.cs" />
     <Compile Include="VariantShaderFix.cs" />

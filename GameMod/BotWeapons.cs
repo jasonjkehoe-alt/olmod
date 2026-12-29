@@ -2594,6 +2594,14 @@ namespace GameMod
                                             .position,
                                         toPlayer.normalized,
                                         dist, 67256320);
+                                    // Dec 29 turret slice:
+                                    // vis/angle/refire name
+                                    // WHICH stock gate
+                                    // declined (visibility
+                                    // stale vs angle cone
+                                    // vs last-seen refire
+                                    // trap) -- losClear
+                                    // alone could not.
                                     Debug.Log(kTag +
                                         " declined-fire probe " +
                                         s_pendingBot.Record.Gname +
@@ -2603,6 +2611,20 @@ namespace GameMod
                                         dist.ToString("F1") +
                                         " facingDot=" +
                                         facing.ToString("F2") +
+                                        " vis=" +
+                                        __instance.target_visible +
+                                        " angleDiff=" +
+                                        GetPrivateFloat(
+                                            __instance,
+                                            "m_target_angle_diff",
+                                            -1f).ToString("F1") +
+                                        " fireAngle=" +
+                                        __instance.AI_fire_angle +
+                                        " refire=" +
+                                        GetPrivateFloat(
+                                            __instance,
+                                            "refire_time",
+                                            -1f).ToString("F2") +
                                         " losClear=" + los +
                                         " awaken=" +
                                         __instance.AI_awaken_dist +
