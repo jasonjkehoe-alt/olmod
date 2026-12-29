@@ -143,15 +143,23 @@ namespace GameMod
         // prop-door models do not all share one plane.
         // lvl5bossdoorway.oof frontface is YZ (normal
         // = model X, width = model Z +-14 m, height
-        // Y); BuildPropDoor rotated the root as if XY
-        // (normal Z), so the visual slab stood 28 m
-        // deep along the door normal while the fill
-        // box cleared at f>=0.9 -- a closed-looking
-        // far wall with no collision. General rule:
-        // plane axis = thinnest model axis (frontface
-        // dims from converter record, else graft
-        // geometry extents for old sidecars); remap
-        // model axes onto door right/up/forward.
+        // Y). Dec 29 flight (ABD9FADE): a yaw90 remap
+        // flipped the BossDoor 90 deg side-on. Root
+        // cause: the D3 object basis in the record
+        // ALREADY maps model axes to world (model
+        // X->right, Y->up, Z->fwd; for an axis-0 door
+        // right IS the portal normal, fwd is the
+        // width direction). LookRotation(fwd, up)
+        // reconstructs that basis exactly for every
+        // plane axis -- the visual was correct before
+        // the remap. The original fly-through was the
+        // FILL box: sized (width,height,thick) in
+        // door-plane axes, so an axis-0 door got a
+        // 28 m deep, 1 m wide fill strip and the
+        // rest of the doorway was open. Fix class:
+        // no root remap ever; fill size permuted
+        // back into model axes; proximity normal =
+        // the plane axis vector (right/up/fwd).
         // Pure (verifier): thinnest axis 0/1/2.
         internal static int PropDoorPlaneAxis(
             float dx, float dy, float dz)
@@ -160,22 +168,42 @@ namespace GameMod
             if (dy <= dx && dy <= dz) return 1;
             return 2;
         }
-        // Pure (verifier): local remap Euler for the
-        // plane axis, applied inside LookRotation
-        // (fwd, up). Axis 2 (XY) identity; axis 0
-        // (YZ) yaw 90 (model Z width -> door right,
-        // model X normal -> door forward); axis 1
-        // (XZ hatch) pitch 90 (model Y normal ->
-        // door forward, model Z -> door up).
+        // Pure (verifier): NO root remap for any
+        // plane axis (see above; the ABD9FADE yaw90
+        // is the bad control Jason flew into).
         internal static float PropDoorRemapYawDeg(
             int planeAxis)
         {
-            return planeAxis == 0 ? 90f : 0f;
+            return 0f;
         }
         internal static float PropDoorRemapPitchDeg(
             int planeAxis)
         {
-            return planeAxis == 1 ? 90f : 0f;
+            return 0f;
+        }
+        // Pure (verifier): fill box size in MODEL
+        // axes (x=right, y=up, z=fwd of the object
+        // basis). width/height/thick are door-plane
+        // dims: axis0 normal X -> (thick,height,
+        // width); axis1 normal Y (hatch) ->
+        // (width,thick,height); axis2 normal Z ->
+        // (width,height,thick).
+        internal static float PropDoorFillSizeX(
+            int planeAxis, float w, float h, float t)
+        {
+            return planeAxis == 0 ? t : w;
+        }
+        internal static float PropDoorFillSizeY(
+            int planeAxis, float w, float h, float t)
+        {
+            return planeAxis == 1 ? t : h;
+        }
+        internal static float PropDoorFillSizeZ(
+            int planeAxis, float w, float h, float t)
+        {
+            if (planeAxis == 0) return w;
+            if (planeAxis == 1) return h;
+            return t;
         }
         // Pure (verifier): script-set-open door holds
         // open until the player has actually been
@@ -552,16 +580,14 @@ namespace GameMod
                     planeAxis = PropDoorPlaneAxis(
                         bb.size.x, bb.size.y, bb.size.z);
             }
+            // Object basis as-is: model X->right,
+            // Y->up, Z->fwd (no remap, see header).
             root.transform.rotation = Quaternion.LookRotation(
-                fwd.normalized, up.normalized) *
-                Quaternion.Euler(
-                    PropDoorRemapPitchDeg(planeAxis),
-                    PropDoorRemapYawDeg(planeAxis), 0f);
-            Debug.Log("[CircularDoor] prop door " + model +
-                " plane_axis=" + planeAxis +
-                " (0=YZ 1=XZ 2=XY) fill layer=17 " +
-                width.ToString("F2") + "x" +
-                height.ToString("F2") + "m.");
+                fwd.normalized, up.normalized);
+            Vector3 portalNormal = planeAxis == 0
+                ? right.normalized
+                : planeAxis == 1
+                    ? up.normalized : fwd.normalized;
             // Fill collider: rectangular, layer 17, cleared
             // at f>=0.9 by the controller.
             float thick = rec["thickness_m"] != null
@@ -570,13 +596,23 @@ namespace GameMod
             var fill = new GameObject("PropDoorFill");
             fill.layer = 17;
             fill.transform.position = pos;
-            // Fill stays in the door plane: root carries
-            // the model-axis remap, fill must not.
             fill.transform.rotation = Quaternion.LookRotation(
                 fwd.normalized, up.normalized);
             BoxCollider bc = fill.AddComponent<BoxCollider>();
             bc.center = Vector3.zero;
-            bc.size = new Vector3(width, height, thick);
+            bc.size = new Vector3(
+                PropDoorFillSizeX(planeAxis, width,
+                    height, thick),
+                PropDoorFillSizeY(planeAxis, width,
+                    height, thick),
+                PropDoorFillSizeZ(planeAxis, width,
+                    height, thick));
+            Debug.Log("[CircularDoor] prop door " + model +
+                " plane_axis=" + planeAxis +
+                " (0=YZ 1=XZ 2=XY) fill layer=17 size=" +
+                bc.size + " normal=" + portalNormal +
+                " door " + width.ToString("F2") + "x" +
+                height.ToString("F2") + "m.");
             // Leaves by moving_sm<i>.
             var byName = new System.Collections.Generic
                 .Dictionary<string, Transform>();
@@ -608,7 +644,7 @@ namespace GameMod
             CircularDoorController ctl =
                 root.AddComponent<CircularDoorController>();
             ctl.InitPropDoor(pani, rani, fill, pos, width,
-                height, thick, fwd.normalized, openS, closeS,
+                height, thick, portalNormal, openS, closeS,
                 stayS, locked, gbIgnore, frames);
             Debug.Log("[CircularDoor] Built prop door " +
                 ((string)rec["d3_name"] ?? "") + " " +

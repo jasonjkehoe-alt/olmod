@@ -350,10 +350,28 @@ namespace GameMod
 
         internal static bool HasPendingRestore(string levelTag)
         {
-            return s_pending != null &&
+            // Dec 29 2026 (Jason L6 save-load): order
+            // between CompleteGameLoad and StartLevel
+            // is engine-internal and CompleteGameLoad
+            // ran FIRST, clearing s_pending before
+            // ScriptState.StartLevel checked it -- so
+            // v2Restore read false, EVT_LEVELSTART
+            // re-fired (BossDoor re-locked, boss
+            // matcens off, wind reset) while the
+            // restored firedRoots kept the unlock /
+            // cinematic / wake roots from re-firing.
+            // Sections survive restore-complete by
+            // design; pending-restore must too.
+            if (s_pending != null &&
                 (string.IsNullOrEmpty(s_pendingLevel) ||
                  string.IsNullOrEmpty(levelTag) ||
                  string.Equals(s_pendingLevel, levelTag,
+                     StringComparison.OrdinalIgnoreCase)))
+                return true;
+            return s_sections != null &&
+                (string.IsNullOrEmpty(s_sectionsLevel) ||
+                 string.IsNullOrEmpty(levelTag) ||
+                 string.Equals(s_sectionsLevel, levelTag,
                      StringComparison.OrdinalIgnoreCase));
         }
 
@@ -369,8 +387,9 @@ namespace GameMod
 
         internal static JObject PendingSection(string key)
         {
-            return s_pending == null
-                ? null : s_pending[key] as JObject;
+            JObject src = s_pending ?? s_sections;
+            return src == null
+                ? null : src[key] as JObject;
         }
 
         internal static void ClearStalePending(
@@ -378,6 +397,10 @@ namespace GameMod
         {
             if (s_pending != null &&
                 !string.Equals(s_pendingLevel, levelTag,
+                    StringComparison.OrdinalIgnoreCase))
+                ClearPending("stale-other-level");
+            else if (s_sections != null &&
+                !string.Equals(s_sectionsLevel, levelTag,
                     StringComparison.OrdinalIgnoreCase))
                 ClearPending("stale-other-level");
         }

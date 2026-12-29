@@ -4303,6 +4303,15 @@ namespace GameMod
         internal static int DoorRevision;
         // L3 completion class poll state.
         private static float s_pollTimer;
+        // Dec 29 2026 swept proximity: previous poll
+        // player pos, so a fast transit (wind chute
+        // 27 m/s x 0.3 s poll = 8.1 m step) cannot
+        // jump clean over a 3.5 m trigger sphere
+        // (L6 BossMovieCollider script23 never fired
+        // on Jason's ABD9FADE flight; at the old
+        // 6 m/s terminal the point sample caught it).
+        private static Vector3 s_prevPollPos;
+        private static bool s_hasPrevPollPos;
         // aFailLevel presentation window (Dec 26 2026):
         // Now() time at which the same-level restart
         // fires, -1 = none pending. The MISSION FAILED
@@ -4751,6 +4760,15 @@ namespace GameMod
             s_firedRoots = new HashSet<int>();
             s_retries = new List<Retry>();
             s_pollTimer = 0f;
+            s_hasPrevPollPos = false;
+            // Wind state/visuals are per-level; s_winds
+            // was never cleared (bounds check masked
+            // the force leak, visuals would show in
+            // the wrong level).
+            foreach (RoomWind w in s_winds)
+                if (w.Visual != null)
+                    UnityEngine.Object.Destroy(w.Visual);
+            s_winds.Clear();
             s_ghostedItems.Clear();
             s_heldObjects.Clear();
             s_suppressedUseRoots.Clear();
@@ -5754,6 +5772,28 @@ namespace GameMod
             }
         }
 
+        // Floats out of a recorded store string like
+        // "vec=(0.6, 0.3, 0.7) speed=30".
+        private static float[] ParseFloats(string text)
+        {
+            var outList = new List<float>();
+            if (text == null) return outList.ToArray();
+            foreach (System.Text.RegularExpressions.Match m
+                     in System.Text.RegularExpressions.Regex
+                         .Matches(text,
+                             "-?[0-9]+(\\.[0-9]+)?([eE][-+]?[0-9]+)?"))
+            {
+                float v;
+                if (float.TryParse(m.Value,
+                        System.Globalization.NumberStyles
+                            .Float,
+                        System.Globalization.CultureInfo
+                            .InvariantCulture, out v))
+                    outList.Add(v);
+            }
+            return outList.ToArray();
+        }
+
         private static void ReapplyPhysicalStates()
         {
             // Dec 26 S2: vehicles/spawners exact restore
@@ -5952,6 +5992,57 @@ namespace GameMod
                         });
                     break;
                 }
+            }
+            // Dec 29 2026 wind reapply: RoomWindState
+            // was recorded but never reapplied, so a
+            // v2 load (level-start suppressed) had no
+            // wind force and no visual. Final recorded
+            // vec/speed per room wins (chronology in
+            // the store, not sidecar order).
+            try
+            {
+                int windApplied = 0;
+                foreach (KeyValuePair<int, string> kv in
+                         s_store.RoomWindState)
+                {
+                    D3Sidecar.ScriptStateActionRecord src =
+                        null;
+                    foreach (D3Sidecar
+                                 .ScriptStateActionRecord a
+                             in s_actions)
+                        if (a.Op == "room_wind" &&
+                            a.RoomNum == kv.Key &&
+                            a.HasRoomBounds)
+                        { src = a; break; }
+                    if (src == null) continue;
+                    float[] nums = ParseFloats(kv.Value);
+                    if (nums.Length < 4) continue;
+                    var probe = new D3Sidecar
+                        .ScriptStateActionRecord
+                    {
+                        Op = "room_wind",
+                        RoomNum = kv.Key,
+                        RoomName = src.RoomName,
+                        HasRoomBounds = true,
+                        RoomBoundsMin = src.RoomBoundsMin,
+                        RoomBoundsMax = src.RoomBoundsMax,
+                        WindVec = new Vector3(nums[0],
+                            nums[1], nums[2]),
+                        WindSpeed = nums[3],
+                        Script = src.Script,
+                    };
+                    StartRoomWind(probe);
+                    windApplied++;
+                }
+                if (windApplied > 0)
+                    Debug.Log(kTag + " [D3Reconcile] " +
+                        "room wind restored=" +
+                        windApplied + " degraded=0.");
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " wind reapply failed" +
+                    " (fail open): " + ex.Message);
             }
             foreach (KeyValuePair<string, bool> kv in
                      s_store.DoorLocked)
@@ -10204,6 +10295,79 @@ namespace GameMod
         // Guard pre-check first in every case: a failed guard
         // never consumes the root (the cartridge use guard
         // fails far from the upload nodes by design).
+        // Dec 29 2026 consumed-cinematic heal: a save
+        // made after a boss cinematic (or a load where
+        // level-start replay re-locked its door and
+        // turned its matcens off while the cinematic
+        // root sits in firedRoots) must not leave the
+        // anim-guard boss asleep forever -- wake is
+        // otherwise only OnCinematicStart, which never
+        // re-fires. General: cinematic root already
+        // fired + target boss still idle + player
+        // within 90 m -> short wake intro, re-apply
+        // that root's door ops and any fired
+        // movie_end root's matcen enables for the
+        // same boss. Normal in-session cinematic sets
+        // BossMode=1 immediately, so this is a no-op
+        // there; forcefield drop chain (fake-death
+        // anim guard) is untouched.
+        private static void HealConsumedCinematic(
+            Vector3 playerPos)
+        {
+            try
+            {
+                foreach (D3Sidecar.ScriptStateActionRecord a
+                         in s_actions)
+                {
+                    if (a.Op != "cinematic" ||
+                        a.TargetName == null ||
+                        !s_firedRoots.Contains(a.RootScript))
+                        continue;
+                    D3Reactors.Entity e =
+                        D3Reactors.ByName(a.TargetName);
+                    if (e == null || e.BossMode != 0 ||
+                        e.AnimGuards == null ||
+                        e.AnimGuards.Length == 0)
+                        continue;
+                    if (Vector3.Distance(playerPos, e.Pos)
+                        > 90f)
+                        continue;
+                    Debug.Log(kTag + " consumed cinematic" +
+                        " heal: root " + a.RootScript +
+                        " target " + a.TargetName +
+                        " idle on load; waking (player " +
+                        Vector3.Distance(playerPos, e.Pos)
+                            .ToString("F0") + " m).");
+                    foreach (D3Sidecar
+                                 .ScriptStateActionRecord b
+                             in s_actions)
+                    {
+                        bool doorOp = b.RootScript ==
+                                a.RootScript &&
+                            (b.Op == "door_lock" ||
+                             b.Op == "door_set_pos");
+                        bool matcenOp = b.Route ==
+                                "movie_end" &&
+                            b.RootName == a.TargetName &&
+                            s_firedRoots.Contains(
+                                b.RootScript) &&
+                            (b.Op == "matcen_enable" ||
+                             b.Op == "matcen_state");
+                        if (doorOp || matcenOp)
+                            ApplyPhysical(b, Vector3.zero,
+                                false);
+                    }
+                    D3Reactors.OnCinematicStart(
+                        a.TargetName, 4f);
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " cinematic heal failed" +
+                    " (fail open): " + ex.Message);
+            }
+        }
+
         private static void PollRoots()
         {
             try
@@ -10213,6 +10377,7 @@ namespace GameMod
                     return;
                 Vector3 pos = new Vector3(s_store.PlayerPos[0],
                     s_store.PlayerPos[1], s_store.PlayerPos[2]);
+                HealConsumedCinematic(pos);
                 // Robot deaths first: exists-guards below read
                 // the fed store in the same poll.
                 foreach (RobotBinding bind in s_robotBindings)
@@ -10351,9 +10516,20 @@ namespace GameMod
                               a.RootType == "ENEMY" ||
                               a.RootType == "DOOR"))
                         radius = kTargetRadius;
-                    if (radius > 0f &&
-                        Vector3.Distance(pos, a.RootPos) <= radius)
-                        roots.Add(a.RootScript);
+                    if (radius > 0f)
+                    {
+                        // Swept segment prev->pos, not a
+                        // point sample (wind-chute skip).
+                        Vector3 from = s_hasPrevPollPos
+                            ? s_prevPollPos : pos;
+                        float dSq = D3WindCore.SegmentPointDistSq(
+                            a.RootPos.x, a.RootPos.y,
+                            a.RootPos.z,
+                            from.x, from.y, from.z,
+                            pos.x, pos.y, pos.z);
+                        if (dSq <= radius * radius)
+                            roots.Add(a.RootScript);
+                    }
                 }
                 // Player-collide/use/see contexts: the
                 // event object is the player (otype 4).
@@ -10448,6 +10624,8 @@ namespace GameMod
                             D3FrameBudget.kScript);
                         FireRootRepeatable(root);
                     }
+                s_prevPollPos = pos;
+                s_hasPrevPollPos = true;
             }
             catch (Exception ex)
             {
@@ -11181,6 +11359,13 @@ namespace GameMod
             public Vector3 Min, Max, Vec;
             public float Speed;
             public bool Logged;
+            public string Name;
+            // Dec 29 2026 wind visual (Jason: tunnels
+            // need the Overload wind-tunnel effect so
+            // the player can SEE the carry, incl.
+            // vertical sections between level parts).
+            public GameObject Visual;
+            public ParticleSystem[] VisualPs;
         }
         private class RoomPulse
         {
@@ -11218,20 +11403,188 @@ namespace GameMod
                 return true;
             }
             s_winds.RemoveAll(w =>
-                w.Min == a.RoomBoundsMin &&
-                w.Max == a.RoomBoundsMax);
-            if (a.WindSpeed > 0f)
-                s_winds.Add(new RoomWind
+            {
+                bool same = w.Min == a.RoomBoundsMin &&
+                    w.Max == a.RoomBoundsMax;
+                if (same && w.Visual != null)
+                    UnityEngine.Object.Destroy(w.Visual);
+                return same;
+            });
+            if (a.WindSpeed > 0f &&
+                a.WindVec.sqrMagnitude > 0.0001f)
+            {
+                var wind = new RoomWind
                 {
                     Min = a.RoomBoundsMin,
                     Max = a.RoomBoundsMax,
                     Vec = a.WindVec,
                     Speed = a.WindSpeed,
-                });
+                    Name = a.RoomName,
+                };
+                SpawnWindVisual(wind);
+                s_winds.Add(wind);
+            }
             Debug.Log(kTag + " room wind " + a.RoomName +
                 " vec=" + a.WindVec + " speed=" +
                 a.WindSpeed + " (script " + a.Script + ").");
             return true;
+        }
+
+        // Stock Overload wind-tunnel visual: prefab
+        // entity_trigger_box_windtunnel carries the
+        // particle streaks (TriggerWindTunnel.Start
+        // scales child particle shape to m_size and
+        // sets emission = volume x 0.25). Clone it,
+        // strip trigger/collider (our Dallas wind
+        // force stays the only force -- no double
+        // push), orient forward = wind dir, shape =
+        // room bounds in the wind frame, emission
+        // capped (D3 rooms can be 90 m chambers;
+        // stock tunnels are tube-sized). Fallback:
+        // built stretched streaks on the stock
+        // windtunnel_scroll material. Translucent,
+        // never opaque-blocking.
+        private static void SpawnWindVisual(RoomWind wind)
+        {
+            try
+            {
+                Vector3 dir = wind.Vec.normalized;
+                Vector3 centre = (wind.Min + wind.Max)
+                    * 0.5f;
+                Vector3 ext = wind.Max - wind.Min;
+                Vector3 upHint = Mathf.Abs(dir.y) > 0.99f
+                    ? Vector3.forward : Vector3.up;
+                Quaternion rot = Quaternion.LookRotation(
+                    dir, upHint);
+                Vector3 right = rot * Vector3.right;
+                Vector3 up = rot * Vector3.up;
+                Vector3 size = new Vector3(
+                    Mathf.Abs(right.x) * ext.x +
+                    Mathf.Abs(right.y) * ext.y +
+                    Mathf.Abs(right.z) * ext.z,
+                    Mathf.Abs(up.x) * ext.x +
+                    Mathf.Abs(up.y) * ext.y +
+                    Mathf.Abs(up.z) * ext.z,
+                    Mathf.Abs(dir.x) * ext.x +
+                    Mathf.Abs(dir.y) * ext.y +
+                    Mathf.Abs(dir.z) * ext.z);
+                float terminal = D3WindCore.TerminalMs(
+                    wind.Speed);
+                float visSpeed = D3WindCore
+                    .WindVisualSpeed(terminal, size.z);
+                float rate = D3WindCore.WindVisualRate(
+                    ext.x * ext.y * ext.z, terminal);
+                GameObject go = null;
+                string source = "built-streaks";
+                GameObject prefab = Resources.Load(
+                    "entity_trigger_box_windtunnel",
+                    typeof(GameObject)) as GameObject;
+                if (prefab != null)
+                {
+                    go = UnityEngine.Object.Instantiate(
+                        prefab);
+                    source = "stock-prefab";
+                    foreach (TriggerWindTunnel tw in
+                        go.GetComponentsInChildren
+                            <TriggerWindTunnel>(true))
+                        UnityEngine.Object.Destroy(tw);
+                    foreach (Collider col in
+                        go.GetComponentsInChildren
+                            <Collider>(true))
+                        UnityEngine.Object.Destroy(col);
+                    foreach (Rigidbody rb in
+                        go.GetComponentsInChildren
+                            <Rigidbody>(true))
+                        UnityEngine.Object.Destroy(rb);
+                }
+                if (go == null)
+                {
+                    go = new GameObject("D3WindVisual");
+                    ParticleSystem ps = go.AddComponent
+                        <ParticleSystem>();
+                    ParticleSystemRenderer rend = ps
+                        .GetComponent
+                            <ParticleSystemRenderer>();
+                    Material mat = Resources.Load(
+                        "windtunnel_scroll",
+                        typeof(Material)) as Material;
+                    if (mat == null)
+                    {
+                        Shader sh = Shader.Find(
+                            "Particles/Alpha Blended");
+                        if (sh != null)
+                        {
+                            mat = new Material(sh);
+                            mat.color = new Color(
+                                0.75f, 0.9f, 1f, 0.35f);
+                        }
+                    }
+                    if (rend != null && mat != null)
+                        rend.material = mat;
+                    if (rend != null)
+                    {
+                        rend.renderMode =
+                            ParticleSystemRenderMode
+                                .Stretch;
+                        rend.lengthScale = 2.5f;
+                        rend.velocityScale = 0.35f;
+                        rend.shadowCastingMode =
+                            UnityEngine.Rendering
+                                .ShadowCastingMode.Off;
+                        rend.receiveShadows = false;
+                    }
+                }
+                go.name = "D3WindVisual_" +
+                    (wind.Name ?? "room");
+                go.transform.position = centre;
+                go.transform.rotation = rot;
+                ParticleSystem[] systems = go
+                    .GetComponentsInChildren
+                        <ParticleSystem>(true);
+                foreach (ParticleSystem ps in systems)
+                {
+                    var main = ps.main;
+                    main.loop = true;
+                    main.simulationSpace =
+                        ParticleSystemSimulationSpace
+                            .World;
+                    main.startSpeed =
+                        new ParticleSystem.MinMaxCurve(
+                            visSpeed * 0.8f,
+                            visSpeed * 1.25f);
+                    float life = Mathf.Clamp(
+                        size.z / Mathf.Max(visSpeed, 1f),
+                        0.6f, 6f);
+                    main.startLifetime =
+                        new ParticleSystem.MinMaxCurve(
+                            life * 0.7f, life);
+                    main.maxParticles = 700;
+                    main.gravityModifier = 0f;
+                    var shape = ps.shape;
+                    shape.shapeType =
+                        ParticleSystemShapeType.Box;
+                    shape.scale = size;
+                    var emission = ps.emission;
+                    emission.rateOverTime = rate;
+                    ps.Play();
+                }
+                wind.Visual = go;
+                wind.VisualPs = systems;
+                Debug.Log(kTag + " wind visual " +
+                    wind.Name + " source=" + source +
+                    " dir=" + dir + " size=" + size +
+                    " rate=" + rate.ToString("F0") +
+                    "/s visSpeed=" +
+                    visSpeed.ToString("F1") +
+                    " m/s terminal=" +
+                    terminal.ToString("F1") + " m/s.");
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " wind visual failed" +
+                    " (fail open, force stands): " +
+                    ex.Message);
+            }
         }
 
         private static bool StartRoomPulse(
@@ -11403,6 +11756,31 @@ namespace GameMod
                     Vector3 pos = ship.transform.position;
                     if (s_winds.Count > 0)
                     {
+                        // Visual emission distance gate:
+                        // streaks only near the room.
+                        foreach (RoomWind w in s_winds)
+                        {
+                            if (w.VisualPs == null)
+                                continue;
+                            Vector3 c = (w.Min + w.Max)
+                                * 0.5f;
+                            Vector3 e = (w.Max - w.Min)
+                                * 0.5f;
+                            bool near = Mathf.Abs(
+                                    pos.x - c.x) < e.x + 90f &&
+                                Mathf.Abs(pos.y - c.y) <
+                                    e.y + 90f &&
+                                Mathf.Abs(pos.z - c.z) <
+                                    e.z + 90f;
+                            foreach (ParticleSystem ps in
+                                     w.VisualPs)
+                            {
+                                if (ps == null) continue;
+                                var em = ps.emission;
+                                if (em.enabled != near)
+                                    em.enabled = near;
+                            }
+                        }
                         ApplyWindToBody(
                             ship.GetComponent<Rigidbody>(),
                             pos, dt);
@@ -13213,6 +13591,55 @@ namespace GameMod
             float terminal = TerminalMs(windSpeedD3);
             float k = 1f - (float)Math.Exp(-2.5f * dt);
             return (terminal - velAlongDir) * k;
+        }
+        // Pure (verifier): squared distance from point
+        // P to segment A-B (swept trigger test).
+        public static float SegmentPointDistSq(
+            float px, float py, float pz,
+            float ax, float ay, float az,
+            float bx, float by, float bz)
+        {
+            float abx = bx - ax, aby = by - ay,
+                abz = bz - az;
+            float lenSq = abx * abx + aby * aby +
+                abz * abz;
+            float t = lenSq > 0f
+                ? ((px - ax) * abx + (py - ay) * aby +
+                   (pz - az) * abz) / lenSq
+                : 0f;
+            if (t < 0f) t = 0f;
+            if (t > 1f) t = 1f;
+            float dx = px - (ax + abx * t);
+            float dy = py - (ay + aby * t);
+            float dz = pz - (az + abz * t);
+            return dx * dx + dy * dy + dz * dz;
+        }
+        // Wind visual tuning (pure, verifier): stock
+        // TriggerWindTunnel emission = volume x 0.25,
+        // capped so a 90 m D3 chamber does not emit
+        // 100k/s; floor so a gentle tube still reads.
+        public static float WindVisualRate(
+            float volumeM3, float terminalMs)
+        {
+            float rate = volumeM3 * 0.25f;
+            if (rate < 25f) rate = 25f;
+            if (rate > 350f) rate = 350f;
+            return rate;
+        }
+        // Streak speed: delivered terminal, floored
+        // so slow lifts still read as moving air and
+        // capped so a 40 m/s steam tube is streaks,
+        // not a white wall. Long rooms get enough
+        // speed to traverse inside the life cap.
+        public static float WindVisualSpeed(
+            float terminalMs, float lengthM)
+        {
+            float v = terminalMs;
+            float traverse = lengthM / 6f;
+            if (v < traverse) v = traverse;
+            if (v < 3f) v = 3f;
+            if (v > 30f) v = 30f;
+            return v;
         }
     }
 
