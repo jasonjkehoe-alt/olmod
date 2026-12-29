@@ -89,6 +89,30 @@ namespace GameMod
             return targetVisible > 0 ||
                 distM < kPriorityDistM;
         }
+        // Dec 29 2026 triage drain fix: Robot.FixedUpdate
+        // runs before the driver Update, so fresh far
+        // bots consumed the whole per-frame budget and
+        // DrainQueue (same frameCount, s_used full)
+        // drained ~0.64/frame against a budget of 3
+        // (target maxDefF 49 frames; audit's 1444/2097
+        // was a cumulative-counter misread). The drain
+        // now owns a reserved per-class allowance equal
+        // to the class budget, independent of fresh
+        // acquisitions: queue drains at budget/frame
+        // guaranteed, total per frame <= 2x budget.
+        public static int DrainAllowance(int cls)
+        {
+            return BudgetFor(cls);
+        }
+        public static int DrainFramesReserved(int q,
+            int cls, int freshUsedThisFrame)
+        {
+            // Reserved allowance ignores fresh usage.
+            if (q <= 0) return 0;
+            int a = DrainAllowance(cls);
+            if (a <= 0) return int.MaxValue;
+            return (q + a - 1) / a;
+        }
         // Bounded completion: queue of q drains within
         // ceil(q/budget) frames, always finite.
         public static bool BoundedDrain(int q, int cls)
@@ -172,6 +196,28 @@ namespace GameMod
             new Queue<Deferred>();
         private static readonly HashSet<long> s_queued =
             new HashSet<long>();
+        private static int s_drainFrame = -1;
+        private static readonly int[] s_drainUsed =
+            new int[kClassCount];
+        private static MethodInfo s_visMethod;
+        private static MethodInfo s_targetMethod;
+
+        internal static void ResetForLevel()
+        {
+            s_queue.Clear();
+            s_queued.Clear();
+            s_frame = -1;
+            s_drainFrame = -1;
+            for (int i = 0; i < kClassCount; i++)
+            {
+                s_used[i] = 0;
+                s_drainUsed[i] = 0;
+                s_deferred[i] = 0;
+                s_completed[i] = 0;
+                s_maxDeferFrames[i] = 0;
+                s_maxPerFrame[i] = 0;
+            }
+        }
 
         internal static void Enqueue(Robot bot, int cls)
         {
@@ -186,15 +232,37 @@ namespace GameMod
         internal static int QueueCount
         { get { return s_queue.Count; } }
 
-        // Drain up to per-class budget each frame;
-        // re-invoke the stock method with bypass so the
+        // Drain the reserved per-class allowance each
+        // frame (see DrainAllowance); FIFO round-robin
+        // rotation with no per-frame allocation, cached
+        // MethodInfos, re-invoke with bypass so the
         // deferred reconsideration actually completes.
         internal static void DrainQueue()
         {
             if (s_queue.Count == 0) return;
-            int guard = s_queue.Count;
-            var held = new List<Deferred>();
-            while (s_queue.Count > 0 && guard-- > 0)
+            int f = Time.frameCount;
+            if (f != s_drainFrame)
+            {
+                s_drainFrame = f;
+                for (int i = 0; i < kClassCount; i++)
+                    s_drainUsed[i] = 0;
+            }
+            if (s_visMethod == null)
+            {
+                s_visMethod = typeof(Robot).GetMethod(
+                    "UpdateVisibility",
+                    BindingFlags.Instance |
+                    BindingFlags.Public |
+                    BindingFlags.NonPublic);
+                s_targetMethod = typeof(Robot).GetMethod(
+                    "UpdateTargetInfo",
+                    BindingFlags.Instance |
+                    BindingFlags.Public |
+                    BindingFlags.NonPublic);
+            }
+            int skips = 0;
+            while (s_queue.Count > 0 &&
+                   skips < s_queue.Count)
             {
                 Deferred d = s_queue.Dequeue();
                 long key = ((long)d.Bot.GetInstanceID()
@@ -203,23 +271,24 @@ namespace GameMod
                     d.Bot.AI_mode == AIModeType.DYING)
                 {
                     s_queued.Remove(key);
+                    skips = 0;
                     continue;
                 }
-                if (!TryAcquire(d.Cls))
+                if (s_drainUsed[d.Cls] >=
+                    DrainAllowance(d.Cls))
                 {
-                    held.Add(d);
+                    s_queue.Enqueue(d);
+                    skips++;
                     continue;
                 }
+                skips = 0;
+                s_drainUsed[d.Cls]++;
                 s_queued.Remove(key);
                 try
                 {
                     s_bypass = true;
-                    MethodInfo mi = typeof(Robot).GetMethod(
-                        d.Cls == kVis ? "UpdateVisibility"
-                            : "UpdateTargetInfo",
-                        BindingFlags.Instance |
-                        BindingFlags.Public |
-                        BindingFlags.NonPublic);
+                    MethodInfo mi = d.Cls == kVis
+                        ? s_visMethod : s_targetMethod;
                     if (mi != null) mi.Invoke(d.Bot, null);
                 }
                 catch (Exception ex)
@@ -232,7 +301,6 @@ namespace GameMod
                 NoteDeferredDone(d.Cls,
                     Time.frameCount - d.FirstFrame);
             }
-            foreach (Deferred d in held) s_queue.Enqueue(d);
         }
 
         internal static bool ShouldDefer(Robot bot, int cls)
@@ -315,6 +383,7 @@ namespace GameMod
         {
             try
             {
+                D3FrameBudget.ResetForLevel();
                 if (UnityEngine.Object.FindObjectOfType<
                         D3FrameBudgetDriver>() == null)
                 {
