@@ -434,6 +434,17 @@ namespace GameMod
         {
             return quad ? cost * scalar : cost;
         }
+        // Dec 29 2026 triage laser drift: non-quad kept
+        // stock IMPULSE energy 0.4 while quad paid D3
+        // 0.15x2=0.3 -- quad was CHEAPER than non-quad
+        // (inversion), and both were off D3 (Laser 0.15,
+        // Super 0.25 per volley). Cost is D3 energy_usage
+        // from the sidecar, quad scalar on top.
+        internal static float LaserEnergyCost(
+            float energyUsage, bool quad, float quadScalar)
+        {
+            return QuadCost(energyUsage, quad, quadScalar);
+        }
 
         // Quad ownership at StartLevel (pure, verifier
         // driven). First level this process (prevTag null):
@@ -2811,9 +2822,25 @@ namespace GameMod
                 D3Sidecar.PlayerWeaponRecord laserRec =
                     Record(s_data, s_pendingIdentity);
                 if (laserRec != null)
+                {
                     SetPrivateFloat(proj, "m_damage",
                         laserRec.GenericDamage *
                         laserRec.DamageFactor);
+                    // Dec 29 triage: D3 bolt speed/life
+                    // (Laser 45, Super 50 m/s), not stock
+                    // IMPULSE 35.
+                    if (laserRec.AppliedLifeS > 0f)
+                        SetPrivateFloat(proj, "m_lifetime",
+                            laserRec.AppliedLifeS);
+                    if (laserRec.AppliedSpeedMps > 0f &&
+                        proj.c_rigidbody != null &&
+                        proj.c_rigidbody.velocity
+                            .sqrMagnitude > 0.0001f)
+                        proj.c_rigidbody.velocity =
+                            proj.c_rigidbody.velocity
+                                .normalized *
+                            laserRec.AppliedSpeedMps;
+                }
                 return;
             }
             // Pool restore first: a slot wearing our gun
@@ -2846,6 +2873,18 @@ namespace GameMod
                         SetPrivateFloat(proj, "m_damage",
                             laser.GenericDamage *
                             laser.DamageFactor);
+                        if (laser.AppliedLifeS > 0f)
+                            SetPrivateFloat(proj,
+                                "m_lifetime",
+                                laser.AppliedLifeS);
+                        if (laser.AppliedSpeedMps > 0f &&
+                            proj.c_rigidbody != null &&
+                            proj.c_rigidbody.velocity
+                                .sqrMagnitude > 0.0001f)
+                            proj.c_rigidbody.velocity =
+                                proj.c_rigidbody.velocity
+                                    .normalized *
+                                laser.AppliedSpeedMps;
                         if (!s_laserDamageLogged)
                         {
                             s_laserDamageLogged = true;
@@ -3163,10 +3202,8 @@ namespace GameMod
                 return false;
             if (OwnCadence(ship))
                 return true;
-            float cost = s_quad
-                ? QuadCost(rec.EnergyUsage, true,
-                    rec.QuadAmmoScalar)
-                : kStockImpulseEnergy;
+            float cost = LaserEnergyCost(rec.EnergyUsage,
+                s_quad, rec.QuadAmmoScalar);
             float energy = (float)ship.c_player.m_energy;
             if (!EnergyDecision(energy, cost))
             {

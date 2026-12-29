@@ -131,6 +131,28 @@ namespace GameMod
             public string Image;
             public float SizeM;
             public float TimeS;
+            // Dec 29 2026 triage splash: D3 weapon-page
+            // impact shockwave (damage/radius/time),
+            // previously dropped entirely (Concussion
+            // 19/6.4m, Homing 20/5.6m delivered 0).
+            public float ImpactGenericDamage;
+            public float ImpactPlayerDamage;
+            public float ImpactSizeM;
+            public float ImpactTimeS;
+            public float DamageFactor;
+        }
+        // Pure: splash wave fires iff D3 impact radius
+        // and some impact damage are carried.
+        internal static bool SplashDue(float impactSizeM,
+            float impactGeneric, float impactPlayer)
+        {
+            return impactSizeM > 0f &&
+                (impactGeneric > 0f || impactPlayer > 0f);
+        }
+        internal static float SplashDamage(float impact,
+            float factor)
+        {
+            return impact * factor;
         }
         private static readonly Dictionary<int, ExplodeState>
             s_explodeTracked =
@@ -1510,15 +1532,21 @@ namespace GameMod
                 Record(s_data, s_pendingIdentity);
             if (rec == null)
                 return;
-            if (!string.IsNullOrEmpty(rec.ExplodeImage))
-                s_explodeTracked[proj.GetInstanceID()] =
-                    new ExplodeState
-                    {
-                        Name = rec.Name,
-                        Image = rec.ExplodeImage,
-                        SizeM = rec.ExplodeSizeM,
-                        TimeS = rec.ExplodeTimeS,
-                    };
+            s_explodeTracked[proj.GetInstanceID()] =
+                new ExplodeState
+                {
+                    Name = rec.Name,
+                    Image = rec.ExplodeImage,
+                    SizeM = rec.ExplodeSizeM,
+                    TimeS = rec.ExplodeTimeS,
+                    ImpactGenericDamage =
+                        rec.ImpactGenericDamage,
+                    ImpactPlayerDamage =
+                        rec.ImpactPlayerDamage,
+                    ImpactSizeM = rec.ImpactSizeM,
+                    ImpactTimeS = rec.ImpactTimeS,
+                    DamageFactor = rec.DamageFactor,
+                };
             // D3 smoke trail (class 11): weapon-page smoke
             // name (rsa for Homing/Smart/Mega/Napalm Rocket/
             // Black Shark) drives D3WeaponTrail puffs from
@@ -1725,8 +1753,25 @@ namespace GameMod
                 Vector3 epos = proj.c_transform != null
                     ? proj.c_transform.position
                     : proj.transform.position;
-                D3WeaponExplosion.Spawn(epos, ex.Image,
-                    ex.SizeM, ex.TimeS, ex.Name);
+                if (!string.IsNullOrEmpty(ex.Image))
+                    D3WeaponExplosion.Spawn(epos, ex.Image,
+                        ex.SizeM, ex.TimeS, ex.Name);
+                // D3 impact shockwave via the proven
+                // BarrelBlast wave (linear falloff, LOS,
+                // front expansion over impact_time).
+                if (SplashDue(ex.ImpactSizeM,
+                        ex.ImpactGenericDamage,
+                        ex.ImpactPlayerDamage))
+                    BarrelBlast.StartWaveInternal(epos,
+                        proj.gameObject, ex.ImpactSizeM,
+                        ex.ImpactTimeS,
+                        SplashDamage(
+                            ex.ImpactPlayerDamage,
+                            ex.DamageFactor),
+                        SplashDamage(
+                            ex.ImpactGenericDamage,
+                            ex.DamageFactor),
+                        ex.Name + " impact");
             }
             SpawnState sp;
             if (!s_spawnTracked.TryGetValue(

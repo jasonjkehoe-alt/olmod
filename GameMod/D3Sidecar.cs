@@ -514,6 +514,10 @@ namespace GameMod
             public string ExplodeImage;
             public float ExplodeTimeS;
             public float ImpactSizeM;
+            // Dec 29 2026 triage splash: weapon-page
+            // impact_time (shockwave front duration);
+            // lenient, absent = 0 instant.
+            public float ImpactTimeS;
             public float PageAlpha = 1f;
             public Color LightColor = Color.white;
             public float LightRangeM;
@@ -2565,6 +2569,69 @@ namespace GameMod
 
         private static SidecarData s_data;
         private static string s_levelKey;
+        // Dec 29 2026 triage loader unify: the directory
+        // the loaded level's sidecar actually bound from,
+        // and ONE search order for every consumer:
+        // bound dir, then Steam DLC (engine scans it
+        // first, first mission wins), then ProgramData,
+        // then ProgramData\DLC. Previously FindLiveSidecar
+        // never looked in Steam DLC and face swaps
+        // searched ProgramData before DLC (reversed).
+        private static string s_boundDir;
+        internal static string BoundDir
+        { get { return s_boundDir; } }
+        internal static string[] LoaderSearchDirs()
+        {
+            var dirs = new List<string>();
+            Action<string> add = d =>
+            {
+                if (!string.IsNullOrEmpty(d) &&
+                    !dirs.Contains(d))
+                    dirs.Add(d);
+            };
+            add(s_boundDir);
+            try
+            {
+                add(Path.Combine(
+                    Environment.CurrentDirectory, "DLC"));
+            }
+            catch (Exception) { }
+            add(@"C:\Program Files (x86)\Steam\steamapps\common\Overload\DLC");
+            try
+            {
+                string common = Environment.GetFolderPath(
+                    Environment.SpecialFolder
+                        .CommonApplicationData);
+                if (!string.IsNullOrEmpty(common))
+                {
+                    add(Path.Combine(common,
+                        "Revival\\Overload"));
+                    add(Path.Combine(common,
+                        "Revival\\Overload\\DLC"));
+                }
+            }
+            catch (Exception) { }
+            add(@"C:\ProgramData\Revival\Overload");
+            add(@"C:\ProgramData\Revival\Overload\DLC");
+            return dirs.ToArray();
+        }
+        // Pure order check (harness): Steam DLC index
+        // must precede ProgramData index.
+        internal static bool LoaderOrderOk(string[] dirs)
+        {
+            int dlc = -1, pd = -1;
+            for (int i = 0; i < dirs.Length; i++)
+            {
+                string d = dirs[i].ToLowerInvariant();
+                if (dlc < 0 && d.Contains("steam") &&
+                    d.EndsWith("dlc"))
+                    dlc = i;
+                if (pd < 0 && d.Contains("programdata") &&
+                    !d.EndsWith("dlc"))
+                    pd = i;
+            }
+            return dlc >= 0 && pd >= 0 && dlc < pd;
+        }
         private static bool s_refused;
         private static string s_transientLoggedKey;
         // Molasses fix Dec 22: deferral cache. Stale-geometry /
@@ -2818,6 +2885,7 @@ namespace GameMod
                 return Refuse(key, levelName, reason);
             }
 
+            s_boundDir = levelDir;
             data.SpHashVerified = spHash != null;
             LastRefusal = null;
             s_deferKey = null; s_deferSegCount = -1;
@@ -6904,6 +6972,11 @@ namespace GameMod
                             masks[k] = (int)mt;
                         }
                     }
+                    float impactTime = 0f;
+                    float impactTimeVal;
+                    if (GetNonNegativeFloat(page,
+                            "impact_time", out impactTimeVal))
+                        impactTime = impactTimeVal;
                     float explodeTime = 0f;
                     float explodeTimeVal;
                     if (GetNonNegativeFloat(page,
@@ -7011,6 +7084,7 @@ namespace GameMod
                         LifeS = life,
                         ExplodeSizeM = explodeM,
                         ImpactSizeM = impactM,
+                        ImpactTimeS = impactTime,
                         PageAlpha = pageAlpha,
                         LightColor = lightColor,
                         LightRangeM = lightRangeM,
