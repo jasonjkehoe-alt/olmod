@@ -4402,6 +4402,33 @@ namespace GameMod
         private static readonly Dictionary<string, GameObject>
             s_guardBindings =
                 new Dictionary<string, GameObject>();
+        // Dec 29 2026 triage (82 ms/tick): object_in_room
+        // guards had no dedup and no negative cache --
+        // L6 carries 96 such guards over 4 names at 1 pos
+        // each, and every unbound guard ran 3 scene scans
+        // (Destroyable/Robot/Item Nearest) on every
+        // ApplyDue tick (10 Hz) plus PollRoots. Dedup by
+        // name+placed-pos per feed and negative-cache a
+        // miss for 1 s: worst case 4 names x 3 scans x
+        // 1/s instead of 96 x 3 x 10/s. A bound object
+        // still feeds its live pos every tick.
+        internal const float kGuardNegativeSeconds = 1f;
+        private static readonly Dictionary<string, float>
+            s_guardNegativeUntil =
+                new Dictionary<string, float>();
+        internal static string GuardDedupKey(string name,
+            Vector3 pos)
+        {
+            return name + "|" +
+                pos.x.ToString("0.0") + "," +
+                pos.y.ToString("0.0") + "," +
+                pos.z.ToString("0.0");
+        }
+        internal static bool GuardRetryDue(float until,
+            float now)
+        {
+            return now >= until;
+        }
         private static readonly List<KeyValuePair<int, string>>
             s_pendingLevelGoals =
                 new List<KeyValuePair<int, string>>();
@@ -4454,6 +4481,7 @@ namespace GameMod
                 s_store.PlayerPos[2]);
             s_store.CanSeeKeys.Clear();
             var seen = new HashSet<string>();
+            var seenRoom = new HashSet<string>();
             foreach (D3Sidecar.ScriptStateActionRecord a in
                      s_actions)
             {
@@ -4498,7 +4526,9 @@ namespace GameMod
                              (s_store.HeldNames.Contains(
                                   c.Name) ||
                               !s_store.Inventory.Contains(
-                                  c.Name)))
+                                  c.Name)) &&
+                             seenRoom.Add(GuardDedupKey(
+                                 c.Name, c.Pos)))
                     {
                         // Held-placement (Dec 27 2026):
                         // identity bind only, live pos
@@ -4507,19 +4537,45 @@ namespace GameMod
                         // pedestal). Nearest-at-placed-pos
                         // bound the wrong entity / nothing
                         // after stock destroy-on-grant.
-                        GameObject go = s_store.HeldNames
-                                .Contains(c.Name)
-                            ? BindHeldObject(c.Name)
-                            : null;
-                        if (go == null &&
-                            !s_store.HeldNames.Contains(
-                                c.Name) &&
-                            (!s_guardBindings.TryGetValue(
-                                c.Name, out go) || go == null))
+                        string roomKey = GuardDedupKey(
+                            c.Name, c.Pos);
+                        GameObject go = null;
+                        // Held names keep the held-object
+                        // identity path (clone swaps);
+                        // BindHeldObject is a dict hit
+                        // once bound, scan only on miss.
+                        bool bound = !s_store.HeldNames
+                                .Contains(c.Name) &&
+                            s_guardBindings.TryGetValue(
+                                c.Name, out go) &&
+                            go != null;
+                        if (!bound)
                         {
-                            go = BindGuardObject(c.Pos);
-                            if (go != null)
-                                s_guardBindings[c.Name] = go;
+                            float negUntil;
+                            bool negCached =
+                                s_guardNegativeUntil
+                                    .TryGetValue(roomKey,
+                                        out negUntil) &&
+                                !GuardRetryDue(negUntil,
+                                    Now());
+                            if (!negCached)
+                            {
+                                go = s_store.HeldNames
+                                        .Contains(c.Name)
+                                    ? BindHeldObject(c.Name)
+                                    : BindGuardObject(c.Pos);
+                                if (go != null)
+                                {
+                                    s_guardBindings[c.Name] =
+                                        go;
+                                    s_guardNegativeUntil
+                                        .Remove(roomKey);
+                                }
+                                else
+                                    s_guardNegativeUntil[
+                                        roomKey] = Now() +
+                                        kGuardNegativeSeconds;
+                            }
                         }
                         if (go != null)
                         {
@@ -4774,6 +4830,10 @@ namespace GameMod
             s_suppressedUseRoots.Clear();
             ClearRobotObjectives();
             s_guardBindings.Clear();
+            s_guardNegativeUntil.Clear();
+            s_observedFiredIds.Clear();
+            s_observeTriggers = null;
+            s_observeScripts = null;
             s_pendingLevelGoals.Clear();
             foreach (SparkEmitter em in s_sparks.Values)
                 if (em.Go != null)
@@ -9954,6 +10014,17 @@ namespace GameMod
         private static double s_tickMsMax;
         private static int s_tickCount;
         private static float s_tickLogAt;
+        // Dec 29 2026 triage subcall timing: which part
+        // of the tick owns the ms (observe/poll/apply).
+        private static double s_subObserveMs;
+        private static double s_subPollMs;
+        private static double s_subApplyMs;
+        private static double MsSince(long t0)
+        {
+            return (System.Diagnostics.Stopwatch
+                .GetTimestamp() - t0) * 1000.0 /
+                System.Diagnostics.Stopwatch.Frequency;
+        }
 
         internal static void TickDriver(float dt = 0.1f)
         {
@@ -9976,9 +10047,20 @@ namespace GameMod
                             .ToString("0.00") +
                         " max=" + s_tickMsMax.ToString("0.00") +
                         " ticks=" + s_tickCount +
-                        " retries=" + s_retries.Count);
+                        " retries=" + s_retries.Count +
+                        " subMs observe=" +
+                        (s_subObserveMs / s_tickCount)
+                            .ToString("0.00") +
+                        " poll=" +
+                        (s_subPollMs / s_tickCount)
+                            .ToString("0.00") +
+                        " apply=" +
+                        (s_subApplyMs / s_tickCount)
+                            .ToString("0.00"));
                     s_tickMsTotal = 0; s_tickMsMax = 0;
                     s_tickCount = 0;
+                    s_subObserveMs = 0; s_subPollMs = 0;
+                    s_subApplyMs = 0;
                 }
             }
         }
@@ -10024,7 +10106,10 @@ namespace GameMod
                 }
                 return;
             }
+            long subT0 = System.Diagnostics.Stopwatch
+                .GetTimestamp();
             ObserveFired(false);
+            s_subObserveMs += MsSince(subT0);
             D3Reactors.TickLocomotion(s_store, dt);
             PriestPuzzle.Tick(s_store);
             TickSparks();
@@ -10038,9 +10123,15 @@ namespace GameMod
             if (s_pollTimer >= 0.25f)
             {
                 s_pollTimer = 0f;
+                subT0 = System.Diagnostics.Stopwatch
+                    .GetTimestamp();
                 PollRoots();
+                s_subPollMs += MsSince(subT0);
             }
+            subT0 = System.Diagnostics.Stopwatch
+                .GetTimestamp();
             ApplyDue();
+            s_subApplyMs += MsSince(subT0);
             DrainLevelGoals();
             for (int i = s_retries.Count - 1; i >= 0; i--)
             {
@@ -10639,6 +10730,29 @@ namespace GameMod
             ObserveFired(true);
         }
 
+        // Dec 29 2026 triage: ObserveFired ran two
+        // FindObjectsOfType scene scans + two GetField
+        // lookups every 10 Hz tick, then re-matched every
+        // already-fired position against all actions.
+        // Cache the arrays (refresh on null/stale entry
+        // or every 5 s for late spawns) and FieldInfos,
+        // and process only newly-fired instance IDs
+        // (restore catch-up still processes all).
+        private static TriggerBase[] s_observeTriggers;
+        private static ScriptBase[] s_observeScripts;
+        private static float s_observeRefreshAt;
+        private static FieldInfo s_trigField;
+        private static FieldInfo s_didField;
+        private static bool s_observeFieldsResolved;
+        private static readonly HashSet<int>
+            s_observedFiredIds = new HashSet<int>();
+        internal static bool ObserveIsNew(int id,
+            bool restore, HashSet<int> seen)
+        {
+            if (restore) { seen.Add(id); return true; }
+            return seen.Add(id);
+        }
+
         // Match fired triggers/switches to root positions.
         // restore=true: catch-up scheduling (save/load).
         private static void ObserveFired(bool restore)
@@ -10646,26 +10760,60 @@ namespace GameMod
             try
             {
                 var firedPositions = new List<Vector3>();
-                FieldInfo trigField = typeof(TriggerBase).GetField(
-                    "m_has_triggered",
-                    BindingFlags.NonPublic | BindingFlags.Instance);
-                if (trigField != null)
-                    foreach (TriggerBase tb in UnityEngine.Object
-                             .FindObjectsOfType<TriggerBase>())
+                if (!s_observeFieldsResolved)
+                {
+                    s_observeFieldsResolved = true;
+                    s_trigField = typeof(TriggerBase)
+                        .GetField("m_has_triggered",
+                            BindingFlags.NonPublic |
+                            BindingFlags.Instance);
+                    for (Type t = typeof(ScriptBase);
+                         t != null && s_didField == null;
+                         t = t.BaseType)
+                        s_didField = t.GetField(
+                            "did_activate",
+                            BindingFlags.NonPublic |
+                            BindingFlags.Public |
+                            BindingFlags.Instance);
+                }
+                bool stale = s_observeTriggers == null ||
+                    s_observeScripts == null ||
+                    Now() >= s_observeRefreshAt;
+                if (!stale)
+                {
+                    foreach (TriggerBase tb in
+                             s_observeTriggers)
+                        if (tb == null) { stale = true; break; }
+                }
+                if (!stale)
+                {
+                    foreach (ScriptBase sb in
+                             s_observeScripts)
+                        if (sb == null) { stale = true; break; }
+                }
+                if (stale)
+                {
+                    s_observeRefreshAt = Now() + 5f;
+                    s_observeTriggers = UnityEngine.Object
+                        .FindObjectsOfType<TriggerBase>();
+                    s_observeScripts = UnityEngine.Object
+                        .FindObjectsOfType<ScriptBase>();
+                }
+                if (s_trigField != null)
+                    foreach (TriggerBase tb in
+                             s_observeTriggers)
                         if (tb != null && tb.m_one_time &&
-                            (bool)trigField.GetValue(tb))
+                            (bool)s_trigField.GetValue(tb) &&
+                            ObserveIsNew(tb.GetInstanceID(),
+                                restore, s_observedFiredIds))
                             firedPositions.Add(tb.transform.position);
-                FieldInfo didField = null;
-                for (Type t = typeof(ScriptBase);
-                     t != null && didField == null; t = t.BaseType)
-                    didField = t.GetField("did_activate",
-                        BindingFlags.NonPublic | BindingFlags.Public |
-                        BindingFlags.Instance);
-                if (didField != null)
-                    foreach (ScriptBase sb in UnityEngine.Object
-                             .FindObjectsOfType<ScriptBase>())
+                if (s_didField != null)
+                    foreach (ScriptBase sb in
+                             s_observeScripts)
                         if (sb != null &&
-                            (bool)didField.GetValue(sb))
+                            (bool)s_didField.GetValue(sb) &&
+                            ObserveIsNew(sb.GetInstanceID(),
+                                restore, s_observedFiredIds))
                             firedPositions.Add(sb.transform.position);
                 if (firedPositions.Count == 0)
                     return;
