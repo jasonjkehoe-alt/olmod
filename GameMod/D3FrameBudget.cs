@@ -1,0 +1,338 @@
+using System;
+using System.Collections.Generic;
+using System.Reflection;
+using HarmonyLib;
+using Overload;
+using UnityEngine;
+
+namespace GameMod
+{
+    // Dec 29 2026 Bundle A (Jason go: console-ports ideas,
+    // clean-room from our own spec; no external code).
+    // Per-class frame budgets against thundering herd:
+    // expensive reconsiderations that all come due after
+    // one slow frame are capped per frame per class; the
+    // rest are DEFERRED (queued, re-invoked), never
+    // dropped, and complete within bounded frames.
+    // Classes: bot visibility, bot target, bot memory/
+    // alert scan, matcen production reconsider, script
+    // interval/see polls, GuideBot plan (already 0.4 s
+    // rate-limited; integrated into counting/summary).
+    // Priority bypass: near (<50 m) or aware
+    // (target_visible>0) bots are never deferred, so
+    // combat reaction is untouched; only far+unaware
+    // reconsiderations queue. F10 A/B state
+    // "budgets-off" is the live bad control (unbounded).
+    public static class D3FrameBudget
+    {
+        public const int kVis = 0, kTarget = 1, kMemory = 2,
+            kMatcen = 3, kScript = 4, kGuide = 5,
+            kClassCount = 6;
+        public static readonly string[] ClassNames = {
+            "vis", "target", "memory", "matcen", "script",
+            "guide" };
+        // Caps: vis/target/guide per frame; memory per
+        // 4 Hz alert scan; matcen per 0.25 s tick;
+        // script per poll. All far above steady-state
+        // demand; only herd spikes queue, bounded.
+        internal static readonly int[] s_budget = {
+            8, 3, 8, 2, 4, 1 };
+        public const float kPriorityDistM = 50f;
+
+        private static int s_frame = -1;
+        private static readonly int[] s_used =
+            new int[kClassCount];
+        internal static readonly long[] s_deferred =
+            new long[kClassCount];
+        internal static readonly long[] s_completed =
+            new long[kClassCount];
+        internal static readonly int[] s_maxDeferFrames =
+            new int[kClassCount];
+        internal static readonly int[] s_maxPerFrame =
+            new int[kClassCount];
+        internal static bool s_bypass; // re-invoke guard
+
+        // ---- Pure decisions (harness) ----
+        public static int BudgetFor(int cls)
+        {
+            return cls >= 0 && cls < kClassCount
+                ? s_budget[cls] : 0;
+        }
+        // Simulate n items all due frame 0. Returns
+        // frames to drain (1 = all same frame).
+        public static int HerdDrainFrames(int n, int cls,
+            bool enabled)
+        {
+            if (n <= 0) return 0;
+            if (!enabled) return 1;
+            int b = BudgetFor(cls);
+            if (b <= 0) return int.MaxValue;
+            return (n + b - 1) / b;
+        }
+        public static int HerdMaxPerFrame(int n, int cls,
+            bool enabled)
+        {
+            if (n <= 0) return 0;
+            if (!enabled) return n;
+            return Math.Min(n, BudgetFor(cls));
+        }
+        // Max deferral (frames) for the last item.
+        public static int HerdMaxDeferral(int n, int cls,
+            bool enabled)
+        {
+            int d = HerdDrainFrames(n, cls, enabled);
+            return d <= 0 ? 0 : d - 1;
+        }
+        public static bool PriorityBypass(float distM,
+            int targetVisible)
+        {
+            return targetVisible > 0 ||
+                distM < kPriorityDistM;
+        }
+        // Bounded completion: queue of q drains within
+        // ceil(q/budget) frames, always finite.
+        public static bool BoundedDrain(int q, int cls)
+        {
+            return BudgetFor(cls) > 0 &&
+                HerdDrainFrames(q, cls, true) < 100000;
+        }
+
+        internal static bool Enabled
+        {
+            get { return !D3FpsAttr.BudgetsOff(
+                D3FpsAttr.s_toggle); }
+        }
+
+        private static void RollFrame()
+        {
+            int f = Time.frameCount;
+            if (f == s_frame) return;
+            s_frame = f;
+            for (int i = 0; i < kClassCount; i++)
+                s_used[i] = 0;
+        }
+
+        // Acquire a slot this frame. false = defer.
+        internal static bool TryAcquire(int cls)
+        {
+            if (!Enabled || s_bypass) return true;
+            RollFrame();
+            if (s_used[cls] >= s_budget[cls])
+            {
+                s_deferred[cls]++;
+                return false;
+            }
+            s_used[cls]++;
+            if (s_used[cls] > s_maxPerFrame[cls])
+                s_maxPerFrame[cls] = s_used[cls];
+            return true;
+        }
+        internal static void NoteDeferredDone(int cls,
+            int deferFrames)
+        {
+            s_completed[cls]++;
+            if (deferFrames > s_maxDeferFrames[cls])
+                s_maxDeferFrames[cls] = deferFrames;
+        }
+        internal static void NoteGuidePlan()
+        {
+            // GuideBot plan already rate-limited to one
+            // per 0.4 s (PlanDue); count it in-class so
+            // the summary shows the integrated budget.
+            RollFrame();
+            s_used[kGuide]++;
+            if (s_used[kGuide] > s_maxPerFrame[kGuide])
+                s_maxPerFrame[kGuide] = s_used[kGuide];
+            s_completed[kGuide]++;
+        }
+
+        internal static string SummaryString()
+        {
+            string s = " budgets=" +
+                (Enabled ? "on" : "OFF") + "[";
+            for (int i = 0; i < kClassCount; i++)
+            {
+                if (i > 0) s += " ";
+                s += ClassNames[i] + ":" + s_budget[i] +
+                    "/f def=" + s_deferred[i] +
+                    " done=" + s_completed[i] +
+                    " maxDefF=" + s_maxDeferFrames[i] +
+                    " maxPerF=" + s_maxPerFrame[i];
+            }
+            return s + "]";
+        }
+
+        // ---- Deferred re-invoke queue (vis/target) ----
+        private class Deferred
+        {
+            public Robot Bot; public int Cls;
+            public int FirstFrame;
+        }
+        private static readonly Queue<Deferred> s_queue =
+            new Queue<Deferred>();
+        private static readonly HashSet<long> s_queued =
+            new HashSet<long>();
+
+        internal static void Enqueue(Robot bot, int cls)
+        {
+            long key = ((long)bot.GetInstanceID() << 3) |
+                (uint)cls;
+            if (s_queued.Contains(key)) return;
+            s_queued.Add(key);
+            s_queue.Enqueue(new Deferred {
+                Bot = bot, Cls = cls,
+                FirstFrame = Time.frameCount });
+        }
+        internal static int QueueCount
+        { get { return s_queue.Count; } }
+
+        // Drain up to per-class budget each frame;
+        // re-invoke the stock method with bypass so the
+        // deferred reconsideration actually completes.
+        internal static void DrainQueue()
+        {
+            if (s_queue.Count == 0) return;
+            int guard = s_queue.Count;
+            var held = new List<Deferred>();
+            while (s_queue.Count > 0 && guard-- > 0)
+            {
+                Deferred d = s_queue.Dequeue();
+                long key = ((long)d.Bot.GetInstanceID()
+                    << 3) | (uint)d.Cls;
+                if (d.Bot == null ||
+                    d.Bot.AI_mode == AIModeType.DYING)
+                {
+                    s_queued.Remove(key);
+                    continue;
+                }
+                if (!TryAcquire(d.Cls))
+                {
+                    held.Add(d);
+                    continue;
+                }
+                s_queued.Remove(key);
+                try
+                {
+                    s_bypass = true;
+                    MethodInfo mi = typeof(Robot).GetMethod(
+                        d.Cls == kVis ? "UpdateVisibility"
+                            : "UpdateTargetInfo",
+                        BindingFlags.Instance |
+                        BindingFlags.Public |
+                        BindingFlags.NonPublic);
+                    if (mi != null) mi.Invoke(d.Bot, null);
+                }
+                catch (Exception ex)
+                {
+                    Debug.Log("[D3FrameBudget] deferred " +
+                        ClassNames[d.Cls] + " re-invoke " +
+                        "failed: " + ex.Message);
+                }
+                finally { s_bypass = false; }
+                NoteDeferredDone(d.Cls,
+                    Time.frameCount - d.FirstFrame);
+            }
+            foreach (Deferred d in held) s_queue.Enqueue(d);
+        }
+
+        internal static bool ShouldDefer(Robot bot, int cls)
+        {
+            if (bot == null || !Enabled || s_bypass)
+                return false;
+            try
+            {
+                if (bot.target_visible > 0) return false;
+                PlayerShip ship = GameManager.m_player_ship;
+                if (ship != null)
+                {
+                    float dist = Vector3.Distance(
+                        bot.transform.position,
+                        ship.transform.position);
+                    if (PriorityBypass(dist,
+                            bot.target_visible))
+                        return false;
+                }
+            }
+            catch { return false; }
+            if (TryAcquire(cls)) return false;
+            Enqueue(bot, cls);
+            return true;
+        }
+    }
+
+    [HarmonyPatch(typeof(Robot), "UpdateVisibility")]
+    public static class D3BudgetVisPatch
+    {
+        [HarmonyPriority(50)]
+        static bool Prefix(Robot __instance,
+            ref int __result)
+        {
+            try
+            {
+                if (D3FrameBudget.ShouldDefer(__instance,
+                        D3FrameBudget.kVis))
+                {
+                    __result = __instance.target_visible;
+                    return false;
+                }
+            }
+            catch { }
+            return true;
+        }
+    }
+
+    [HarmonyPatch(typeof(Robot), "UpdateTargetInfo")]
+    public static class D3BudgetTargetPatch
+    {
+        [HarmonyPriority(50)]
+        static bool Prefix(Robot __instance)
+        {
+            try
+            {
+                return !D3FrameBudget.ShouldDefer(
+                    __instance, D3FrameBudget.kTarget);
+            }
+            catch { return true; }
+        }
+    }
+
+    // Driver: drains deferral queue once per frame,
+    // early. Spawned from StartLevel postfix below.
+    [DefaultExecutionOrder(-9000)]
+    public class D3FrameBudgetDriver : MonoBehaviour
+    {
+        private void Update()
+        {
+            try { D3FrameBudget.DrainQueue(); }
+            catch { }
+        }
+    }
+
+    [HarmonyPatch(typeof(GameplayManager), "StartLevel")]
+    public static class D3FrameBudgetStartLevel
+    {
+        static void Postfix()
+        {
+            try
+            {
+                if (UnityEngine.Object.FindObjectOfType<
+                        D3FrameBudgetDriver>() == null)
+                {
+                    var go = new GameObject(
+                        "D3FrameBudgetDriver");
+                    UnityEngine.Object.DontDestroyOnLoad(go);
+                    go.AddComponent<D3FrameBudgetDriver>();
+                    Debug.Log("[D3FrameBudget] installed " +
+                        D3FrameBudget.SummaryString() +
+                        " priority<50m/aware bypass; " +
+                        "F10 budgets-off = bad control");
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[D3FrameBudget] install failed: "
+                    + ex.Message);
+            }
+        }
+    }
+}

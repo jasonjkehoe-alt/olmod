@@ -801,7 +801,10 @@ namespace GameMod
                 if (needPlan && !s_escalated &&
                     GuidebotBnodeNavCore.PlanDue(now,
                         s_lastPlanAt, s_forceNextPlan))
+                {
+                    D3FrameBudget.NoteGuidePlan();
                     Plan(bot, botPos, target, phase, now);
+                }
 
                 if (s_noRoute || s_escalated || s_route == null ||
                     s_route.Count == 0)

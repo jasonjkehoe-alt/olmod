@@ -625,6 +625,7 @@ namespace GameMod
             // beyond the stock gate, respecting spawn_wait,
             // alive cap and max_prod. Within 50 m stock
             // owns production (no double spawn).
+            int budgetUsed = 0;
             foreach (Bound b in s_bounds)
             {
                 try
@@ -644,6 +645,22 @@ namespace GameMod
                             b.Record.PreprodTime + wait;
                     if (Time.time < b.NextScriptSpawnAt)
                         continue;
+                    // Bundle A matcen budget: cap spawn
+                    // reconsiderations per tick; deferred
+                    // matcens keep NextScriptSpawnAt due
+                    // and retry next tick (bounded).
+                    if (budgetUsed >= D3FrameBudget
+                            .BudgetFor(D3FrameBudget
+                                .kMatcen)
+                        && D3FrameBudget.Enabled)
+                    {
+                        D3FrameBudget.TryAcquire(
+                            D3FrameBudget.kMatcen);
+                        continue;
+                    }
+                    budgetUsed++;
+                    D3FrameBudget.TryAcquire(
+                        D3FrameBudget.kMatcen);
                     if (TotalCapReached(
                             TotalSpawns(b.Matcen),
                             b.Record.MaxProd))

@@ -58,20 +58,30 @@ namespace GameMod
         // Pure decisions (harness).
         public static string ToggleName(int toggle)
         {
-            switch (((toggle % 4) + 4) % 4)
+            switch (((toggle % 6) + 6) % 6)
             {
                 case 1: return "log-suppress";
                 case 2: return "consumer-timing-off";
                 case 3: return "automap-marking-off";
+                case 4: return "budgets-off";
+                case 5: return "sleep-on";
                 default: return "all-on";
             }
         }
         public static bool LogSuppressed(int toggle)
-        { return ((toggle % 4) + 4) % 4 == 1; }
+        { return ((toggle % 6) + 6) % 6 == 1; }
         public static bool ConsumerTimingOff(int toggle)
-        { return ((toggle % 4) + 4) % 4 == 2; }
+        { return ((toggle % 6) + 6) % 6 == 2; }
         public static bool AutomapMarkingOff(int toggle)
-        { return ((toggle % 4) + 4) % 4 == 3; }
+        { return ((toggle % 6) + 6) % 6 == 3; }
+        // Dec 29: F10 A/B states 4/5 -- budgets-off is
+        // the Bundle A live bad control (unbounded
+        // herd); sleep-on enables Bundle C object sleep
+        // (default OFF, flight-feel gate).
+        public static bool BudgetsOff(int toggle)
+        { return ((toggle % 6) + 6) % 6 == 4; }
+        public static bool SleepOn(int toggle)
+        { return ((toggle % 6) + 6) % 6 == 5; }
         public static float Percentile(float[] sorted,
             int count, float q)
         {
@@ -504,6 +514,7 @@ namespace GameMod
                 " probeUsPerFrame=" + probeUs.ToString("F0") +
                 " toggle=" + D3FpsAttr.ToggleName(
                     D3FpsAttr.s_toggle) +
+                D3FrameBudget.SummaryString() +
                 " topConsumersMs:" + topStr);
             D3FpsAttr.Add(D3FpsAttr.kProbe,
                 Stopwatch.GetTimestamp() - t0, null);

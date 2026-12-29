@@ -10395,10 +10395,29 @@ namespace GameMod
                     if (chosen >= 0)
                         FireRoot(chosen, false);
                 }
+                // Bundle A script budget: cap interval/see
+                // poll firings per poll; deferred roots are
+                // re-derived next poll (guard rechecked,
+                // not consumed), bounded by poll rate.
+                // Trigger/use roots near player uncapped.
+                int scriptBudget = D3FrameBudget.Enabled
+                    ? D3FrameBudget.BudgetFor(
+                        D3FrameBudget.kScript)
+                    : int.MaxValue;
+                int scriptUsed = 0;
                 foreach (int root in seeRoots.Keys)
                     if (ScriptStateCore.RootGuardPasses(s_store,
                             s_actions, root))
                     {
+                        if (scriptUsed >= scriptBudget)
+                        {
+                            D3FrameBudget.TryAcquire(
+                                D3FrameBudget.kScript);
+                            continue;
+                        }
+                        scriptUsed++;
+                        D3FrameBudget.TryAcquire(
+                            D3FrameBudget.kScript);
                         Debug.Log(kTag + " see-player root " +
                             root + " firing (LOS).");
                         FireRoot(root, false);
@@ -10407,7 +10426,18 @@ namespace GameMod
                 foreach (int root in intervalRoots)
                     if (ScriptStateCore.RootGuardPasses(s_store,
                             s_actions, root))
+                    {
+                        if (scriptUsed >= scriptBudget)
+                        {
+                            D3FrameBudget.TryAcquire(
+                                D3FrameBudget.kScript);
+                            continue;
+                        }
+                        scriptUsed++;
+                        D3FrameBudget.TryAcquire(
+                            D3FrameBudget.kScript);
                         FireRootRepeatable(root);
+                    }
             }
             catch (Exception ex)
             {

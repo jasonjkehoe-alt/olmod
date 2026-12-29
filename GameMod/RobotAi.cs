@@ -140,6 +140,7 @@ namespace GameMod
         // robot, last player-fire time/pos for the 4 Hz scan.
         private static readonly Dictionary<int, Robot>
             s_turrets = new Dictionary<int, Robot>();
+        private static int s_alertCursor;
         private static readonly Dictionary<int, float>
             s_alertUntil = new Dictionary<int, float>();
         private static float s_lastPlayerFireAt = -100f;
@@ -578,8 +579,32 @@ namespace GameMod
                 D3Difficulty.CurrentDifficulty();
             float vis = D3Difficulty.AiVisDist(difficulty);
             var dead = new List<int>();
-            foreach (KeyValuePair<int, Robot> kv in s_turrets)
+            // Bundle A memory budget: at most BudgetFor
+            // (kMemory) turret reconsiderations per scan,
+            // rotating cursor; rest defer to next scan
+            // (0.25 s bounded), never dropped.
+            var keys = new List<int>(s_turrets.Keys);
+            int cap = D3FrameBudget.Enabled
+                ? D3FrameBudget.BudgetFor(
+                    D3FrameBudget.kMemory)
+                : int.MaxValue;
+            int start = keys.Count > 0
+                ? s_alertCursor % keys.Count : 0;
+            int processed = 0;
+            for (int idx = 0; idx < keys.Count; idx++)
             {
+                int key = keys[(start + idx) % keys.Count];
+                if (processed >= cap)
+                {
+                    D3FrameBudget.TryAcquire(
+                        D3FrameBudget.kMemory);
+                    continue;
+                }
+                processed++;
+                D3FrameBudget.TryAcquire(
+                    D3FrameBudget.kMemory);
+                var kv = new KeyValuePair<int, Robot>(
+                    key, s_turrets[key]);
                 Robot robot = kv.Value;
                 D3Sidecar.RobotAiRecord ai;
                 if (robot == null || robot.transform == null ||
@@ -625,6 +650,7 @@ namespace GameMod
                     0.01f)
                     robot.AI_awaken_dist = want;
             }
+            s_alertCursor += Math.Max(1, processed);
             foreach (int id in dead)
             {
                 s_turrets.Remove(id);
