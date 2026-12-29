@@ -1421,7 +1421,10 @@ namespace GameMod
                     store.ShownTimerId, out due))
                 return null;
             float remaining = due - now;
-            if (remaining < 0f) return null;
+            // Dec 29 2026: expired shown timer hides at 0
+            // (was one frame of 0:00 at exact expiry; L5
+            // defend -> 60 s hidden window starts clean).
+            if (remaining <= 0f) return null;
             return ScriptStateCore.FormatTimer(remaining);
         }
     }

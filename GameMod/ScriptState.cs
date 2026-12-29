@@ -476,6 +476,19 @@ namespace GameMod
             // evaluates once at block entry).
             public Dictionary<string, bool> GuardCache =
                 new Dictionary<string, bool>();
+            // Dec 29 2026 L5 exit-timer class: batch|guard_group
+            // blocks already counted into ScriptFires for
+            // flattened timer-handler scripts (script != root).
+            // Serialized ctrblock lines (additive; old DLLs
+            // ignore unknown lines).
+            public HashSet<string> CountedBlocks =
+                new HashSet<string>();
+            // Dec 29 2026: chain_id -> skipped arming due
+            // time; downstream stages due after it never
+            // apply, even if Tick already extracted them in
+            // the same frame (interval poll / frame hitch).
+            public Dictionary<string, float> ChainCancelAfter =
+                new Dictionary<string, float>();
             public int Applied;
             public int SkippedGuard;
             // Player position (Overload coords) for event_in_room
@@ -2749,12 +2762,50 @@ namespace GameMod
             return due;
         }
 
+        // Dec 29 2026 L5 exit-timer class: a guard-skipped
+        // arming action in a flattened timer chain means D3
+        // never set that timer, so downstream stages must not
+        // fire at their absolute at_s (L5: failed defend still
+        // armed the 30 s exit clock + fade-white end at
+        // 780/810 s). Cancels same-chain pendings due later
+        // than the skipped arming action; returns count.
+        // Timer-route handlers are already exact (scheduled
+        // only when an arming call applies).
+        public static int CancelChainDownstream(Store store,
+            Pending skipped)
+        {
+            if (store == null || skipped == null ||
+                skipped.Action == null)
+                return 0;
+            D3Sidecar.ScriptStateActionRecord a = skipped.Action;
+            if ((a.Op != "level_timer" &&
+                 a.Op != "object_timer") || a.ChainId == null)
+                return 0;
+            float prev;
+            if (!store.ChainCancelAfter.TryGetValue(
+                    a.ChainId, out prev) || skipped.Due < prev)
+                store.ChainCancelAfter[a.ChainId] = skipped.Due;
+            return store.PendingList.RemoveAll(q =>
+                q.Action != null &&
+                q.Action.ChainId == a.ChainId &&
+                q.Due > skipped.Due + 0.001f);
+        }
+
         // Execute one action in the store. Returns an effect
         // description, or null when the guard blocks it.
         public static string Apply(Store store, Pending pending,
             float now)
         {
             D3Sidecar.ScriptStateActionRecord a = pending.Action;
+            float cancelAfter;
+            if (a.ChainId != null &&
+                store.ChainCancelAfter.TryGetValue(
+                    a.ChainId, out cancelAfter) &&
+                pending.Due > cancelAfter + 0.001f)
+            {
+                store.SkippedGuard++;
+                return null;
+            }
             string cacheKey = pending.Batch + "|" +
                 (a.GuardGroup ?? "");
             bool guardResult;
@@ -2803,6 +2854,27 @@ namespace GameMod
                 return null;
             }
             store.Applied++;
+            // Dec 29 2026 L5 exit-timer class: a flattened
+            // timer-handler script (script != root, at_s stage
+            // of a chain rooted elsewhere) never incremented
+            // ScriptFires[script], so every ScriptActionCtr
+            // guard referencing it read 0 forever (801 guard
+            // refs across L5/L6/L8/L10/L12/L14 sidecars; L5
+            // fail check ctr_069>0 never true after
+            // ReactorsLive, exit-clock ctr_039<1 always true).
+            // Dallas increments the counter when the block
+            // executes: count once per batch|guard_group on
+            // first applied action (guard-skipped blocks do
+            // not count, matching the in-if increment).
+            // Root scripts keep their existing schedule-time
+            // counting (ScheduleRoot / timer / movie-end).
+            if (a.Script != a.RootScript &&
+                store.CountedBlocks.Add(cacheKey))
+            {
+                int cf;
+                store.ScriptFires.TryGetValue(a.Script, out cf);
+                store.ScriptFires[a.Script] = cf + 1;
+            }
             string key = TargetKey(a);
             if (a.TargetKind == "event_object" &&
                 pending.EventIdentity != null)
@@ -3368,6 +3440,17 @@ namespace GameMod
             foreach (KeyValuePair<int, int> kv in store.ScriptFires)
                 sb.Append("fires ").Append(kv.Key).Append(' ')
                   .Append(kv.Value).Append('\n');
+            foreach (string cb in store.CountedBlocks)
+                sb.Append("ctrblock ").Append(Enc(cb))
+                  .Append('\n');
+            foreach (KeyValuePair<string, float> kv in
+                     store.ChainCancelAfter)
+                sb.Append("chaincancel ").Append(Enc(kv.Key))
+                  .Append(' ')
+                  .Append(Math.Max(0f, kv.Value - now)
+                      .ToString("R",
+                      System.Globalization.CultureInfo
+                          .InvariantCulture)).Append('\n');
             foreach (KeyValuePair<string, float> kv in
                      store.Shields)
                 sb.Append("shield ").Append(Enc(kv.Key))
@@ -3588,6 +3671,29 @@ namespace GameMod
                             int.TryParse(parts[1], out idx) &&
                             int.TryParse(parts[2], out n))
                             store.ScriptFires[idx] = n;
+                        break;
+                    case "ctrblock":
+                        if (parts.Length == 2)
+                            store.CountedBlocks.Add(
+                                Dec(parts[1]));
+                        break;
+                    case "chaincancel":
+                        float cc;
+                        if (parts.Length == 3 &&
+                            float.TryParse(parts[2],
+                                System.Globalization
+                                    .NumberStyles.Float,
+                                System.Globalization
+                                    .CultureInfo
+                                    .InvariantCulture, out cc))
+                            // Remaining-seconds form; the
+                            // Unity restore rebases pendings
+                            // to Now()+remaining, and a
+                            // cancelled stage's remaining is
+                            // greater than the arming
+                            // remaining, so ordering holds.
+                            store.ChainCancelAfter[
+                                Dec(parts[1])] = cc;
                         break;
                     case "shield":
                         float sv;
@@ -5635,6 +5741,12 @@ namespace GameMod
                     restored.PlayerOnTerrain =
                         s_store.PlayerOnTerrain;
                     s_store = restored;
+                    // Dec 29 2026: chaincancel lines carry
+                    // remaining seconds; rebase to Now() epoch
+                    // like restored pendings.
+                    foreach (string ck in new List<string>(
+                                 s_store.ChainCancelAfter.Keys))
+                        s_store.ChainCancelAfter[ck] += Now();
                     ScriptStateCore.InitHeldPlacement(
                         s_store, s_actions);
                 }
@@ -5754,6 +5866,30 @@ namespace GameMod
                             });
                         pendRestored++;
                     }
+                // Dec 29 2026: counted-block keys carry the
+                // pre-save batch id; remap through the pending
+                // batch map so a partially-applied flattened
+                // block is not counted twice after load.
+                if (batchMap.Count > 0 &&
+                    s_store.CountedBlocks.Count > 0)
+                {
+                    var remapped = new HashSet<string>();
+                    foreach (string cb in
+                             s_store.CountedBlocks)
+                    {
+                        int bar = cb.IndexOf('|');
+                        int oldB;
+                        if (bar > 0 && int.TryParse(
+                                cb.Substring(0, bar),
+                                out oldB) &&
+                            batchMap.ContainsKey(oldB))
+                            remapped.Add(batchMap[oldB] +
+                                cb.Substring(bar));
+                        else
+                            remapped.Add(cb);
+                    }
+                    s_store.CountedBlocks = remapped;
+                }
                 JArray fired = o["fired_roots"] as JArray;
                 if (fired != null)
                     foreach (JToken t in fired)
@@ -6378,6 +6514,28 @@ namespace GameMod
                     // Dallas block did not execute).
                     s_store.PlayerMovieEndPending
                         .Remove(a.RootScript);
+                    // Dec 29 2026 L5 exit-timer class: a
+                    // guard-skipped arming action in a flattened
+                    // timer chain means D3 never set that
+                    // timer, so downstream stages must not
+                    // fire at their absolute at_s (L5: failed
+                    // defend still armed the 30 s exit clock
+                    // and fade-white end at 780/810 s). Cancel
+                    // same-chain pendings due later than this
+                    // arming action. Timer-route handlers are
+                    // already exact (scheduled only on apply).
+                    {
+                        int cancelled = ScriptStateCore
+                            .CancelChainDownstream(s_store,
+                                pending);
+                        if (cancelled > 0)
+                            Debug.Log(kTag + " script " +
+                                a.Script + " timer " +
+                                a.TimerId + " guard-skipped; " +
+                                "chain " + a.ChainId +
+                                " downstream " + cancelled +
+                                " pending(s) cancelled.");
+                    }
                     continue;
                 }
                 // Log budget (Dec 27 L6 flight2, Jason
