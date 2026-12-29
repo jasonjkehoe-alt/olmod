@@ -51,6 +51,7 @@
 // Release, default off.
 using System;
 using System.Collections.Generic;
+using System.IO;
 using HarmonyLib;
 using Overload;
 using UnityEngine;
@@ -64,6 +65,16 @@ namespace GameMod
         // a cached refusal / transient defer can never leave
         // one-shot consumers stock for the whole level.
         internal const int PrioPostLoadPrefixRebind = 990;
+        // Poc bundle ensure (Dec 29 2026 weapon museum): a bound
+        // D3 sidecar level whose .sp references NO poc prefab
+        // (museum: stock ITEM entities only) never triggers the
+        // engine's poc bundle load, so every preload prefix below
+        // caches nothing and all pickup/missile/HUD visuals stand
+        // stock (log: bound 72/78, MISS spec x16, grafted 0/28).
+        // Load poc explicitly right after the rebind prime,
+        // before any preload consumer (960..904). Campaign levels
+        // already have poc loaded and skip untouched.
+        internal const int PrioPostLoadPrefixPocEnsure = 985;
         // PostLoadCleanup prefixes (snapshot/apply before cleanup body).
         internal const int PrioPostLoadPrefixCustomMaterial = 960;
         internal const int PrioPostLoadPrefixDoorSkin = 950;
@@ -286,6 +297,139 @@ namespace GameMod
             return shader;
         }
 
+        // ---- Poc bundle ensure (Dec 29 2026) ----
+        // Pure decision, harness-tested: only a bound D3 sidecar
+        // level with no poc assets already loaded loads poc.
+        internal static string PocBundleDecision(
+            bool sidecarBound, bool pocAlreadyLoaded)
+        {
+            if (!sidecarBound)
+                return "skip-unbound";
+            if (pocAlreadyLoaded)
+                return "skip-already-loaded";
+            return "load";
+        }
+
+        internal static string PocPlatformDir(string platform)
+        {
+            if (platform == null)
+                return "windows";
+            string p = platform.ToLowerInvariant();
+            if (p.Contains("osx") || p.Contains("mac"))
+                return "osx";
+            if (p.Contains("linux"))
+                return "linux";
+            return "windows";
+        }
+
+        // Loose poc beside the level file / beside its zip (the
+        // deploy model: both roots carry poc/<platform>/poc).
+        internal static string[] PocCandidatePaths(
+            string levelFilePath, string zipPath,
+            string platformDir)
+        {
+            var paths = new List<string>();
+            foreach (string anchor in
+                     new[] { levelFilePath, zipPath })
+            {
+                if (string.IsNullOrEmpty(anchor))
+                    continue;
+                string dir = Path.GetDirectoryName(anchor);
+                if (string.IsNullOrEmpty(dir))
+                    continue;
+                string candidate = Path.Combine(dir,
+                    Path.Combine("poc",
+                        Path.Combine(platformDir, "poc")));
+                if (!paths.Contains(candidate))
+                    paths.Add(candidate);
+            }
+            return paths.ToArray();
+        }
+
+        private static bool PocAssetsLoaded()
+        {
+            foreach (AssetBundle bundle in
+                     AssetBundle.GetAllLoadedAssetBundles())
+            {
+                if (bundle == null)
+                    continue;
+                // PocPreload shader-donor material: exists only
+                // inside poc (container-verified Dec 22).
+                if (bundle.LoadAsset<Material>(
+                        "mat_laser_red_1") != null)
+                    return true;
+            }
+            return false;
+        }
+
+        internal static void EnsureBundleLoaded()
+        {
+            D3Sidecar.SidecarData data = D3Sidecar.Get();
+            string decision = PocBundleDecision(
+                data != null, PocAssetsLoaded());
+            if (decision != "load")
+                return; // unbound/stock or campaign: untouched
+            string platformDir = PocPlatformDir(
+                Application.platform.ToString());
+            string levelPath = null;
+            string zipPath = null;
+            try
+            {
+                if (GameplayManager.Level != null)
+                {
+                    levelPath = GameplayManager.Level.FilePath;
+                    zipPath = GameplayManager.Level.ZipPath;
+                }
+            }
+            catch (Exception) { }
+            AssetBundle loaded = null;
+            string source = null;
+            foreach (string candidate in PocCandidatePaths(
+                         levelPath, zipPath, platformDir))
+            {
+                if (!File.Exists(candidate))
+                    continue;
+                loaded = AssetBundle.LoadFromFile(candidate);
+                if (loaded != null)
+                {
+                    source = candidate;
+                    break;
+                }
+            }
+            if (loaded == null &&
+                !string.IsNullOrEmpty(zipPath) &&
+                File.Exists(zipPath))
+            {
+                // Zip-only install: poc rides inside the level
+                // zip at poc/<platform>/poc (campaign shape).
+                string entry = "poc/" + platformDir + "/poc";
+                using (var zip = Ionic.Zip.ZipFile.Read(zipPath))
+                {
+                    Ionic.Zip.ZipEntry zipEntry = zip[entry];
+                    if (zipEntry != null)
+                    {
+                        using (var ms = new MemoryStream())
+                        {
+                            zipEntry.Extract(ms);
+                            loaded = AssetBundle.LoadFromMemory(
+                                ms.ToArray());
+                            if (loaded != null)
+                                source = zipPath + "!" + entry;
+                        }
+                    }
+                }
+            }
+            if (loaded != null && PocAssetsLoaded())
+                Debug.Log(kTag + " poc bundle explicitly " +
+                    "loaded for " + data.LevelTag + " from " +
+                    source + " (bound sidecar, no poc-" +
+                    "referencing entities in .sp)");
+            else
+                Debug.Log(kTag + " poc bundle load FAILED for " +
+                    data.LevelTag + " (fail open; D3 visuals " +
+                    "stand stock this level)");
+        }
+
         internal static void Preload()
         {
             s_clips.Clear();
@@ -362,6 +506,22 @@ namespace GameMod
                 string.Join(",", new List<string>(
                     s_shaders.Keys).ToArray()) +
                 " (PostLoadCleanup prefix, bundle loaded)");
+        }
+    }
+
+    [HarmonyPatch(typeof(UserLevelLoader), "PostLoadCleanup")]
+    [HarmonyPriority(
+        LevelLifecycle.PrioPostLoadPrefixPocEnsure)]
+    public class UserLevelLoader_PostLoadCleanup_PocEnsure
+    {
+        static void Prefix()
+        {
+            try { PocPreload.EnsureBundleLoaded(); }
+            catch (Exception ex)
+            {
+                Debug.Log("[PocPreload] poc ensure failed " +
+                    "(fail open): " + ex.ToString());
+            }
         }
     }
 
