@@ -365,6 +365,12 @@ namespace GameMod
             // flight-2 defect 6); 0 = old sidecar, no scale.
             public float WidthM;
             public float HeightM;
+            // Dec 29 2026 shape: exact D3 portal polygon
+            // (Overload coords) + unit normal. Null on old
+            // sidecars -> bbox scaling fallback, named.
+            public Vector3[] Poly;
+            public Vector3 Normal;
+            public bool HasNormal;
         }
 
         // player_weapons[] record (Wave 3 identity core,
@@ -4422,6 +4428,46 @@ namespace GameMod
                         (rec["height_m"].Type == JTokenType.Float ||
                          rec["height_m"].Type == JTokenType.Integer))
                         ffRec.HeightM = (float)rec["height_m"];
+                    // Shape polygon (Dec 29): optional, but
+                    // when present must be >=3 finite verts;
+                    // malformed poly refuses whole rather
+                    // than silently reverting to a square.
+                    JArray polyArr = rec["poly"] as JArray;
+                    if (rec["poly"] != null)
+                    {
+                        if (polyArr == null ||
+                            polyArr.Count < 3)
+                        {
+                            refusalReason = "forcefields[" + i +
+                                "] poly is not >=3 verts";
+                            return null;
+                        }
+                        var verts = new List<Vector3>();
+                        foreach (JToken t in polyArr)
+                        {
+                            Vector3 v;
+                            if (!GetPosArray(t, out v))
+                            {
+                                refusalReason =
+                                    "forcefields[" + i +
+                                    "] poly vert is not " +
+                                    "3 finite numbers";
+                                return null;
+                            }
+                            verts.Add(v);
+                        }
+                        ffRec.Poly = verts.ToArray();
+                    }
+                    Vector3 ffNormal;
+                    if (rec["normal"] != null &&
+                        GetPosArray(rec["normal"],
+                            out ffNormal) &&
+                        ffNormal.sqrMagnitude > 0.5f)
+                    {
+                        ffRec.Normal =
+                            ffNormal.normalized;
+                        ffRec.HasNormal = true;
+                    }
                     JObject spec = rec["spec"] as JObject;
                     if (spec != null)
                     {
@@ -8516,7 +8562,8 @@ namespace GameMod
                 "ai_land_on_object", "ai_circle_distance",
                 "ai_clear_goal",
                 "inv_add", "inv_add_named", "inv_remove",
-                "clipboard_store", "clipboard_move", "attach",
+                "clipboard_store", "clipboard_move",
+                "fade_move_player", "attach",
                 "attach_existing", "detach", "give_key",
                 "give_invisible_key",
                 "door_lock", "door_activate", "door_set_pos",
@@ -8598,7 +8645,7 @@ namespace GameMod
                 "delete", "ai_follow_path",
                 "ai_follow_path_simple", "ai_goto_object",
                 "clipboard_store", "clipboard_move",
-                "door_set_pos", "matcen_enable",
+                "fade_move_player", "door_set_pos", "matcen_enable",
                 "matcen_state",
                 // Dec 24 flight fix: matcen-spawned bot
                 // objective driver (route-gated below).

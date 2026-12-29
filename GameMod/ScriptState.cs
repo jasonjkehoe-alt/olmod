@@ -2975,6 +2975,18 @@ namespace GameMod
                             a.TargetPos.x, a.TargetPos.y,
                             a.TargetPos.z };
                     return "clipboard = " + key;
+                case "fade_move_player":
+                    // Dec 29 L6 Builders trap: D3 ejects a
+                    // player still inside the hoop sequence
+                    // to the clipboard respawn on timer
+                    // expire. Physical step below.
+                    return "fade_move_player -> clipboard " +
+                        (store.ClipboardPos != null &&
+                         store.ClipboardPos.Length == 3
+                            ? store.ClipboardPos[0] + "," +
+                              store.ClipboardPos[1] + "," +
+                              store.ClipboardPos[2]
+                            : "empty");
                 case "matcen_enable":
                 case "matcen_state":
                     // Integrated Dec 24: L4 vehicle spawners
@@ -3981,7 +3993,8 @@ namespace GameMod
             return op == "ghost" || op == "hide" ||
                 op == "cloak" || op == "uncloak" ||
                 op == "clipboard_move" ||
-                op == "clipboard_store";
+                op == "clipboard_store" ||
+                op == "fade_move_player";
         }
 
         // A Dallas-ghosted/hidden item is not in the world:
@@ -12346,6 +12359,55 @@ namespace GameMod
                             return true;
                         }
                         return false;
+                    }
+                    case "fade_move_player":
+                    {
+                        // aFadeAndMovePlayer(player): move
+                        // the player ship to the position
+                        // clipboard (BPuzzRespawn stored by
+                        // the preceding clipboard_store in
+                        // the same batch). Fade is cosmetic
+                        // in D3; the move is the mechanism
+                        // that un-seals the hoop trap.
+                        Vector3 clipPos;
+                        Quaternion clipRot; bool clipHasRot;
+                        if (!LoadClipboard(pending,
+                                out clipPos, out clipRot,
+                                out clipHasRot))
+                        {
+                            Debug.Log(kTag +
+                                " fade_move_player skipped: " +
+                                "clipboard empty (script " +
+                                a.Script + ").");
+                            return true;
+                        }
+                        Player player =
+                            GameManager.m_local_player;
+                        if (player == null ||
+                            player.c_player_ship == null)
+                            return false;
+                        player.c_player_ship.transform
+                            .position = clipPos;
+                        try
+                        {
+                            if (player.c_player_ship
+                                    .c_rigidbody != null)
+                            {
+                                player.c_player_ship
+                                    .c_rigidbody.velocity =
+                                    Vector3.zero;
+                                player.c_player_ship
+                                    .c_rigidbody
+                                    .angularVelocity =
+                                    Vector3.zero;
+                            }
+                        }
+                        catch (Exception) { }
+                        Debug.Log(kTag +
+                            " fade_move_player -> " +
+                            clipPos + " (script " +
+                            a.Script + ").");
+                        return true;
                     }
                     case "save_handle":
                     {
