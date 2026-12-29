@@ -515,6 +515,7 @@ namespace GameMod
                 " toggle=" + D3FpsAttr.ToggleName(
                     D3FpsAttr.s_toggle) +
                 D3FrameBudget.SummaryString() +
+                D3HotCold.SummaryString() +
                 " topConsumersMs:" + topStr);
             D3FpsAttr.Add(D3FpsAttr.kProbe,
                 Stopwatch.GetTimestamp() - t0, null);

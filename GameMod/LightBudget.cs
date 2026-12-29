@@ -351,7 +351,12 @@ namespace GameMod
             }
         }
 
+        private static int s_hotCursor;
+
         internal static void Tick()
+        { TickChunk(int.MaxValue); }
+
+        internal static void TickChunk(int maxEntries)
         {
             if (!s_active || s_entries.Count == 0)
                 return;
@@ -360,12 +365,20 @@ namespace GameMod
                 .TryGetPlayerPos(out playerPos);
             int flippedOff = 0, flippedOn = 0;
             int gatedOff = 0;
-            for (int i = s_entries.Count - 1; i >= 0; i--)
+            // Bundle B: bounded chunk per frame over
+            // compact entry index; cold light records
+            // touched only in-chunk.
+            int total = s_entries.Count;
+            int scan = Math.Min(maxEntries, total);
+            D3HotCold.NoteLightChunk(scan, total);
+            var deadEntries = new List<Entry>();
+            for (int n = 0; n < scan; n++)
             {
+                int i = (s_hotCursor + n) % total;
                 Entry e = s_entries[i];
                 if (e.Light == null)
                 {
-                    s_entries.RemoveAt(i);
+                    deadEntries.Add(e);
                     continue;
                 }
                 bool near = true;
@@ -473,6 +486,10 @@ namespace GameMod
                     }
                 }
             }
+            if (total > 0)
+                s_hotCursor = (s_hotCursor + scan) % total;
+            foreach (Entry d in deadEntries)
+                s_entries.Remove(d);
             s_gatedOffCount = gatedOff;
             if (flippedOff > 0 || flippedOn > 0)
                 Debug.Log(kTag + " gate: " + flippedOff +

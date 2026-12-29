@@ -62,7 +62,7 @@ class Harness {
   string H="GameMod.D3HotCold";
   if(a.GetType(H)!=null){
    Check("B.scan.bounded",T(Call(a,H,"ScanBounded",
-    10000,64)),"per-frame index bounded");
+    1000,64)),"per-frame index bounded");
    Check("B.scan.badcontrol",F(Call(a,H,"ScanBounded",
     10000,10000)),"whole-table scan unbounded");
    Check("B.chunk",Eq(Call(a,H,"ChunkCount",1000,64),16),

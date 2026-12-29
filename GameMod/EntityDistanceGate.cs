@@ -124,6 +124,11 @@ namespace GameMod
         private static GameObject s_driver;
         private static int s_refreshPhase;
         private static bool s_active;
+        // Bundle B hot index: compact id list + cursor;
+        // cold Entry/States touched only in-chunk.
+        private static readonly List<int> s_hotIds =
+            new List<int>();
+        private static int s_hotCursor;
 
         internal static void StartLevel()
         {
@@ -335,6 +340,9 @@ namespace GameMod
         }
 
         internal static void Tick()
+        { TickChunk(int.MaxValue); }
+
+        internal static void TickChunk(int maxEntries)
         {
             if (!s_active)
                 return;
@@ -344,9 +352,26 @@ namespace GameMod
             int flippedOff = 0, flippedOn = 0;
             int nearEntities = 0, gatedRenderers = 0;
             var dead = new List<int>();
-            foreach (KeyValuePair<int, Entry> kv in s_entries)
+            // Hot index rebuild only when size changes.
+            if (s_hotIds.Count != s_entries.Count)
             {
-                Entry e = kv.Value;
+                s_hotIds.Clear();
+                foreach (int id in s_entries.Keys)
+                    s_hotIds.Add(id);
+                s_hotCursor = 0;
+            }
+            int total = s_hotIds.Count;
+            int scan = Math.Min(maxEntries, total);
+            D3HotCold.NoteEntityChunk(scan, total);
+            for (int n = 0; n < scan; n++)
+            {
+                int id = s_hotIds[
+                    (s_hotCursor + n) % total];
+                Entry e;
+                if (!s_entries.TryGetValue(id, out e))
+                    continue;
+                var kv = new KeyValuePair<int, Entry>(
+                    id, e);
                 if (e.Root == null)
                 {
                     dead.Add(kv.Key);
@@ -407,6 +432,8 @@ namespace GameMod
                     }
                 }
             }
+            if (total > 0)
+                s_hotCursor = (s_hotCursor + scan) % total;
             foreach (int id in dead)
             {
                 Entry e = s_entries[id];
@@ -419,7 +446,7 @@ namespace GameMod
             if (flippedOff > 0 || flippedOn > 0)
                 Debug.Log(kTag + " gate: " + flippedOff +
                     " gated off, " + flippedOn + " resumed, " +
-                    "near " + nearEntities + "/" +
+                    "near(chunk) " + nearEntities + "/" +
                     s_entries.Count + " entities, " +
                     gatedRenderers + " renderers held off " +
                     "(on<=" + OnRadiusM + "m off>=" +
@@ -462,13 +489,16 @@ namespace GameMod
                 if (!LevelSession.InGameplay())
                     return;
                 float now = Time.time;
+                // Bundle B: bounded chunk per frame
+                // instead of whole-table scan at 4 Hz;
+                // full cycle ceil(n/chunk) frames.
+                EntityDistanceGate.TickChunk(
+                    D3HotCold.kEntityChunk);
+                LightBudget.TickChunk(
+                    D3HotCold.kLightChunk);
                 if (now >= m_nextTick)
-                {
                     m_nextTick = now +
                         EntityDistanceGate.TickIntervalS;
-                    EntityDistanceGate.Tick();
-                    LightBudget.Tick();
-                }
                 if (now >= m_nextRefresh)
                 {
                     m_nextRefresh = now + 1f;
