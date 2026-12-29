@@ -401,6 +401,10 @@ namespace GameMod
                 robot.m_hp < robot.m_hp_starting - 0.01f;
             if (!alert)
                 return;
+            // Dec 28 bundle5: rebel/neutral/neutral-until-
+            // shot/disable-melee (D3AiFlags) -- no swing.
+            if (D3AiFlags.SuppressMelee(robot))
+                return;
             if (dist > 0.001f)
             {
                 float dot = Vector3.Dot(

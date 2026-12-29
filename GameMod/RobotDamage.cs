@@ -132,6 +132,11 @@ namespace GameMod
                 float.IsInfinity(pd.z) ||
                 pd.sqrMagnitude < 0.0001f)
                 di.push_dir = Vector3.up;
+            // Dec 28 bundle5: first hit ends neutral
+            // passivity (D3AiFlags), even on stock levels
+            // of the registry (empty there, cheap).
+            if (robot != null && !di.force_death)
+                D3AiFlags.NoteShot(robot);
             if (!s_active || robot == null ||
                 robot.m_is_guide_bot || di.force_death)
                 return;

@@ -12439,6 +12439,72 @@ namespace GameMod
                         // report done inside.
                         return ForcefieldGates.SetPortalRender(
                             a.RoomName, a.Portal, a.Value != 0f);
+                    case "ai_team":
+                    case "ai_flags":
+                    {
+                        // Dec 28 bundle5 D3AiFlags consumer.
+                        // Identity: event robot, entity tag,
+                        // nearest at placed pos -- never
+                        // first-of-gname (Hood x10 class).
+                        Robot aiBot = null;
+                        if (a.TargetKind == "event_object" &&
+                            pending != null)
+                            aiBot = pending.EventRobot;
+                        if (aiBot == null &&
+                            a.TargetName != null)
+                            foreach (Robot tagged in Resources
+                                     .FindObjectsOfTypeAll<Robot>())
+                            {
+                                if (tagged == null ||
+                                    tagged.gameObject == null ||
+                                    tagged.gameObject.scene
+                                        .name == null)
+                                    continue;
+                                D3EntityTag tag = tagged
+                                    .gameObject
+                                    .GetComponent<D3EntityTag>();
+                                if (tag != null &&
+                                    tag.CustomName ==
+                                        a.TargetName)
+                                {
+                                    aiBot = tagged;
+                                    break;
+                                }
+                            }
+                        if (aiBot == null &&
+                            a.TargetType == "ENEMY" &&
+                            a.HasTargetPos)
+                            aiBot = Nearest<Robot>(
+                                a.TargetPos, kTargetRadius);
+                        if (a.Op == "ai_team")
+                        {
+                            int team = (int)a.Value;
+                            if (aiBot != null)
+                                D3AiFlags.SetTeam(aiBot,
+                                    a.TargetName, team);
+                            else
+                                D3AiFlags.SetNamed(
+                                    a.TargetName, team, true,
+                                    false, 0);
+                        }
+                        else
+                        {
+                            bool on = a.Numbers != null &&
+                                a.Numbers.Length > 0 &&
+                                a.Numbers[0] != 0f;
+                            int mask = a.Numbers != null &&
+                                a.Numbers.Length > 1
+                                ? (int)a.Numbers[1] : 0;
+                            if (aiBot != null)
+                                D3AiFlags.SetFlags(aiBot,
+                                    a.TargetName, on, mask);
+                            else
+                                D3AiFlags.SetNamed(
+                                    a.TargetName, 0, false,
+                                    on, mask);
+                        }
+                        return true;
+                    }
                     case "ai_power":
                     case "ai_max_speed":
                     case "ai_fov":

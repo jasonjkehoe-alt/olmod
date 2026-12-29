@@ -177,6 +177,7 @@
     <Compile Include="SpewerState.cs" />
     <Compile Include="RobotBodyGraft.cs" />
     <Compile Include="RobotDamage.cs" />
+    <Compile Include="D3AiFlags.cs" />
     <Compile Include="RobotGraftData.cs" />
     <Compile Include="RotatingLights.cs" />
     <Compile Include="DoorActorProps.cs" />

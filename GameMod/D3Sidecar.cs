@@ -8385,6 +8385,10 @@ namespace GameMod
                 "ghost", "hide", "uncloak", "cloak", "set_shields",
                 "door_lock", "door_activate",
                 "ai_power", "ai_max_speed", "ai_fov",
+                // Dec 28 bundle5: ai_team/ai_flags physical
+                // consumer (D3AiFlags), narrowed below to
+                // bindable robots + implemented bits.
+                "ai_team", "ai_flags",
                 "inv_add", "inv_add_named", "inv_remove",
                 "give_key", "give_invisible_key",
                 "var_set", "var_inc", "var_dec", "var_add",
@@ -9217,6 +9221,25 @@ namespace GameMod
                 if (op == "ai_set_target" &&
                     route != "matcen_create")
                     derivablePhysical = false;
+                // Dec 28 bundle5 ai_team/ai_flags mirror:
+                // physical only on a bindable robot (ENEMY
+                // placed or event_object spawned) and, for
+                // ai_flags, only when the mask touches an
+                // implemented bit. Reactors/ships and
+                // recorded-only bits stay store-only.
+                if (op == "ai_team" || op == "ai_flags")
+                {
+                    bool bindable =
+                        targetType == "ENEMY" ||
+                        action.TargetKind == "event_object";
+                    bool implemented = op == "ai_team" ||
+                        (action.Numbers != null &&
+                         action.Numbers.Length > 1 &&
+                         D3AiFlags.MaskImplemented(
+                             (int)action.Numbers[1]));
+                    derivablePhysical = active && bindable &&
+                        implemented;
+                }
                 // Dec 26 2026 narrowing mirror: face needs
                 // overlay record, fog needs active carrier,
                 // destroy needs placed prop/door target.
@@ -9248,7 +9271,18 @@ namespace GameMod
                     op == "music_region_all")
                     derivablePhysical = active &&
                         data.Music != null;
-                if (physical != derivablePhysical)
+                // Soft-compat (Dec 28 bundle5): pre-bundle5
+                // sidecars carry ai_team/ai_flags physical
+                // false (recorded-only then); the consumer
+                // exists now, so accept old false and new
+                // derivation alike -- never skip the record
+                // over the upgrade. A physical=true lie on
+                // an unbindable target still skips.
+                bool aiSoftCompat =
+                    (op == "ai_team" || op == "ai_flags") &&
+                    !physical && derivablePhysical;
+                if (physical != derivablePhysical &&
+                    !aiSoftCompat)
                 {
                     Log("[D3Sidecar] script_state record " + i + " skipped (fail-open, rest of sidecar loads): " + ("script_state.actions[" + i +
                         "] physical_active " + physical +
@@ -9256,6 +9290,8 @@ namespace GameMod
                         derivablePhysical + ")"));
                     skipped++; continue;
                 }
+                if (aiSoftCompat)
+                    action.PhysicalActive = true;
                 data.ScriptStateActions.Add(action);
             }
             if (skipped > 0)

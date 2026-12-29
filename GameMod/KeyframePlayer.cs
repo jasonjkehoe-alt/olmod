@@ -75,27 +75,67 @@ namespace GameMod
         // pins are preserved by the converter, so dataclaw
         // still hits (0,0,0) at frames 7/15/22 and dense
         // tracks sample identically to before.
+        // Bracket index (Dec 28 bundle5 squeeze): first key
+        // with Frame >= frame, binary search. The linear
+        // scan was per track per frame for every near
+        // carrier (census top consumer KeyframeMotion
+        // 0.48 ms/frame L6); pose values are identical --
+        // same bracket, same interpolation. Pure.
+        internal static int BracketIndex(float[] frames,
+            float frame)
+        {
+            int lo = 0, hi = frames.Length;
+            while (lo < hi)
+            {
+                int mid = lo + (hi - lo) / 2;
+                if (frames[mid] < frame)
+                    lo = mid + 1;
+                else
+                    hi = mid;
+            }
+            return lo;
+        }
+
+        // Pose-rate tier (Dec 28 bundle5): full rate inside
+        // 40 m, 20 Hz pose sampling 40-160 m (cycle clock
+        // exact, pose exact at sample times), skip beyond
+        // 160 m (squeeze1). Returns min seconds between
+        // pose applies; negative = skip pose. Pure.
+        internal static float PoseIntervalS(float distSq)
+        {
+            if (distSq > 160f * 160f)
+                return -1f;
+            if (distSq > 40f * 40f)
+                return 0.05f;
+            return 0f;
+        }
+
         private static Quaternion RaniAt(
             D3Sidecar.KeyframeTrackRecord track, float frame)
         {
             if (track.Rani.Count == 0)
                 return Quaternion.identity;
-            D3Sidecar.KeyframeRaniKey prev = track.Rani[0];
-            if (frame <= prev.Frame)
-                return prev.CumQuat;
-            foreach (D3Sidecar.KeyframeRaniKey key in track.Rani)
+            D3Sidecar.KeyframeRaniKey first = track.Rani[0];
+            if (frame <= first.Frame)
+                return first.CumQuat;
+            int lo = 0, hi = track.Rani.Count;
+            while (lo < hi)
             {
-                if (key.Frame >= frame)
-                {
-                    float span = key.Frame - prev.Frame;
-                    float t = span > 0f
-                        ? (frame - prev.Frame) / span : 0f;
-                    return SlerpManaged(prev.CumQuat,
-                                        key.CumQuat, t);
-                }
-                prev = key;
+                int mid = lo + (hi - lo) / 2;
+                if (track.Rani[mid].Frame < frame)
+                    lo = mid + 1;
+                else
+                    hi = mid;
             }
-            return prev.CumQuat;
+            if (lo >= track.Rani.Count)
+                return track.Rani[track.Rani.Count - 1]
+                    .CumQuat;
+            D3Sidecar.KeyframeRaniKey key = track.Rani[lo];
+            D3Sidecar.KeyframeRaniKey prev = track.Rani[lo - 1];
+            float span = key.Frame - prev.Frame;
+            float t = span > 0f
+                ? (frame - prev.Frame) / span : 0f;
+            return SlerpManaged(prev.CumQuat, key.CumQuat, t);
         }
 
         private static Vector3 PaniAt(
@@ -103,26 +143,31 @@ namespace GameMod
         {
             if (track.Pani.Count == 0)
                 return Vector3.zero;
-            D3Sidecar.KeyframePaniKey prev = track.Pani[0];
-            if (frame <= prev.Frame)
-                return prev.PosM;
-            foreach (D3Sidecar.KeyframePaniKey key in track.Pani)
+            D3Sidecar.KeyframePaniKey first = track.Pani[0];
+            if (frame <= first.Frame)
+                return first.PosM;
+            int lo = 0, hi = track.Pani.Count;
+            while (lo < hi)
             {
-                if (key.Frame >= frame)
-                {
-                    float span = key.Frame - prev.Frame;
-                    float t = span > 0f
-                        ? (frame - prev.Frame) / span : 0f;
-                    Vector3 a = prev.PosM;
-                    Vector3 b = key.PosM;
-                    return new Vector3(
-                        a.x + (b.x - a.x) * t,
-                        a.y + (b.y - a.y) * t,
-                        a.z + (b.z - a.z) * t);
-                }
-                prev = key;
+                int mid = lo + (hi - lo) / 2;
+                if (track.Pani[mid].Frame < frame)
+                    lo = mid + 1;
+                else
+                    hi = mid;
             }
-            return prev.PosM;
+            if (lo >= track.Pani.Count)
+                return track.Pani[track.Pani.Count - 1].PosM;
+            D3Sidecar.KeyframePaniKey key = track.Pani[lo];
+            D3Sidecar.KeyframePaniKey prev = track.Pani[lo - 1];
+            float span = key.Frame - prev.Frame;
+            float t = span > 0f
+                ? (frame - prev.Frame) / span : 0f;
+            Vector3 a = prev.PosM;
+            Vector3 b = key.PosM;
+            return new Vector3(
+                a.x + (b.x - a.x) * t,
+                a.y + (b.y - a.y) * t,
+                a.z + (b.z - a.z) * t);
         }
 
         // Pose of one submodel track at a fractional frame.
@@ -575,6 +620,8 @@ namespace GameMod
         private Vector3[] m_basePos;
         private float m_from, m_to, m_cycleS, m_elapsed;
         private bool m_loop, m_playing;
+        private float m_lastPoseAt = -1f;
+        private float m_lastFrame = float.NaN;
 
         internal bool Bind(D3Sidecar.KeyframeRecord rec)
         {
@@ -666,6 +713,8 @@ namespace GameMod
             m_loop = loop;
             m_elapsed = 0f;
             m_playing = true;
+            m_lastPoseAt = -1f;
+            m_lastFrame = float.NaN;
             Apply(0f);
         }
 
@@ -699,8 +748,15 @@ namespace GameMod
 
         private void Apply(float elapsed)
         {
-            ApplyFrame(KeyframePlayer.FrameAt(m_from, m_to,
-                m_cycleS, elapsed, m_loop));
+            float frame = KeyframePlayer.FrameAt(m_from,
+                m_to, m_cycleS, elapsed, m_loop);
+            // Unchanged pose (held cycle / zero span):
+            // sampling again is pure waste.
+            if (frame == m_lastFrame)
+                return;
+            m_lastFrame = frame;
+            m_lastPoseAt = elapsed;
+            ApplyFrame(frame);
         }
 
         void Update()
@@ -710,18 +766,33 @@ namespace GameMod
             try
             {
                 m_elapsed += Time.deltaTime;
-                // Dec 28 FPS squeeze: far carriers are
-                // entity-gated invisible anyway; advance
-                // the cycle clock, skip pose sampling
-                // beyond 160 m (pose exact on return).
-                if (GameManager.m_player_ship != null &&
-                    (transform.position -
-                     GameManager.m_player_ship.transform
-                         .position).sqrMagnitude > 160f * 160f)
+                // Dec 28 FPS squeeze + bundle5 tiers: far
+                // carriers are entity-gated invisible
+                // anyway; advance the cycle clock, skip
+                // pose sampling beyond 160 m (pose exact
+                // on return), 20 Hz pose sampling at
+                // 40-160 m, full rate inside 40 m.
+                if (GameManager.m_player_ship != null)
                 {
-                    if (!m_loop && m_elapsed >= m_cycleS)
-                        m_playing = false;
-                    return;
+                    float interval =
+                        KeyframePlayer.PoseIntervalS(
+                            (transform.position -
+                             GameManager.m_player_ship
+                                 .transform.position)
+                                .sqrMagnitude);
+                    if (interval < 0f)
+                    {
+                        if (!m_loop &&
+                            m_elapsed >= m_cycleS)
+                            m_playing = false;
+                        return;
+                    }
+                    if (interval > 0f &&
+                        m_lastPoseAt >= 0f &&
+                        m_elapsed - m_lastPoseAt <
+                            interval &&
+                        (m_loop || m_elapsed < m_cycleS))
+                        return;
                 }
                 Apply(m_elapsed);
                 if (!m_loop && m_elapsed >= m_cycleS)

@@ -2476,6 +2476,12 @@ namespace GameMod
                     if (ScriptState.IsGhostedRobot(
                             __instance))
                         return false;
+                    // Dec 28 bundle5: rebel/neutral team,
+                    // neutral-until-shot, disable-firing
+                    // (D3AiFlags) -- no stock/battery fire
+                    // at the player while suppressed.
+                    if (D3AiFlags.SuppressFire(__instance))
+                        return false;
                     int id = __instance.GetInstanceID();
                     BotState state;
                     if (!s_bots.TryGetValue(id, out state))
