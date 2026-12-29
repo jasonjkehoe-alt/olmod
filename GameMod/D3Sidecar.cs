@@ -570,6 +570,7 @@ namespace GameMod
             public string SpawnName;
             public int SpawnCount;
             public float SpawnGenericDamage;
+            public float SpawnPlayerDamage;
             public float SpawnImpactGenericDamage;
             public float SpawnSpeedMps;
             public float SpawnLifeS;
@@ -7240,6 +7241,11 @@ namespace GameMod
                                 GetString(spawn, "name");
                             outRec.SpawnCount = count;
                             outRec.SpawnGenericDamage = sg;
+                            float spd;
+                            if (GetNonNegativeFloat(spawn,
+                                    "player_damage", out spd))
+                                outRec.SpawnPlayerDamage =
+                                    spd;
                             outRec.SpawnImpactGenericDamage =
                                 sig;
                             outRec.SpawnSpeedMps = ss;

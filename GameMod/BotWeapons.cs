@@ -1907,7 +1907,8 @@ namespace GameMod
                          Renderer>(true))
             {
                 if (mr == null ||
-                    mr.gameObject == visual)
+                    mr.gameObject == visual ||
+                    D3MissileTrail.IsTrailChild(proj, mr))
                     continue;
                 if (!captured)
                     hidden.Add(new KeyValuePair<
@@ -2446,7 +2447,8 @@ namespace GameMod
                      proj.GetComponentsInChildren<
                          Renderer>(true))
             {
-                if (mr == null)
+                if (mr == null ||
+                    D3MissileTrail.IsTrailChild(proj, mr))
                     continue;
                 if (!captured)
                     hidden.Add(new KeyValuePair<

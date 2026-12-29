@@ -1447,15 +1447,42 @@ namespace GameMod
         // huge. Match exact or underscore-suffix; a
         // neighbouring item (WEAPON_*, POWERUP_*) still
         // cannot wear a missile identity. Pure.
+        // Stock ItemType alias (Dec 29 2026 Smart/
+        // Cyclone): the converter sub_type space names
+        // the Smart carrier NOVA and the Cyclone pack
+        // CYCLONE, but the stock items the level spawns
+        // are MISSILE_SMART / MISSILE_POD -- exact/suffix
+        // matching never matched (census: 92 of 610
+        // secondary pickups, Smart 45 + Cyclone 47), so
+        // the stock Nova pack stood, granted 3, and fired
+        // stock. Pure; converter now also emits the stock
+        // enum names for future reconverts. CYCLONE is
+        // also the plasma/vauss weapon sub_type: its
+        // stock WEAPON_CYCLONE still matches by suffix,
+        // and role+proximity+ambiguity gates keep a
+        // neighbouring pod item from wearing a gun graft.
+        internal static string CarrierAlias(
+            string sidecarItemType)
+        {
+            if (sidecarItemType == "NOVA")
+                return "MISSILE_SMART";
+            if (sidecarItemType == "CYCLONE")
+                return "MISSILE_POD";
+            return sidecarItemType;
+        }
+
         internal static bool CarrierNameMatches(
             string sidecarItemType, string stockItemType)
         {
             if (string.IsNullOrEmpty(sidecarItemType) ||
                 string.IsNullOrEmpty(stockItemType))
                 return true;
+            string alias = CarrierAlias(sidecarItemType);
             return sidecarItemType == stockItemType ||
+                   alias == stockItemType ||
                    stockItemType.EndsWith(
-                       "_" + sidecarItemType);
+                       "_" + sidecarItemType) ||
+                   stockItemType.EndsWith("_" + alias);
         }
 
         internal static bool CarrierMatches(
