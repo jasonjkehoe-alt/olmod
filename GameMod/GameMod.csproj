@@ -801,6 +801,23 @@
     <EmbeddedResource Include="Resources\graft_tex_tracktreadfront_copy.png" />
     <EmbeddedResource Include="Resources\graft_tex_trackwing_copy.png" />
     <EmbeddedResource Include="Resources\graft_tex_ttrackmetaltexh_copy.png" />
+    <EmbeddedResource Include="Resources\graft_tex_cargocap1.png" />
+    <EmbeddedResource Include="Resources\graft_tex_cargoplaincap.png" />
+    <EmbeddedResource Include="Resources\graft_tex_cargowin1.png" />
+    <EmbeddedResource Include="Resources\graft_tex_datawingthrustandglow.png" />
+    <EmbeddedResource Include="Resources\graft_tex_medfrigfrontside1.png" />
+    <EmbeddedResource Include="Resources\graft_tex_medfriglogo2.png" />
+    <EmbeddedResource Include="Resources\graft_tex_medfriglogo4.png" />
+    <EmbeddedResource Include="Resources\graft_tex_medfrigtailside1.png" />
+    <EmbeddedResource Include="Resources\graft_tex_medfrigthrust.png" />
+    <EmbeddedResource Include="Resources\graft_tex_medfrigwindow1.png" />
+    <EmbeddedResource Include="Resources\graft_tex_medfrogfrontwin.png" />
+    <EmbeddedResource Include="Resources\graft_tex_p-storestrip1.png" />
+    <EmbeddedResource Include="Resources\graft_tex_tanker_plategrey.png" />
+    <EmbeddedResource Include="Resources\graft_tex_tankertechlogo.png" />
+    <EmbeddedResource Include="Resources\graft_tex_tankerthrustmiddle.png" />
+    <EmbeddedResource Include="Resources\graft_tex_tanktread.png" />
+    <EmbeddedResource Include="Resources\graft_tex_tugfrontwin.png" />
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
   <PropertyGroup>

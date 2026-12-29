@@ -1990,6 +1990,11 @@ namespace GameMod
             public float[] Rotation; // D3 matrix rows, may null
             public string Model;
             public bool ConsumerActive;
+            // Dec 29 boss-end: scripted_actor records
+            // (Dallas locomotion vehicle targets) are
+            // movement entities, not static props.
+            public string Role;
+            public bool Movement;
         }
 
         // Universal GuideBot legs, crossings & nav records (Dec 21 2026).
@@ -9674,11 +9679,13 @@ namespace GameMod
                     if (rec == null)
                         continue;
                     var r = new ActorPropRecord();
-                    string nm, gn, model;
+                    string nm, gn, model, role;
                     GetNullableString(rec, "name", out nm);
                     GetNullableString(rec, "gname", out gn);
                     GetNullableString(rec, "model", out model);
+                    GetNullableString(rec, "role", out role);
                     r.Name = nm; r.Gname = gn; r.Model = model;
+                    r.Role = role;
                     int handle;
                     if (GetNullableInt(rec, "handle",
                             out handle))
@@ -9699,6 +9706,8 @@ namespace GameMod
                     if (GetBool(rec, "consumer_active",
                             out b))
                         r.ConsumerActive = b;
+                    if (GetBool(rec, "movement", out b))
+                        r.Movement = b;
                     if (r.HasPos && r.ConsumerActive &&
                         !string.IsNullOrEmpty(r.Gname))
                         data.ActorProps.Add(r);

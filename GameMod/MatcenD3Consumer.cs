@@ -136,6 +136,18 @@ namespace GameMod
                    playerDistM < kStockGateM;
         }
 
+        // Pure (verifier) Dec 29 boss-end: Harmony
+        // postfix runs even when the prefix blocked the
+        // spawn at max_prod -- the boss-room matcens
+        // logged "spawned #4 alive=0" every stock retry
+        // (thousands of lines, log/FPS flood). A spawn
+        // counts/logs only when the total advanced.
+        internal static bool SpawnCounted(int totalSpawns,
+            int lastCountedTotal)
+        {
+            return totalSpawns > lastCountedTotal;
+        }
+
         private class Bound
         {
             public RobotMatcen Matcen;
@@ -146,6 +158,7 @@ namespace GameMod
             public bool ProdFailLogged;
             public float NextScriptSpawnAt;
             public float LastSpawnAt = -1f;
+            public int LastCountedTotal;
         }
         // Recorded script state by levelTag|name: Dallas
         // level_start toggles fire (ScriptState prio 822)
@@ -824,6 +837,12 @@ namespace GameMod
                     Bound b = BoundFor(__instance);
                     if (b == null)
                         return;
+                    if (!SpawnCounted(
+                            TotalSpawns(__instance),
+                            b.LastCountedTotal))
+                        return;
+                    b.LastCountedTotal =
+                        TotalSpawns(__instance);
                     b.LastSpawnAt = Time.time;
                     float waitS = Math.Max(0.5f,
                         __instance.m_matcen_spawn_wait);

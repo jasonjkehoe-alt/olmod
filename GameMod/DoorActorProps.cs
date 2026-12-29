@@ -78,6 +78,11 @@ namespace GameMod
             foreach (D3Sidecar.ActorPropRecord rec
                      in data.ActorProps)
             {
+                // Movement scripted actors are locomotion
+                // entities (D3Reactors), not static props;
+                // spawning both would double the ship.
+                if (rec.Movement)
+                    continue;
                 try
                 {
                     if (SpawnActorProp(rec))
@@ -97,6 +102,19 @@ namespace GameMod
                     ", actor_props spawned " +
                     actorsSpawned + "/" +
                     data.ActorProps.Count + ".");
+        }
+
+        // Identity lookup for script pickup/attach:
+        // exact D3 custom name on the entity tag.
+        internal static GameObject FindByName(string name)
+        {
+            if (string.IsNullOrEmpty(name))
+                return null;
+            foreach (D3EntityTag tag in UnityEngine.Object
+                         .FindObjectsOfType<D3EntityTag>())
+                if (tag != null && tag.CustomName == name)
+                    return tag.gameObject;
+            return null;
         }
 
         private static bool BindDoorProp(
