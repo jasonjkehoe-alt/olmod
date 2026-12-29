@@ -362,7 +362,8 @@ namespace GameMod
             }
             int total = s_hotIds.Count;
             int scan = Math.Min(maxEntries, total);
-            D3HotCold.NoteEntityChunk(scan, total);
+            if (maxEntries < int.MaxValue)
+                D3HotCold.NoteEntityChunk(scan, total);
             for (int n = 0; n < scan; n++)
             {
                 int id = s_hotIds[

@@ -370,7 +370,8 @@ namespace GameMod
             // touched only in-chunk.
             int total = s_entries.Count;
             int scan = Math.Min(maxEntries, total);
-            D3HotCold.NoteLightChunk(scan, total);
+            if (maxEntries < int.MaxValue)
+                D3HotCold.NoteLightChunk(scan, total);
             var deadEntries = new List<Entry>();
             for (int n = 0; n < scan; n++)
             {
