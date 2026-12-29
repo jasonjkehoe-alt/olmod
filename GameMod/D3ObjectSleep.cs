@@ -19,13 +19,14 @@ namespace GameMod
     // named earmark, not shipped: wake semantics for
     // stock AI are not provable headless.
     // Wake radius 220 m > entity gate 185 m > chunk
-    // cull 140 m > D3 sight cap 60 m and > any bot
+    // cull 140 m > D3 sight cap 120 m (Insane sight
+    // tier, Dec 29 all-bot awaken) and > any bot
     // weapon engagement range in our consumers;
     // persistant bots (awaken 999) are excluded.
     public static class D3ObjectSleep
     {
         public const float kWakeRadiusM = 220f;
-        public const float kSightCapM = 60f;
+        public const float kSightCapM = 120f;
         public const float kChunkCullM = 140f;
         public const float kEntityGateM = 185f;
 
@@ -157,7 +158,7 @@ namespace GameMod
                     go.AddComponent<D3ObjectSleepDriver>();
                     Debug.Log("[D3ObjectSleep] installed " +
                         "default OFF; F10 sleep-on; " +
-                        "wakeR=220m>sight60/chunk140/" +
+                        "wakeR=220m>sight120/chunk140/" +
                         "gate185; stock AI/damage never " +
                         "slept; awareSleeping must stay 0");
                 }

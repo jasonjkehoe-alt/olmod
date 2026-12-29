@@ -87,16 +87,25 @@ namespace GameMod
     // (Dec 16 2026: Evader move-relative toward the
     // last-seen player position at attack speed, idle
     // scrub in place) instead of stock free flight.
-    // Awareness range IS applied for turret-class bots
-    // (Dec 16 2026 evening): ai_type 4 / movement_type 0
-    // (data-driven, Swatter today) get D3 sight/track --
-    // AI_awaken_dist = sight x Diff_ai_vis_dist, AI_fire_dist
-    // = min(track x vis, weapon speed x life). Player fire
-    // raises LOS turrets inside track range to the track
-    // awaken tier for ~25 s (4 Hz scan). Mobile bots keep
-    // stock ranges this stage: 100 m sight + 360 FOV floor
-    // indoors is too alert to ship unflown -- all-bots
-    // extension is a named not-done pending Jason's flight.
+    // Awareness range IS applied for ALL D3 bots
+    // (Dec 29 2026, Jason L6 flight: wall Pests detect
+    // too late, huge chamber any spider should turn/fire
+    // on entry; Old Scratch barely comes at him). The
+    // Dec 16 turret-only stage left mobile bots on stock
+    // awaken 60/63 m + fire 20/25 m (log-proven Pest
+    // awaken=60 fire=25 STILL declined-fire LOS-clear at
+    // 2.9-25 m; old scratch awaken=63 fire=20) against D3
+    // sight 500u=100 m / track 800u=160 m at SCALE 0.20.
+    // Now every latched bot: AI_awaken_dist = sight x
+    // Diff_ai_vis_dist (80 Trainee .. 120 Insane),
+    // AI_fire_dist = min(track x vis, weapon range) when
+    // the record carries a weapon range (Pest 121 m);
+    // melee/no-weapon records (old scratch) keep stock
+    // fire dist -- awaken is their delivered range.
+    // Player fire raises LOS bots inside track range to
+    // the track awaken tier for ~25 s (4 Hz scan, memory
+    // budget rotating cursor). Wake heal radius is
+    // AI_awaken_dist, so it extends with this.
     // Hearing no longer scales awaken (converter emits
     // awaken_scale null; the guard below also refuses a
     // zero scale from an older sidecar).
@@ -135,11 +144,11 @@ namespace GameMod
         private static readonly Dictionary<int, float[]>
             s_baseline = new Dictionary<int, float[]>();
         private static string s_latchedLevelTag;
-        // Turret-class range state (Dec 16 2026 evening):
-        // latched turrets by instance id, alert expiry per
-        // robot, last player-fire time/pos for the 4 Hz scan.
+        // Alert range state (Dec 16 2026 turrets; Dec 29
+        // all bots): latched bots by instance id, alert
+        // expiry per robot, last player-fire time/pos.
         private static readonly Dictionary<int, Robot>
-            s_turrets = new Dictionary<int, Robot>();
+            s_alertBots = new Dictionary<int, Robot>();
         private static int s_alertCursor;
         private static readonly Dictionary<int, float>
             s_alertUntil = new Dictionary<int, float>();
@@ -368,21 +377,28 @@ namespace GameMod
                 robot.AI_path_move_speed = 0f;
                 robot.m_dodge_speed = 0f;
             }
-            if (turret && ai.SightM.HasValue &&
+            if (ai.SightM.HasValue &&
                 ai.TrackM.HasValue)
             {
                 bool alerted;
                 float until;
                 alerted = s_alertUntil.TryGetValue(id,
                     out until) && Time.time < until;
-                robot.AI_awaken_dist =
-                    D3Difficulty.AwakenDist(ai.SightM.Value,
-                        ai.TrackM.Value, alerted,
-                        difficulty);
-                robot.AI_fire_dist =
-                    D3Difficulty.FireDist(ai.TrackM.Value,
-                        ai.WeaponRangeM, difficulty);
-                s_turrets[id] = robot;
+                // Persistant (999, D3AiFlags) never
+                // lowered by a re-apply.
+                if (robot.AI_awaken_dist < 999f)
+                    robot.AI_awaken_dist =
+                        D3Difficulty.AwakenDist(
+                            ai.SightM.Value,
+                            ai.TrackM.Value, alerted,
+                            difficulty);
+                if (ai.WeaponRangeM.HasValue &&
+                    ai.WeaponRangeM.Value > 0f)
+                    robot.AI_fire_dist =
+                        D3Difficulty.FireDist(
+                            ai.TrackM.Value,
+                            ai.WeaponRangeM, difficulty);
+                s_alertBots[id] = robot;
                 EnsureDriver();
             }
             else if (ai.AwakenScale.HasValue &&
@@ -502,7 +518,7 @@ namespace GameMod
             {
                 s_latched.Clear();
                 s_baseline.Clear();
-                s_turrets.Clear();
+                s_alertBots.Clear();
                 s_alertUntil.Clear();
                 s_latchedLevelTag = data.LevelTag;
             }
@@ -563,7 +579,7 @@ namespace GameMod
         // held trigger never raycasts per bolt.
         internal static void NotePlayerFire(Vector3 pos)
         {
-            if (s_turrets.Count == 0)
+            if (s_alertBots.Count == 0)
                 return;
             s_lastPlayerFireAt = Time.time;
             s_lastPlayerFirePos = pos;
@@ -573,17 +589,17 @@ namespace GameMod
         {
             if (!LevelSession.InGameplay())
                 return;
-            if (s_turrets.Count == 0)
+            if (s_alertBots.Count == 0)
                 return;
             int difficulty =
                 D3Difficulty.CurrentDifficulty();
             float vis = D3Difficulty.AiVisDist(difficulty);
             var dead = new List<int>();
             // Bundle A memory budget: at most BudgetFor
-            // (kMemory) turret reconsiderations per scan,
+            // (kMemory) bot reconsiderations per scan,
             // rotating cursor; rest defer to next scan
             // (0.25 s bounded), never dropped.
-            var keys = new List<int>(s_turrets.Keys);
+            var keys = new List<int>(s_alertBots.Keys);
             int cap = D3FrameBudget.Enabled
                 ? D3FrameBudget.BudgetFor(
                     D3FrameBudget.kMemory)
@@ -604,7 +620,7 @@ namespace GameMod
                 D3FrameBudget.TryAcquire(
                     D3FrameBudget.kMemory);
                 var kv = new KeyValuePair<int, Robot>(
-                    key, s_turrets[key]);
+                    key, s_alertBots[key]);
                 Robot robot = kv.Value;
                 D3Sidecar.RobotAiRecord ai;
                 if (robot == null || robot.transform == null ||
@@ -637,12 +653,16 @@ namespace GameMod
                         s_alertUntil[kv.Key] =
                             Time.time + kAlertDecayS;
                         alerted = true;
-                        Debug.Log(kTag + " alert raise turret" +
+                        Debug.Log(kTag + " alert raise bot" +
                             " dist=" + d.ToString("F1") +
                             " awaken=" + track.ToString("F1") +
                             " decayS=" + kAlertDecayS);
                     }
                 }
+                // Persistant 999 (D3AiFlags) is never
+                // reset to the sight/track tier here.
+                if (robot.AI_awaken_dist >= 999f)
+                    continue;
                 float want = D3Difficulty.AwakenDist(
                     ai.SightM.Value, ai.TrackM.Value,
                     alerted, difficulty);
@@ -653,7 +673,7 @@ namespace GameMod
             s_alertCursor += Math.Max(1, processed);
             foreach (int id in dead)
             {
-                s_turrets.Remove(id);
+                s_alertBots.Remove(id);
                 s_alertUntil.Remove(id);
             }
         }

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Reflection;
 using HarmonyLib;
@@ -18,10 +18,17 @@ namespace GameMod
     // alert scan, matcen production reconsider, script
     // interval/see polls, GuideBot plan (already 0.4 s
     // rate-limited; integrated into counting/summary).
-    // Priority bypass: near (<50 m) or aware
+    // Priority bypass: inside the bot's own D3 awaken
+    // range (sight tier 80-120 m, floor 50 m) or aware
     // (target_visible>0) bots are never deferred, so
-    // combat reaction is untouched; only far+unaware
-    // reconsiderations queue. F10 A/B state
+    // detection in the room the player just entered is
+    // untouched; only beyond-sight+unaware
+    // reconsiderations queue, age-bounded below.
+    // Dec 29 Jason L6: the old <50 m bypass + target
+    // cap 3/f left far chamber spiders queued behind
+    // every far bot in the level (log target maxDefF
+    // 446 frames, vis 56) on top of stock 60 m awaken.
+    // F10 A/B state
     // "budgets-off" is the live bad control (unbounded).
     public static class D3FrameBudget
     {
@@ -35,9 +42,19 @@ namespace GameMod
         // 4 Hz alert scan; matcen per 0.25 s tick;
         // script per poll. All far above steady-state
         // demand; only herd spikes queue, bounded.
+        // Dec 29 detection tune: vis 8->16, target
+        // 3->8, memory 8->32/scan (alert scan now all
+        // bots; 32 per 0.25 s scan cycles ~128 bots/s).
+        // botaiMs measured 0.005 ms in the Dec 29 log;
+        // herd bound stands, latency does not.
         internal static readonly int[] s_budget = {
-            8, 3, 8, 2, 4, 1 };
+            16, 8, 32, 2, 4, 1 };
         public const float kPriorityDistM = 50f;
+        // Hard latency bound: a queued reconsideration
+        // older than this many frames drains regardless
+        // of allowance (~0.25 s at 60 fps), so detection
+        // delay is bounded even in a full-level herd.
+        public const int kMaxDeferFrames = 15;
 
         private static int s_frame = -1;
         private static readonly int[] s_used =
@@ -86,8 +103,22 @@ namespace GameMod
         public static bool PriorityBypass(float distM,
             int targetVisible)
         {
-            return targetVisible > 0 ||
-                distM < kPriorityDistM;
+            return PriorityBypass(distM, targetVisible,
+                0f);
+        }
+        // Bypass inside the bot's D3 awaken range: a bot
+        // that should see the player this frame is never
+        // queued behind beyond-sight bots.
+        public static bool PriorityBypass(float distM,
+            int targetVisible, float awakenDistM)
+        {
+            float r = awakenDistM > kPriorityDistM
+                ? awakenDistM : kPriorityDistM;
+            return targetVisible > 0 || distM <= r;
+        }
+        public static bool DeferAgeExpired(int ageFrames)
+        {
+            return ageFrames >= kMaxDeferFrames;
         }
         // Dec 29 2026 triage drain fix: Robot.FixedUpdate
         // runs before the driver Update, so fresh far
@@ -275,7 +306,10 @@ namespace GameMod
                     continue;
                 }
                 if (s_drainUsed[d.Cls] >=
-                    DrainAllowance(d.Cls))
+                        DrainAllowance(d.Cls) &&
+                    !DeferAgeExpired(
+                        Time.frameCount -
+                        d.FirstFrame))
                 {
                     s_queue.Enqueue(d);
                     skips++;
@@ -317,7 +351,8 @@ namespace GameMod
                         bot.transform.position,
                         ship.transform.position);
                     if (PriorityBypass(dist,
-                            bot.target_visible))
+                            bot.target_visible,
+                            bot.AI_awaken_dist))
                         return false;
                 }
             }
@@ -393,7 +428,8 @@ namespace GameMod
                     go.AddComponent<D3FrameBudgetDriver>();
                     Debug.Log("[D3FrameBudget] installed " +
                         D3FrameBudget.SummaryString() +
-                        " priority<50m/aware bypass; " +
+                        " priority<=awaken/aware bypass " +
+                        "maxDefF<=" + D3FrameBudget.kMaxDeferFrames + "; " +
                         "F10 budgets-off = bad control");
                 }
             }
@@ -405,3 +441,4 @@ namespace GameMod
         }
     }
 }
+
