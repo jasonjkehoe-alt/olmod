@@ -303,6 +303,8 @@ namespace GameMod
 
         internal static void MarkExplored()
         {
+            if (D3FpsAttr.AutomapMarkingOff(D3FpsAttr.s_toggle))
+                return; // F10 A/B toggle
             if (GameplayManager.IsMultiplayer)
                 return;
             if (D3Sidecar.Get() == null)
