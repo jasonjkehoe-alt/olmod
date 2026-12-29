@@ -87,6 +87,7 @@ namespace GameMod
         internal static void ClearPendingPortalRenders()
         {
             s_pendingRenders.Clear();
+            s_portalToggleState.Clear();
             s_gatesBuilt = false;
         }
         // Pure (verifier): alias identity match.
@@ -933,6 +934,33 @@ namespace GameMod
                 " -> " + (blocked ? "BLOCKED" : "CLEAR") +
                 " (portal gate consumer).");
             return SetPortalRender(roomName, portal, blocked);
+        }
+
+        // Dec 29 2026 triage census: aPortalRenderToggle
+        // (portal, room, doublesided) L12 x5. Toggle the
+        // tracked render state for that portal (initial
+        // ON, D3 default) through the same gate consumer.
+        private static readonly Dictionary<string, bool>
+            s_portalToggleState =
+                new Dictionary<string, bool>();
+        internal static bool ToggleNext(bool current)
+        {
+            return !current;
+        }
+        internal static bool TogglePortalRender(
+            string roomName, int portal)
+        {
+            string key = (roomName ?? "?") + "|" + portal;
+            bool cur;
+            if (!s_portalToggleState.TryGetValue(key,
+                    out cur))
+                cur = true;
+            bool next = ToggleNext(cur);
+            s_portalToggleState[key] = next;
+            Debug.Log(kTag + " aPortalRenderToggle room " +
+                (roomName ?? "?") + " portal " + portal +
+                " -> " + (next ? "UP" : "DOWN") + ".");
+            return SetPortalRender(roomName, portal, next);
         }
 
         internal static bool SetPortalRender(string roomName,

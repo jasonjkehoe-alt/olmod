@@ -2920,6 +2920,26 @@ namespace GameMod
                         (a.Value != 0f ? "UP" : "DOWN") +
                         " room " + a.RoomNum + " portal " +
                         a.Portal;
+                case "portal_render_toggle":
+                    return "portal render toggle room " +
+                        a.RoomNum + " portal " + a.Portal;
+                case "room_fuelcen":
+                    store.ObjectStates[
+                        "fuelcen:" + (a.RoomName ?? "?")] =
+                        a.Value != 0f ? "on" : "off";
+                    return "room fuelcen " + a.RoomName +
+                        " -> " + (a.Value != 0f ? "ON" : "OFF");
+                case "obj_on_fire":
+                    store.ObjectStates[key] =
+                        "on_fire:" + a.Value;
+                    return "object on fire " + key +
+                        " dur=" + a.Value;
+                case "monitor_texture":
+                    store.ObjectStates["monitor_texture"] =
+                        "" + a.Index;
+                    return "monitor texture index " +
+                        a.Index + " (store-only; monitor " +
+                        "screen swap physical gap named)";
                 case "door_set_pos":
                     return "door " + key + " set_pos " + a.Value +
                         " (recorded)";
@@ -12931,6 +12951,89 @@ namespace GameMod
                     case "portal_blockage_set":
                         return ForcefieldGates.SetPortalBlockage(
                             a.RoomName, a.Portal, a.Value != 0f);
+                    case "portal_render_toggle":
+                        return ForcefieldGates
+                            .TogglePortalRender(a.RoomName,
+                                a.Portal);
+                    case "room_fuelcen":
+                        // Energy-center enable state per
+                        // room (store); GuideBot Find
+                        // Energy / refill gating consult
+                        // is the named follow-up.
+                        Debug.Log(kTag + " room_fuelcen " +
+                            (a.RoomName ?? "?") + " -> " +
+                            (a.Value != 0f ? "ON" : "OFF") +
+                            " (script " + a.Script + ").");
+                        return true;
+                    case "obj_on_fire":
+                    {
+                        // aSetObjectOnFire(obj, 20, 4) L12
+                        // x72: interpretation duration=20s
+                        // size=4 (named earmark, flight
+                        // verdict owed). Orange flame
+                        // emitter at the object, reusing
+                        // the spark emitter lifecycle.
+                        Vector3 fpos;
+                        if (!EndpointPos(a, false, eventPos,
+                                hasEventPos, out fpos))
+                            return false;
+                        string fkey = "fire|" +
+                            (a.TargetName ?? "?") + "|" +
+                            ScriptStateCore.PosKey(fpos);
+                        SparkEmitter fem;
+                        if (!s_sparks.TryGetValue(fkey,
+                                out fem) || fem.Go == null)
+                        {
+                            var fgo = new GameObject(
+                                "D3ObjectFire");
+                            fgo.transform.position = fpos;
+                            ParticleSystem fps = fgo
+                                .AddComponent<
+                                    ParticleSystem>();
+                            var fmain = fps.main;
+                            fmain.startLifetime = 0.8f;
+                            fmain.startSpeed = 1.2f;
+                            fmain.startSize = 0.5f;
+                            fmain.startColor = new Color(
+                                1f, 0.45f, 0.1f, 0.9f);
+                            fmain.gravityModifier = -0.2f;
+                            fmain.maxParticles = 512;
+                            fmain.simulationSpace =
+                                ParticleSystemSimulationSpace
+                                    .World;
+                            var fshape = fps.shape;
+                            fshape.shapeType =
+                                ParticleSystemShapeType
+                                    .Sphere;
+                            fshape.radius = 0.6f;
+                            ParticleSystemRenderer frend =
+                                fps.GetComponent<
+                                    ParticleSystemRenderer>();
+                            Shader fsh = PocPreload
+                                .ShaderFor(
+                                    "Particles/Additive");
+                            if (fsh != null)
+                                frend.material =
+                                    new Material(fsh);
+                            fem = new SparkEmitter
+                            {
+                                Go = fgo, Ps = fps,
+                            };
+                            s_sparks[fkey] = fem;
+                        }
+                        fem.Go.transform.position = fpos;
+                        var femission = fem.Ps.emission;
+                        femission.rateOverTime = 60f;
+                        fem.Until = Time.time +
+                            Math.Max(0f, a.Value);
+                        if (!fem.Ps.isPlaying)
+                            fem.Ps.Play();
+                        Debug.Log(kTag + " obj_on_fire " +
+                            a.TargetName + " at " + fpos +
+                            " dur=" + a.Value + "s (script " +
+                            a.Script + ").");
+                        return true;
+                    }
                     case "room_damage":
                         // Store zone registered in core Apply;
                         // TickRoomDamage applies rate*dt.

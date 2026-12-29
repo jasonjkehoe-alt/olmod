@@ -150,6 +150,13 @@ class Harness {
     "LoaderSearchDirs",BindingFlags.Public|
     BindingFlags.NonPublic|BindingFlags.Static)!=null,
    "unified search dirs fn");
+  object tg=Call(a,"GameMod.ForcefieldGates",
+   "ToggleNext",true);
+  object tg2=Call(a,"GameMod.ForcefieldGates",
+   "ToggleNext",false);
+  Check("census.portal.toggle",
+   tg is bool&&!(bool)tg&&tg2 is bool&&(bool)tg2,
+   "portal render toggle flips");
   Console.WriteLine("FAILS: "+fails);
   Environment.Exit(fails==0?0:1);
  }
