@@ -6,7 +6,21 @@
 // Phase 3): execution order was reflection-enumeration luck. Every hook
 // class now declares [HarmonyPriority(<const below>)] -- higher runs
 // earlier -- so the order is encoded here, in one place, instead of
-// being left to chance. The one exception is
+// being left to chance. CORRECTION (Dec 29 2026, weapon museum log
+// output_log_20261229_155710): a CLASS-level [HarmonyPriority] is NOT
+// honoured by the shipped Harmony (csproj reference 1.2.0.1): the
+// museum PocEnsure (class 985) ran AFTER the preload prefixes it was
+// meant to precede (missiles preloaded 0/0/0 at log 13801, poc
+// explicitly loaded only at 13815, grafted 0/28), and D3Rebind
+// (class 990) bound after them too. Method-level priority IS
+// honoured (PlayerSecondaries method 460 ran first, ahead of every
+// default-400 class-level prefix -- same order in the L6 control
+// log). PocEnsure (985) and D3Rebind (990) therefore carry their
+// priority on the Prefix METHOD. The remaining class-level bands
+// below still encode intent only; campaign order today is the
+// discovery order the logs show, and re-banding every hook at once
+// is a separate, flight-gated change (named earmark, not this job).
+// The one exception is
 // GuidebotSteering.StartLevelPatch, deliberately untouched in Phase 3
 // (the spawn-to-key perfect flight on live b33f5d51 is the regression
 // control): it keeps Harmony's default priority 400, and every other
@@ -420,14 +434,90 @@ namespace GameMod
                 }
             }
             if (loaded != null && PocAssetsLoaded())
+            {
                 Debug.Log(kTag + " poc bundle explicitly " +
                     "loaded for " + data.LevelTag + " from " +
                     source + " (bound sidecar, no poc-" +
                     "referencing entities in .sp)");
+                RerunPreloadsAfterExplicitPocLoad();
+            }
             else
                 Debug.Log(kTag + " poc bundle load FAILED for " +
                     data.LevelTag + " (fail open; D3 visuals " +
                     "stand stock this level)");
+        }
+
+        // Dec 29 2026 weapon-template fix: belt and braces
+        // for the class-level-priority miss above. Even with
+        // method-level 985, any preload prefix that somehow
+        // already ran against the unloaded bundle cached
+        // nothing and may have latched a miss (museum log:
+        // missiles 0/0/0, ringMat=False, napalm frames=0,
+        // globes/keys/rapidfire missing at StartLevel). After
+        // an EXPLICIT poc load -- and only then; campaign
+        // already-loaded and unbound levels never reach here
+        // -- clear the miss latches and rerun the idempotent
+        // preloads. Every entry below is merge/reload-safe by
+        // construction (ContainsKey guards, clear+reload, or
+        // latch re-arm in the preload itself); the normal
+        // PostLoadCleanup prefixes running afterwards simply
+        // re-confirm the same counts. Each rerun is isolated
+        // fail-open so one consumer cannot block the rest.
+        internal static void RerunPreloadsAfterExplicitPocLoad()
+        {
+            Debug.Log(kTag + " rerunning preloads after " +
+                "explicit poc load (miss latches cleared): " +
+                "PocPreload,PlayerWeapons,PlayerSecondaries," +
+                "GuideBot,Switch,ScriptSounds,Vat,Rescue," +
+                "Thief,Globes,Keys,Rapidfire");
+            RerunOne("PocPreload", delegate { Preload(); });
+            RerunOne("PlayerWeapons", delegate {
+                PlayerWeapons.ClearMissLatches();
+                PlayerWeapons.PreloadAssets();
+            });
+            RerunOne("PlayerSecondaries", delegate {
+                PlayerSecondaries.ClearMissLatches();
+                PlayerSecondaries.PreloadAssets();
+            });
+            RerunOne("GuideBot", delegate {
+                GuideBotReskin.Preload();
+            });
+            RerunOne("Switch", delegate {
+                SwitchGraft.Preload();
+            });
+            RerunOne("ScriptSounds", delegate {
+                ScriptSounds.ClearMissLatches();
+                ScriptSounds.Preload();
+            });
+            RerunOne("Vat", delegate {
+                VatChain.PreloadPocAssets();
+            });
+            RerunOne("Rescue", delegate {
+                RescueChain.PreloadPocAssets();
+            });
+            RerunOne("Thief", delegate {
+                ThiefSteal.PreloadSkin();
+            });
+            RerunOne("Globes", delegate {
+                D3GlobePickups.PreloadVisualAssets();
+            });
+            RerunOne("Keys", delegate {
+                D3KeyPickups.PreloadVisualAssets();
+            });
+            RerunOne("Rapidfire", delegate {
+                D3Rapidfire.PreloadClips();
+            });
+            Debug.Log(kTag + " preload rerun complete");
+        }
+
+        private static void RerunOne(string name, Action action)
+        {
+            try { action(); }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " preload rerun " + name +
+                    " failed (fail open): " + ex.Message);
+            }
         }
 
         internal static void Preload()
@@ -510,10 +600,15 @@ namespace GameMod
     }
 
     [HarmonyPatch(typeof(UserLevelLoader), "PostLoadCleanup")]
-    [HarmonyPriority(
-        LevelLifecycle.PrioPostLoadPrefixPocEnsure)]
     public class UserLevelLoader_PostLoadCleanup_PocEnsure
     {
+        // Method-level priority (Dec 29 2026): class-level
+        // [HarmonyPriority] is ignored by the shipped
+        // Harmony -- see the header correction. 985 runs
+        // after D3Rebind prime (990, also method-level) and
+        // before every default-400 preload prefix.
+        [HarmonyPriority(
+            LevelLifecycle.PrioPostLoadPrefixPocEnsure)]
         static void Prefix()
         {
             try { PocPreload.EnsureBundleLoaded(); }

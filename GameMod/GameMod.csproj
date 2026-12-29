@@ -273,6 +273,7 @@
     <Compile Include="D3Homing.cs" />
     <Compile Include="D3Cyclone.cs" />
     <Compile Include="D3MissileTrail.cs" />
+    <Compile Include="D3MuseumLabels.cs" />
     <Compile Include="D3GuidedPilot.cs" />
     <Compile Include="DoorBotSounds.cs" />
     <Compile Include="AfterburnerPickup.cs" />

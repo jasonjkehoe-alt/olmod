@@ -361,10 +361,15 @@ namespace GameMod
 
         [HarmonyPatch(typeof(UserLevelLoader),
             "PostLoadCleanup")]
-        [HarmonyPriority(
-            LevelLifecycle.PrioPostLoadPrefixRebind)]
         internal static class PostLoadCleanupPrefix
         {
+            // Method-level priority (Dec 29 2026): class-level
+            // [HarmonyPriority] is ignored by the shipped
+            // Harmony (museum log: this prime bound AFTER the
+            // preload prefixes). 990 = first PostLoadCleanup
+            // prefix, ahead of PocEnsure 985.
+            [HarmonyPriority(
+                LevelLifecycle.PrioPostLoadPrefixRebind)]
             private static void Prefix()
             {
                 try

@@ -241,6 +241,10 @@ namespace GameMod
         internal static void PreloadClips()
         {
             s_clipsLoadFailed = false;
+            // Dec 29 2026: a clip-miss logged against the
+            // unloaded bundle (museum) must not silence the
+            // rerun after explicit poc load.
+            s_clipsMissingLogged = false;
             LoadClips();
         }
 

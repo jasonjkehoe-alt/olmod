@@ -2166,6 +2166,12 @@ namespace GameMod
         internal class SidecarData
         {
             public string LevelTag;
+            // Dec 29 2026 weapon museum: opt-in in-world
+            // pickup labels (screen-space, D3MuseumLabels).
+            // Sidecar root "museum_labels": true only;
+            // absent/malformed = false, never a refusal
+            // (cosmetic consumer, older sidecars stand).
+            public bool MuseumLabels;
             public int SegmentCount;
             public string SpSha256;
             public bool SpHashVerified; // false = logged hash gap
@@ -3207,6 +3213,10 @@ namespace GameMod
 
                 var data = new SidecarData();
                 data.LevelTag = levelTag;
+                JToken museumLabelsToken = root["museum_labels"];
+                data.MuseumLabels = museumLabelsToken != null &&
+                    museumLabelsToken.Type == JTokenType.Boolean &&
+                    (bool)museumLabelsToken;
                 data.SegmentCount = segmentCount;
                 data.SpSha256 = spSha256.ToLowerInvariant();
                 data.Root = root;

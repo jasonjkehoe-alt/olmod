@@ -316,6 +316,16 @@ namespace GameMod
 
         // ---- lifecycle ----
 
+        // Dec 29 2026: clear the miss-log latch before the
+        // explicit-poc-load preload rerun (LevelLifecycle).
+        // Museum log: every mesh/art/clip miss latched
+        // against the unloaded bundle, then grafted 0/28
+        // even after poc loaded. Asset caches merge.
+        internal static void ClearMissLatches()
+        {
+            s_missLogged.Clear();
+        }
+
         internal static void PreloadAssets()
         {
             // PostLoadCleanup Prefix: bundle still loaded.
@@ -941,6 +951,30 @@ namespace GameMod
                 return null;
             return rec.Name.ToUpperInvariant() + " " +
                 s_ammo[s_selected];
+        }
+
+        // Dec 29 2026 weapon-template banner: stock
+        // MissileSelectFX names the CARRIER ("MISSILE POD
+        // SELECTED" for Cyclone, "NOVA" for Smart, "HUNTER"
+        // for both Homing and Guided). The postfix below
+        // relabels with the selected D3 identity. Pure
+        // form, harness-driven for all 10 secondaries.
+        internal static string SelectedBanner(string d3Name)
+        {
+            if (string.IsNullOrEmpty(d3Name))
+                return null;
+            return d3Name.ToUpperInvariant() + " SELECTED";
+        }
+
+        internal static string BannerName()
+        {
+            if (!s_active || s_selected < 0)
+                return null;
+            D3Sidecar.PlayerSecondaryRecord rec =
+                Record(s_data, s_selected);
+            if (rec == null)
+                return null;
+            return SelectedBanner(rec.Name);
         }
 
         internal static bool IsActive
@@ -2163,6 +2197,34 @@ namespace GameMod
             {
                 Debug.Log("[D3Missiles] HUD postfix failed " +
                     "(fail open): " + ex.Message);
+            }
+        }
+    }
+
+    // Dec 29 2026: relabel the stock select banner with
+    // the D3 identity name (all 10 secondaries). Cyclone
+    // guard: the Cyclone secondary (carrier MISSILE_POD)
+    // must read CYCLONE SELECTED; Plasma primary must
+    // never borrow that name (PlayerWeapons patch).
+    [HarmonyPatch(typeof(PlayerShip), "MissileSelectFX")]
+    public class PlayerSecondaries_MissileSelectFX
+    {
+        static void Postfix(PlayerShip __instance)
+        {
+            try
+            {
+                if (__instance == null ||
+                    !__instance.isLocalPlayer)
+                    return;
+                string banner =
+                    PlayerSecondaries.BannerName();
+                if (banner != null)
+                    UIElement.WEAPON_SELECT_NAME = banner;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[D3Missiles] banner postfix " +
+                    "failed (fail open): " + ex.Message);
             }
         }
     }

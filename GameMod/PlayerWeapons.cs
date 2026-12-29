@@ -647,6 +647,17 @@ namespace GameMod
             }
         }
 
+        // Dec 29 2026: clear miss-log latches before the
+        // explicit-poc-load preload rerun (LevelLifecycle),
+        // so a miss cached against the unloaded bundle is
+        // retried and re-logged honestly. Asset caches are
+        // NOT cleared: preload merges into them.
+        internal static void ClearMissLatches()
+        {
+            s_clipMissLogged.Clear();
+            s_quadVisualMissingLogged = false;
+        }
+
         internal static void PreloadAssets()
         {
             // PostLoadCleanup Prefix: bundle still loaded.
@@ -4082,6 +4093,35 @@ namespace GameMod
             return ammo == null ? name : name + " " + ammo;
         }
 
+        // Dec 29 2026 weapon-template banner: stock
+        // WeaponSelectFX names the CARRIER ("CYCLONE
+        // SELECTED" for Plasma, whose carrier is CYCLONE;
+        // "DRILLER" for Vauss, "CRUSHER" for EMD/Omega).
+        // The postfix below relabels with the selected D3
+        // identity. Pure form, harness-driven for all 10
+        // primaries; quad laser carries its QUAD suffix
+        // like HudName.
+        internal static string SelectedBanner(string d3Name,
+            bool quad)
+        {
+            if (string.IsNullOrEmpty(d3Name))
+                return null;
+            return d3Name.ToUpperInvariant() +
+                (quad ? " QUAD" : "") + " SELECTED";
+        }
+
+        internal static string BannerName()
+        {
+            if (!s_active)
+                return null;
+            D3Sidecar.PlayerWeaponRecord rec =
+                Record(s_data, s_selected);
+            if (rec == null)
+                return null;
+            return SelectedBanner(rec.Name,
+                (s_selected == 0 || s_selected == 5) && s_quad);
+        }
+
         internal static bool IsActive
         {
             get { return s_active; }
@@ -4252,6 +4292,35 @@ namespace GameMod
             {
                 Debug.Log("[D3PlayerWeapons] HUD postfix failed " +
                     "(fail open): " + ex.Message);
+            }
+        }
+    }
+
+    // Dec 29 2026: relabel the stock select banner with
+    // the D3 identity name (all 10 primaries). Postfix so
+    // stock flash/sound/refire behaviour stands untouched;
+    // inactive identity layer (stock/MP) = banner stands.
+    // Cyclone guard: Plasma (carrier CYCLONE) must read
+    // PLASMA SELECTED, never CYCLONE -- that name belongs
+    // to the Cyclone secondary (PlayerSecondaries patch).
+    [HarmonyPatch(typeof(PlayerShip), "WeaponSelectFX")]
+    public class PlayerWeapons_WeaponSelectFX
+    {
+        static void Postfix(PlayerShip __instance)
+        {
+            try
+            {
+                if (__instance == null ||
+                    !__instance.isLocalPlayer)
+                    return;
+                string banner = PlayerWeapons.BannerName();
+                if (banner != null)
+                    UIElement.WEAPON_SELECT_NAME = banner;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[D3PlayerWeapons] banner postfix " +
+                    "failed (fail open): " + ex.Message);
             }
         }
     }

@@ -187,6 +187,13 @@ namespace GameMod
         // nothing. Cache every sidecar script-sound clip
         // (plus AmbSwitch1-4) while the bundle is loaded --
         // GuideBotReskin preload pattern.
+        // Dec 29 2026: miss-log latch clear for the
+        // explicit-poc-load preload rerun (LevelLifecycle).
+        internal static void ClearMissLatches()
+        {
+            s_missingLogged.Clear();
+        }
+
         internal static void Preload()
         {
             var wanted = new HashSet<string>
