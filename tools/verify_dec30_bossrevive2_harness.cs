@@ -62,10 +62,17 @@ class Harness {
    "FollowPathPhysical","ai_follow_path_simple",
    "object",null,true,false,true),false),
    "control: no gname stays recorded-only");
+  // Dec30 WaveC escort identity: CLUTTER/PROP_CLUTTER
+  // follow-path targets are scripted-actor physical
+  // (L15 lava planes); was not-physical control.
   Check("follow.clutter",IsB(Call(a,D,
    "FollowPathPhysical","ai_follow_path_simple",
-   "object","CLUTTER",true,true,true),false),
-   "control: clutter lava plane not physical");
+   "object","CLUTTER",true,true,true),true),
+   "WaveC: clutter lava plane physical scripted actor");
+  Check("follow.propclutter",IsB(Call(a,D,
+   "FollowPathPhysical","ai_follow_path_simple",
+   "object","PROP_CLUTTER",true,true,true),true),
+   "WaveC: prop_clutter follow-path physical");
   Check("follow.enemy",IsB(Call(a,D,
    "FollowPathPhysical","ai_follow_path_simple",
    "object","ENEMY",true,true,true),true),
