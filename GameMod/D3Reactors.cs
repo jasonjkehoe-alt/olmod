@@ -32,6 +32,7 @@
 // (aTimerShow); expires/cancels hide it. Placement/feel are
 // flight-owed (earmark), data is D3-true.
 
+using HarmonyLib;
 using Newtonsoft.Json.Linq;
 using Overload;
 using System;
@@ -83,7 +84,11 @@ namespace GameMod
             // (AIGame.cpp Humonculous): 0 idle hold,
             // 1 intro cutscene, 2 combat (melee/ranged
             // charge), 3 death-charge (post fake
-            // death). Idle frame range from class-0
+            // death), 4 death anim (fake/final; Dec 29
+            // boss-end: death MUST NOT read as idle 0,
+            // the consumed-cinematic heal re-woke the
+            // corpse mid fake-death). Idle frame range
+            // from class-0
             // anim; wake advances AnimFrame off the
             // hold frame so Dallas != guards fire
             // (L6 script51 BlowUpSlagHeap).
@@ -148,6 +153,67 @@ namespace GameMod
                 return 1; // melee
             return 2; // ranged
         }
+        // Pure (verifier) Dec 29 boss-end decisions.
+        // Heal/wake only a never-woken, living boss:
+        // death anim (mode 4 / DeathStage>0 /
+        // AnimTarget>=0 / shields<=0) is not idle.
+        internal static bool BossHealAllowed(int mode,
+            int deathStage, float animTarget,
+            float shields)
+        {
+            return mode == 0 && deathStage == 0 &&
+                animTarget < 0f && shields > 0f;
+        }
+        // Stock Destroyable hp floor for anim-guard
+        // entities: stock death destroys the
+        // GameObject (deferred end-of-frame), which
+        // froze the death-anim clock at frame 168.263
+        // in Jason's Dec 29 flight -- no frame-210
+        // guard, no forcefield drop, no revive, no
+        // level end. Dallas owns this death; stock hp
+        // never reaches 0 while guards exist.
+        internal static float BossStockHp(float shields,
+            bool hasGuards)
+        {
+            if (hasGuards)
+                return Math.Max(1f, shields);
+            return Math.Max(0f, shields);
+        }
+        // Lethal-blow clamp: damage that would take
+        // stock hp to <=0 is capped so hp stays >=1
+        // (or untouched when hp already <1); the
+        // caller records shields=0 in the store.
+        internal static float BossClampLethalDamage(
+            float hp, float damage)
+        {
+            if (damage < hp)
+                return damage;
+            return hp > 1f ? hp - 1f : 0f;
+        }
+        internal static bool BossLethalBlow(float hp,
+            float damage)
+        {
+            return damage >= hp && hp > 0f;
+        }
+        // Melee delivered range = D3 melee dist
+        // (50 x0.2 = 10 m centre), no +4 m pad: Jason
+        // took melee hits at 13.9 m centre, ~6 m off
+        // the hull surface. Ranged abstraction needs
+        // line of sight and a sane cap: hits landed
+        // at 89.3 m through the room, source unknown.
+        internal static bool BossMeleeHitAllowed(
+            float distM)
+        {
+            return distM <= BossMeleeRangeM();
+        }
+        internal static float BossRangedMaxM()
+        { return 50f; }
+        internal static bool BossRangedAllowed(
+            float distM, bool losClear)
+        {
+            return losClear && distM > BossMeleeRangeM()
+                && distM <= BossRangedMaxM();
+        }
         internal static bool IsAnimGuardDestroyable(
             Destroyable d)
         {
@@ -174,7 +240,8 @@ namespace GameMod
                 Entity e = ByName(name);
                 if (e == null || e.AnimGuards == null ||
                     e.AnimGuards.Length == 0 ||
-                    e.BossMode != 0)
+                    e.BossMode != 0 || e.DeathStage > 0 ||
+                    e.AnimTarget >= 0f)
                     return;
                 e.BossMode = 1;
                 e.BossTimer = 0f;
@@ -566,7 +633,9 @@ namespace GameMod
                     dest.m_explode_type =
                         Destroyable.ExplodeType.NONE;
                     dest.m_hp_starting = e.InitialShields;
-                    dest.m_hp = Math.Max(0f, shields);
+                    dest.m_hp = BossStockHp(shields,
+                        e.AnimGuards != null &&
+                        e.AnimGuards.Length > 0);
                     // Dec 26 fixall slice B: unaddressed
                     // scenery buildings (rockpile, commtower,
                     // lava planes) are solid + invulnerable;
@@ -579,7 +648,9 @@ namespace GameMod
                     dest.m_invulnerable = !damageable ||
                         ScriptStateCore.DamageBlocked(store,
                             e.Name, ScriptState.NowExternal());
-                    dest.m_alive = shields > 0f;
+                    dest.m_alive = shields > 0f ||
+                        (e.AnimGuards != null &&
+                         e.AnimGuards.Length > 0);
                     dest.m_special_index = -1;
                     e.Go = go;
                     e.Destroyable = dest;
@@ -843,13 +914,18 @@ namespace GameMod
                 if (!store.Shields.TryGetValue(e.Name,
                         out shields))
                     shields = e.InitialShields;
-                e.Destroyable.m_hp = Math.Max(0f, shields);
+                bool hasGuards = e.AnimGuards != null &&
+                    e.AnimGuards.Length > 0;
+                e.Destroyable.m_hp =
+                    BossStockHp(shields, hasGuards);
                 e.Destroyable.m_invulnerable =
                     !e.Damageable || e.AnimTarget >= 0f ||
+                    (hasGuards && shields <= 0f) ||
                     e.Hidden || e.Deleted ||
                     ScriptStateCore.DamageBlocked(store, e.Name,
                         now);
-                e.Destroyable.m_alive = shields > 0f;
+                e.Destroyable.m_alive = shields > 0f ||
+                    hasGuards;
                 e.LastHp = e.Destroyable.m_hp;
                 ApplyDestroyedVisual(e, shields);
             }
@@ -1031,6 +1107,113 @@ namespace GameMod
             return true;
         }
 
+        // Ranged LOS: level/door layers only (own
+        // Destroyable layer 18 excluded).
+        private static bool BossLosClear(Vector3 from,
+            Vector3 to)
+        {
+            Vector3 d = to - from;
+            float dist = d.magnitude;
+            if (dist < 0.01f)
+                return true;
+            return !Physics.Raycast(from, d / dist,
+                dist, (1 << 14) | (1 << 17),
+                QueryTriggerInteraction.Ignore);
+        }
+
+        internal static GameObject GoForName(string name)
+        {
+            Entity e = ByName(name);
+            return e == null ? null : e.Go;
+        }
+
+        // Scripted vehicle actor (Dec 29 boss-end
+        // class): Dallas ai_follow_path / cinematic
+        // targets whose gname is omit-as-vehicle in
+        // robot_mapping (Tugship L6, RescueShuttle
+        // L2, Covertcargoship L9, Capturedship L11,
+        // Datship L13, medical frigate L8, tanker
+        // L10) had NO entity at all -- follow-path
+        // recorded only, goal_uid chain never fired,
+        // tug never grabbed the Phoenix. Spawn the
+        // real D3 graft mesh as a locomotion entity
+        // (FollowPath rail + goal-complete dispatch,
+        // invulnerable, no stock combat). Idempotent.
+        internal static bool EnsureScriptedActor(
+            string name, string gname, Vector3 pos)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(name))
+                    return false;
+                Entity existing = ByName(name);
+                if (existing != null &&
+                    existing.Go != null)
+                    return true;
+                string model = gname == null ? null
+                    : RobotBodyGraft.ModelForGname(gname);
+                if (model == null)
+                {
+                    Debug.Log(kTag + " scripted actor " +
+                        name + " (" + gname +
+                        ") no graft model; named " +
+                        "earmark, chain recorded only.");
+                    return false;
+                }
+                GameObject go = D3Graft.Build(model,
+                    "D3ScriptedActor_" + name);
+                if (go == null)
+                {
+                    Debug.Log(kTag + " scripted actor " +
+                        name + " model " + model +
+                        " graft build failed.");
+                    return false;
+                }
+                go.transform.position = pos;
+                go.layer = 18;
+                Rigidbody rb =
+                    go.AddComponent<Rigidbody>();
+                rb.isKinematic = true;
+                rb.useGravity = false;
+                var e = new Entity
+                {
+                    Name = name,
+                    Gname = gname,
+                    Model = model,
+                    InitialShields = 1f,
+                    Pos = pos,
+                    LastHp = 1f,
+                    Damageable = false,
+                    Go = go,
+                };
+                D3EntityTag tag =
+                    go.AddComponent<D3EntityTag>();
+                tag.CustomName = name;
+                tag.Gname = gname;
+                tag.Role = "scripted_actor";
+                s_entities.Add(e);
+                if (s_driver == null)
+                {
+                    s_driver = new GameObject(
+                        "D3ReactorsDriver");
+                    s_driver.AddComponent<
+                        D3ReactorsDriver>();
+                }
+                Debug.Log(kTag + " scripted actor " +
+                    name + " (" + gname + ") spawned" +
+                    " model=" + model + " at " + pos +
+                    " (Dallas locomotion target).");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " scripted actor " +
+                    name + " failed (fail open): " +
+                    ex.Message);
+                return false;
+            }
+        }
+
         // Locomotion + death anim clock tick (ScriptState
         // driver, dt seconds). Path rail at PathSpeed
         // (Dallas ai_max_speed x0.20 when set, else 4 m/s
@@ -1161,6 +1344,10 @@ namespace GameMod
                         {
                             e.BossMode = 2;
                             e.BossTimer = 0f;
+                            // No instant hit on combat
+                            // entry (Dec 29: ranged hit
+                            // the same tick at 46.6 m).
+                            e.AttackTimer = 1.5f;
                             Debug.Log(kTag + " " + e.Name +
                                 " COMBAT (movie end -> " +
                                 "melee/ranged charge).");
@@ -1208,8 +1395,7 @@ namespace GameMod
                         if (e.AttackTimer <= 0f &&
                             ship != null)
                         {
-                            if (dist <=
-                                BossMeleeRangeM() + 4f)
+                            if (BossMeleeHitAllowed(dist))
                             {
                                 e.AttackTimer = 1.2f;
                                 ship.ApplyDamage(
@@ -1230,7 +1416,9 @@ namespace GameMod
                                     "m dmg=12.");
                             }
                             else if (cmode == 2 &&
-                                     dist < 90f)
+                                     BossRangedAllowed(dist,
+                                         BossLosClear(pos,
+                                             playerPos)))
                             {
                                 // Ranged: Joshbot guns
                                 // abstracted as a bolt
@@ -1254,8 +1442,8 @@ namespace GameMod
                                     e.Name + " RANGED hit" +
                                     " dist=" +
                                     dist.ToString("F1") +
-                                    "m dmg=6 (Joshbot " +
-                                    "earmark).");
+                                    "m dmg=6 los=clear" +
+                                    " (Joshbot earmark).");
                             }
                             else e.AttackTimer = 0.5f;
                         }
@@ -1287,7 +1475,7 @@ namespace GameMod
                             if (e.DeathStage == 0 &&
                                 e.IdleEnd > e.AnimFrame)
                                 e.AnimFrame = e.IdleEnd;
-                            e.BossMode = 0;
+                            e.BossMode = 4;
                             e.AnimTarget = next;
                             e.DeathStage++;
                             float cycle = (next -
@@ -1346,6 +1534,7 @@ namespace GameMod
                                         BossReviveShields(
                                             e.InitialShields);
                                     e.BossMode = 3;
+                                    e.AttackTimer = 1.5f;
                                     e.BossVel = new Vector3(
                                         0f, 40f * 0.2f, 0f);
                                     e.DestroyedVisualApplied =
@@ -1935,4 +2124,52 @@ namespace GameMod
         }
     }
 
+    // Dec 29 2026 boss-end: stock Destroyable death
+    // destroys the GameObject; for anim-guard bosses
+    // Dallas owns death (fake-death guard -> forcefield
+    // drop -> revive -> real-death guard -> tug escape
+    // -> level end). Clamp the lethal blow so stock hp
+    // stays >=1 and record shields=0 in the store; the
+    // death-anim clock then drives the Dallas chain.
+    // Non-guard destroyables untouched (control: L5
+    // reactor / platform clutches stock-die as before).
+    [HarmonyPatch(typeof(Destroyable), "ApplyDamage")]
+    [HarmonyPriority(950)]
+    internal static class DestroyableApplyDamageBossGuard
+    {
+        private static bool Prefix(Destroyable __instance,
+            ref DamageInfo di)
+        {
+            try
+            {
+                if (!D3Reactors.IsAnimGuardDestroyable(
+                        __instance))
+                    return true;
+                float hp = __instance.m_hp;
+                if (!D3Reactors.BossLethalBlow(hp,
+                        di.damage))
+                    return true;
+                string name = D3Reactors
+                    .NameForDestroyable(__instance);
+                ScriptStateCore.Store store =
+                    ScriptState.StoreExternal();
+                if (store != null && name != null)
+                    store.Shields[name] = 0f;
+                di.damage = D3Reactors
+                    .BossClampLethalDamage(hp, di.damage);
+                Debug.Log(D3Reactors.kTag + " " + name +
+                    " lethal blow clamped (stock hp " +
+                    hp + " -> floor, shields=0; Dallas" +
+                    " death anim owns the corpse).");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(D3Reactors.kTag +
+                    " boss lethal guard failed (fail" +
+                    " open): " + ex.Message);
+                return true;
+            }
+        }
+    }
 }

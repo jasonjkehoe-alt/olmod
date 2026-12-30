@@ -1452,8 +1452,14 @@ namespace GameMod
         // L4 UploadMiddle -> script 32, L2 shuttle chain,
         // L13 objectives chain). Overload plays no
         // cinematic, so the duration is the timer: schedule
-        // the matching movie_end roots at now+duration, once
-        // per root per level. ScriptFires counts at schedule
+        // the matching movie_end roots at now+duration.
+        // Dec 29 boss-end: recurring, not once per level
+        // -- Dallas raises EVT_AIN_MOVIE_END at every
+        // cinematic end, and ctr-gated second branches
+        // (L6 script68 end_level at ctr==1, L10 script40)
+        // need the second firing; dedupe only while a
+        // firing is still pending. ScriptFires counts at
+        // schedule
         // time so ScriptActionCtr guards in later scripts
         // (L4 mercenary intro ctr_032) read the completed
         // execution when they run after the due time.
@@ -1473,7 +1479,7 @@ namespace GameMod
                 if (a.Route != "movie_end" ||
                     (!a.ConsumerActive && !IsDoorOp(a)) ||
                     a.RootName != targetName ||
-                    store.MovieEndsScheduled.Contains(
+                    store.MovieEndPending.ContainsKey(
                         a.RootScript) ||
                     roots.Contains(a.RootScript))
                     continue;
@@ -5079,6 +5085,37 @@ namespace GameMod
                 Debug.Log(kTag + " reactor start failed " +
                     "(fail open): " + ex.Message);
             }
+            // Scripted vehicle actors (Dec 29 boss-end):
+            // untyped Dallas locomotion/cinematic targets
+            // (omit-as-vehicle gnames) get a real graft
+            // entity at their placed pos so follow-path
+            // goal_uid chains can fire. Typed ENEMY/
+            // BUILDING targets keep their consumers.
+            try
+            {
+                var ensured = new HashSet<string>();
+                foreach (D3Sidecar.ScriptStateActionRecord a
+                         in s_actions)
+                {
+                    if ((a.Op != "ai_follow_path_simple" &&
+                         a.Op != "ai_follow_path" &&
+                         a.Op != "cinematic") ||
+                        a.TargetKind != "object" ||
+                        a.TargetType != null ||
+                        a.TargetName == null ||
+                        !a.HasTargetPos ||
+                        !ensured.Add(a.TargetName))
+                        continue;
+                    D3Reactors.EnsureScriptedActor(
+                        a.TargetName, a.TargetGname,
+                        a.TargetPos);
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " scripted actor ensure " +
+                    "failed (fail open): " + ex.Message);
+            }
             // EVT_CREATED roots fire now (Dec 23 2026 L4
             // upload): placed objects are created at level
             // load, so their INIT scripts run before
@@ -6660,6 +6697,7 @@ namespace GameMod
                      a.Op == "save_handle" ||
                      a.Op == "ai_follow_path_simple" ||
                      a.Op == "ai_follow_path" ||
+                     a.Op == "ai_pick_up_object" ||
                      a.Op == "ai_set_target" ||
                      a.Op == "ai_goto_object" ||
                      a.Op == "delete" ||
@@ -10622,18 +10660,34 @@ namespace GameMod
                         continue;
                     D3Reactors.Entity e =
                         D3Reactors.ByName(a.TargetName);
-                    if (e == null || e.BossMode != 0 ||
+                    if (e == null ||
                         e.AnimGuards == null ||
                         e.AnimGuards.Length == 0)
                         continue;
-                    if (Vector3.Distance(playerPos, e.Pos)
+                    float bossShields;
+                    if (s_store == null ||
+                        !s_store.Shields.TryGetValue(
+                            e.Name, out bossShields))
+                        bossShields = e.InitialShields;
+                    // Dec 29 boss-end: death anim is not
+                    // idle. This heal re-woke the boss
+                    // 0.2 s into fake death (frame
+                    // 168.263) after stock Destroyable
+                    // death had destroyed its GameObject.
+                    if (!D3Reactors.BossHealAllowed(
+                            e.BossMode, e.DeathStage,
+                            e.AnimTarget, bossShields))
+                        continue;
+                    Vector3 bossPos = e.Go != null
+                        ? e.Go.transform.position : e.Pos;
+                    if (Vector3.Distance(playerPos, bossPos)
                         > 90f)
                         continue;
                     Debug.Log(kTag + " consumed cinematic" +
                         " heal: root " + a.RootScript +
                         " target " + a.TargetName +
                         " idle on load; waking (player " +
-                        Vector3.Distance(playerPos, e.Pos)
+                        Vector3.Distance(playerPos, bossPos)
                             .ToString("F0") + " m).");
                     foreach (D3Sidecar
                                  .ScriptStateActionRecord b
@@ -12618,6 +12672,21 @@ namespace GameMod
                             D3Reactors.FollowPath(
                                 a.TargetName, a.PathName, gid))
                             return true;
+                        // Scripted vehicle actor (Dec 29
+                        // boss-end): untyped locomotion
+                        // target rides the graft-entity
+                        // rail; arrival fires goal_uid.
+                        if (a.TargetKind == "object" &&
+                            a.TargetType == null &&
+                            a.TargetName != null &&
+                            a.HasTargetPos &&
+                            D3Reactors.EnsureScriptedActor(
+                                a.TargetName,
+                                a.TargetGname,
+                                a.TargetPos) &&
+                            D3Reactors.FollowPath(
+                                a.TargetName, a.PathName, gid))
+                            return true;
                         if (a.TargetKind == "saved_handle")
                             return D3Vehicles.FollowPath(
                                 a.TargetSlot, a.PathName, gid);
@@ -12674,6 +12743,50 @@ namespace GameMod
                             a.TargetName + " kind " +
                             a.TargetKind +
                             " no identity; recorded only.");
+                        return true;
+                    }
+                    case "ai_pick_up_object":
+                    {
+                        // Dec 29 boss-end: event actor
+                        // grabs the target object (tug
+                        // picks up the crashed Phoenix).
+                        // Parent world-preserving under
+                        // the event identity's entity so
+                        // the escape path carries it.
+                        GameObject child =
+                            D3Reactors.GoForName(
+                                a.TargetName) ??
+                            DoorActorProps.FindByName(
+                                a.TargetName);
+                        GameObject parent = pending !=
+                                null &&
+                            pending.EventIdentity != null
+                            ? D3Reactors.GoForName(
+                                pending.EventIdentity)
+                            : null;
+                        if (child == null ||
+                            parent == null ||
+                            child == parent)
+                        {
+                            Debug.Log(kTag +
+                                " ai_pick_up_object " +
+                                a.TargetName + " by " +
+                                (pending == null ? "?"
+                                    : pending
+                                        .EventIdentity) +
+                                " unbound child=" +
+                                (child != null) +
+                                " parent=" +
+                                (parent != null) +
+                                "; recorded.");
+                            return true;
+                        }
+                        child.transform.SetParent(
+                            parent.transform, true);
+                        Debug.Log(kTag +
+                            " ai_pick_up_object " +
+                            a.TargetName + " parented to " +
+                            pending.EventIdentity + ".");
                         return true;
                     }
                     case "ai_set_target":
