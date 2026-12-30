@@ -1850,6 +1850,10 @@ namespace GameMod
             // matcen identity (route "matcen_create").
             public int HandlerTimerId = -1;
             public string HandlerKind; // level|object
+            // Dec 29 2026 L5 exit-timer class: flattened
+            // timer-chain identity (extra.chain_id); null on
+            // pre-fix sidecars (no cancel, old behaviour).
+            public string ChainId;
             public DelayExprRecord DelayExpr;
             public DelayExprRecord ValueExpr;
             public DelayExprRecord FormatArgValueExpr;
@@ -8933,6 +8937,10 @@ namespace GameMod
                     if (GetNullableString(extra, "room_name",
                             out roomName))
                         action.RoomName = roomName;
+                    string chainId;
+                    if (GetNullableString(extra, "chain_id",
+                            out chainId))
+                        action.ChainId = chainId;
                     int extraPortal, extraRoomNum;
                     if (GetNullableInt(extra, "portal",
                             out extraPortal))
