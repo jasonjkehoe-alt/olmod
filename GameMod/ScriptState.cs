@@ -11766,6 +11766,7 @@ namespace GameMod
             public float Deadline;
             public bool Land;
             public bool Logged;
+            public bool Redriven;
         }
         private static readonly List<AttachJob> s_attachJobs =
             new List<AttachJob>();
@@ -11789,6 +11790,27 @@ namespace GameMod
             float reachM)
         {
             return distM <= reachM;
+        }
+        // Pure (verifier) Dec 30 boss-orient: pickup
+        // drive destination hovers inside reach above
+        // the child (ship grabs from above; child then
+        // hangs below the actor on the escape rail).
+        // Land jobs drive to the child itself.
+        internal static Vector3 AttachDriveDest(
+            Vector3 childPos, float reachM, bool land)
+        {
+            if (land) return childPos;
+            return childPos + Vector3.up *
+                (reachM * 0.8f);
+        }
+        // Re-drive a stalled rail actor only while it is
+        // still in the pickup area; once a Dallas escape
+        // path has carried it away, do not fight the
+        // script chain by flying it back.
+        internal static bool AttachRedriveAllowed(
+            float distM, float reachM)
+        {
+            return distM > reachM && distM <= 30f;
         }
         internal const float kPickupReachM = 6f;
         internal const float kLandReachM = 4f;
@@ -11847,10 +11869,15 @@ namespace GameMod
                 veh.Root.transform == actor)
                 D3Vehicles.GotoObject(veh, dest, -1);
             // Scripted-actor rail (Covert/tug/rescue):
-            // D3Reactors locomotion owns path following;
-            // the job tick parents on arrival. If the
-            // rail is not moving the actor, deadline
-            // logs loud instead of fake-parenting.
+            // Dec 30 boss-orient -- actually drive the
+            // rail entity to the destination. Before,
+            // this did nothing and assumed a Dallas path
+            // was still moving the actor; the L6 tug had
+            // already completed its path 13.6 m above the
+            // Phoenix, so the pickup job waited forever
+            // and the escape path left without the ship.
+            D3Reactors.DriveToTransform(actor, dest,
+                label);
         }
         private static void TickAttachJobs()
         {
@@ -11889,12 +11916,38 @@ namespace GameMod
                         "no teleport).");
                     s_attachJobs.RemoveAt(i);
                 }
-                else if (!j.Logged)
+                else
                 {
-                    j.Logged = true;
-                    Debug.Log(kTag + " attach job " +
-                        j.Label + " locomoting dist=" +
-                        dist.ToString("F2") + "m.");
+                    // Rail actor stalled short of reach
+                    // (path completed early / superseded):
+                    // re-drive while still in the area.
+                    if (D3Reactors.IsRailActor(j.Actor) &&
+                        D3Reactors.RailIdle(j.Actor) &&
+                        AttachRedriveAllowed(dist,
+                            j.ReachM))
+                    {
+                        DriveActorTo(j.Actor,
+                            AttachDriveDest(
+                                j.Child.position,
+                                j.ReachM, j.Land),
+                            j.Label);
+                        if (!j.Redriven)
+                        {
+                            j.Redriven = true;
+                            Debug.Log(kTag +
+                                " attach job " + j.Label +
+                                " rail idle dist=" +
+                                dist.ToString("F2") +
+                                "m; re-drive to child.");
+                        }
+                    }
+                    if (!j.Logged)
+                    {
+                        j.Logged = true;
+                        Debug.Log(kTag + " attach job " +
+                            j.Label + " locomoting dist=" +
+                            dist.ToString("F2") + "m.");
+                    }
                 }
             }
         }
@@ -11914,7 +11967,8 @@ namespace GameMod
                 return true;
             }
             DriveActorTo(actor,
-                land ? child.position : child.position,
+                AttachDriveDest(child.position, reachM,
+                    land),
                 label);
             s_attachJobs.Add(new AttachJob
             {

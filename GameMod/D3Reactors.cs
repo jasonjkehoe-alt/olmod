@@ -113,6 +113,9 @@ namespace GameMod
             public bool HasSmooth;
             public Quaternion SmoothRot;
             public bool HasSmoothRot;
+            // Dec 30 boss-orient: metres fallen in the
+            // current death stage (floorless cap).
+            public float DeathFallenM;
         }
 
         // Pure (verifier): next anim-frame guard above the
@@ -593,10 +596,33 @@ namespace GameMod
                 e.Rose = false;
                 SetAnimState(name, true);
                 PlayBossCycle(e);
+                // Reveal orientation proof in log: placed
+                // forward vs player (D3 intro keeps placed
+                // orient; AIGame HM_INTRO_CUTSCENE sets no
+                // orient). dot ~+1 = facing the player.
+                Vector3 fwd = e.Go != null
+                    ? e.Go.transform.forward : Vector3.zero;
+                PlayerShip wakeShip =
+                    GameManager.m_player_ship;
+                Vector3 toPlayer = wakeShip != null &&
+                    e.Go != null
+                    ? wakeShip.transform.position -
+                        e.Go.transform.position
+                    : Vector3.zero;
+                toPlayer.y = 0f;
+                Vector3 flatFwd = new Vector3(
+                    fwd.x, 0f, fwd.z);
+                float facingDot =
+                    flatFwd.sqrMagnitude > 0.01f &&
+                    toPlayer.sqrMagnitude > 0.01f
+                    ? Vector3.Dot(flatFwd.normalized,
+                        toPlayer.normalized) : 0f;
                 Debug.Log(kTag + " " + name +
                     " WAKE intro cutscene dur=" +
                     e.BossDur + "s frame=" + e.AnimFrame +
-                    " glow ON (AIN_MOVIE_START).");
+                    " glow ON (AIN_MOVIE_START) fwd=" +
+                    fwd + " facingPlayerDot=" +
+                    facingDot.ToString("F2") + ".");
             }
             catch (Exception ex)
             {
@@ -612,6 +638,41 @@ namespace GameMod
             float velY, float dt)
         {
             return velY - 9.8f * dt;
+        }
+
+        // Pure (verifier) Dec 30 boss-orient decisions.
+        // D3 ABOUT_TO_FAKE_DEATH / ABOUT_TO_DIE travel to
+        // a landed death pos before the death anim plays
+        // (AIGame.cpp DetermineDeathPos + HF_LANDED); our
+        // corpse played the anim where it was killed, in
+        // the air (Jason Dec 30 flight, second death).
+        // Death mode (4) therefore falls under gravity
+        // until the floor stop; living modes never do.
+        internal static bool BossDeathFallAllowed(
+            int bossMode, int deathStage, bool grounded)
+        {
+            return bossMode == 4 && deathStage > 0 &&
+                !grounded;
+        }
+        // Rest height above the floor hit: collider
+        // bottom (pos.y - size.y/4) on the floor.
+        internal static float BossRestOffsetY(float sizeY)
+        {
+            return Math.Max(0.25f, sizeY) * 0.25f;
+        }
+        // Floorless safety: stop falling (hover, loud
+        // log) rather than drop out of the level if no
+        // floor ray ever hits (pit/lava death).
+        internal static bool BossFallCapped(float fallenM)
+        {
+            return fallenM >= 40f;
+        }
+        // Silent rail gid: attach-locomotion drive must
+        // not broadcast a Dallas goal-complete.
+        internal const int kSilentDriveGid = -1000;
+        internal static bool DriveCompletionSilent(int gid)
+        {
+            return gid == kSilentDriveGid;
         }
 
         private static readonly List<Entity> s_entities =
@@ -772,14 +833,27 @@ namespace GameMod
             return outList;
         }
 
-        // Rotation: raw D3 3x3 matrix rows are right/up/forward
-        // in D3 coords (x right, y up, z forward); Overload/
-        // Unity is x right, y up, z forward with mirrored
-        // handedness in the converter position map, so the
-        // forward row negates. Control: L5 reactors are
-        // yaw-only (up row ~[0,1,0]); yaw sign is the only
-        // degree that matters and flight verdict is owed
-        // (earmark). Identity when absent/malformed.
+        // Rotation: converter 3x3 rows are right/up/forward
+        // ALREADY in Overload space (same convention the
+        // door-graft mirrors and vehicle templates consume
+        // directly). Dec 30 boss-orient flight: negating
+        // the forward row flipped the L6 boss 180 degrees
+        // -- door opened on its back, combat LookRotation
+        // then turned it to the player. Sidecar proof:
+        // boss forward row points at the boss door; the
+        // negated row points away. Identity when absent/
+        // malformed.
+        // Pure (verifier): forward row of the converter
+        // 3x3, as-is. Dec 30 boss-orient: this row was
+        // negated, flipping every building_graft entity
+        // 180 degrees (L6 boss revealed back-to-player).
+        internal static Vector3 ForwardFromMatrixRows(
+            float[] rot)
+        {
+            if (rot == null || rot.Length < 9)
+                return Vector3.zero;
+            return new Vector3(rot[6], rot[7], rot[8]);
+        }
         internal static Quaternion RotationFromMatrix(
             JArray rot)
         {
@@ -802,10 +876,10 @@ namespace GameMod
                 var up = new Vector3(
                     rot[3].Value<float>(), rot[4].Value<float>(),
                     rot[5].Value<float>());
-                var fwd = new Vector3(
-                    -rot[6].Value<float>(),
-                    -rot[7].Value<float>(),
-                    -rot[8].Value<float>());
+                float[] rows = new float[9];
+                for (int ri = 0; ri < 9; ri++)
+                    rows[ri] = rot[ri].Value<float>();
+                var fwd = ForwardFromMatrixRows(rows);
                 if (fwd.sqrMagnitude < 0.5f ||
                     up.sqrMagnitude < 0.5f)
                     return Quaternion.identity;
@@ -1368,6 +1442,54 @@ namespace GameMod
             return true;
         }
 
+        // Dec 30 boss-orient attach locomotion: drive a
+        // scripted-actor rail entity to a single point
+        // (ai_pick_up_object / land). Before this,
+        // DriveActorTo did nothing for rail actors --
+        // the tug stopped at its last path node 13.6 m
+        // above the Phoenix, the attach job waited, and
+        // the escape path left without it (Jason flight
+        // log: pickup queued, never parented). Silent
+        // completion: no Dallas goal-complete broadcast.
+        internal static bool DriveToTransform(
+            Transform actor, Vector3 dest, string label)
+        {
+            Entity e = null;
+            foreach (Entity x in s_entities)
+                if (x.Go != null &&
+                    x.Go.transform == actor)
+                    e = x;
+            if (e == null || e.Deleted)
+                return false;
+            e.PathNodes = new Vector3[] { dest };
+            e.PathIndex = 0;
+            e.PathGid = kSilentDriveGid;
+            e.Following = true;
+            e.GravityOn = false;
+            Debug.Log(kTag + " drive_to " + e.Name +
+                " -> " + dest + " (" + label +
+                ", speed " + e.PathSpeed + " m/s).");
+            return true;
+        }
+        internal static bool IsRailActor(Transform actor)
+        {
+            if (actor == null) return false;
+            foreach (Entity x in s_entities)
+                if (x.Go != null &&
+                    x.Go.transform == actor)
+                    return true;
+            return false;
+        }
+        internal static bool RailIdle(Transform actor)
+        {
+            if (actor == null) return false;
+            foreach (Entity x in s_entities)
+                if (x.Go != null &&
+                    x.Go.transform == actor)
+                    return !x.Following;
+            return false;
+        }
+
         internal static bool SetPathSpeed(
             string name, float speedMS)
         {
@@ -1610,9 +1732,12 @@ namespace GameMod
                                 " path complete gid " +
                                 e.PathGid + " at " +
                                 target + ".");
-                            ScriptState
-                                .OnGoalCompleteExternal(
-                                    e.PathGid, e.Name, 16);
+                            if (!DriveCompletionSilent(
+                                    e.PathGid))
+                                ScriptState
+                                    .OnGoalCompleteExternal(
+                                        e.PathGid, e.Name,
+                                        16);
                         }
                     }
                     else
@@ -1676,6 +1801,82 @@ namespace GameMod
                         pos.y += dy;
                     }
                     e.Go.transform.position = pos;
+                }
+                // Dec 30 boss-orient corpse gravity:
+                // death-anim boss falls to the floor and
+                // lays there (D3 landed death pos), instead
+                // of playing the anim in mid-air where it
+                // was killed. Same floor ray as the Dallas
+                // gravity block above (Level/Door layers,
+                // own Destroyable layer excluded).
+                if (e.AnimGuards != null &&
+                    e.AnimGuards.Length > 0 &&
+                    BossDeathFallAllowed(e.BossMode,
+                        e.DeathStage, e.Grounded))
+                {
+                    if (BossFallCapped(e.DeathFallenM))
+                    {
+                        e.Grounded = true;
+                        e.VelY = 0f;
+                        Debug.Log(kTag + " " + e.Name +
+                            " death fall capped at " +
+                            e.DeathFallenM.ToString("F1") +
+                            "m, no floor hit; corpse " +
+                            "holds (fail loud).");
+                    }
+                    else
+                    {
+                        e.VelY = GravityStep(e.VelY, dt);
+                        float dy = e.VelY * dt;
+                        float half = Math.Max(0.25f,
+                            e.Size.y * 0.25f);
+                        RaycastHit hit;
+                        float castDist = e.Size.y * 0.5f +
+                            Math.Abs(dy) + 0.05f;
+                        if (dy < 0f && Physics.Raycast(
+                                pos + Vector3.up * half,
+                                Vector3.down, out hit,
+                                castDist,
+                                (1 << 14) | (1 << 17),
+                                QueryTriggerInteraction
+                                    .Ignore))
+                        {
+                            pos.y = hit.point.y +
+                                BossRestOffsetY(e.Size.y);
+                            e.VelY = 0f;
+                            e.Grounded = true;
+                            e.SmoothTarget = pos;
+                            e.SmoothSpeed = Math.Max(
+                                e.HasSmooth
+                                    ? e.SmoothSpeed : 0f,
+                                SmoothSpeedFor(4f));
+                            e.HasSmooth = true;
+                            Debug.Log(kTag + " " + e.Name +
+                                " death fall floor stop " +
+                                "at y=" +
+                                pos.y.ToString("0.0") +
+                                " fallen=" +
+                                e.DeathFallenM
+                                    .ToString("F1") +
+                                "m (hit " +
+                                hit.collider.name +
+                                " layer " +
+                                hit.collider.gameObject
+                                    .layer + ").");
+                        }
+                        else
+                        {
+                            pos.y += dy;
+                            e.DeathFallenM += Math.Abs(dy);
+                            e.SmoothTarget = pos;
+                            e.SmoothSpeed = Math.Max(
+                                e.HasSmooth
+                                    ? e.SmoothSpeed : 0f,
+                                SmoothSpeedFor(
+                                    Math.Abs(e.VelY)));
+                            e.HasSmooth = true;
+                        }
+                    }
                 }
                 // Dec 29 2026 boss activation tick.
                 if (e.AnimGuards != null &&
@@ -1876,6 +2077,14 @@ namespace GameMod
                         e.BossMode = 4;
                         e.AnimTarget = next;
                         e.DeathStage++;
+                        // Corpse gravity starts clean each
+                        // stage (fake + final): no carried
+                        // rise/charge velocity, not grounded
+                        // until the floor stop lands it.
+                        e.VelY = 0f;
+                        e.BossVel = Vector3.zero;
+                        e.Grounded = false;
+                        e.DeathFallenM = 0f;
                         float cycle = (next -
                             e.AnimFrame) /
                             Math.Max(0.1f, e.AnimFps);
@@ -1948,6 +2157,9 @@ namespace GameMod
                                         .NowExternal());
                                 e.AttackTimer = 1.5f;
                                 PlayBossCycle(e);
+                                e.Grounded = false;
+                                e.VelY = 0f;
+                                e.DeathFallenM = 0f;
                                 e.BossVel = new Vector3(
                                     0f, 40f * 0.2f, 0f);
                                 e.DestroyedVisualApplied =
