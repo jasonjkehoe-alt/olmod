@@ -29,9 +29,10 @@ namespace GameMod
     // press detonate after grace, player death, level
     // start/load. VR/MP: no camera steal, aim-steer
     // fallback stands (named earmark). Pilot state is
-    // never saved; StartLevel clears it. Mouse steering
-    // is a named earmark (AnalogValue only; mouse raw is
-    // captured-and-zeroed so the ship stays frozen).
+    // never saved; StartLevel clears it. Mouse/gyro
+    // steering (Dec 30, Jason: gyro-as-mouse could not
+    // steer): cc_mouse_raw is captured BEFORE zeroing
+    // and steers the missile; ship stays frozen.
 
     // Plain pure core (harness-loadable, no Unity fields).
     internal static class D3GuidedPilotCore
@@ -65,6 +66,34 @@ namespace GameMod
             if (v < -1f) v = -1f;
             if (dt < 0f) dt = 0f;
             return v * rate * dt;
+        }
+
+        // Mouse/gyro steer (Dec 30): raw mouse units to
+        // degrees, clamped per capture so a flick cannot
+        // snap the missile. Named tuning sensitivity;
+        // first-input log in CaptureInput calibrates the
+        // raw unit scale from Jason's flight log.
+        public const float kMouseDegPerUnit = 0.15f;
+        public const float kMouseMaxDegPerCapture = 12f;
+        public static float MouseSteerDeg(float raw)
+        {
+            float deg = raw * kMouseDegPerUnit;
+            if (deg > kMouseMaxDegPerCapture)
+                deg = kMouseMaxDegPerCapture;
+            if (deg < -kMouseMaxDegPerCapture)
+                deg = -kMouseMaxDegPerCapture;
+            return deg;
+        }
+        // Mouse right = yaw right; mouse up (raw y
+        // positive in Unity convention) = nose up =
+        // negative pitch in +pitch-down convention.
+        public static float MouseYawDeg(float rawX)
+        {
+            return MouseSteerDeg(rawX);
+        }
+        public static float MousePitchDeg(float rawY)
+        {
+            return -MouseSteerDeg(rawY);
         }
 
         public static bool TimeoutDue(float elapsedS)
@@ -119,6 +148,11 @@ namespace GameMod
         internal static float s_pitch;
         internal static float s_yaw;
         internal static float s_roll;
+        // Accumulated mouse/gyro degrees since last
+        // FixedTick consumed them.
+        private static float s_mousePitchDeg;
+        private static float s_mouseYawDeg;
+        private static bool s_mouseLogged;
 
         internal static bool IsPiloting(Projectile proj)
         {
@@ -172,6 +206,8 @@ namespace GameMod
                         ship.c_camera_transform.up)
                     : proj.transform.rotation;
                 s_pitch = s_yaw = s_roll = 0f;
+                s_mousePitchDeg = s_mouseYawDeg = 0f;
+                s_mouseLogged = false;
                 if (ship.c_cockpit != null)
                 {
                     s_cockpitWasActive =
@@ -229,6 +265,7 @@ namespace GameMod
             s_cockpitHidden = false;
             s_proj = null;
             s_pitch = s_yaw = s_roll = 0f;
+            s_mousePitchDeg = s_mouseYawDeg = 0f;
             if (s_driver != null)
             {
                 UnityEngine.Object.Destroy(s_driver);
@@ -282,9 +319,11 @@ namespace GameMod
                 return;
             float dt = Time.fixedDeltaTime;
             float pitchDeg = D3GuidedPilotCore.SteerDeg(
-                0, s_pitch, dt);
+                0, s_pitch, dt) + s_mousePitchDeg;
             float yawDeg = D3GuidedPilotCore.SteerDeg(
-                1, s_yaw, dt);
+                1, s_yaw, dt) + s_mouseYawDeg;
+            s_mousePitchDeg = 0f;
+            s_mouseYawDeg = 0f;
             float rollDeg = D3GuidedPilotCore.SteerDeg(
                 2, s_roll, dt);
             if (pitchDeg != 0f || yawDeg != 0f ||
@@ -351,6 +390,25 @@ namespace GameMod
                 CCInput.TURN_LEFT, CCInput.TURN_RIGHT);
             s_roll = Controls.AnalogValue(
                 CCInput.ROLL_LEFT, CCInput.ROLL_RIGHT);
+            // Mouse/gyro (Dec 30): capture raw BEFORE
+            // zeroing; gyro-as-mouse arrives here, not
+            // in AnalogValue stick axes.
+            Vector2 mouse = ship.c_player.cc_mouse_raw;
+            if (mouse.x != 0f || mouse.y != 0f)
+            {
+                s_mouseYawDeg +=
+                    D3GuidedPilotCore.MouseYawDeg(mouse.x);
+                s_mousePitchDeg +=
+                    D3GuidedPilotCore.MousePitchDeg(mouse.y);
+                if (!s_mouseLogged)
+                {
+                    s_mouseLogged = true;
+                    Debug.Log(kTag + " mouse steer first" +
+                        " raw=(" + mouse.x + "," +
+                        mouse.y + ") deg_per_unit=" +
+                        D3GuidedPilotCore.kMouseDegPerUnit);
+                }
+            }
             ship.c_player.cc_turn_vec = Vector3.zero;
             ship.c_player.cc_move_vec = Vector3.zero;
             ship.c_player.cc_mouse_raw = Vector2.zero;

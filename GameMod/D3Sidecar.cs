@@ -595,6 +595,12 @@ namespace GameMod
             public float BurnTickS;
             public float BurnDpsGeneric;
             public float BurnDpsPlayer;
+            // Dec 30 2026 Black Shark gravity well:
+            // weapon-page gravity_time (s) + gravity_size
+            // (D3 units, parsed to metres x0.2). Zero on
+            // every other identity / older sidecar.
+            public float GravityTimeS;
+            public float GravitySizeM;
         }
 
         // gunboy section (Wave 3 rest): countermeasure
@@ -7069,6 +7075,16 @@ namespace GameMod
                     if (GetNonNegativeFloat(page,
                             "explode_time", out explodeTimeVal))
                         explodeTime = explodeTimeVal;
+                    // Black Shark gravity (Dec 30): lenient,
+                    // absent = no well, never a refusal.
+                    float gravityTime = 0f, gravitySizeM = 0f;
+                    float gravityVal;
+                    if (GetNonNegativeFloat(page,
+                            "gravity_time", out gravityVal))
+                        gravityTime = gravityVal;
+                    if (GetNonNegativeFloat(page,
+                            "gravity_size", out gravityVal))
+                        gravitySizeM = gravityVal * 0.2f;
                     float pageAlpha = 1f;
                     float alphaVal;
                     if (GetNonNegativeFloat(page, "alpha",
@@ -7179,6 +7195,8 @@ namespace GameMod
                         ExplodeImage = GetString(page,
                             "explode_image"),
                         ExplodeTimeS = explodeTime,
+                        GravityTimeS = gravityTime,
+                        GravitySizeM = gravitySizeM,
                         FireSoundName = fireSound,
                         FireSoundFile = fireSoundFile,
                         FireSoundVolume = fireSoundVol,
