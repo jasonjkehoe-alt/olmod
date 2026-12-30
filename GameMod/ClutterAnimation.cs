@@ -93,6 +93,25 @@ namespace GameMod
                 {
                     if (!inst.HasPos)
                         continue;
+                    // Dec 30 ghost double: anim-guard
+                    // building grafts (boss class) are
+                    // posed by D3Reactors (cycle/death/
+                    // revive). Cycling them here too
+                    // wrote two poses to the same
+                    // moving_sm children at different
+                    // phases -- Jason: two bosses
+                    // glitching fast. Owner wins.
+                    if (D3Reactors.AnimGuardOwnsCycleAt(
+                            rec.Gname, inst.Pos))
+                    {
+                        Debug.Log("[ClutterAnimation] " +
+                            rec.Gname + " instance " +
+                            inst.Name + " owned by " +
+                            "anim-guard driver; clutter " +
+                            "cycle skipped (single pose " +
+                            "writer).");
+                        continue;
+                    }
                     expected++;
                     Transform root = FindCarrierRoot(rec, inst.Pos,
                         usedRoots);
