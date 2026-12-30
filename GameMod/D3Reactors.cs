@@ -70,6 +70,7 @@ namespace GameMod
             public float AnimHoldUntil;
             public int DeathStage;
             public Vector3[] PathNodes;
+            public Quaternion[] PathRots;
             public int PathIndex;
             public int PathGid = -1;
             public float PathSpeed = 4f;
@@ -592,6 +593,7 @@ namespace GameMod
                     return;
                 e.BossMode = 1;
                 e.BossTimer = 0f;
+                D3BossWaveE.OnBossWake(e);
                 e.BossDur = durS > 0f ? durS : 14f;
                 e.Rose = false;
                 SetAnimState(name, true);
@@ -1096,6 +1098,7 @@ namespace GameMod
                 s_driver = new GameObject("D3ReactorsDriver");
                 s_driver.AddComponent<D3ReactorsDriver>();
             }
+            D3BossWaveE.OnLevelStart();
         }
 
         // Lit state (Dec 25 2026): graft materials clear
@@ -1432,6 +1435,7 @@ namespace GameMod
                 return true;
             }
             e.PathNodes = nodes;
+            e.PathRots = D3Vehicles.PathRotations(pathName);
             e.PathIndex = 0;
             e.PathGid = gid;
             e.Following = true;
@@ -1661,6 +1665,8 @@ namespace GameMod
                 tag.CustomName = name;
                 tag.Gname = gname;
                 tag.Role = "scripted_actor";
+                e.PathSpeed =
+                    D3BossWaveE.ActorSpeedMs(gname);
                 s_entities.Add(e);
                 if (s_driver == null)
                 {
@@ -1753,6 +1759,17 @@ namespace GameMod
                     }
                     pos = e.HasSmooth ? e.SmoothTarget
                         : e.Go.transform.position;
+                    // Wave E tug/actor rotation: D3 path
+                    // node fvec/uvec orientation, slerped
+                    // toward the segment end node.
+                    if (e.PathRots != null &&
+                        e.PathIndex < e.PathRots.Length)
+                    {
+                        e.SmoothRot = e.PathRots[
+                            Math.Min(e.PathIndex,
+                                e.PathRots.Length - 1)];
+                        e.HasSmoothRot = true;
+                    }
                 }
                 if (e.GravityOn && !e.Grounded)
                 {
@@ -1947,8 +1964,11 @@ namespace GameMod
                             shieldsNow, e.InitialShields);
                         // Charge the player (melee
                         // faster; death-charge fastest).
-                        float speed = e.BossMode == 3
-                            ? 9f : cmode == 1 ? 7f : 5f;
+                        float speed = D3BossWaveE
+                            .BossChargeSpeedMs(
+                                e.BossMode, cmode);
+                        D3BossWaveE.BossTick(e,
+                            shieldsNow, dt);
                         if (dist > BossMeleeRangeM() * 0.7f)
                         {
                             Vector3 step = to / Math.Max(
@@ -1981,6 +2001,7 @@ namespace GameMod
                             if (BossMeleeHitAllowed(dist))
                             {
                                 e.AttackTimer = 1.2f;
+                                D3BossWaveE.OnBossMelee(e);
                                 ship.ApplyDamage(
                                     new DamageInfo
                                     {
@@ -2003,30 +2024,14 @@ namespace GameMod
                                          BossLosClear(pos,
                                              playerPos)))
                             {
-                                // Ranged: Joshbot guns
-                                // abstracted as a bolt
-                                // hit with travel-time
-                                // telegraph log; real
-                                // Joshbot launch/taunt/
-                                // wall-hit named earmark.
+                                // Wave E: visible
+                                // HumonBarf blob projectile
+                                // (real D3 model/speed/
+                                // damage), not the abstract
+                                // gated instant hit.
                                 e.AttackTimer = 2.0f;
-                                ship.ApplyDamage(
-                                    new DamageInfo
-                                    {
-                                        damage = 6f,
-                                        owner = e.Go,
-                                        pos = playerPos,
-                                        type = DamageType
-                                            .GENERIC,
-                                        weapon = ProjPrefab
-                                            .none
-                                    });
-                                Debug.Log(kTag + " " +
-                                    e.Name + " RANGED hit" +
-                                    " dist=" +
-                                    dist.ToString("F1") +
-                                    "m dmg=6 los=clear" +
-                                    " (Joshbot earmark).");
+                                D3BossWaveE.FireBlob(e, pos,
+                                    playerPos);
                             }
                             else e.AttackTimer = 0.5f;
                         }

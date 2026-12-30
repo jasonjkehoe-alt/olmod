@@ -6750,6 +6750,10 @@ namespace GameMod
                     // play_anim_active_count = 0).
                     D3Reactors.OnCinematicStart(
                         a.TargetName, dur);
+                    // Wave E: cinematic camera path
+                    // (general derivation, logged).
+                    D3BossWaveE.StartCinematic(a.Fn,
+                        a.Args, a.TargetName, dur);
                     List<int> movieRoots = ScriptStateCore
                         .ScheduleMovieEnds(s_store, s_actions,
                             a.TargetName, Now(), dur);

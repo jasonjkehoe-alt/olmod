@@ -798,15 +798,22 @@ namespace GameMod
                     texIndex);
         }
 
+        // Wave E (Jason Dec 30 backlog): weapon banner
+        // ungated from F3 -- the stock weapon-select
+        // banner (bar + text) always draws, F3 open or
+        // closed, so a weapon switch is never silent.
+        // Pure decision for the harness.
+        internal static bool BannerDrawn(bool f3Open)
+        {
+            return true;
+        }
+
         public static void DrawBannerBarGate(Vector2 pos,
             float w, float h, float middle, Color c,
             int texIndex)
         {
-            // Weapon-select banner bar (panel label
-            // duplicate while the D3 HUD is open).
-            if (!SuppressNow())
-                UIManager.DrawQuadBarHorizontal(pos, w, h,
-                    middle, c, texIndex);
+            UIManager.DrawQuadBarHorizontal(pos, w, h,
+                middle, c, texIndex);
         }
 
         public static void DrawBannerTextGate(
@@ -814,9 +821,37 @@ namespace GameMod
             float scale, StringOffset so, Color c1,
             float maxWidth)
         {
-            if (!SuppressNow())
-                ui.DrawStringSmallOverrideAlpha(s, pos,
-                    scale, so, c1, maxWidth);
+            ui.DrawStringSmallOverrideAlpha(s, pos,
+                scale, so, c1, maxWidth);
+        }
+
+        // Wave E key plaques full-bleed: plaque art
+        // (key_level0/builders/collectors/priests) is a
+        // full-bleed card, drawn at native aspect wider
+        // than the square icon slot instead of being
+        // squashed into it. Pure: returns
+        // {width, height} for icon slot + tex aspect.
+        internal static float[] KeyPlaqueSize(
+            float icon, float texAspect, bool isPlaque)
+        {
+            if (!isPlaque || texAspect <= 0f)
+                return new float[] { icon, icon };
+            // Plaque art is native square full-bleed
+            // card (128x128): draw it larger than the
+            // icon slot, edge-to-edge, aspect preserved
+            // -- not a small icon floating in the slot.
+            float h = icon * 1.35f;
+            float w = h * Math.Max(0.5f,
+                Math.Min(1.8f, texAspect));
+            return new float[] { w, h };
+        }
+
+        internal static bool IsKeyPlaque(string texName)
+        {
+            return texName == "key_level0" ||
+                   texName == "key_builders" ||
+                   texName == "key_collectors" ||
+                   texName == "key_priests";
         }
 
         // ---- driver tick ----
@@ -1830,6 +1865,7 @@ namespace GameMod
             public string Name;
             public string Label;
             public Texture2D Icon;
+            public string TexName;
             public int State; // KeyState: 0 grey, 1 held, 2 used
         }
 
@@ -1905,6 +1941,8 @@ namespace GameMod
                             Name = rec.D3Name,
                             Label = label,
                             Icon = icon,
+                            TexName = art != null
+                                ? art.Tex : null,
                             State = KeyState(!isPresent,
                                 gatesTotal, gatesDone),
                         });
@@ -2681,7 +2719,13 @@ namespace GameMod
                                 0.85f * s.ease)
                             : new Color(0.42f, 0.42f, 0.42f,
                                 0.55f * s.ease);
-                    GUI.DrawTexture(new Rect(x, y, icon, icon),
+                    float aspect = e.Icon.height > 0
+                        ? (float)e.Icon.width /
+                          e.Icon.height : 1f;
+                    float[] sz = KeyPlaqueSize(icon,
+                        aspect, IsKeyPlaque(e.TexName));
+                    GUI.DrawTexture(new Rect(
+                        x + icon - sz[0], y, sz[0], sz[1]),
                         e.Icon);
                 }
                 s_panelStyle.normal.textColor = e.State == 1

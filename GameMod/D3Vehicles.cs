@@ -39,6 +39,7 @@ namespace GameMod
             public string Name;
             public int Flags;
             public Vector3[] Nodes;
+            public Quaternion[] Rots;
         }
 
         internal class ProdDef
@@ -251,10 +252,17 @@ namespace GameMod
                             Flags = p["flags"] != null
                                 ? (int)p["flags"] : 0,
                             Nodes = new Vector3[nodes.Count],
+                            Rots = new Quaternion[nodes.Count],
                         };
                         for (int i = 0; i < nodes.Count; i++)
+                        {
+                            JObject node =
+                                (JObject)nodes[i];
                             def.Nodes[i] = JPos(
-                                ((JObject)nodes[i])["pos"]);
+                                node["pos"]);
+                            def.Rots[i] = NodeRotation(
+                                node);
+                        }
                         if (def.Name != null)
                             s_paths[def.Name] = def;
                     }
@@ -1055,6 +1063,40 @@ namespace GameMod
                 s_paths.TryGetValue(pathName, out path))
                 return path.Nodes;
             return null;
+        }
+
+        // Wave E: D3 path node orientation (fvec/uvec
+        // in sidecar paths[]) for rail actor rotation
+        // (tug speed/rotation D3-true). Identity when
+        // the node carries no orientation.
+        internal static Quaternion[] PathRotations(
+            string pathName)
+        {
+            PathDef path;
+            if (pathName != null &&
+                s_paths.TryGetValue(pathName, out path))
+                return path.Rots;
+            return null;
+        }
+
+        internal static Quaternion NodeRotation(
+            JObject node)
+        {
+            try
+            {
+                Vector3 f = JPos(node["fvec"]);
+                Vector3 u = JPos(node["uvec"]);
+                if (f.sqrMagnitude < 0.001f)
+                    return Quaternion.identity;
+                if (u.sqrMagnitude < 0.001f)
+                    u = Vector3.up;
+                return Quaternion.LookRotation(
+                    f.normalized, u.normalized);
+            }
+            catch (Exception)
+            {
+                return Quaternion.identity;
+            }
         }
 
         internal static bool GotoObject(Vector3 eventPos,
