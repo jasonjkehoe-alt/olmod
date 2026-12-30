@@ -112,8 +112,27 @@ namespace GameMod
         public static bool PriorityBypass(float distM,
             int targetVisible, float awakenDistM)
         {
-            float r = awakenDistM > kPriorityDistM
-                ? awakenDistM : kPriorityDistM;
+            return PriorityBypass(distM, targetVisible,
+                awakenDistM, 0f);
+        }
+        // Dec 29 2026 turret firing consumer: bypass
+        // radius is max(awaken, fire) -- a turret whose
+        // D3 weapon range exceeds its sight tier
+        // (Repeater Trainee awaken 80, fire 128; Pest
+        // awaken 80, fire 121) was visibility-queued
+        // inside its own fire range, target_visible
+        // stale 0, MaybeFire declining on the stock
+        // last-seen refire trap (L7 log: 32 declined
+        // probes, dist med 54 max 115, LOS clear).
+        // A bot that may legally fire this frame is
+        // never queued behind beyond-range bots.
+        public static bool PriorityBypass(float distM,
+            int targetVisible, float awakenDistM,
+            float fireDistM)
+        {
+            float r = kPriorityDistM;
+            if (awakenDistM > r) r = awakenDistM;
+            if (fireDistM > r) r = fireDistM;
             return targetVisible > 0 || distM <= r;
         }
         public static bool DeferAgeExpired(int ageFrames)
@@ -352,7 +371,8 @@ namespace GameMod
                         ship.transform.position);
                     if (PriorityBypass(dist,
                             bot.target_visible,
-                            bot.AI_awaken_dist))
+                            bot.AI_awaken_dist,
+                            bot.AI_fire_dist))
                         return false;
                 }
             }

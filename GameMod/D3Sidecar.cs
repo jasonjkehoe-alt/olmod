@@ -1002,6 +1002,16 @@ namespace GameMod
             // sidecars = EvaderDriver embedded census
             // table by gname (named earmark).
             public string ScriptClass;
+            // Dec 29 2026 turret submodel aim: D3 .oof
+            // $fov yaw/pitch submodel indices + pitch
+            // total traverse degrees + model name
+            // (ai.turret_aim, converter emission). Null
+            // on older sidecars = TurretAim embedded
+            // census table by gname.
+            public int? TurretYawSm;
+            public int? TurretPitchSm;
+            public float? TurretPitchFovDeg;
+            public string TurretModel;
         }
 
         // matcens[] record (contract section 4): pos plus the D3
@@ -12117,6 +12127,31 @@ namespace GameMod
                     return false;
                 }
                 ai.ScriptClass = (string)sc;
+            }
+            JObject ta = obj["turret_aim"] as JObject;
+            if (ta != null)
+            {
+                int ysm, psm;
+                float pfov;
+                if (!GetInt(ta, "yaw_sm", out ysm)
+                    || ysm < 0 || ysm > 64
+                    || !GetInt(ta, "pitch_sm", out psm)
+                    || psm < 0 || psm > 64
+                    || !GetFloat(ta, "pitch_fov_deg",
+                        out pfov)
+                    || pfov <= 0f || pfov > 360f)
+                {
+                    refusal = where +
+                        " ai.turret_aim malformed";
+                    return false;
+                }
+                ai.TurretYawSm = ysm;
+                ai.TurretPitchSm = psm;
+                ai.TurretPitchFovDeg = pfov;
+                JToken tm = ta["model"];
+                if (tm != null
+                    && tm.Type == JTokenType.String)
+                    ai.TurretModel = (string)tm;
             }
             rec = ai;
             return true;
