@@ -105,7 +105,7 @@ class Harness {
   // --- FPS/gates/boss regression (unchanged) ---
   float[] fp=Call(a,H,"FpsPos",0f,200f) as float[];
   Check("fps.pos",fp!=null&&Math.Abs(fp[0]+52f)<0.01f&&
-   Math.Abs(fp[1]-172f)<0.01f,"FPS fixed label above burn 0");
+   Math.Abs(fp[1]-116f)<0.01f,"FPS fixed label above burn 0");
   Check("burn.zero",Call(a,H,"BurnCharge",false,0f,0f) is int&&
    (int)Call(a,H,"BurnCharge",false,0f,0f)==0,"red 0 identity");
   Type ty=a.GetType(H);

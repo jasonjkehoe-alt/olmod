@@ -49,9 +49,9 @@ class Harness {
   float[] fp=Call(a,H,"FpsPos",0f,200f) as float[];
   Check("fps.raisedfixed",fp!=null&&
    Math.Abs(fp[0]-(-52f))<0.01f&&
-   Math.Abs(fp[1]-172f)<0.01f,
+   Math.Abs(fp[1]-116f)<0.01f,
    "FpsPos(0,200)="+(fp==null?"null":
-   fp[0]+","+fp[1])+" want -52,172 (left label, y-28)");
+   fp[0]+","+fp[1])+" want -52,116 (left label, y-84 arms2)");
   Check("fps.notopright",fp!=null&&fp[0]<0f,
    "not clipped top-right spot");
   // --- duplicate gates exist ---

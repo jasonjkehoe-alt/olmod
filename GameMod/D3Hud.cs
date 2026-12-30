@@ -208,6 +208,36 @@ namespace GameMod
     // Icons/keys (mode 1) keep the <=8 black surround
     // test -- glow-enclosed bodies were flight-fine.
     //
+    // Dec 30 flight 4 (Jason, photos 6826/6827/6828 +
+    // video, live 92E5225E): HUD better, still jagged
+    // edges, arms supposed to be there, why not pull the
+    // images, no partial transparency. Answer proven on
+    // the D3 data: there is NO 2D arm image to pull --
+    // the arms/housings/base boxes/gauge octagon are the
+    // 3D cockpit.OOF mesh (submodels left/right arm
+    // bottom+top, left/right monitor housing, cockpitbar,
+    // center gauge) wearing armtube/Cockpitbar/BlueMetal
+    // tiling textures; monitorhousing.ogf is only the
+    // flat monitor face art. That mesh + textures were
+    // already embedded in d3hud_data.bin but skipped at
+    // load since Dec 20 (retracted-arms decision). Jason
+    // reversed that: full solid framing + arms extending.
+    // Fix: rasterize the real mesh at keyframe 9
+    // (frame_max), vfov 62, into a supersampled assembly
+    // texture at load (solid alpha 1, edge AA only from
+    // supersampling, glare/bubble glass submodels
+    // excluded -- no partial transparency anywhere);
+    // grey translucent (192/255) only in the two monitor
+    // windows, label/icon solid inside; gauge art inside
+    // the mesh octagon; numbers/FPS moved up with the
+    // gauge (FPS raise 28 -> 84 UI units, label still
+    // fixed). Jagged: 128px housing sprite was drawn
+    // ~460px wide with binary alpha; mesh raster is
+    // 3840 wide, icons smooth-upscaled 3x (interior
+    // alpha 1, 1-source-px edge ramp), gauge/reticle
+    // sampling bilinear. Flat sprite remains only as a
+    // fail-soft fallback if the mesh raster fails.
+    //
     // DEFAULT OFF (preserved, Jason Dec 16: flew the HUD,
     // did not like it, stock HUD default; Dec 20 go was to
     // rebuild the final state, not evidence to flip the
@@ -269,12 +299,15 @@ namespace GameMod
         // charge, BurnCharge: 0 when boost is locked), in
         // line with the energy/shield numbers; the earlier
         // top-right spot clipped off the top edge (photo).
-        // One stock line up = y-28 (XP->score line is 26).
+        // One stock line up was y-28 (XP->score line is
+        // 26); Dec 30 arms2 the gauge/numbers moved up
+        // ~0.053H (~56 UI units) with the mesh octagon,
+        // so raise is 84 to stay above the red zero.
         // Label LEFT-anchored at fixed x=-52: the FPS word
         // never moves when digit count changes 1->2->3,
         // digits extend right. Returns {x, y}.
         internal const float kFpsLabelX = -52f;
-        internal const float kFpsRaiseY = 28f;
+        internal const float kFpsRaiseY = 84f; // 28 + gauge move
         internal static float[] FpsPos(float stockX,
             float stockY)
         {
@@ -320,6 +353,64 @@ namespace GameMod
             return new float[] { 0.5f * w - bw * 0.5f,
                 0.085f * h, bw, Math.Max(10f, 0.020f * h) };
         }
+        // Pure (Dec 30 arms2): cockpit submodels drawn in
+        // the solid assembly. Arms/housings/bar/gauge
+        // only; glare/bubble glass, monitor quads (grey
+        // window drawn separately), dummy/viewer excluded
+        // -- no partial transparency in the framing.
+        internal static bool IsAssemblySubmodel(string name)
+        {
+            return name == "left arm bottom" ||
+                name == "left arm top" ||
+                name == "right arm bottom" ||
+                name == "right arm top" ||
+                name == "left monitor housing" ||
+                name == "right monitor housing" ||
+                name == "cockpitbar" ||
+                name == "center gauge";
+        }
+
+        // Pure (Dec 30 arms2): assembly rect px {x,y,w,h};
+        // settle ease slides it up into final state.
+        internal static float[] AssemblyRect(float w,
+            float h, float ease)
+        {
+            float dy = (1f - ease) * 0.34f * h;
+            return new float[] { 0f, kAsmTop * h + dy, w,
+                (1f - kAsmTop) * h };
+        }
+
+        // Pure (Dec 30 arms2): monitor window rect px.
+        internal static float[] WindowRect(bool primary,
+            float w, float h, float ease)
+        {
+            float dy = (1f - ease) * 0.34f * h;
+            return new float[] {
+                (primary ? kWinPrimX : kWinSecX) * w,
+                kWinY * h + dy, kWinW * w, kWinH * h };
+        }
+
+        // Pure (Dec 30 arms2): weapon icon fit inside the
+        // monitor window below the label lines, aspect
+        // preserved. Returns {x,y,w,h} px.
+        internal static float[] IconRectInWindow(
+            float[] win, float aspect, int labelLines)
+        {
+            if (aspect <= 0f) aspect = 1f;
+            int extra = Math.Max(0, labelLines - 1);
+            float boxW = win[2] * 0.86f;
+            float top = win[1] + win[3] *
+                (0.30f + 0.16f * extra);
+            float bottom = win[1] + win[3] * 0.92f;
+            float boxH = Math.Max(1f, bottom - top);
+            float iw = boxW, ih = iw / aspect;
+            if (ih > boxH) { ih = boxH; iw = ih * aspect; }
+            float cx = win[0] + win[2] * 0.5f;
+            float cy = (top + bottom) * 0.5f;
+            return new float[] { cx - iw * 0.5f,
+                cy - ih * 0.5f, iw, ih };
+        }
+
         private const float kFrameMax = 9.0f;      // frame_max
 
         // Final-state layout, screen fractions (render proof
@@ -328,12 +419,26 @@ namespace GameMod
         internal const float kPanelH = 0.320f;     // of screen H
         internal const float kPanelTop = 0.680f;   // fy of panel top
         internal const float kPanelMargin = 0.035f;
-        internal const float kGaugeD = 0.270f;     // diameter, of H
-        internal const float kGaugeCy = 0.885f;    // centre fy
-        internal const float kNumEnergyX = 0.425f;
-        internal const float kNumShieldX = 0.575f;
-        internal const float kNumSideY = 0.685f;
-        internal const float kNumBurnY = 0.720f;
+        internal const float kGaugeD = 0.200f;     // diameter, of H
+        internal const float kGaugeCy = 0.779f;    // mesh octagon centre
+        internal const float kNumEnergyX = 0.440f;
+        internal const float kNumShieldX = 0.560f;
+        internal const float kNumSideY = 0.632f;
+        internal const float kNumBurnY = 0.665f;
+        // Dec 30 arms2 mesh layout (keyframe 9, vfov 62,
+        // measured from the real cockpit.OOF projection,
+        // render proof dec30-hud-arms2-render.png):
+        // assembly texture covers fy kAsmTop..1.0 full
+        // width; monitor windows are the monitor01/03
+        // quads; housings x .267-.417/.583-.732,
+        // y .614-.841; gauge octagon x .446-.555,
+        // y .676-.882; arms extend to both screen edges.
+        internal const float kAsmTop = 0.600f;
+        internal const float kWinPrimX = 0.311f;
+        internal const float kWinSecX = 0.612f;
+        internal const float kWinY = 0.655f;
+        internal const float kWinW = 0.076f;       // of screen W
+        internal const float kWinH = 0.135f;       // of screen H
 
         private static bool s_enabled;             // default OFF
         private static bool s_open;                // closed until on
@@ -349,6 +454,7 @@ namespace GameMod
         private static byte[] s_wav;
         private static Dictionary<string, Texture2D> s_textures;
         private static Texture2D s_gaugeTex;
+        private static Texture2D s_assemblyTex; // mesh arms/framing
         private static Texture2D s_reticleTex;
         private static int s_gaugeShield = -999;
         private static int s_gaugeEnergy = -999;
@@ -810,6 +916,7 @@ namespace GameMod
                 if (magic != "D3HUD1")
                     throw new Exception("bad d3hud magic " + magic);
                 s_textures = new Dictionary<string, Texture2D>();
+                List<string> texOrder = new List<string>();
                 int texCount = r.ReadInt32();
                 for (int i = 0; i < texCount; i++)
                 {
@@ -830,32 +937,305 @@ namespace GameMod
                         tex.filterMode = FilterMode.Bilinear;
                     }
                     s_textures[name] = tex;
+                    texOrder.Add(name);
                 }
-                // Cockpit submodel records stay in the bin
-                // (generator contract); final-state HUD draws
-                // no 3D arms, so skip mesh/keyframe bytes.
+                // Cockpit submodels (Dec 30 arms2): parse
+                // the real mesh, rasterize arms/framing
+                // below. Format: tools/gen_d3hud_data.py.
+                List<CockpitSub> subs = new List<CockpitSub>();
                 int subCount = r.ReadInt32();
                 for (int i = 0; i < subCount; i++)
                 {
-                    ReadName(r);
-                    r.ReadInt32();                 // parent
-                    r.ReadBytes(12);               // offset
+                    CockpitSub sm = new CockpitSub();
+                    sm.Name = ReadName(r);
+                    sm.Parent = r.ReadInt32();
+                    sm.Offset = new Vector3(r.ReadSingle(),
+                        r.ReadSingle(), r.ReadSingle());
                     int vc = r.ReadInt32();
-                    r.ReadBytes(vc * (12 + 8 + 3));
+                    sm.Verts = new float[vc * 3];
+                    for (int j = 0; j < vc * 3; j++)
+                        sm.Verts[j] = r.ReadSingle();
+                    sm.Uvs = new float[vc * 2];
+                    for (int j = 0; j < vc * 2; j++)
+                        sm.Uvs[j] = r.ReadSingle();
+                    sm.Cols = r.ReadBytes(vc * 3);
                     int tc = r.ReadInt32();
-                    r.ReadBytes(tc * 4);
+                    sm.TriTex = new int[tc];
+                    for (int j = 0; j < tc; j++)
+                        sm.TriTex[j] = r.ReadInt32();
                     int pc = r.ReadInt32();
-                    r.ReadBytes(pc * 16);
+                    sm.Pani = new List<float[]>();
+                    for (int j = 0; j < pc; j++)
+                        sm.Pani.Add(new float[] { r.ReadSingle(),
+                            r.ReadSingle(), r.ReadSingle(),
+                            r.ReadSingle() });
                     int rc = r.ReadInt32();
-                    r.ReadBytes(rc * 20);
+                    sm.Rani = new List<float[]>();
+                    for (int j = 0; j < rc; j++)
+                        sm.Rani.Add(new float[] { r.ReadSingle(),
+                            r.ReadSingle(), r.ReadSingle(),
+                            r.ReadSingle(), r.ReadSingle() });
+                    subs.Add(sm);
                 }
                 int wavLen = r.ReadInt32();
                 s_wav = r.ReadBytes(wavLen);
+                // Rasterize BEFORE keying modifies housing
+                // RGB/alpha (mesh wears pristine art).
+                RasterizeAssembly(subs, texOrder);
             }
             KeyOutBackgrounds();
             Debug.Log(kTag + " data loaded: " + s_textures.Count +
                 " textures, wav " + s_wav.Length + " B");
             return true;
+        }
+
+        // ---- cockpit mesh assembly (Dec 30 arms2) ----
+        // Real D3 cockpit.OOF submodels from the embedded
+        // bin (triangle soup, baked diffuse colours, PANI
+        // positions, cumulative RANI quaternions; format
+        // in tools/gen_d3hud_data.py), rasterized once at
+        // load at keyframe 9 / vfov 62 into a supersampled
+        // solid texture. No 2D arm sprite exists in D3:
+        // arms are mesh + armtube/Cockpitbar textures.
+        private class CockpitSub
+        {
+            public string Name;
+            public int Parent;
+            public Vector3 Offset;
+            public float[] Verts;   // xyz triangle soup
+            public float[] Uvs;     // uv per vert (bin v=1+face v)
+            public byte[] Cols;     // rgb baked diffuse per vert
+            public int[] TriTex;    // texture index per tri, -1 none
+            public List<float[]> Pani; // t,x,y,z
+            public List<float[]> Rani; // t,x,y,z,w cumulative
+        }
+
+        private static Vector3 PaniAt(CockpitSub sm, float t)
+        {
+            Vector3 pos = Vector3.zero;
+            if (sm.Pani != null)
+                foreach (float[] k in sm.Pani)
+                    if (k[0] <= t)
+                        pos = new Vector3(k[1], k[2], k[3]);
+            return pos;
+        }
+
+        private static Quaternion RaniAt(CockpitSub sm, float t)
+        {
+            Quaternion q = Quaternion.identity;
+            if (sm.Rani != null)
+                foreach (float[] k in sm.Rani)
+                    if (k[0] <= t)
+                        q = new Quaternion(k[1], k[2], k[3], k[4]);
+            return q;
+        }
+
+        // Bilinear sample, bin uv (v = 1 + face v), px in
+        // GetPixels bottom-up order. Pure (harness-driven).
+        internal static Color SampleBinUv(Color[] px, int w,
+            int h, float u, float v)
+        {
+            if (px == null || w <= 0 || h <= 0)
+                return new Color(0, 0, 0, 0);
+            float fx = (u - (float)Math.Floor(u)) * (w - 1);
+            float fyTop = ((1f - v) -
+                (float)Math.Floor(1f - v)) * (h - 1);
+            float fy = (h - 1) - fyTop; // bottom-up row
+            int x0 = Mathf.Clamp((int)fx, 0, w - 1);
+            int y0 = Mathf.Clamp((int)fy, 0, h - 1);
+            int x1 = Math.Min(x0 + 1, w - 1);
+            int y1 = Math.Min(y0 + 1, h - 1);
+            float ax = fx - x0, ay = fy - y0;
+            Color c00 = px[y0 * w + x0], c10 = px[y0 * w + x1];
+            Color c01 = px[y1 * w + x0], c11 = px[y1 * w + x1];
+            return new Color(
+                (c00.r * (1 - ax) + c10.r * ax) * (1 - ay) +
+                (c01.r * (1 - ax) + c11.r * ax) * ay,
+                (c00.g * (1 - ax) + c10.g * ax) * (1 - ay) +
+                (c01.g * (1 - ax) + c11.g * ax) * ay,
+                (c00.b * (1 - ax) + c10.b * ax) * (1 - ay) +
+                (c01.b * (1 - ax) + c11.b * ax) * ay,
+                1f);
+        }
+
+        private static void RasterizeAssembly(
+            List<CockpitSub> subs, List<string> texOrder)
+        {
+            try
+            {
+                Vector3 viewer = new Vector3(0f, 0f, 3.54f);
+                foreach (CockpitSub sm in subs)
+                    if (sm.Name == "viewer") viewer = sm.Offset;
+                // World matrices at keyframe 9 (frame_max).
+                Matrix4x4[] world = new Matrix4x4[subs.Count];
+                for (int i = 0; i < subs.Count; i++)
+                {
+                    CockpitSub sm = subs[i];
+                    Matrix4x4 local = Matrix4x4.TRS(
+                        sm.Offset + PaniAt(sm, kFrameMax),
+                        RaniAt(sm, kFrameMax), Vector3.one);
+                    world[i] = sm.Parent >= 0 &&
+                        sm.Parent < i
+                        ? world[sm.Parent] * local : local;
+                }
+                // Logical 1920x1080, supersample x2, crop
+                // fy kAsmTop..1.0 (assembly texture rect).
+                const int LW = 1920, LH = 1080, SS = 2;
+                int TW = LW * SS;
+                int TH = (int)((1f - kAsmTop) * LH) * SS;
+                int cropY = (int)(kAsmTop * LH) * SS;
+                Color[] img = new Color[TW * TH];
+                float[] zbuf = new float[TW * TH];
+                for (int i = 0; i < zbuf.Length; i++)
+                    zbuf[i] = 1e9f;
+                float fy = (LH * 0.5f) /
+                    (float)Math.Tan(62f * 0.5f *
+                        Math.PI / 180.0);
+                float fx = fy;
+                Dictionary<int, Color[]> texPx =
+                    new Dictionary<int, Color[]>();
+                Dictionary<int, int[]> texDim =
+                    new Dictionary<int, int[]>();
+                int tris = 0, drawn = 0;
+                for (int si = 0; si < subs.Count; si++)
+                {
+                    CockpitSub sm = subs[si];
+                    if (!IsAssemblySubmodel(sm.Name)) continue;
+                    drawn++;
+                    Matrix4x4 m = world[si];
+                    int vc = sm.Verts.Length / 3;
+                    Vector3[] cam = new Vector3[vc];
+                    for (int vi = 0; vi < vc; vi++)
+                    {
+                        Vector3 p = m.MultiplyPoint3x4(
+                            new Vector3(sm.Verts[vi * 3],
+                                sm.Verts[vi * 3 + 1],
+                                sm.Verts[vi * 3 + 2]));
+                        // Model x is left-positive.
+                        cam[vi] = new Vector3(
+                            -(p.x - viewer.x), p.y - viewer.y,
+                            viewer.z - p.z);
+                    }
+                    for (int ti = 0; ti < sm.TriTex.Length; ti++)
+                    {
+                        tris++;
+                        int a = ti * 3, b = a + 1, c = a + 2;
+                        if (cam[a].z < 0.05f || cam[b].z < 0.05f ||
+                            cam[c].z < 0.05f) continue;
+                        float[] sx = new float[3];
+                        float[] sy = new float[3];
+                        int[] idx = { a, b, c };
+                        for (int j = 0; j < 3; j++)
+                        {
+                            sx[j] = (LW * 0.5f + fx *
+                                cam[idx[j]].x / cam[idx[j]].z) * SS;
+                            sy[j] = (LH * 0.5f - fy *
+                                cam[idx[j]].y / cam[idx[j]].z) * SS
+                                - cropY;
+                        }
+                        float den = (sy[1] - sy[2]) *
+                            (sx[0] - sx[2]) + (sx[2] - sx[1]) *
+                            (sy[0] - sy[2]);
+                        if (Math.Abs(den) < 1e-9f) continue;
+                        int x0 = Math.Max(0, (int)Math.Floor(
+                            Math.Min(sx[0], Math.Min(sx[1], sx[2]))));
+                        int x1 = Math.Min(TW - 1, (int)Math.Ceiling(
+                            Math.Max(sx[0], Math.Max(sx[1], sx[2]))));
+                        int y0 = Math.Max(0, (int)Math.Floor(
+                            Math.Min(sy[0], Math.Min(sy[1], sy[2]))));
+                        int y1 = Math.Min(TH - 1, (int)Math.Ceiling(
+                            Math.Max(sy[0], Math.Max(sy[1], sy[2]))));
+                        int texIdx = sm.TriTex[ti];
+                        Color[] tpx = null;
+                        int tw = 0, th = 0;
+                        if (texIdx >= 0 && texIdx < texOrder.Count)
+                        {
+                            if (!texPx.TryGetValue(texIdx, out tpx))
+                            {
+                                Texture2D tt = Tex(texOrder[texIdx]);
+                                tpx = tt != null ? tt.GetPixels()
+                                    : null;
+                                texPx[texIdx] = tpx;
+                                texDim[texIdx] = tt != null
+                                    ? new int[] { tt.width, tt.height }
+                                    : new int[] { 0, 0 };
+                            }
+                            tw = texDim[texIdx][0];
+                            th = texDim[texIdx][1];
+                        }
+                        for (int y = y0; y <= y1; y++)
+                        for (int x = x0; x <= x1; x++)
+                        {
+                            float w0 = ((sy[1] - sy[2]) *
+                                (x - sx[2]) + (sx[2] - sx[1]) *
+                                (y - sy[2])) / den;
+                            float w1 = ((sy[2] - sy[0]) *
+                                (x - sx[2]) + (sx[0] - sx[2]) *
+                                (y - sy[2])) / den;
+                            float w2 = 1f - w0 - w1;
+                            if (w0 < -0.001f || w1 < -0.001f ||
+                                w2 < -0.001f) continue;
+                            float iz = w0 / cam[a].z +
+                                w1 / cam[b].z + w2 / cam[c].z;
+                            if (iz <= 0f) continue;
+                            float z = 1f / iz;
+                            int pi = y * TW + x;
+                            if (z >= zbuf[pi]) continue;
+                            Color col;
+                            if (tpx != null && tw > 0)
+                            {
+                                float u = (w0 * sm.Uvs[a * 2] /
+                                    cam[a].z + w1 * sm.Uvs[b * 2] /
+                                    cam[b].z + w2 * sm.Uvs[c * 2] /
+                                    cam[c].z) * z;
+                                float v = (w0 * sm.Uvs[a * 2 + 1] /
+                                    cam[a].z + w1 *
+                                    sm.Uvs[b * 2 + 1] / cam[b].z +
+                                    w2 * sm.Uvs[c * 2 + 1] /
+                                    cam[c].z) * z;
+                                col = SampleBinUv(tpx, tw, th, u, v);
+                                float diff = sm.Cols[a * 3] / 255f;
+                                col.r *= diff; col.g *= diff;
+                                col.b *= diff;
+                            }
+                            else
+                            {
+                                col = new Color(
+                                    sm.Cols[a * 3] / 255f,
+                                    sm.Cols[a * 3 + 1] / 255f,
+                                    sm.Cols[a * 3 + 2] / 255f, 1f);
+                            }
+                            col.a = 1f; // solid framing/arms
+                            zbuf[pi] = z;
+                            // Store bottom-up for SetPixels.
+                            img[(TH - 1 - y) * TW + x] = col;
+                        }
+                    }
+                }
+                int opaque = 0;
+                foreach (Color c in img)
+                    if (c.a > 0.99f) opaque++;
+                BleedTransparentRgb(img, TW, TH);
+                Texture2D tex = new Texture2D(TW, TH,
+                    TextureFormat.ARGB32, false);
+                tex.name = "d3hud_assembly";
+                tex.wrapMode = TextureWrapMode.Clamp;
+                tex.filterMode = FilterMode.Bilinear;
+                tex.SetPixels(img);
+                tex.Apply(false);
+                s_assemblyTex = tex;
+                Debug.Log(kTag + " cockpit assembly rasterized: " +
+                    drawn + " submodels, " + tris + " tris, " +
+                    opaque + "/" + img.Length +
+                    " opaque px, " + TW + "x" + TH +
+                    " (arms/framing solid, glass excluded)");
+            }
+            catch (Exception ex)
+            {
+                s_assemblyTex = null;
+                Debug.Log(kTag + " cockpit assembly raster failed" +
+                    " (flat housing fallback): " + ex.Message);
+            }
         }
 
         private static string ReadName(BinaryReader r)
@@ -884,12 +1264,29 @@ namespace GameMod
         private static Color Sample(Color[] px, int w, int h,
             float u, float vTop)
         {
-            // vTop: 0 at image top. GetPixels row 0 is bottom.
+            // vTop: 0 at image top. GetPixels row 0 is
+            // bottom. Bilinear (Dec 30 arms2: nearest
+            // sampling stair-stepped gauge/reticle edges).
             if (px == null || w <= 0 || h <= 0)
                 return new Color(0, 0, 0, 0);
-            int x = Mathf.Clamp((int)(u * w), 0, w - 1);
-            int y = Mathf.Clamp((int)((1f - vTop) * h), 0, h - 1);
-            return px[y * w + x];
+            float fx = Mathf.Clamp(u * w - 0.5f, 0f, w - 1);
+            float fy = Mathf.Clamp((1f - vTop) * h - 0.5f,
+                0f, h - 1);
+            int x0 = (int)fx, y0 = (int)fy;
+            int x1 = Math.Min(x0 + 1, w - 1);
+            int y1 = Math.Min(y0 + 1, h - 1);
+            float ax = fx - x0, ay = fy - y0;
+            Color c00 = px[y0 * w + x0], c10 = px[y0 * w + x1];
+            Color c01 = px[y1 * w + x0], c11 = px[y1 * w + x1];
+            return new Color(
+                (c00.r * (1 - ax) + c10.r * ax) * (1 - ay) +
+                (c01.r * (1 - ax) + c11.r * ax) * ay,
+                (c00.g * (1 - ax) + c10.g * ax) * (1 - ay) +
+                (c01.g * (1 - ax) + c11.g * ax) * ay,
+                (c00.b * (1 - ax) + c10.b * ax) * (1 - ay) +
+                (c01.b * (1 - ax) + c11.b * ax) * ay,
+                (c00.a * (1 - ax) + c10.a * ax) * (1 - ay) +
+                (c01.a * (1 - ax) + c11.a * ax) * ay);
         }
 
         // ---- backdrop keying (Dec 20 opaque-square fix;
@@ -1154,6 +1551,72 @@ namespace GameMod
             return cropped;
         }
 
+        // Pure (Dec 30 arms2): bilinear upscale of keyed
+        // art. Interior alpha stays 1 (solid), exterior 0,
+        // partial alpha only within ~1 source px of the
+        // silhouette -- smooth edge, no ghosting, no
+        // ragged binary stair at panel size. RGB was
+        // bled into transparent texels before this, so
+        // edge colour is art colour, not backdrop.
+        internal static Color[] SmoothUpscalePixels(
+            Color[] px, int w, int h, int scale)
+        {
+            if (px == null || w <= 0 || h <= 0 || scale <= 1)
+                return px;
+            int nw = w * scale, nh = h * scale;
+            Color[] outPx = new Color[nw * nh];
+            for (int y = 0; y < nh; y++)
+            {
+                float fy = Mathf.Clamp(
+                    (y + 0.5f) / scale - 0.5f, 0f, h - 1);
+                int y0 = (int)fy;
+                int y1 = Math.Min(y0 + 1, h - 1);
+                float ay = fy - y0;
+                for (int x = 0; x < nw; x++)
+                {
+                    float fx = Mathf.Clamp(
+                        (x + 0.5f) / scale - 0.5f, 0f, w - 1);
+                    int x0 = (int)fx;
+                    int x1 = Math.Min(x0 + 1, w - 1);
+                    float ax = fx - x0;
+                    Color c00 = px[y0 * w + x0];
+                    Color c10 = px[y0 * w + x1];
+                    Color c01 = px[y1 * w + x0];
+                    Color c11 = px[y1 * w + x1];
+                    outPx[y * nw + x] = new Color(
+                        (c00.r * (1 - ax) + c10.r * ax) *
+                            (1 - ay) +
+                        (c01.r * (1 - ax) + c11.r * ax) * ay,
+                        (c00.g * (1 - ax) + c10.g * ax) *
+                            (1 - ay) +
+                        (c01.g * (1 - ax) + c11.g * ax) * ay,
+                        (c00.b * (1 - ax) + c10.b * ax) *
+                            (1 - ay) +
+                        (c01.b * (1 - ax) + c11.b * ax) * ay,
+                        (c00.a * (1 - ax) + c10.a * ax) *
+                            (1 - ay) +
+                        (c01.a * (1 - ax) + c11.a * ax) * ay);
+                }
+            }
+            return outPx;
+        }
+
+        private static Texture2D SmoothUpscale(Texture2D tex,
+            Color[] px, int scale)
+        {
+            Color[] up = SmoothUpscalePixels(px, tex.width,
+                tex.height, scale);
+            if (up == px) return tex;
+            Texture2D t = new Texture2D(tex.width * scale,
+                tex.height * scale, TextureFormat.ARGB32, false);
+            t.name = tex.name;
+            t.wrapMode = TextureWrapMode.Clamp;
+            t.filterMode = FilterMode.Bilinear;
+            t.SetPixels(up);
+            t.Apply(false);
+            return t;
+        }
+
         private static void KeyOutBackgrounds()
         {
             try
@@ -1202,19 +1665,27 @@ namespace GameMod
                     // Weapon icons: crop the transparent
                     // square away (Dec 21 no-image fix).
                     // Housing/key art keep their full frame.
+                    // Dec 30 arms2: smooth-upscale keyed art
+                    // 3x so binary-alpha silhouettes do not
+                    // stair-step at panel size (interior
+                    // stays solid alpha 1).
                     if (kv.Key.StartsWith("prim") ||
                         kv.Key.StartsWith("sec"))
                     {
                         Texture2D cropped = CropToOpaque(tex, px);
-                        if (cropped != tex)
-                        {
-                            croppedIcons[kv.Key] = cropped;
-                            Debug.Log(kTag + " weapon icon " +
-                                kv.Key + " cropped " + tex.width +
-                                "x" + tex.height + " -> " +
-                                cropped.width + "x" +
-                                cropped.height);
-                        }
+                        Texture2D smooth = SmoothUpscale(cropped,
+                            cropped.GetPixels(), 3);
+                        croppedIcons[kv.Key] = smooth;
+                        Debug.Log(kTag + " weapon icon " +
+                            kv.Key + " cropped " + tex.width +
+                            "x" + tex.height + " -> " +
+                            smooth.width + "x" + smooth.height +
+                            " smooth");
+                    }
+                    else if (mode >= 0)
+                    {
+                        croppedIcons[kv.Key] =
+                            SmoothUpscale(tex, px, 3);
                     }
                 }
                 foreach (var kv in croppedIcons)
@@ -1650,6 +2121,7 @@ namespace GameMod
             public float stamp;
             public float ease;
             public Texture2D housing;
+            public Texture2D assembly; // mesh arms/framing
             public Texture2D primIcon;
             public Texture2D secIcon;
             public Texture2D gauge;
@@ -1682,7 +2154,7 @@ namespace GameMod
 
         internal static float GaugeCy(float ease)
         {
-            return kGaugeCy + (1f - ease) * 0.20f;
+            return kGaugeCy + (1f - ease) * 0.34f;
         }
 
         internal static bool SnapshotFresh(float stamp, float now)
@@ -1741,6 +2213,7 @@ namespace GameMod
                     stamp = Time.realtimeSinceStartup,
                     ease = SettleEase(s_frame),
                     housing = Tex("monitorhousing"),
+                    assembly = s_assemblyTex,
                     primIcon = primIcon,
                     secIcon = secIcon,
                     gauge = s_gaugeTex,
@@ -1879,8 +2352,39 @@ namespace GameMod
             Color prev = GUI.color;
             try
             {
-                DrawPanelGui(s, true, W, H);
-                DrawPanelGui(s, false, W, H);
+                float hudA0 = PanelAlpha(s.ease);
+                if (s.assembly != null)
+                {
+                    // Dec 30 arms2 mesh HUD: grey windows
+                    // first (only translucent part), solid
+                    // assembly over them, labels/icons
+                    // solid inside the windows.
+                    foreach (bool primary in
+                        new bool[] { true, false })
+                    {
+                        float[] win = WindowRect(primary,
+                            W, H, s.ease);
+                        GUI.color = new Color(33f / 255f,
+                            41f / 255f, 49f / 255f,
+                            kWindowAlpha * hudA0);
+                        GUI.DrawTexture(new Rect(win[0],
+                            win[1], win[2], win[3]),
+                            Texture2D.whiteTexture);
+                    }
+                    float[] asm = AssemblyRect(W, H, s.ease);
+                    GUI.color = new Color(1f, 1f, 1f, hudA0);
+                    GUI.DrawTexture(new Rect(asm[0], asm[1],
+                        asm[2], asm[3]), s.assembly);
+                    GUI.color = prev;
+                    DrawPanelGuiMesh(s, true, W, H);
+                    DrawPanelGuiMesh(s, false, W, H);
+                }
+                else
+                {
+                    // Fail-soft flat sprite fallback.
+                    DrawPanelGui(s, true, W, H);
+                    DrawPanelGui(s, false, W, H);
+                }
 
                 float gd = kGaugeD * H;
                 float gcy = GaugeCy(s.ease) * H;
@@ -1893,7 +2397,7 @@ namespace GameMod
                     GUI.color = prev;
                 }
 
-                float dy = (1f - s.ease) * 0.20f;
+                float dy = (1f - s.ease) * 0.34f;
                 DrawNumber(s.energy.ToString(), kNumEnergyX,
                     kNumSideY + dy, W, H,
                     new Color(1f, 0.75f, 0.15f, hudA));
@@ -1939,7 +2443,7 @@ namespace GameMod
                 return;
             float bw = 0.18f * W;
             float bx = 0.5f * W - bw * 0.5f;
-            float by = (0.630f + (1f - s.ease) * 0.20f) * H;
+            float by = (0.590f + (1f - s.ease) * 0.34f) * H;
             float bh = Math.Max(6f, 0.012f * H);
             Color prev = GUI.color;
             GUI.color = new Color(0.05f, 0.08f, 0.10f,
@@ -2145,6 +2649,46 @@ namespace GameMod
             float cy = (top + bottom) * 0.5f;
             return new float[] { cx - w * 0.5f, cy - h * 0.5f,
                 w, h };
+        }
+
+        // Dec 30 arms2: label + weapon icon solid inside
+        // the mesh monitor window (grey window and solid
+        // framing drawn in DrawPanelsGui).
+        private static void DrawPanelGuiMesh(HudSnapshot s,
+            bool primary, float W, float H)
+        {
+            float[] win = WindowRect(primary, W, H, s.ease);
+            Texture2D icon = primary ? s.primIcon : s.secIcon;
+            string label = primary ? s.primLabel : s.secLabel;
+            Color prev = GUI.color;
+            float hudA = PanelAlpha(s.ease);
+            List<string> lines = PanelLines(
+                label != null ? label.ToUpperInvariant() : "");
+            int oldSize = s_panelStyle.fontSize;
+            s_panelStyle.fontSize = Math.Max(10,
+                Mathf.RoundToInt(Math.Min(H * 0.030f,
+                    win[2] * 0.17f)));
+            s_panelStyle.normal.textColor =
+                new Color(0.15f, 1f, 0.35f, hudA);
+            for (int i = 0; i < lines.Count; i++)
+            {
+                float lh = win[3] * 0.16f;
+                GUI.Label(new Rect(win[0],
+                    win[1] + win[3] * 0.06f + i * lh,
+                    win[2], lh), lines[i], s_panelStyle);
+            }
+            s_panelStyle.fontSize = oldSize;
+            if (icon != null && icon.width > 0 &&
+                icon.height > 0)
+            {
+                float[] r = IconRectInWindow(win,
+                    (float)icon.width / icon.height,
+                    lines.Count);
+                GUI.color = new Color(1f, 1f, 1f, hudA);
+                GUI.DrawTexture(new Rect(r[0], r[1], r[2],
+                    r[3]), icon);
+            }
+            GUI.color = prev;
         }
 
         private static void DrawPanelGui(HudSnapshot s,

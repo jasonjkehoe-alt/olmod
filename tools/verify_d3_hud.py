@@ -43,15 +43,16 @@ if cs_path.exists():
     check('d3_sp_level' not in cs,
           'no hardcoded level literals in D3Hud.cs')
     check('KeyCode.F3' in cs, 'F3 toggle present')
-    check('kPanelW = 0.240f' in cs and 'kPanelH = 0.320f' in cs
-          and 'kGaugeD = 0.270f' in cs
-          and 'kGaugeCy = 0.885f' in cs,
-          'final-state layout constants match render proof')
+    check('kAsmTop = 0.600f' in cs and 'kWinPrimX = 0.311f' in cs
+          and 'kGaugeD = 0.200f' in cs
+          and 'kGaugeCy = 0.779f' in cs,
+          'mesh final-state layout constants match render proof')
     check('SettleEase' in cs and 'BurnCharge' in cs
           and 'PanelLines' in cs,
           'settle/burn/panel-text helpers present')
-    check('D3Cockpit' not in cs and 'BuildCockpit' not in cs,
-          'no 3D cockpit arms in final state')
+    check('RasterizeAssembly' in cs and 'IsAssemblySubmodel' in cs
+          and 'left arm bottom' in cs and 'cockpitbar' in cs,
+          'real 3D cockpit arms/framing in final state (arms2)')
     check('D3Sidecar.Get()' in cs, 'bound-level gate via D3Sidecar')
     check('private static bool s_enabled;' in cs and 's_open = true' not in cs, 'HUD default-off (Jason Dec 16)')
     check('DevCommand' in cs and 'd3hud on' in cs, 'explicit d3hud dev enable present')

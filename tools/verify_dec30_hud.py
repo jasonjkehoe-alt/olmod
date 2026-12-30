@@ -22,7 +22,10 @@ for s in ['DrawIndicatorsGate', 'DrawFpsGate', 'DrawHitsGate',
           'BleedTransparentRgb', 'BossBarRect',
           'BossBarVisible', 'BossBarMax', 'BossBarFrac',
           'BossBarSnapshot', 'RAPIDFIRE', 'REVIVED',
-          'transpiler gated 18']:
+          'transpiler gated 18', 'IsAssemblySubmodel',
+          'RasterizeAssembly', 'SmoothUpscalePixels',
+          'cockpit assembly rasterized', 'left arm bottom',
+          'center gauge']:
     check(s.encode('utf-16le') in dll or s.encode() in dll,
           'DLL contains %r' % s)
 hud = (root / 'GameMod/D3Hud.cs').read_text(errors='replace')
@@ -44,6 +47,11 @@ check('kWindowAlpha = 192f / 255f' in hud and
 check('(mode == 0 ? 0 : 8)' in hud,
       'housing exact-colour mask, frame shadow solid')
 check('wellR' not in hud, 'gauge well disc removed')
+check('kFpsRaiseY = 84f' in hud and 'kAsmTop = 0.600f' in hud,
+      'FPS raise 84 + mesh assembly layout (arms2)')
+check('glare01' not in hud.split('IsAssemblySubmodel')[1]
+      .split('AssemblyRect')[0],
+      'glass submodels excluded from solid assembly')
 check('BossReviveShields(initial)' in rea,
       'revive bar max from revived pool')
 check('s_enabled' in hud and 'KeyCode.F3' in hud,
