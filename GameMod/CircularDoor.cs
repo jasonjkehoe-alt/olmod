@@ -216,6 +216,49 @@ namespace GameMod
             return scriptHeld && !playerBeenNear;
         }
 
+        // Dec 30 boss reveal door: aDoorSetPos must
+        // DRIVE to the fraction at the door's own D3
+        // open/close timing, never snap. Snapping
+        // f=1 teleported the 28 m boss slab up its
+        // full PANI travel in one frame -- Jason:
+        // door disappears instead of opening. D3
+        // sequence (sidecar scripts 23/24): unlock,
+        // 1 s timer, cinematic 14 s + aDoorSetPos
+        // (BossDoor,1); door page open_s=8, so the
+        // slab slides open over 8 s, boss rises at
+        // the 8 s door wait, combat at 14 s. Door
+        // timing is the door page's, NOT stretched
+        // to fill the cinematic. Pure for harness.
+        internal static int DoorSetPosState(float f,
+            float target)
+        {
+            if (target > f + 0.001f) return 1;
+            if (target < f - 0.001f) return 3;
+            return target >= 1f ? 2 :
+                target <= 0f ? 0 : 2;
+        }
+        internal static float DoorSetPosStep(float f,
+            float target, float dt, float openS,
+            float closeS)
+        {
+            if (dt <= 0f) return f;
+            if (target > f)
+            {
+                float step = dt / System.Math.Max(
+                    0.05f, openS);
+                return System.Math.Min(target,
+                    f + step);
+            }
+            if (target < f)
+            {
+                float step = dt / System.Math.Max(
+                    0.05f, closeS);
+                return System.Math.Max(target,
+                    f - step);
+            }
+            return f;
+        }
+
         internal static void AttachHitReceiver(GameObject go,
             CircularDoorController ctl)
         {
@@ -1137,6 +1180,7 @@ namespace GameMod
             .List<CircularDoorPatch.PropTrack> m_rani;
         private float m_rectW, m_rectH, m_animFrames;
         private bool m_scriptHeldOpen;
+        private float m_targetF; // script/proximity drive target
         private bool m_playerBeenNear;
         public float Fraction { get { return m_f; } }
         // Dec 28 unit2 S5 save state.
@@ -1146,6 +1190,7 @@ namespace GameMod
             int state, bool locked, float farTimer)
         {
             m_f = D3SaveSectionsCore.ClampFrac(frac);
+            m_targetF = m_f;
             m_state = D3SaveSectionsCore.DoorStateFor(
                 m_f, state);
             m_farTimer = farTimer < 0f ? 0f : farTimer;
@@ -1213,6 +1258,7 @@ namespace GameMod
             }
             m_state = 0;
             m_f = 0f;
+            m_targetF = 0f;
             m_farTimer = 0f;
             for (int i = 0; i < m_parts.Length; i++)
                 CircularDoorPatch.AttachHitReceiver(m_parts[i],
@@ -1271,25 +1317,38 @@ namespace GameMod
             Locked = locked;
             m_state = 0;
             m_f = 0f;
+            m_targetF = 0f;
             m_farTimer = 0f;
             CircularDoorPatch.AttachHitReceiver(fill, this);
             ApplyF();
         }
 
-        // D3 aDoorSetPos: drive to fraction (0 closed ..
-        // 1 open) immediately; state follows.
+        // D3 aDoorSetPos: drive to fraction (0 closed
+        // .. 1 open) at the door page open/close
+        // timing (Dec 30: was an instant snap; the
+        // boss reveal slab vanished instead of
+        // sliding open over its D3 8 s). State
+        // follows the drive; Update steps f.
         public void SetPositionF(float f)
         {
-            m_f = Mathf.Clamp01(f);
-            m_state = m_f <= 0f ? 0 : m_f >= 1f ? 2 : 1;
-            // Script-set open holds until arrival.
-            m_scriptHeldOpen = m_f >= 1f;
+            m_targetF = Mathf.Clamp01(f);
+            m_state = CircularDoorPatch
+                .DoorSetPosState(m_f, m_targetF);
+            // Script-set position holds until the
+            // player has been near (arrival).
+            m_scriptHeldOpen = m_targetF > 0f;
             m_playerBeenNear = false;
             m_farTimer = 0f;
+            if (m_state == 1 || m_state == 3)
+                DoorBotSounds.PlayDoorRecordSound(
+                    Sounds, m_state == 1, m_closedPos);
             ApplyF();
             CircularDoorPatch.StateRevision++;
-            Debug.Log("[CircularDoor] SetPosition f=" + m_f +
-                " at " + m_closedPos + ".");
+            Debug.Log("[CircularDoor] SetPosition drive f=" +
+                m_f + " -> " + m_targetF + " over " +
+                (m_targetF >= m_f ? m_openS : m_closeS) +
+                "s (D3 door timing, no snap) at " +
+                m_closedPos + ".");
         }
 
         private void ApplyF()
@@ -1423,6 +1482,7 @@ namespace GameMod
         {
             if (m_parts == null || m_state == 1 || m_state == 2)
                 return;
+            m_targetF = 1f;
             m_state = 1;
             CircularDoorPatch.StateRevision++;
             DoorBotSounds.PlayDoorRecordSound(Sounds, true,
@@ -1443,6 +1503,7 @@ namespace GameMod
                 return false;
             if (m_state == 2) { m_farTimer = 0f; return true; }
             if (m_state == 1) return true;
+            m_targetF = 1f;
             m_state = 1;
             m_farTimer = 0f;
             CircularDoorPatch.StateRevision++;
@@ -1485,6 +1546,7 @@ namespace GameMod
             if (m_state == 1 || m_state == 2)
                 DoorBotSounds.PlayDoorRecordSound(Sounds, false,
                     m_closedPos);
+            m_targetF = 0f;
             m_state = 3;
             m_farTimer = 0f;
             Debug.Log("[CircularDoor] Force-closing slab at "
@@ -1570,6 +1632,7 @@ namespace GameMod
             {
                 if (ShouldOpen(pos))
                 {
+                    m_targetF = 1f;
                     m_state = 1;
                     DoorBotSounds.PlayDoorRecordSound(Sounds,
                         true, m_closedPos);
@@ -1579,10 +1642,11 @@ namespace GameMod
             }
             else if (m_state == 1) // opening
             {
-                m_f = Mathf.Clamp01(m_f +
-                    Time.deltaTime / m_openS);
+                m_f = CircularDoorPatch.DoorSetPosStep(
+                    m_f, m_targetF, Time.deltaTime,
+                    m_openS, m_closeS);
                 ApplyF();
-                if (m_f >= 1f)
+                if (m_f >= m_targetF - 0.001f)
                 {
                     m_state = 2; m_farTimer = 0f;
                     Debug.Log("[CircularDoor] Open slab at "
@@ -1607,6 +1671,7 @@ namespace GameMod
                     m_farTimer += Time.deltaTime;
                     if (m_farTimer >= m_stayS)
                     {
+                        m_targetF = 0f;
                         m_state = 3;
                         DoorBotSounds.PlayDoorRecordSound(
                             Sounds, false, m_closedPos);
@@ -1620,17 +1685,19 @@ namespace GameMod
             {
                 if (ShouldOpen(pos))
                 {
+                    m_targetF = 1f;
                     m_state = 1;
                     DoorBotSounds.PlayDoorRecordSound(Sounds,
                         true, m_closedPos);
                     return;
                 }
-                m_f = Mathf.Clamp01(m_f -
-                    Time.deltaTime / m_closeS);
+                m_f = CircularDoorPatch.DoorSetPosStep(
+                    m_f, m_targetF, Time.deltaTime,
+                    m_openS, m_closeS);
                 ApplyF();
-                if (m_f <= 0f)
+                if (m_f <= m_targetF + 0.001f)
                 {
-                    m_state = 0;
+                    m_state = m_targetF <= 0f ? 0 : 2;
                     Debug.Log("[CircularDoor] Closed slab at "
                         + m_closedPos + " f=" + m_f + ".");
                 }

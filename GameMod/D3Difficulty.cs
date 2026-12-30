@@ -253,6 +253,16 @@ namespace GameMod
         // Destroyable so the net scaling equals the D3
         // Diff_robot_damage table (D3 ApplyDamageToGeneric
         // scales clutter exactly like robots). Pure.
+        // Stock delivered-damage multiplier itself
+        // (dl_destroyable_hp_scale), for guards that
+        // must decide on delivered, not raw, damage.
+        internal static float StockDestroyableScale(
+            int overloadDifficulty)
+        {
+            return kStockDestroyableScale[
+                StockIndex(overloadDifficulty)];
+        }
+
         internal static float DestroyableDamageCorrection(
             int overloadDifficulty)
         {
