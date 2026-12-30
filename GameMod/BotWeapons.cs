@@ -2458,6 +2458,117 @@ namespace GameMod
             s_hiddenRenderers[instId] = hidden;
         }
 
+        // Dec 30 Wave D exact gunpoint consumer: install
+        // GPNT fire_pos transforms (model-local metres,
+        // parented to the parent submodel node when the
+        // graft hierarchy carries it, else robot root --
+        // rest pose exact either way) and select the
+        // slot this battery step's mask bit maps to
+        // (WBAT gp_index). Pure slot math for harness.
+        internal static int ExactGunpointSlot(
+            int[] batteryGpIndex, int maskBit,
+            int gunpointCount)
+        {
+            if (batteryGpIndex == null || maskBit < 0
+                || maskBit >= batteryGpIndex.Length)
+                return -1;
+            int slot = batteryGpIndex[maskBit];
+            return slot >= 0 && slot < gunpointCount
+                ? slot : -1;
+        }
+
+        private static readonly HashSet<int>
+            s_exactGunpointInstalled = new HashSet<int>();
+        internal static int ExactGunpointInstalledCount
+        {
+            get { return s_exactGunpointInstalled.Count; }
+        }
+
+        private static void ApplyExactGunpoint(Robot robot,
+            BotState state, BatteryState due)
+        {
+            try
+            {
+                var rec = state.Record;
+                if (rec.GunpointPointsM == null
+                    || rec.BatteryGpIndex == null)
+                    return;
+                int id = robot.GetInstanceID();
+                if (!s_exactGunpointInstalled.Contains(id))
+                {
+                    var fps = new Transform[
+                        rec.GunpointPointsM.Length];
+                    for (int i = 0;
+                         i < rec.GunpointPointsM.Length; i++)
+                    {
+                        float[] pt = rec.GunpointPointsM[i];
+                        var go = new GameObject(
+                            "_d3_exact_fire_pos" + i);
+                        Transform parentNode = null;
+                        int parentSm = rec.GunpointParents
+                            != null && i
+                            < rec.GunpointParents.Length
+                            ? rec.GunpointParents[i] : -1;
+                        if (parentSm > 0)
+                            foreach (Transform t in robot
+                                .GetComponentsInChildren
+                                    <Transform>(true))
+                                if (t != null && t.name
+                                    == "moving_sm" + parentSm)
+                                { parentNode = t; break; }
+                        if (parentNode != null
+                            && parentNode.parent
+                                == robot.transform)
+                        {
+                            go.transform.SetParent(
+                                parentNode, false);
+                            go.transform.localPosition =
+                                new Vector3(pt[0], pt[1],
+                                    pt[2])
+                                - parentNode.localPosition;
+                        }
+                        else
+                        {
+                            go.transform.SetParent(
+                                robot.transform, false);
+                            go.transform.localPosition =
+                                new Vector3(pt[0], pt[1],
+                                    pt[2]);
+                        }
+                        go.transform.localRotation =
+                            Quaternion.identity;
+                        fps[i] = go.transform;
+                    }
+                    robot.fire_pos = fps;
+                    s_exactGunpointInstalled.Add(id);
+                    Debug.Log(kTag + " exact gunpoints "
+                        + rec.Gname + " model="
+                        + rec.GunpointModel + " count="
+                        + fps.Length + ".");
+                }
+                int batIdx = due.Record.Index;
+                int maskBit = due.Record.Gunpoints != null
+                    && due.MaskIndex >= 0
+                    && due.MaskIndex
+                        < due.Record.Gunpoints.Length
+                    ? due.Record.Gunpoints[due.MaskIndex]
+                    : -1;
+                int[] map = batIdx >= 0
+                    && batIdx < rec.BatteryGpIndex.Length
+                    ? rec.BatteryGpIndex[batIdx] : null;
+                int slot = ExactGunpointSlot(map, maskBit,
+                    rec.GunpointPointsM.Length);
+                if (slot >= 0)
+                    MaybeFireIndexFix.SetExactFirePosIndex(
+                        robot, slot);
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " exact gunpoint failed "
+                    + "(fail open): " + ex.Message);
+            }
+        }
+
         // ---- MaybeFire gate ----
 
         [HarmonyPatch(typeof(Robot), "MaybeFire")]
@@ -2525,6 +2636,7 @@ namespace GameMod
                         "refire_time", 0f);
                     s_savedValid = true;
 
+                    ApplyExactGunpoint(__instance, state, due);
                     __instance.m_fire_projectile = due.StepProj();
                     __instance.m_fire_proj_level = WeaponUnlock.LEVEL_0;
                     __instance.m_burst_fire_min = 1;

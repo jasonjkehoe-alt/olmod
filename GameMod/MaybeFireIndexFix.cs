@@ -154,6 +154,19 @@ namespace GameMod
         // fire_pos: the array is replaced, so the index is reset
         // with it. Fail-open: returns false if the field is
         // unreadable; the MaybeFire Prefix is the primary fix.
+        // Dec 30 Wave D exact gunpoint: point the stock
+        // MaybeFire read at the D3 gunpoint slot for this
+        // battery step. Bounds-checked, fail-open.
+        public static bool SetExactFirePosIndex(Robot robot,
+            int index)
+        {
+            if (robot == null || robot.fire_pos == null
+                || index < 0
+                || index >= robot.fire_pos.Length)
+                return false;
+            return SetFirePosIndex(robot, index);
+        }
+
         public static bool ResetFirePosIndex(Robot robot)
         {
             if (robot == null)

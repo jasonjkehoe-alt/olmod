@@ -1203,6 +1203,13 @@ namespace GameMod
             return false;
         }
 
+        // Wave D hangar timer pure gate rule.
+        internal static bool TimerGateKeepsDriver(
+            string kind, bool done)
+        {
+            return kind == "timer" && !done;
+        }
+
         private static void SetField(Gate gate, bool up,
                                      string why)
         {
@@ -1237,6 +1244,8 @@ namespace GameMod
                 if (ff != null) ff.m_active = up;
             }
             catch (Exception) { }
+            if (!up && gate.Rec.Kind == "timer")
+                gate.Done = true; // hangar timer drop applied
             if (gate.Go.activeSelf != up)
             {
                 gate.Go.SetActive(up);
@@ -1634,7 +1643,20 @@ namespace GameMod
                     allDone = false;
                     continue;
                 }
-                if (gate.Done || gate.Rec.Kind == "timer"
+                if (gate.Rec.Kind == "timer"
+                    && !gate.Done)
+                {
+                    // Dec 30 Wave D hangar timer: the
+                    // timer-kind field (L2 Prisoner
+                    // Transfer, drop_timer 16) drops via
+                    // script114 aPortalRenderSet; keep
+                    // the driver alive until that script
+                    // drop lands instead of allDone
+                    // destroying it first.
+                    allDone = false;
+                    continue;
+                }
+                if (gate.Done
                     || gate.Rec.Kind == "permanent")
                     continue;
                 allDone = false;

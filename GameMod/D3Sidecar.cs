@@ -757,6 +757,9 @@ namespace GameMod
             // gunpoint). Null on older sidecars: the battery
             // recipe above governs every step.
             public List<BotWeaponBatteryRecord> Steps;
+            // Dec 30 Wave D: per-step mask-bit gunpoint
+            // (batteries[].gunpoints aligned with waits).
+            public int[] Gunpoints;
             // Per-step fire-sound import_volume aligned with
             // Waits (fire_sounds[] sound-page tail, Dec 17
             // 2026 audio volumes). Null = older sidecar with
@@ -839,6 +842,14 @@ namespace GameMod
             // census (armed melee bot; stock carrier impulse
             // stands, named earmark).
             public BotMeleeRecord Melee; // may be null
+            // Dec 30 Wave D exact gunpoints: GPNT points
+            // (metres, model-local) + parents + WBAT
+            // battery gp_index map. Null = older sidecar /
+            // model without GPNT (bounds approx stands).
+            public float[][] GunpointPointsM;
+            public int[] GunpointParents;
+            public int[][] BatteryGpIndex;
+            public string GunpointModel;
         }
 
         // bot_weapons[].melee (Dec 20 2026): engine melee
@@ -1018,6 +1029,17 @@ namespace GameMod
             public int? TurretPitchSm;
             public float? TurretPitchFovDeg;
             public string TurretModel;
+            // Dec 30 Wave D turret submodel base rate:
+            // $fov spr -> rps (polymodel.cpp:1157), the
+            // rate Diff_ai_turret_speed multiplies.
+            public float? TurretYawRps;
+            public float? TurretPitchRps;
+            // Dec 30 Wave D biased flight (AImain.cpp
+            // 4573): overload.biased_flight metres.
+            public float? BiasedImportance;
+            public float? BiasedMinM;
+            public float? BiasedMaxM;
+            public bool BiasedFlag;
         }
 
         // matcens[] record (contract section 4): pos plus the D3
@@ -1260,6 +1282,7 @@ namespace GameMod
             // EVT_DESTROY / EVT_USE / EVT_LEVELSTART / ...;
             // may be null on older sidecars (console touch).
             public string TriggerEvent;
+            public int TriggerScript = -1;
             public Vector3 TriggerPos;
             public bool HasTriggerPos;
             public int RoomNum; // -1 when none
@@ -5685,6 +5708,19 @@ namespace GameMod
                             // a recipe or the battery is not
                             // allMapped (undriven whole,
                             // never half).
+                            JArray gpArr = bat["gunpoints"]
+                                as JArray;
+                            if (gpArr != null
+                                && gpArr.Count
+                                    == waitVals.Length)
+                            {
+                                batRecord.Gunpoints =
+                                    new int[gpArr.Count];
+                                for (int gi = 0;
+                                     gi < gpArr.Count; gi++)
+                                    batRecord.Gunpoints[gi] =
+                                        (int)gpArr[gi];
+                            }
                             JToken stepsToken = bat["steps"];
                             if (stepsToken != null &&
                                 stepsToken.Type != JTokenType.Null)
@@ -5778,6 +5814,7 @@ namespace GameMod
                             goto NextBotWeapon;
                         }
                         bwRecord.ConsumerActive = allMapped;
+                        ParseGunpointGeometry(rec, bwRecord);
                         data.BotWeapons.Add(bwRecord);
                     NextBotWeapon:
                         if (refusalReason != null)
@@ -6016,6 +6053,11 @@ namespace GameMod
                                 return null;
                             }
                             slRecord.TriggerName = trigName;
+                            int trigScript;
+                            if (GetNullableInt(trig, "script",
+                                    out trigScript))
+                                slRecord.TriggerScript =
+                                    trigScript;
                             Vector3 trigPos;
                             if (GetPosArray(trig["pos"], out trigPos))
                             {
@@ -12077,6 +12119,68 @@ namespace GameMod
         }
 
 
+        // Dec 30 Wave D exact gunpoints parse: additive,
+        // malformed degrades this record's geometry to
+        // null (bounds approx stands), never refuses the
+        // record or sidecar.
+        private static void ParseGunpointGeometry(
+            JObject rec, BotWeaponsRecord bw)
+        {
+            try
+            {
+                JObject geo = rec["gunpoint_geometry"]
+                    as JObject;
+                if (geo == null) return;
+                JArray gps = geo["gunpoints"] as JArray;
+                JArray bats = geo["batteries"] as JArray;
+                if (gps == null || bats == null
+                    || gps.Count == 0 || gps.Count > 64
+                    || bats.Count > 21)
+                    return;
+                var points = new float[gps.Count][];
+                var parents = new int[gps.Count];
+                for (int i = 0; i < gps.Count; i++)
+                {
+                    JObject gp = gps[i] as JObject;
+                    Vector3 pt;
+                    if (gp == null || !GetPosArray(
+                            gp["point_m"], out pt))
+                        return;
+                    points[i] = new[] { pt.x, pt.y, pt.z };
+                    int parent;
+                    parents[i] = GetNullableInt(gp,
+                        "parent", out parent) ? parent : -1;
+                }
+                var maps = new int[bats.Count][];
+                for (int b = 0; b < bats.Count; b++)
+                {
+                    JObject bat = bats[b] as JObject;
+                    JArray idx = bat != null
+                        ? bat["gp_index"] as JArray : null;
+                    if (idx == null || idx.Count > 8)
+                        return;
+                    maps[b] = new int[idx.Count];
+                    for (int j = 0; j < idx.Count; j++)
+                    {
+                        int v = (int)idx[j];
+                        if (v < 0 || v >= gps.Count)
+                            return;
+                        maps[b][j] = v;
+                    }
+                }
+                bw.GunpointPointsM = points;
+                bw.GunpointParents = parents;
+                bw.BatteryGpIndex = maps;
+                bw.GunpointModel = GetString(geo, "model");
+            }
+            catch (Exception ex)
+            {
+                Log("[D3Sidecar] gunpoint_geometry parse " +
+                    "failed for " + bw.Gname +
+                    " (approx stands): " + ex.Message);
+            }
+        }
+
         // robots[].ai deep validation (Wave 3 Slice 1):
         // absent/null/inactive = null record (stock brain).
         // Present+active must carry an overload object whose
@@ -12291,6 +12395,33 @@ namespace GameMod
                 if (tm != null
                     && tm.Type == JTokenType.String)
                     ai.TurretModel = (string)tm;
+                float? yrps, prps;
+                if (GetNullableFloatInRange(ta, "yaw_rps",
+                        0f, 10f, out yrps))
+                    ai.TurretYawRps = yrps;
+                if (GetNullableFloatInRange(ta, "pitch_rps",
+                        0f, 10f, out prps))
+                    ai.TurretPitchRps = prps;
+            }
+            JObject bf = ov["biased_flight"] as JObject;
+            if (bf != null)
+            {
+                float? imp, bmin, bmax;
+                bool? bflag;
+                if (GetNullableFloatInRange(bf,
+                        "importance", 0f, 10f, out imp)
+                    && GetNullableFloatInRange(bf,
+                        "min_m", -100f, 1000f, out bmin)
+                    && GetNullableFloatInRange(bf,
+                        "max_m", -100f, 1000f, out bmax)
+                    && GetNullableBool(bf, "flag",
+                        out bflag))
+                {
+                    ai.BiasedImportance = imp;
+                    ai.BiasedMinM = bmin;
+                    ai.BiasedMaxM = bmax;
+                    ai.BiasedFlag = bflag == true;
+                }
             }
             rec = ai;
             return true;

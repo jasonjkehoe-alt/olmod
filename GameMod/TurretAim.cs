@@ -173,6 +173,34 @@ namespace GameMod
         private bool m_hasTarget;
         private float m_curYaw;
         private float m_curPitch;
+        private float m_yawRps;
+        private float m_pitchRps;
+        // Pure rate math (harness): D3 rps rotations/s
+        // x Diff_ai_turret_speed -> deg/s; 0/absent =
+        // snap (older sidecar, named fallback).
+        public static float RateDegPerSec(float rps,
+            int overloadDifficulty)
+        {
+            if (rps <= 0f) return 0f;
+            return rps * 360f
+                * TurretSpeedMult(overloadDifficulty);
+        }
+        public static float MoveAngleRate(float cur,
+            float target, float rateDegPerSec, float dt,
+            bool wrap)
+        {
+            if (rateDegPerSec <= 0f) return target;
+            float delta = target - cur;
+            if (wrap)
+            {
+                while (delta > 180f) delta -= 360f;
+                while (delta < -180f) delta += 360f;
+            }
+            float step = rateDegPerSec * dt;
+            if (delta > step) delta = step;
+            if (delta < -step) delta = -step;
+            return cur + delta;
+        }
         private bool m_ready;
         private bool m_clampOnly;
 
@@ -315,6 +343,8 @@ namespace GameMod
             }
             TurretAim aim = robot.gameObject
                 .AddComponent<TurretAim>();
+            aim.m_yawRps = best.Ai.TurretYawRps ?? 0f;
+            aim.m_pitchRps = best.Ai.TurretPitchRps ?? 0f;
             aim.Init(robot, best.Gname, yawSm, pitchSm,
                 pitchFov, model);
         }
@@ -514,12 +544,22 @@ namespace GameMod
                 float yaw, pitch;
                 YawPitchDeg(d, m_pitchFovDeg,
                     out yaw, out pitch);
-                m_curYaw = yaw;
-                m_curPitch = pitch;
+                int diff = (int)GameplayManager.DifficultyLevel;
+                m_curYaw = MoveAngleRate(m_curYaw, yaw,
+                    RateDegPerSec(m_yawRps, diff),
+                    Time.deltaTime, true);
+                m_curPitch = MoveAngleRate(m_curPitch,
+                    pitch,
+                    RateDegPerSec(m_pitchRps, diff),
+                    Time.deltaTime, false);
             }
             else
             {
-                float step = kRestReturnRateDegPerSec
+                float restRate = RateDegPerSec(
+                    Math.Max(m_yawRps, m_pitchRps),
+                    (int)GameplayManager.DifficultyLevel);
+                float step = (restRate > 0f ? restRate
+                    : kRestReturnRateDegPerSec)
                     * Time.deltaTime;
                 m_curYaw = Mathf.MoveTowards(m_curYaw, 0f,
                     step);

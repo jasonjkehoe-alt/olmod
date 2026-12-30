@@ -962,6 +962,52 @@ namespace GameMod
         // an EVT_USE record; trigger records are active only
         // when the sidecar actor chain owns the volume.
 
+        // Dec 30 Wave D monitor collide/AIN/destroy/
+        // trigger/USE routes: ScriptState notifies every
+        // Dallas root firing; schedules whose
+        // trigger.script matches start (re-arm) here.
+        // Guard evaluation stays in TickSchedule, and
+        // notification runs before root actions apply,
+        // so stage guards read pre-event vars.
+        // Reactor shield screens (object_shields guard)
+        // start at level start and never re-arm here.
+        internal static int OnScriptRootFired(int root)
+        {
+            int started = 0;
+            try
+            {
+                foreach (ActiveSchedule sched in s_schedules)
+                {
+                    if (sched.Record.TriggerScript != root)
+                        continue;
+                    if (sched.Record.Stages.Count > 0
+                        && sched.Record.Stages[0]
+                            .GuardConditions.Exists(c =>
+                                c.Kind
+                                    == "object_shields"))
+                        continue;
+                    if (sched.Record.TriggerEvent
+                            == "EVT_USE"
+                        && sched.Record.Stages.Exists(st =>
+                            st.GuardConditions.Exists(c =>
+                                c.Kind
+                                    == "event_in_room")))
+                        continue; // pass-entry route owns it
+                    StartSchedule(sched,
+                        "script root " + root + " "
+                        + sched.Record.TriggerEvent);
+                    started++;
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[ScriptedFaceSwaps] root "
+                    + root + " route failed (fail open): "
+                    + ex.Message);
+            }
+            return started;
+        }
+
         internal static void StartExternalTrigger(string name)
         {
             if (string.IsNullOrEmpty(name))
