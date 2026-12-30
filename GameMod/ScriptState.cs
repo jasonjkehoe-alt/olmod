@@ -2608,8 +2608,34 @@ namespace GameMod
         // collapsed because each branch guard evaluated
         // lazily against the previous branch's mutation;
         // entry snapshot gives Dallas block semantics).
+        // Pure (verifier): a root firing counts as a
+        // Dallas ScriptActionCtr execution only when a
+        // guard group actually passed, or when some
+        // group is still unevaluated (delayed at_s stage
+        // or deferred mutator group: conservative, the
+        // old schedule-time count stands for those).
+        // Dec 30 boss-revive3: goal-complete dispatch
+        // broadcasts every root for every gid, and the
+        // old unconditional schedule-time increment
+        // poisoned one-shot ctr<1 guards whose matching
+        // gid was not first (L6 script85 pickup gid5 /
+        // script86 escape2 gid3 guard-skipped forever,
+        // while script67 fired on the poisoned ctr085:
+        // tug escaped without the Phoenix). Dallas
+        // increments the counter inside the if block;
+        // a guard-skipped firing never executed.
+        internal static bool RootFiringCounts(
+            bool anyGroupPassed, bool hasUnevaluated)
+        {
+            return anyGroupPassed || hasUnevaluated;
+        }
         public static void PreEvaluateGuards(Store store,
             List<Pending> pendings)
+        {
+            PreEvaluateGuards(store, pendings, false);
+        }
+        public static void PreEvaluateGuards(Store store,
+            List<Pending> pendings, bool rawCounters)
         {
             HashSet<string> deferred =
                 DeferredGuardGroups(pendings);
@@ -2627,6 +2653,9 @@ namespace GameMod
                     int pg = store.GoalUid;
                     int pl = store.LevelGoalIndex;
                     string plt = store.LevelGoalTitle;
+                    bool praw = store.RawCounters;
+                    if (rawCounters)
+                        store.RawCounters = true;
                     store.EventObjType = p.EventObjType;
                     store.EventParentType =
                         p.EventParentType;
@@ -2643,6 +2672,7 @@ namespace GameMod
                     }
                     finally
                     {
+                        store.RawCounters = praw;
                         store.EventObjType = pt;
                         store.EventParentType = pp;
                         store.EventIdentity = pi;
@@ -2656,13 +2686,20 @@ namespace GameMod
 
         // Schedule every consumer_active action of one root
         // script at now + at_s (timer-chain stages included).
-        // Returns how many were scheduled. ScriptFires counts
-        // root firings for ScriptActionCtr guards; the count is
-        // taken before scheduling so a script's own ctr<1 guard
-        // sees its pre-fire value at apply time only if the
-        // consumer applies immediate actions before the next
-        // firing -- Apply checks the counter as it stands, and
-        // the increment here happens once per root firing.
+        // Returns how many were scheduled. ScriptFires is the
+        // Dallas ScriptActionCtr: it counts EXECUTED blocks,
+        // not firings. Immediate guard groups pre-evaluate at
+        // entry with raw counters (completed executions); the
+        // root counter increments once per firing only when
+        // a group passed or a group is still unevaluated
+        // (RootFiringCounts). Delayed/deferred groups then
+        // evaluate at apply with the own-counter -1 reading
+        // the pre-fire value, as before. A firing whose
+        // groups all guard-skip (broadcast goal-complete to
+        // a non-matching gid, interval poll before its
+        // condition) leaves the counter untouched, so the
+        // one-shot block can still execute when its event
+        // actually arrives.
         public static int ScheduleRoot(Store store,
             List<D3Sidecar.ScriptStateActionRecord> actions,
             int rootScript, float now, bool catchUp)
@@ -2729,12 +2766,6 @@ namespace GameMod
                 });
                 scheduled++;
             }
-            if (scheduled > 0)
-            {
-                int fires;
-                store.ScriptFires.TryGetValue(rootScript, out fires);
-                store.ScriptFires[rootScript] = fires + 1;
-            }
             // Dallas block guards evaluate at block ENTRY
             // (Dec 17 tower script 39 control), EXCEPT groups
             // reading a var/flag unconditionally mutated
@@ -2745,10 +2776,37 @@ namespace GameMod
             // the batch|group cache. Guarded mutators
             // (if/else, script 39 flag8) defer nothing.
             var immediate = new List<Pending>();
+            bool hasUnevaluated = false;
             foreach (Pending p in store.PendingList)
-                if (p.Batch == batch && p.Action.AtS <= 0f)
-                    immediate.Add(p);
-            PreEvaluateGuards(store, immediate);
+                if (p.Batch == batch)
+                {
+                    if (p.Action.AtS <= 0f)
+                        immediate.Add(p);
+                    else
+                        hasUnevaluated = true;
+                }
+            PreEvaluateGuards(store, immediate, true);
+            bool anyPassed = false;
+            foreach (Pending p in immediate)
+            {
+                bool g;
+                if (store.GuardCache.TryGetValue(
+                        batch + "|" +
+                        (p.Action.GuardGroup ?? ""), out g))
+                {
+                    if (g) anyPassed = true;
+                }
+                else
+                    hasUnevaluated = true;
+            }
+            if (scheduled > 0 && RootFiringCounts(
+                    anyPassed, hasUnevaluated))
+            {
+                int fires;
+                store.ScriptFires.TryGetValue(
+                    rootScript, out fires);
+                store.ScriptFires[rootScript] = fires + 1;
+            }
             return scheduled;
         }
 
@@ -2872,8 +2930,9 @@ namespace GameMod
             // executes: count once per batch|guard_group on
             // first applied action (guard-skipped blocks do
             // not count, matching the in-if increment).
-            // Root scripts keep their existing schedule-time
-            // counting (ScheduleRoot / timer / movie-end).
+            // Root scripts count in ScheduleRoot only when
+            // a guard group passed (or is unevaluated);
+            // timer / movie-end keep their own counting.
             if (a.Script != a.RootScript &&
                 store.CountedBlocks.Add(cacheKey))
             {
