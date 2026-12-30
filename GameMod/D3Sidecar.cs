@@ -9515,17 +9515,23 @@ namespace GameMod
                     targetType != "DOOR" &&
                     action.TargetKind != "event_object")
                     derivablePhysical = false;
-                // Physical honesty mirror (Dec 24 L5):
-                // follow_path physical only saved-handle
-                // vehicle / event_object robot; ai_set_target
-                // only matcen_create spawned-bot identity.
+                // Physical honesty mirror (Dec 24 L5,
+                // Dec 30 scripted-actor class):
+                // follow_path physical for saved-handle
+                // vehicle / event_object robot / placed
+                // ENEMY+BUILDING / untyped scripted actor
+                // (name+gname+pos, graft rail consumer);
+                // ai_set_target only matcen_create
+                // spawned-bot identity.
                 if ((op == "ai_follow_path" ||
                      op == "ai_follow_path_simple") &&
-                    action.TargetKind != "saved_handle" &&
-                    action.TargetKind != "event_object" &&
-                    !(action.TargetKind == "object" &&
-                      (targetType == "ENEMY" ||
-                       targetType == "BUILDING")))
+                    !FollowPathPhysical(op,
+                        action.TargetKind, targetType,
+                        !string.IsNullOrEmpty(
+                            action.TargetName),
+                        !string.IsNullOrEmpty(
+                            action.TargetGname),
+                        action.HasTargetPos))
                     derivablePhysical = false;
                 // Gravity/movement-type physical only on a
                 // BUILDING locomotion entity (slice C mirror).
@@ -9599,7 +9605,15 @@ namespace GameMod
                 // an unbindable target still skips.
                 bool aiSoftCompat =
                     (op == "ai_team" || op == "ai_flags" ||
-                     op == "attach_existing") &&
+                     op == "attach_existing" ||
+                     // Dec 30: pre-scripted-actor sidecars
+                     // carry untyped follow_path physical
+                     // false (frigate/tanker/covert class);
+                     // the rail consumer exists and already
+                     // executed them via the op gate, so
+                     // accept + upgrade, never skip.
+                     op == "ai_follow_path" ||
+                     op == "ai_follow_path_simple") &&
                     !physical && derivablePhysical;
                 if (physical != derivablePhysical &&
                     !aiSoftCompat)
@@ -12304,6 +12318,40 @@ namespace GameMod
         {
             return string.IsNullOrEmpty(extra)
                 ? existing : extra;
+        }
+
+        // Pure (verifier) Dec 30 boss-revive2: Dallas
+        // ai_follow_path physical derivation. The Dec 29
+        // scripted-actor consumer (EnsureScriptedActor +
+        // graft-entity rail) executes untyped object
+        // targets carrying name+gname+pos (tug, rescue
+        // shuttle, frigate/tanker/covert class), but the
+        // Dec 24 physical-honesty mirror never learned
+        // that class: converter-credited physical=true
+        // records disagreed with the mirror and were
+        // SKIPPED at parse (L6 actions 102/103/250/254,
+        // every tug follow-path; Jason flight Dec 30:
+        // tug spawned visible, never descended, pickup
+        // and level-end chain starved). Untyped object
+        // without gname (Meteor1) stays recorded-only.
+        internal static bool FollowPathPhysical(
+            string op, string targetKind,
+            string targetType, bool hasName,
+            bool hasGname, bool hasPos)
+        {
+            if (op != "ai_follow_path" &&
+                op != "ai_follow_path_simple")
+                return false;
+            if (targetKind == "saved_handle" ||
+                targetKind == "event_object")
+                return true;
+            if (targetKind != "object")
+                return false;
+            if (targetType == "ENEMY" ||
+                targetType == "BUILDING")
+                return true;
+            return targetType == null && hasName &&
+                hasGname && hasPos;
         }
 
         private static bool GetNullableString(JObject obj, string field,

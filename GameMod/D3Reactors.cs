@@ -100,6 +100,19 @@ namespace GameMod
             public Vector3 BossVel;
             public float AttackTimer;
             public bool Rose;
+            // Dec 30 boss-revive2 locomotion smoothing:
+            // logic tick is 10 Hz (ScriptStateDriver);
+            // writing Go.position there moved the boss
+            // (9 m/s death-charge + 8 m/s getup) and the
+            // tug rail in ~1 m steps with rotation snaps
+            // -- Jason: revived boss "fluttering really
+            // quick". Logic now sets a target; the
+            // per-frame driver interpolates the Go.
+            public Vector3 SmoothTarget;
+            public float SmoothSpeed;
+            public bool HasSmooth;
+            public Quaternion SmoothRot;
+            public bool HasSmoothRot;
         }
 
         // Pure (verifier): next anim-frame guard above the
@@ -247,6 +260,44 @@ namespace GameMod
         {
             return value > 0f ? value : 4f;
         }
+        // Pure (verifier) Dec 30 boss-revive2: hits on
+        // an already-dead anim-guard corpse (shields
+        // <= 0 before the hit: fake-death hold, death
+        // anim, final stand) skip stock ApplyDamage
+        // entirely. Passing them through with clamped
+        // 0 damage made stock print its invulnerable
+        // "shield detected, object can't be destroyed"
+        // message on every hit (Jason Dec 30; 374
+        // lethal-clamp log lines in one flight). The
+        // killing blow itself (shields > 0) still
+        // passes stock for hit feedback.
+        internal static bool BossCorpseHitSkip(
+            float shieldsBefore, float damage)
+        {
+            return damage > 0f && shieldsBefore <= 0f;
+        }
+        // Pure (verifier): per-frame interpolation
+        // speed for a 10 Hz logic step -- fast enough
+        // to reach the logic target inside one tick
+        // (no growing lag), slow enough to spread the
+        // step across frames instead of teleporting.
+        internal static float SmoothSpeedFor(
+            float logicSpeed)
+        {
+            return logicSpeed > 0f
+                ? logicSpeed * 1.5f + 0.5f : 0f;
+        }
+        // Pure (verifier): boss idle-cycle duration
+        // from the class-0 anim range + rate (visual
+        // pose loop only; Dallas AnimFrame clock is
+        // separate and untouched).
+        internal static float BossCycleS(float idleStart,
+            float idleEnd, float animFps)
+        {
+            if (idleEnd <= idleStart || animFps <= 0f)
+                return 0f;
+            return (idleEnd - idleStart) / animFps;
+        }
         // Melee delivered range = D3 melee dist
         // (50 x0.2 = 10 m centre), no +4 m pad: Jason
         // took melee hits at 13.9 m centre, ~6 m off
@@ -393,6 +444,34 @@ namespace GameMod
             return e == null ? null : e.Name;
         }
 
+        // Visual pose loop for a living anim-guard
+        // boss (wake / combat / revive): play the
+        // model's class-0 cycle on the graft. Without
+        // it the pose froze at the last death-anim
+        // frame (210, arms up) while the body charged
+        // -- half of Jason's "fluttering" read. Dallas
+        // AnimFrame/guards are a separate clock.
+        private static void PlayBossCycle(Entity e)
+        {
+            try
+            {
+                float cycle = BossCycleS(e.IdleStart,
+                    e.IdleEnd, e.AnimFps);
+                if (cycle <= 0f || e.Go == null)
+                    return;
+                D3Sidecar.SidecarData data =
+                    D3Sidecar.Get();
+                D3Sidecar.KeyframeRecord rec = data == null
+                    ? null : KeyframePlayer.RecordForGname(
+                        data, e.Gname);
+                if (rec != null)
+                    KeyframePlayer.PlayOnGraft(rec,
+                        e.Go.transform, e.IdleStart,
+                        e.IdleEnd, cycle, true);
+            }
+            catch (Exception) { }
+        }
+
         // Cinematic wake (AIN_MOVIE_START): anim-guard
         // building leaves idle hold, glow on, intro
         // timer runs; rise at door-wait, combat at
@@ -413,6 +492,7 @@ namespace GameMod
                 e.BossDur = durS > 0f ? durS : 14f;
                 e.Rose = false;
                 SetAnimState(name, true);
+                PlayBossCycle(e);
                 Debug.Log(kTag + " " + name +
                     " WAKE intro cutscene dur=" +
                     e.BossDur + "s frame=" + e.AnimFrame +
@@ -1205,7 +1285,7 @@ namespace GameMod
             if (e == null || e.Go == null)
                 return false;
             e.GravityOn = on;
-            if (on) { e.Following = false; e.Grounded = false; }
+            if (on) { e.Following = false; e.Grounded = false; e.HasSmooth = false; }
             else e.VelY = 0f;
             Debug.Log(kTag + " gravity " + name + "=" + on +
                 " at " + e.Go.transform.position + ".");
@@ -1225,6 +1305,7 @@ namespace GameMod
                 e.Following = false;
                 e.GravityOn = false;
                 e.VelY = 0f;
+                e.HasSmooth = false;
             }
             Debug.Log(kTag + " movement_type " + name + "=" +
                 type + (type == 0f ? " (stopped)"
@@ -1264,6 +1345,8 @@ namespace GameMod
             e.Deleted = true;
             e.Following = false;
             e.GravityOn = false;
+            e.HasSmooth = false;
+            e.HasSmoothRot = false;
             UnityEngine.Object.Destroy(e.Go);
             e.Go = null;
             e.Destroyable = null;
@@ -1408,6 +1491,7 @@ namespace GameMod
                     if (dist <= Math.Max(step, 0.25f))
                     {
                         e.Go.transform.position = target;
+                        e.HasSmooth = false;
                         e.PathIndex++;
                         if (e.PathIndex >=
                                 e.PathNodes.Length)
@@ -1424,10 +1508,17 @@ namespace GameMod
                     }
                     else
                     {
-                        e.Go.transform.position =
+                        // 10 Hz logic target; per-frame
+                        // driver interpolates (tug descent
+                        // must not step at 0.4 m/tick).
+                        e.SmoothTarget =
                             pos + to / dist * step;
+                        e.SmoothSpeed = SmoothSpeedFor(
+                            e.PathSpeed);
+                        e.HasSmooth = true;
                     }
-                    pos = e.Go.transform.position;
+                    pos = e.HasSmooth ? e.SmoothTarget
+                        : e.Go.transform.position;
                 }
                 if (e.GravityOn && !e.Grounded)
                 {
@@ -1513,6 +1604,7 @@ namespace GameMod
                             // entry (Dec 29: ranged hit
                             // the same tick at 46.6 m).
                             e.AttackTimer = 1.5f;
+                            PlayBossCycle(e);
                             Debug.Log(kTag + " " + e.Name +
                                 " COMBAT (movie end -> " +
                                 "melee/ranged charge).");
@@ -1521,10 +1613,16 @@ namespace GameMod
                     // Rise/getup velocity decay.
                     if (e.BossVel.sqrMagnitude > 0.01f)
                     {
+                        float velMag =
+                            e.BossVel.magnitude;
                         pos += e.BossVel * dt;
                         e.BossVel *= Math.Max(0f,
                             1f - 1.2f * dt);
-                        e.Go.transform.position = pos;
+                        e.SmoothTarget = pos;
+                        e.SmoothSpeed = Math.Max(
+                            e.HasSmooth ? e.SmoothSpeed : 0f,
+                            SmoothSpeedFor(velMag));
+                        e.HasSmooth = true;
                     }
                     if (e.BossMode == 2 ||
                         e.BossMode == 3)
@@ -1546,16 +1644,26 @@ namespace GameMod
                             Vector3 step = to / Math.Max(
                                 0.01f, dist) * speed * dt;
                             pos += step;
-                            e.Go.transform.position = pos;
+                            e.SmoothTarget = pos;
+                            e.SmoothSpeed = Math.Max(
+                                e.HasSmooth
+                                    ? e.SmoothSpeed : 0f,
+                                SmoothSpeedFor(speed));
+                            e.HasSmooth = true;
                         }
-                        // Face player (levelled).
+                        // Face player (levelled); frame
+                        // driver rotates toward it instead
+                        // of a 10 Hz snap.
                         Vector3 flat = new Vector3(
                             to.x, 0f, to.z);
                         if (flat.sqrMagnitude > 0.01f)
-                            e.Go.transform.rotation =
+                        {
+                            e.SmoothRot =
                                 Quaternion.LookRotation(
                                     flat.normalized,
                                     Vector3.up);
+                            e.HasSmoothRot = true;
+                        }
                         e.AttackTimer -= dt;
                         if (e.AttackTimer <= 0f &&
                             ship != null)
@@ -1713,6 +1821,7 @@ namespace GameMod
                                         ScriptState
                                             .NowExternal());
                                     e.AttackTimer = 1.5f;
+                                    PlayBossCycle(e);
                                     e.BossVel = new Vector3(
                                         0f, 40f * 0.2f, 0f);
                                     e.DestroyedVisualApplied =
@@ -1778,6 +1887,44 @@ namespace GameMod
             }
         }
 
+        // Per-frame interpolation toward the 10 Hz
+        // logic targets (boss charge/getup, path
+        // rails). Logic position reads use the target
+        // (TickLocomotion pos), so gameplay timing is
+        // unchanged; only the rendered Go smooths.
+        internal static void FrameSmooth(float dt)
+        {
+            if (dt <= 0f) return;
+            foreach (Entity e in s_entities)
+            {
+                if (e.Go == null || e.Deleted)
+                    continue;
+                if (e.HasSmooth && e.SmoothSpeed > 0f)
+                {
+                    Vector3 cur =
+                        e.Go.transform.position;
+                    Vector3 next = Vector3.MoveTowards(
+                        cur, e.SmoothTarget,
+                        e.SmoothSpeed * dt);
+                    e.Go.transform.position = next;
+                    if ((next - e.SmoothTarget)
+                            .sqrMagnitude < 0.0001f)
+                        e.HasSmooth = false;
+                }
+                if (e.HasSmoothRot)
+                {
+                    Quaternion next =
+                        Quaternion.RotateTowards(
+                            e.Go.transform.rotation,
+                            e.SmoothRot, 240f * dt);
+                    e.Go.transform.rotation = next;
+                    if (Quaternion.Angle(next,
+                            e.SmoothRot) < 0.1f)
+                        e.HasSmoothRot = false;
+                }
+            }
+        }
+
         internal static string TimerHudText(
             ScriptStateCore.Store store, float now)
         {
@@ -1800,6 +1947,17 @@ namespace GameMod
     {
         private GUIStyle s_style;
         private GUIStyle s_timerStyle;
+
+        private void Update()
+        {
+            try
+            {
+                if (LevelSession.InGameplay())
+                    D3Reactors.FrameSmooth(
+                        Time.deltaTime);
+            }
+            catch (Exception) { }
+        }
 
         private void OnGUI()
         {
@@ -2333,6 +2491,13 @@ namespace GameMod
                     !store.Shields.TryGetValue(name,
                         out shields))
                     shields = hp;
+                // Corpse hits (fake-death hold / death
+                // anim / final stand): skip stock so
+                // its invulnerable message never prints
+                // and the log does not spam per hit.
+                if (D3Reactors.BossCorpseHitSkip(
+                        shields, di.damage))
+                    return false;
                 int mode = D3Reactors.BossDamageMode(
                     hp, di.damage, shields);
                 if (mode == 0)
