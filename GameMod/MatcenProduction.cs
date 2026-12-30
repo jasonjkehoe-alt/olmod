@@ -176,12 +176,39 @@ namespace GameMod
             Id("GunboyPowerup", "gunboy", "UPGRADE_L1",
                 ItemType.UPGRADE_L1,
                 ItemPrefab.entity_item_upgrade_L1, -1, -1, 0),
-        };
+                    // Dec 30 Wave B: Artillator vehicle-kind slots
+            // Gunboy/ProxMine are pickup generics the kind
+            // classifier calls vehicle (robot-map omit);
+            // identity rows mirror deployed pickups[]
+            // records (ProxMinePowerup TIMEBOMB carrier).
+            Id("ProxMinePowerup", "pickup", "TIMEBOMB",
+                ItemType.MISSILE_TIMEBOMB,
+                ItemPrefab.entity_item_timebomb, -1, -1, 0),
+};
+
+        // Pure: slot produces a pickup when powerup-kind
+        // with identity, or any kind with a known pickup
+        // identity (vehicle-kind Gunboy/ProxMine).
+        internal static bool SlotProducesPickup(
+            string kind, string name)
+        {
+            return IdentityFor(name) != null &&
+                (kind == "powerup" || kind == "vehicle");
+        }
 
         internal static Identity IdentityFor(string d3Name)
         {
             if (d3Name == null)
                 return null;
+            // Matcen prod names are the placed generic, not
+            // the pickup generic (converter alias table:
+            // Gunboy->gunboy, ProxMine->proxminepowerup).
+            if (string.Equals(d3Name, "Gunboy",
+                    StringComparison.OrdinalIgnoreCase))
+                d3Name = "GunboyPowerup";
+            else if (string.Equals(d3Name, "ProxMine",
+                    StringComparison.OrdinalIgnoreCase))
+                d3Name = "ProxMinePowerup";
             foreach (Identity id in kIdentities)
                 if (string.Equals(id.Name, d3Name,
                         StringComparison.OrdinalIgnoreCase))
@@ -600,7 +627,12 @@ namespace GameMod
                 foreach (D3Sidecar.ProdSlot slot in
                          rec.ProdSlots)
                 {
-                    if (slot.Kind != "powerup")
+                    // Pickup generics classified vehicle
+                    // (Gunboy/ProxMine in Artillator) still
+                    // produce: identity table is the gate,
+                    // kind alone never drops a known pickup.
+                    if (slot.Kind != "powerup" &&
+                        IdentityFor(slot.Name) == null)
                         continue;
                     if (IdentityFor(slot.Name) == null)
                     {
@@ -837,6 +869,27 @@ namespace GameMod
             }
         }
 
+        // Dec 30 Wave B aMatcenSetValues: Dallas caps
+        // override producer record caps by name.
+        internal static bool SetMatcenValues(string name,
+            float maxProduced, float maxAlive)
+        {
+            bool any = false;
+            foreach (Producer p in s_producers)
+                if (p.Record.Name == name)
+                {
+                    if (maxProduced >= 0f)
+                        p.Record.MaxProd =
+                            (int)maxProduced;
+                    if (maxAlive >= 0f)
+                        p.Record.MaxAliveChildren =
+                            (int)maxAlive;
+                    p.Done = false;
+                    any = true;
+                }
+            return any;
+        }
+
         private static void TickProducer(Producer p,
             Vector3 playerPos)
         {
@@ -847,6 +900,10 @@ namespace GameMod
                 return; // stock 50 m gate; defer, keep cycle
             if (p.Matcen != null &&
                 !p.Matcen.m_matcen_activated)
+                return;
+            // Dec 30 Wave B: Dallas matcen enable/group
+            // gate (powerup rooms + Artillator).
+            if (!ScriptState.IsMatcenEnabled(p.Record.Name))
                 return;
             int stockSpawns = p.Matcen != null
                 ? MatcenD3Consumer.TotalSpawns(p.Matcen) : 0;

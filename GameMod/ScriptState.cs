@@ -3005,6 +3005,9 @@ namespace GameMod
                     store.ObjectStates[
                         "fuelcen:" + (a.RoomName ?? "?")] =
                         a.Value != 0f ? "on" : "off";
+                    store.ObjectStates[
+                        "fuelcen#" + a.RoomNum] =
+                        a.Value != 0f ? "on" : "off";
                     return "room fuelcen " + a.RoomName +
                         " -> " + (a.Value != 0f ? "ON" : "OFF");
                 case "obj_on_fire":
@@ -3014,10 +3017,11 @@ namespace GameMod
                         " dur=" + a.Value;
                 case "monitor_texture":
                     store.ObjectStates["monitor_texture"] =
-                        "" + a.Index;
-                    return "monitor texture index " +
-                        a.Index + " (store-only; monitor " +
-                        "screen swap physical gap named)";
+                        a.TextureName ?? ("" + a.Index);
+                    return "monitor texture " +
+                        (a.TextureName ?? ("" + a.Index)) +
+                        " faces=" + (a.MonitorFaces != null
+                            ? a.MonitorFaces.Length : 0);
                 case "door_set_pos":
                     return "door " + key + " set_pos " + a.Value +
                         " (recorded)";
@@ -3065,6 +3069,20 @@ namespace GameMod
                               store.ClipboardPos[1] + "," +
                               store.ClipboardPos[2]
                             : "empty");
+                case "matcen_group_enable":
+                    if (a.MatcenNames != null)
+                        foreach (string mn in a.MatcenNames)
+                        {
+                            store.MatcenEnabled[mn] =
+                                a.Value != 0f;
+                            store.MatcenStates[mn] =
+                                a.Value != 0f;
+                        }
+                    return "matcen_group_enable " + a.Fn +
+                        "=" + (a.Value != 0f) + " names=[" +
+                        (a.MatcenNames != null
+                            ? string.Join(",", a.MatcenNames)
+                            : "") + "]";
                 case "matcen_enable":
                 case "matcen_state":
                     // Integrated Dec 24: L4 vehicle spawners
@@ -5320,6 +5338,37 @@ namespace GameMod
         // set, DataTransferSwitch root 60 guard-held, and
         // the SuperThief intro never fired). Feeding the
         // Dallas object name lets the auto-use guard run.
+        // Dec 30 Wave B: matcen enable consult for the
+        // powerup producer (group/enable ops write the
+        // store; absent = enabled, D3 default).
+        internal static bool IsMatcenEnabled(string name)
+        {
+            if (s_store == null || name == null)
+                return true;
+            bool on;
+            return !s_store.MatcenEnabled.TryGetValue(
+                name, out on) || on;
+        }
+
+        // Dec 30 Wave B: room fuelcen consult (GuideBot
+        // Find Energy / refill gating). Absent = on.
+        internal static bool IsRoomFuelcenOn(
+            string roomName, int roomNum)
+        {
+            if (s_store == null)
+                return true;
+            string state;
+            if (roomNum >= 0 &&
+                s_store.ObjectStates.TryGetValue(
+                    "fuelcen#" + roomNum, out state))
+                return state != "off";
+            if (roomName == null)
+                return true;
+            return !s_store.ObjectStates.TryGetValue(
+                "fuelcen:" + roomName, out state) ||
+                state != "off";
+        }
+
         internal static void AddInventoryExternal(string name)
         {
             if (s_store == null || name == null)
@@ -12894,6 +12943,118 @@ namespace GameMod
                     case "priest_room_change":
                         return PriestPuzzle.Apply(
                             a.Op, s_store);
+                    case "room_lighting_flicker":
+                    case "room_lighting_strobe":
+                    {
+                        // (state, room): flicker/strobe =
+                        // room light pulse at Dallas-ish
+                        // rates (flicker 0.12s, strobe
+                        // 0.5s; named approximation, D3
+                        // rates are engine-internal).
+                        // State off stops the pulse.
+                        if (a.Value == 0f)
+                        {
+                            s_pulses.RemoveAll(x =>
+                                x.Min == a.RoomBoundsMin &&
+                                x.Max == a.RoomBoundsMax);
+                            return true;
+                        }
+                        var pulseAction = a;
+                        float savedPeriod = a.PulseTimeS;
+                        a.PulseTimeS =
+                            a.Op == "room_lighting_flicker"
+                                ? 0.12f : 0.5f;
+                        bool okPulse = StartRoomPulse(a);
+                        a.PulseTimeS = savedPeriod;
+                        return okPulse;
+                    }
+                    case "matcen_set_values":
+                    {
+                        bool any = MatcenProduction
+                            .SetMatcenValues(a.MatcenName,
+                                a.MatcenMaxProduced,
+                                a.MatcenMaxAlive);
+                        Debug.Log(kTag +
+                            " matcen_set_values " +
+                            a.MatcenName + " max=" +
+                            a.MatcenMaxProduced + " alive=" +
+                            a.MatcenMaxAlive + " mult=" +
+                            a.MatcenMultiplier +
+                            " producer=" + any + ".");
+                        return true;
+                    }
+                    case "monitor_texture":
+                    {
+                        // Dec 30 Wave B: aSetTextureFor-
+                        // Monitors helper expanded by the
+                        // converter to resolved monitor
+                        // faces; apply each via the same
+                        // overlay consumer as face_texture.
+                        // No faces (old sidecar) = fail loud
+                        // in log, recorded only.
+                        if (a.MonitorFaces == null ||
+                            a.MonitorFaces.Length == 0 ||
+                            string.IsNullOrEmpty(
+                                a.TextureName))
+                        {
+                            Debug.Log(kTag +
+                                " monitor_texture no faces/" +
+                                "texture (old sidecar?); " +
+                                "recorded only.");
+                            return true;
+                        }
+                        int applied = 0;
+                        foreach (string mf in a.MonitorFaces)
+                        {
+                            string[] parts = mf.Split('|');
+                            int rn, fc;
+                            if (parts.Length == 2 &&
+                                int.TryParse(parts[0],
+                                    out rn) &&
+                                int.TryParse(parts[1],
+                                    out fc) &&
+                                ScriptedFaceSwaps.ApplyDallas(
+                                    rn, fc, a.TextureName))
+                                applied++;
+                        }
+                        Debug.Log(kTag + " monitor_texture " +
+                            a.TextureName + " applied " +
+                            applied + "/" +
+                            a.MonitorFaces.Length +
+                            " monitor faces.");
+                        return applied > 0;
+                    }
+                    case "matcen_group_enable":
+                    {
+                        // Dec 30 Wave B: group helper names
+                        // resolved by converter; enable bit
+                        // per matcen, both consumers. Powerup
+                        // producers (MatcenProduction) have no
+                        // enable gate yet -- store records it,
+                        // named follow-up in report.
+                        if (a.MatcenNames == null ||
+                            a.MatcenNames.Length == 0)
+                        {
+                            Debug.Log(kTag +
+                                " matcen_group_enable no " +
+                                "names (old sidecar?); " +
+                                "recorded only.");
+                            return true;
+                        }
+                        foreach (string mn in a.MatcenNames)
+                        {
+                            D3Vehicles.SetMatcenEnabled(mn,
+                                a.Value != 0f);
+                            MatcenD3Consumer.SetScriptState(
+                                mn, Vector3.zero, false,
+                                a.Value != 0f);
+                        }
+                        Debug.Log(kTag +
+                            " matcen_group_enable " + a.Fn +
+                            "=" + (a.Value != 0f) + " x" +
+                            a.MatcenNames.Length + ".");
+                        return true;
+                    }
                     case "matcen_enable":
                     case "matcen_state":
                     {

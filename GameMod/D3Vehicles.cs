@@ -109,6 +109,16 @@ namespace GameMod
             return Math.Max(floor, delayS + preS);
         }
 
+        // Pure: a vehicle prod with no D3 speed is a
+        // stationary dispenser product (TNT crate), solid
+        // + shootable; moving prods (train/cars) keep the
+        // rail/contact model, no collider (Dec 30 Wave B).
+        internal static bool IsStationarySolid(
+            float speedMps, float hp)
+        {
+            return speedMps <= 0f && hp > 0f;
+        }
+
         internal class Vehicle
         {
             public GameObject Root;
@@ -443,6 +453,16 @@ namespace GameMod
                 Vehicle v = s_vehicles[i];
                 if (v.Deleted || v.Root == null)
                 {
+                    // Root destroyed outside DeleteVehicle
+                    // (shot TNT crate): free the spawner
+                    // alive slot exactly once. DeleteVehicle
+                    // already decremented + set Deleted, so
+                    // only the Root-null path decrements.
+                    if (!v.Deleted)
+                        foreach (Spawner sp in s_spawners)
+                            if (sp.Name == v.SpawnerName &&
+                                sp.Alive > 0)
+                                sp.Alive--;
                     s_vehicles.RemoveAt(i);
                     continue;
                 }
@@ -525,6 +545,36 @@ namespace GameMod
                 return;
             }
             root.transform.position = sp.Pos;
+            if (IsStationarySolid(prod.Speed, prod.Hp))
+            {
+                // Stationary dispenser product (TNT crate):
+                // solid + shootable at D3 generic hp, stock
+                // destroyable-prop pattern (layer 18 +
+                // kinematic rigidbody, D3Reactors slice).
+                // Death destroys the root; Tick reaps it and
+                // frees the matcen alive slot for the next
+                // dispense.
+                root.layer = 18;
+                Rigidbody rb = root.AddComponent<Rigidbody>();
+                rb.isKinematic = true;
+                rb.useGravity = false;
+                BoxCollider col =
+                    root.AddComponent<BoxCollider>();
+                col.size = new Vector3(
+                    Math.Max(0.5f, prod.Dims.x),
+                    Math.Max(0.5f, prod.Dims.y),
+                    Math.Max(0.5f, prod.Dims.z));
+                col.center = new Vector3(0f,
+                    col.size.y * 0.25f, 0f);
+                Destroyable dest =
+                    root.AddComponent<Destroyable>();
+                dest.m_explode_type =
+                    Destroyable.ExplodeType.NONE;
+                dest.m_hp_starting = prod.Hp;
+                dest.m_hp = prod.Hp;
+                dest.m_alive = true;
+                dest.m_special_index = -1;
+            }
             var v = new Vehicle
             {
                 Root = root,

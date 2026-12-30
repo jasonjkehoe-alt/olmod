@@ -1972,6 +1972,14 @@ namespace GameMod
             public bool HasAttachChildPos;
             public string AttachGname;
             public string PickupObjectName;
+            // Dec 30 Wave B custom Dallas helpers:
+            // monitor_texture faces (room_num|face pairs)
+            // + matcen_group_enable resolved names.
+            public string[] MonitorFaces;
+            public string[] MatcenNames;
+            public float MatcenMaxProduced = -1f;
+            public float MatcenMultiplier;
+            public float MatcenMaxAlive = -1f;
             public Vector3 PickupObjectPos;
             public bool HasPickupObjectPos;
         }
@@ -9138,6 +9146,47 @@ namespace GameMod
                             "game_message_text", out gmText))
                         action.GameMessageText = gmText;
                     // Dec 26 2026 room/misc extra.
+                    JArray monFaces = extra["monitor_faces"]
+                        as JArray;
+                    if (monFaces != null)
+                    {
+                        var mf = new List<string>();
+                        foreach (JToken t in monFaces)
+                        {
+                            JObject fo = t as JObject;
+                            if (fo == null ||
+                                fo["room_num"] == null ||
+                                fo["room_num"].Type ==
+                                    JTokenType.Null ||
+                                fo["face"] == null)
+                                continue;
+                            mf.Add(fo["room_num"].Value<int>()
+                                + "|" +
+                                fo["face"].Value<int>());
+                        }
+                        action.MonitorFaces = mf.ToArray();
+                    }
+                    JArray mcNames = extra["matcen_names"]
+                        as JArray;
+                    if (mcNames != null)
+                    {
+                        var mn = new List<string>();
+                        foreach (JToken t in mcNames)
+                            if (t != null &&
+                                t.Type == JTokenType.String)
+                                mn.Add(t.Value<string>());
+                        action.MatcenNames = mn.ToArray();
+                    }
+                    float mmv;
+                    if (GetFloat(extra,
+                            "matcen_max_produced", out mmv))
+                        action.MatcenMaxProduced = mmv;
+                    if (GetFloat(extra,
+                            "matcen_multiplier", out mmv))
+                        action.MatcenMultiplier = mmv;
+                    if (GetFloat(extra,
+                            "matcen_max_alive", out mmv))
+                        action.MatcenMaxAlive = mmv;
                     string texName, spareType, bespoke;
                     if (GetNullableString(extra,
                             "texture_name", out texName))

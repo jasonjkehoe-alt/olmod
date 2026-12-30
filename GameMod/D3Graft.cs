@@ -202,13 +202,51 @@ namespace GameMod
                 mesh.SetTriangles(tris, s);
                 offset += count;
             }
-            // Generous bounds: leaves travel, vehicles are
-            // 57 m long; frustum culling must never drop a
-            // part mid-travel (CircularDoor iris lesson).
-            mesh.bounds = new Bounds(Vector3.zero,
-                Vector3.one * 80f);
+            // Bounds from the real verts, padded for travel:
+            // leaves travel, vehicles are 57 m long, and the
+            // L15 lava/volcano planes are 162/135 m wide --
+            // the old fixed 80 m bounds frustum-culled the
+            // finale planes whenever their centre left the
+            // screen (Dec 30 Wave B: building_objects active,
+            // graft data present, nothing rendered).
+            // Frustum culling must never drop a part
+            // mid-travel (CircularDoor iris lesson).
+            mesh.RecalculateBounds();
+            Bounds b = mesh.bounds;
+            b.Expand(80f);
+            mesh.bounds = b;
             s_meshes[key] = mesh;
             return mesh;
+        }
+
+        // Pure: padded bounds size for a part whose real
+        // vert extent is extentM (offline harness).
+        internal static float PaddedBoundsSize(float extentM)
+        {
+            return Math.Max(0f, extentM) + 80f;
+        }
+
+        // D3 .oof faces are single-winding; flat scenery
+        // (lava/volcano planes) can face away from the
+        // player approach and vanish under backface
+        // culling. Graft materials are clones with culling
+        // off -- geometry stays real D3, both sides draw
+        // (Dec 30 Wave B). Cached per source material.
+        private static readonly Dictionary<Material, Material>
+            s_doubleSided =
+                new Dictionary<Material, Material>();
+
+        private static Material DoubleSided(Material src)
+        {
+            if (src == null) return null;
+            Material clone;
+            if (s_doubleSided.TryGetValue(src, out clone))
+                return clone;
+            clone = new Material(src);
+            if (clone.HasProperty("_Cull"))
+                clone.SetInt("_Cull", 0);
+            s_doubleSided[src] = clone;
+            return clone;
         }
 
         // Build the model hierarchy under a new root.
@@ -271,7 +309,9 @@ namespace GameMod
                         texIdx < model.Textures.Length
                         ? model.Textures[texIdx] : null;
                     mats[s] = tex != null
-                        ? SwitchGraft.MaterialFor(tex) : null;
+                        ? DoubleSided(
+                            SwitchGraft.MaterialFor(tex))
+                        : null;
                 }
                 mr.sharedMaterials = mats;
             }

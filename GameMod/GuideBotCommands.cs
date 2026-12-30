@@ -696,6 +696,14 @@ namespace GameMod
                 float best = float.MaxValue;
                 foreach (var tok in arr)
                 {
+                    // Dec 30 Wave B: Dallas fuelcen
+                    // off rooms are not Find Energy
+                    // targets.
+                    if (!ScriptState.IsRoomFuelcenOn(
+                            (string)tok["room_name"],
+                            tok["room"] != null
+                                ? (int)tok["room"] : -1))
+                        continue;
                     var pa = tok["pos"] as
                         Newtonsoft.Json.Linq.JArray;
                     if (pa == null || pa.Count < 3) continue;
