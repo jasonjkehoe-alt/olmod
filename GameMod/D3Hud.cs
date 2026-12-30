@@ -160,6 +160,28 @@ namespace GameMod
     // is D3Reactors.BossBarSnapshot; hides idle/dead/
     // unbound. See D3Reactors.cs.
     //
+    // Dec 30 flight 2 (Jason, photos): HUD arms/mounting
+    // ghosted, window grey, FPS clipped top-right and its
+    // label shook as digit count changed. Root cause,
+    // proven on the embedded art + photos: the soft matte
+    // left ZERO fully-opaque housing pixels (13,083 of
+    // 16,384 partial) and the whole panel then drew at
+    // D3 HUD_ALPHA 192/255, so mounting/cables/frame were
+    // see-through while the enclosed window stayed grey
+    // at 0.753. Jason: images solid, ONLY the inner
+    // screen windows transparent. Fix: binary mask --
+    // housing frame/arms/cables alpha 1, transparent only
+    // border backdrop + the enclosed window component;
+    // weapon/key icons solid, transparent only border
+    // black (dark bodies enclosed by glow stay solid);
+    // panel/gauge/numbers/boss bar draw at alpha 1 when
+    // settled (ease only animates the intro). FPS back
+    // near its stock spot: stock pos.y raised one line
+    // (28 UI units, above the red afterburner/burn charge
+    // number, in line with energy/shield), label
+    // left-anchored at fixed x=-52 so digit count never
+    // moves the FPS word; stock font/scale/colour kept.
+    //
     // DEFAULT OFF (preserved, Jason Dec 16: flew the HUD,
     // did not like it, stock HUD default; Dec 20 go was to
     // rebuild the final state, not evidence to flip the
@@ -198,45 +220,53 @@ namespace GameMod
     {
         private const string kTag = "[D3Hud]";
         private const float kAnimSeconds = 2.0f;   // COCKPIT_ANIM_TIME
-        // D3 HUD_ALPHA (hud.h:308) = 192; hud.inf sets
-        // no per-item alpha override.
-        internal const float kHudAlpha = 192f / 255f;
+        // Dec 30 arms: no HUD_ALPHA wash (was 192/255
+        // over the whole panel; Jason: images solid).
 
         // Pure: panel/gauge draw alpha at settle ease.
+        // Dec 30 arms: SOLID when settled (Jason: images
+        // solid, only screen windows transparent). Ease
+        // animates the intro only; no HUD_ALPHA wash.
         internal static float PanelAlpha(float ease)
         {
             float e = ease;
             if (e < 0f) e = 0f;
             if (e > 1f) e = 1f;
-            return e * kHudAlpha;
+            return e;
         }
 
-        // Pure (Dec 30): FPS readout anchor in stock UI
-        // coords. Stock DrawHUD draws it at x=0 (centre
-        // column, Jason's crosshair); top-right is
-        // UI_RIGHT/UI_TOP (stock XP/score anchor at
-        // UI_RIGHT-20 / UI_TOP+70), FPS one line above
-        // XP so the two never overlap. Returns {x, y}.
-        internal static float[] FpsPos(float uiRight,
-            float uiTop)
+        // Pure (Dec 30 arms): FPS readout anchor in stock
+        // UI coords, from the stock pos DrawHUD passes in
+        // (x=0 centre column, y just below the D3 gauge
+        // numbers). Jason: basically the stock spot, moved
+        // up just above the red zero (afterburner/burn
+        // charge, BurnCharge: 0 when boost is locked), in
+        // line with the energy/shield numbers; the earlier
+        // top-right spot clipped off the top edge (photo).
+        // One stock line up = y-28 (XP->score line is 26).
+        // Label LEFT-anchored at fixed x=-52: the FPS word
+        // never moves when digit count changes 1->2->3,
+        // digits extend right. Returns {x, y}.
+        internal const float kFpsLabelX = -52f;
+        internal const float kFpsRaiseY = 28f;
+        internal static float[] FpsPos(float stockX,
+            float stockY)
         {
-            return new float[] { uiRight - 20f, uiTop + 38f };
+            return new float[] { kFpsLabelX,
+                stockY - kFpsRaiseY };
         }
 
-        // Pure (Dec 30): soft-matte alpha for a pixel at
-        // backdrop distance dist255 (max channel diff,
-        // 0..255). Mode 0 housing backdrop (33,41,49):
-        // ramp 8..56. Mode 1 black icon/key backdrop:
-        // ramp 6..72 (glow gradient preserved).
+        // Pure (Dec 30 arms): BINARY backdrop test. A
+        // pixel is backdrop only within 8/255 of the
+        // backdrop colour (mode 0 housing (33,41,49),
+        // mode 1 icon/key black); everything else is
+        // solid art alpha 1. No ramp: the Dec 30 soft
+        // matte ramp (8..56 / 6..72) plus HUD_ALPHA left
+        // zero opaque housing pixels and ghosted arms.
         internal static float MatteAlpha(int dist255,
             int mode)
         {
-            int d0 = mode == 0 ? 8 : 6;
-            int d1 = mode == 0 ? 56 : 72;
-            float a = (dist255 - d0) / (float)(d1 - d0);
-            if (a < 0f) return 0f;
-            if (a > 1f) return 1f;
-            return a;
+            return dist255 <= 8 ? 0f : 1f;
         }
 
         // Pure (Dec 30): rapidfire/overdrive fraction
@@ -251,7 +281,7 @@ namespace GameMod
         // Pure (Dec 30): boss bar rect in screen px,
         // {x, y, w, h}. Top-centre (below the stock
         // timer/messages zone), never centre-screen,
-        // never under the top-right FPS/XP/score stack.
+        // clear of the XP/score stack and gauge FPS.
         internal static float[] BossBarRect(float w,
             float h)
         {
@@ -497,7 +527,9 @@ namespace GameMod
         // calls). Every gate calls the stock original
         // unless SuppressNow, so F3 closed/off is stock
         // whole. FPS is the one exception: it always
-        // draws top-right (Jason Dec 30, general).
+        // draws near its stock spot, raised one line
+        // above the burn number, label fixed (Jason
+        // Dec 30 arms, general).
         public static void DrawIndicatorsGate(UIElement ui,
             Vector2 pos)
         {
@@ -512,10 +544,9 @@ namespace GameMod
             StringOffset so, Color c1, float alphaMod,
             float maxWidth)
         {
-            float[] p = FpsPos(UIManager.UI_RIGHT,
-                UIManager.UI_TOP);
+            float[] p = FpsPos(pos.x, pos.y);
             ui.DrawStringSmall(s, new Vector2(p[0], p[1]),
-                scale, StringOffset.RIGHT, c1, alphaMod,
+                scale, StringOffset.LEFT, c1, alphaMod,
                 maxWidth);
         }
 
@@ -831,28 +862,32 @@ namespace GameMod
         }
 
         // ---- backdrop keying (Dec 20 opaque-square fix;
-        // Dec 30 soft matte, Jason "transparency scraped")
+        // Dec 30 arms: SOLID art, window-only transparency)
         // The D3 bitmaps sit on 3D monitor meshes / black
         // HUD quads in D3, so the backdrop was never
-        // alpha. Dec 20 hard flood-key cut housing shadow
-        // + icon glow at a binary edge and keep-largest-
-        // component scraped disconnected art (housing
-        // 100 px / 10 pieces incl. a 77 px hose piece).
-        // Dec 30 minimax (watershed) matte: M(p) = min
-        // over border paths of max backdrop-distance on
-        // the path. A pixel keys only when M(p) <= d(p)+4
-        // (its own distance is the bottleneck: shadow/
-        // glow gradient), so enclosed art with low d
-        // (housing window (33,41,49), dark weapon bodies
-        // behind a glow ring) stays opaque. Alpha ramps
-        // MatteAlpha(d); RGB un-matted against the
-        // backdrop colour so bilinear edges keep art
-        // colour, not backdrop fringe. Components >=4 px
-        // kept; only speckle (<4 px) dropped. Mode 0 =
-        // housing backdrop (33,41,49); mode 1 = black
-        // icon/key backdrop. Pure on Color[]
-        // (verifier-driven); returns pixels keyed
-        // (alpha < 0.99, incl. dropped speckle).
+        // alpha. Jason Dec 30 (photos): mounting/arms
+        // ghosted, window grey -- the soft matte + whole-
+        // panel HUD_ALPHA left zero opaque housing pixels.
+        // Fix is a BINARY component mask, no ramp, no
+        // un-matting, RGB untouched:
+        //  - candidate backdrop = within 8/255 of the
+        //    backdrop colour (mode 0 housing (33,41,49),
+        //    mode 1 icon/key black);
+        //  - border-connected candidate components are
+        //    transparent (corners / icon surround);
+        //  - mode 0 only: the largest enclosed candidate
+        //    component, when it is at least 2% of the
+        //    texture, is the screen window and is
+        //    transparent (weapon label/icon draw inside
+        //    it, world shows through);
+        //  - everything else is solid alpha 1: housing
+        //    frame, copper arm, cables, hose, vents,
+        //    weapon body enclosed by its glow, glow
+        //    itself. Opaque speckle components <4 px
+        //    drop (housing corner dots); disconnected
+        //    art >=4 px (hose pieces) survives.
+        // Pure on Color[] (verifier-driven); returns
+        // pixels made transparent.
         internal static int FloodKeyBackdrop(Color[] px,
             int w, int h, int mode)
         {
@@ -862,91 +897,69 @@ namespace GameMod
             float br = mode == 0 ? 33f / 255f : 0f;
             float bg = mode == 0 ? 41f / 255f : 0f;
             float bb = mode == 0 ? 49f / 255f : 0f;
-            int d1 = mode == 0 ? 56 : 72;
             int n = w * h;
-            int[] dist = new int[n];
+            bool[] cand = new bool[n];
             for (int i = 0; i < n; i++)
             {
                 float d = Math.Max(Math.Abs(px[i].r - br),
                     Math.Max(Math.Abs(px[i].g - bg),
                         Math.Abs(px[i].b - bb)));
-                dist[i] = (int)Math.Round(d * 255f);
+                cand[i] = (int)Math.Round(d * 255f) <= 8;
             }
-            // Minimax distance to border (Dial buckets,
-            // dist is 0..255).
-            int[] minimax = new int[n];
-            for (int i = 0; i < n; i++) minimax[i] = 999;
-            var buckets = new Queue<int>[256];
-            for (int i = 0; i < 256; i++)
-                buckets[i] = new Queue<int>();
-            Action<int> seed = i =>
+            bool[] transp = new bool[n];
+            bool[] visited = new bool[n];
+            List<int> window = null;
+            for (int start = 0; start < n; start++)
             {
-                if (dist[i] < minimax[i])
+                if (visited[start] || !cand[start]) continue;
+                var comp = new List<int>();
+                var q = new Queue<int>();
+                bool border = false;
+                visited[start] = true;
+                q.Enqueue(start);
+                while (q.Count > 0)
                 {
-                    minimax[i] = dist[i];
-                    buckets[dist[i]].Enqueue(i);
-                }
-            };
-            for (int x = 0; x < w; x++)
-            {
-                seed(x); seed((h - 1) * w + x);
-            }
-            for (int y = 0; y < h; y++)
-            {
-                seed(y * w); seed(y * w + w - 1);
-            }
-            for (int cur = 0; cur < 256; cur++)
-            {
-                while (buckets[cur].Count > 0)
-                {
-                    int i = buckets[cur].Dequeue();
-                    if (minimax[i] != cur) continue;
+                    int i = q.Dequeue();
+                    comp.Add(i);
                     int x = i % w, y = i / w;
+                    if (x == 0 || y == 0 || x == w - 1 ||
+                        y == h - 1)
+                        border = true;
                     int[] nb = { x + 1 < w ? i + 1 : -1,
                         x > 0 ? i - 1 : -1,
                         y + 1 < h ? i + w : -1,
                         y > 0 ? i - w : -1 };
                     foreach (int j in nb)
                     {
-                        if (j < 0) continue;
-                        int nm = Math.Max(cur, dist[j]);
-                        if (nm < minimax[j])
+                        if (j >= 0 && !visited[j] && cand[j])
                         {
-                            minimax[j] = nm;
-                            buckets[nm].Enqueue(j);
+                            visited[j] = true;
+                            q.Enqueue(j);
                         }
                     }
                 }
-            }
-            int keyed = 0;
-            for (int i = 0; i < n; i++)
-            {
-                if (px[i].a <= 0.01f) continue;
-                if (dist[i] > d1 ||
-                    minimax[i] > dist[i] + 4)
-                    continue;
-                float a = MatteAlpha(dist[i], mode);
-                if (a < 0.99f) keyed++;
-                if (a > 0.02f && a < 0.999f)
+                if (border)
                 {
-                    px[i].r = Clamp01((px[i].r -
-                        (1f - a) * br) / a);
-                    px[i].g = Clamp01((px[i].g -
-                        (1f - a) * bg) / a);
-                    px[i].b = Clamp01((px[i].b -
-                        (1f - a) * bb) / a);
+                    foreach (int i in comp) transp[i] = true;
                 }
-                px[i].a = a;
+                else if (mode == 0 &&
+                    (window == null ||
+                     comp.Count > window.Count))
+                {
+                    window = comp;
+                }
             }
-            // Drop speckle only: opaque components <4 px.
-            // Disconnected art (housing hose, key teeth)
-            // is >=4 px and survives -- the Dec 20
-            // keep-largest-only scrape is gone.
-            bool[] visited = new bool[n];
+            // Screen window: largest enclosed backdrop
+            // component, big enough to be a window (the
+            // real housing window is ~36% of the texture;
+            // vents/shadow pockets are far under 2%).
+            if (window != null && window.Count >= n / 50)
+                foreach (int i in window) transp[i] = true;
+            // Drop opaque speckle only (<4 px components).
+            visited = new bool[n];
             for (int start = 0; start < n; start++)
             {
-                if (visited[start] || px[start].a <= 0.01f)
-                    continue;
+                if (visited[start] || transp[start]) continue;
                 var comp = new List<int>();
                 var q = new Queue<int>();
                 visited[start] = true;
@@ -963,7 +976,7 @@ namespace GameMod
                     foreach (int j in nb)
                     {
                         if (j >= 0 && !visited[j] &&
-                            px[j].a > 0.01f)
+                            !transp[j])
                         {
                             visited[j] = true;
                             q.Enqueue(j);
@@ -971,13 +984,13 @@ namespace GameMod
                     }
                 }
                 if (comp.Count < 4)
-                {
-                    foreach (int i in comp)
-                    {
-                        if (px[i].a >= 0.99f) keyed++;
-                        px[i].a = 0f;
-                    }
-                }
+                    foreach (int i in comp) transp[i] = true;
+            }
+            int keyed = 0;
+            for (int i = 0; i < n; i++)
+            {
+                px[i].a = transp[i] ? 0f : 1f;
+                if (transp[i]) keyed++;
             }
             return keyed;
         }
@@ -1907,7 +1920,7 @@ namespace GameMod
         // of F3; revive max is the revived pool (20),
         // not stale initial. Hides idle/dead/unbound/
         // stale. Top-centre, clear of centre reticle
-        // and the top-right FPS/XP/score stack.
+        // and the XP/score stack.
         private static bool s_bossVisible;
         private static string s_bossLabel;
         private static float s_bossCur;
@@ -1952,10 +1965,10 @@ namespace GameMod
                     Time.realtimeSinceStartup))
                 return;
             float[] r = BossBarRect(W, H);
-            float hudA = kHudAlpha;
+            float hudA = 1f; // solid (Dec 30 arms)
             Color prev = GUI.color;
-            // Housing-dark frame, dark well, red fill
-            // (D3 HUD alpha over the whole bar).
+            // Housing-dark frame, dark well, red fill,
+            // solid like the rest of the HUD (Dec 30).
             GUI.color = new Color(0.13f, 0.16f, 0.19f,
                 hudA);
             GUI.DrawTexture(new Rect(r[0] - 3f, r[1] - 3f,
@@ -2101,9 +2114,11 @@ namespace GameMod
             // (hose must sit on the right, window
             // centre-left, both panels; Dec 20 flip).
             // Icons/gauge/reticle are not flipped.
-            // Dec 22: D3 HUD_ALPHA 192/255 over the whole
-            // panel (housing window gray + icon + label),
-            // world visible through it.
+            // Dec 30 arms: housing/icon/label SOLID at
+            // settle; only the screen window (binary mask
+            // in FloodKeyBackdrop) is transparent, so the
+            // world shows through the window around the
+            // weapon readout, never through the mounting.
             Color prev = GUI.color;
             float hudA = PanelAlpha(s.ease);
             GUI.color = new Color(1f, 1f, 1f, hudA);
@@ -2174,7 +2189,7 @@ namespace GameMod
         // Dec 30: 18 retargets proven on DrawHUD IL --
         // 5 panel/armor/energy/reticle gates, Indicators
         // (boost duplicate; overdrive -> RAPIDFIRE bar),
-        // FPS string (always top-right), Hits string
+        // FPS string (stock spot raised, label fixed),
         // (shield duplicate), 8 inline mini-bar draws
         // (2 backdrop + 3 digits + 3 sprite; every such
         // call in DrawHUD is the +/-200 mini-bar block),
@@ -2268,7 +2283,7 @@ namespace GameMod
             else
                 Debug.Log("[D3Hud] transpiler gated 18 " +
                     "stock HUD calls (5 panels, indicators, " +
-                    "FPS top-right, Hits, 8 mini-bar, " +
+                    "FPS raised/fixed, Hits, 8 mini-bar, " +
                     "2 banner).");
             return list;
         }
