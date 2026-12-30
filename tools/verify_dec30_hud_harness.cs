@@ -1,5 +1,6 @@
-// Dec30 HUD harness: F3 duplicate gates + FPS top-right
-// + soft-matte transparency + boss health bar.
+// Dec30 HUD harness: F3 duplicate gates + FPS raised
+// fixed-label + solid/window-only transparency (arms
+// update) + boss health bar.
 // Bad control = live 17FA2E05 (must FAIL: centre FPS,
 // ungated duplicates, hard flood-key scrape, no boss
 // bar). Jason Dec30: F3 HUD clutter duplicates, FPS
@@ -44,15 +45,15 @@ class Harness {
   Assembly a=Assembly.LoadFrom(args[0]);
   string H="GameMod.D3Hud";
   string R="GameMod.D3Reactors";
-  // --- FPS top-right (stock was x=0 centre) ---
-  float[] fp=Call(a,H,"FpsPos",800f,-450f) as float[];
-  Check("fps.topright",fp!=null&&
-   Math.Abs(fp[0]-780f)<0.01f&&
-   Math.Abs(fp[1]-(-412f))<0.01f,
-   "FpsPos(800,-450)="+(fp==null?"null":
-   fp[0]+","+fp[1])+" want 780,-412 (right, above XP)");
-  Check("fps.notcentre",fp!=null&&fp[0]>700f,
-   "x off centre column");
+  // --- FPS stock spot raised, label fixed (arms) ---
+  float[] fp=Call(a,H,"FpsPos",0f,200f) as float[];
+  Check("fps.raisedfixed",fp!=null&&
+   Math.Abs(fp[0]-(-52f))<0.01f&&
+   Math.Abs(fp[1]-172f)<0.01f,
+   "FpsPos(0,200)="+(fp==null?"null":
+   fp[0]+","+fp[1])+" want -52,172 (left label, y-28)");
+  Check("fps.notopright",fp!=null&&fp[0]<0f,
+   "not clipped top-right spot");
   // --- duplicate gates exist ---
   foreach(string g in new[]{"DrawIndicatorsGate",
     "DrawFpsGate","DrawHitsGate","DrawMiniBackdropGate",
@@ -83,15 +84,15 @@ class Harness {
    0.5f),"overdrive timer fraction");
   Check("rapid.off",Near(Call(a,H,"RapidFrac",0f,10f),
    0f),"no timer, no bar");
-  // --- matte alpha ramp ---
+  // --- binary backdrop test (arms: solid art) ---
   Check("matte.housing0",Near(Call(a,H,"MatteAlpha",
    0,0),0f),"backdrop dist0 alpha0");
   Check("matte.housingmid",Near(Call(a,H,"MatteAlpha",
-   32,0),0.5f),"housing dist32 alpha.5");
+   32,0),1f),"housing dist32 solid");
   Check("matte.housing1",Near(Call(a,H,"MatteAlpha",
    56,0),1f),"housing dist56 alpha1");
   Check("matte.glowmid",Near(Call(a,H,"MatteAlpha",
-   39,1),0.5f),"icon dist39 alpha.5");
+   39,1),1f),"icon dist39 solid");
   Check("matte.glow1",Near(Call(a,H,"MatteAlpha",
    72,1),1f),"icon dist72 alpha1");
   // --- housing synthetic: enclosed window survives,
@@ -114,8 +115,9 @@ class Harness {
    object keyed=Call(a,H,"FloodKeyBackdrop",px,w,h,0);
    Check("housing.cornerkeyed",px[0].a<0.01f,
     "corner alpha="+px[0].a);
-   Check("housing.windowkept",px[20*w+20].a>0.99f,
-    "enclosed window alpha="+px[20*w+20].a);
+   Check("housing.windowclear",px[20*w+20].a<0.01f,
+    "enclosed window alpha="+px[20*w+20].a+
+    " want transparent (arms)");
    Check("housing.framekept",px[11*w+20].a>0.99f,
     "frame alpha="+px[11*w+20].a);
    Check("housing.hosekept",px[34*w+34].a>0.99f,
@@ -124,8 +126,8 @@ class Harness {
    Check("housing.speckledropped",px[2*w+37].a<0.01f,
     "1px speckle alpha="+px[2*w+37].a);
    float midA=px[20*w+3].a;
-   Check("housing.softedge",midA>0.05f&&midA<0.95f,
-    "shadow gradient alpha="+midA+" (hard key was 0/1)");
+   Check("housing.shadowsolid",midA>0.99f,
+    "shadow gradient alpha="+midA+" want solid (arms)");
    Check("housing.keyedcount",keyed is int&&(int)keyed>0,
     "keyed="+keyed);
   }
@@ -146,8 +148,8 @@ class Harness {
    Check("icon.bodykept",px[20*w+20].a>0.99f,
     "dark body alpha="+px[20*w+20].a);
    float glowA=px[20*w+8].a;
-   Check("icon.glowsoft",glowA>0.05f&&glowA<0.95f,
-    "glow gradient alpha="+glowA);
+   Check("icon.glowsolid",glowA>0.99f,
+    "glow gradient alpha="+glowA+" want solid (arms)");
   }
   // --- transparent RGB bleed ---
   {

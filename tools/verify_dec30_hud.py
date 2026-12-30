@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Verifier Dec30 HUD: F3 duplicate gates, FPS top-right,
-soft-matte transparency, boss health bar.
+"""Verifier Dec30 HUD: F3 duplicate gates, FPS raised
+fixed-label, solid/window-only transparency, boss bar.
 Usage: python tools/verify_dec30_hud.py [GameMod.dll] [repo-root]
 Bad control: live 17FA2E05 DLL + its source must FAIL."""
 import sys
@@ -30,8 +30,10 @@ rea = (root / 'GameMod/D3Reactors.cs').read_text(errors='replace')
 check('d3_sp_level' not in hud and 'd3_sp_level' not in rea,
       'no hardcoded level literals')
 check('gated != 18' in hud, 'transpiler expects 18 gates')
-check('StringOffset.RIGHT' in hud and 'UI_RIGHT' in hud,
-      'FPS right-aligned top-right')
+check('StringOffset.LEFT' in hud and 'kFpsLabelX' in hud,
+      'FPS left-anchored fixed label')
+check('return e;' in hud and 'e * kHudAlpha' not in hud,
+      'panel alpha solid, no HUD_ALPHA wash')
 check('keep-largest' not in hud.split('FloodKeyBackdrop')[1]
       .split('BleedTransparentRgb')[0].replace(
           'keep-largest-only scrape is gone', ''),
