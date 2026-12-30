@@ -228,8 +228,30 @@ namespace GameMod
                     + radius.ToString("0.00");
                 try
                 {
-                    robot.fire_pos = new Transform[]
-                        { robot.transform, robot.transform };
+                    // Dec 30 Wave C gunpoint origins:
+                    // was [root,root] (shots from bot
+                    // centre). Muzzles at the real D3
+                    // graft bounds forward face, lateral
+                    // half-extents -- geometry-derived
+                    // until sidecar carries exact D3
+                    // submodel gunpoints (named earmark).
+                    Vector3 mz = MuzzleLocal(model);
+                    Transform[] fps = new Transform[2];
+                    for (int i = 0; i < 2; i++)
+                    {
+                        GameObject mgo = new GameObject(
+                            "_d3_fire_pos" + i);
+                        mgo.transform.SetParent(
+                            graft.transform, false);
+                        mgo.transform.localPosition =
+                            new Vector3(
+                                mz.x * (i == 0 ? -1f : 1f),
+                                mz.y, mz.z);
+                        mgo.transform.localRotation =
+                            Quaternion.identity;
+                        fps[i] = mgo.transform;
+                    }
+                    robot.fire_pos = fps;
                     MaybeFireIndexFix.ResetFirePosIndex(robot);
                 }
                 catch (Exception ex)
@@ -284,6 +306,46 @@ namespace GameMod
                 hidden++;
             }
             return hidden;
+        }
+
+        // Graft-model local muzzle from embedded D3
+        // verts (part offset + vert): x half lateral
+        // extent, y centre, z forward face. Pure over
+        // graft data; fallback centre-forward.
+        internal static Vector3 MuzzleLocal(string model)
+        {
+            D3Graft.ModelDef def = D3Graft.ModelFor(model);
+            if (def == null)
+                return new Vector3(0.15f, 0f, 0.5f);
+            float minX = float.MaxValue, maxX = float.MinValue;
+            float minY = float.MaxValue, maxY = float.MinValue;
+            float maxZ = float.MinValue;
+            bool any = false;
+            foreach (D3Graft.PartDef part in def.Parts)
+            {
+                if (part.Verts == null ||
+                    part.Offset == null) continue;
+                for (int i = 0; i + 2 < part.Verts.Length;
+                     i += 3)
+                {
+                    float x = part.Verts[i] + part.Offset[0];
+                    float y = part.Verts[i + 1] +
+                        part.Offset[1];
+                    float z = part.Verts[i + 2] +
+                        part.Offset[2];
+                    if (x < minX) minX = x;
+                    if (x > maxX) maxX = x;
+                    if (y < minY) minY = y;
+                    if (y > maxY) maxY = y;
+                    if (z > maxZ) maxZ = z;
+                    any = true;
+                }
+            }
+            if (!any)
+                return new Vector3(0.15f, 0f, 0.5f);
+            return new Vector3(
+                Mathf.Max(0.05f, (maxX - minX) * 0.25f),
+                (minY + maxY) * 0.5f, maxZ);
         }
 
         private static Transform FindChild(Robot robot,

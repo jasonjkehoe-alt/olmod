@@ -174,8 +174,28 @@ namespace GameMod
         private float m_curYaw;
         private float m_curPitch;
         private bool m_ready;
+        private bool m_clampOnly;
 
-        public Transform PitchHead { get { return m_pitch; } }
+        public Transform PitchHead
+        {
+            get { return m_pitch != null
+                ? m_pitch : transform; }
+        }
+        public bool ClampOnly { get { return m_clampOnly; } }
+        // difficulty.cpp Diff_ai_turret_speed, D3 0..4.
+        // Pure. The submodel base rate it multiplies is
+        // not carried in sidecar/poc, so head snap stands
+        // (never lags fire gate) and this table is the
+        // named earmark input for the reconvert that
+        // emits submodel rate.
+        private static readonly float[] kTurretSpeed =
+            { 0.6f, 0.7f, 1f, 1f, 1f };
+        public static float TurretSpeedMult(
+            int overloadDifficulty)
+        {
+            return kTurretSpeed[D3Difficulty.MapLevel(
+                overloadDifficulty)];
+        }
         public bool Ready { get { return m_ready; } }
 
         // Lazy: a static initializer touching Robot would
@@ -328,13 +348,26 @@ namespace GameMod
             m_pitch = FindSm(pitchSm);
             if (m_yaw == null || m_pitch == null)
             {
+                // Dec 30 Wave C Lance/cons fail-open fix:
+                // missing moving_sm nodes used to disable
+                // the driver, so stock whole-root aim
+                // rotated the BASE off its mounting.
+                // Now root-clamp-only mode: base solid,
+                // fire_pos at root forward, angle diff
+                // from root forward (PitchHead falls
+                // back to transform). Head aim absent is
+                // logged loud, base motion is not.
+                m_clampOnly = true;
+                m_ready = true;
+                m_robot.AI_robot_no_move = true;
+                m_robot.AI_max_combat_speed = 0f;
+                m_robot.AI_approach_max_speed = 0f;
+                m_robot.AI_path_move_speed = 0f;
                 Debug.Log("[TurretAim] " + gname + " (" +
                     model + ") at " + m_spawnPos +
                     ": moving_sm" + yawSm + "/moving_sm" +
-                    pitchSm + " not found (graft hierarchy?)" +
-                    "; driver disabled, stock root aim " +
-                    "stands.");
-                enabled = false;
+                    pitchSm + " not found; ROOT-CLAMP-ONLY" +
+                    " (base solid, no head aim).");
                 return;
             }
             m_yawRest = m_yaw.localRotation;
@@ -349,6 +382,11 @@ namespace GameMod
             // gunpoint offsets are a named earmark.
             try
             {
+                // Dec 30 Wave C muzzle from the real
+                // pitch-head mesh bounds (was invented
+                // +/-0.15 / 0.5): forward face centre,
+                // lateral offsets at half extents.
+                Vector3 muzzleLocal = MuzzleLocal(m_pitch);
                 Transform[] muzzles = new Transform[2];
                 for (int i = 0; i < 2; i++)
                 {
@@ -356,8 +394,10 @@ namespace GameMod
                         "_turret_fire_pos" + i);
                     go.transform.SetParent(m_pitch, false);
                     go.transform.localPosition =
-                        new Vector3(i == 0 ? -0.15f : 0.15f,
-                            0f, 0.5f);
+                        new Vector3(
+                            muzzleLocal.x *
+                                (i == 0 ? -1f : 1f),
+                            muzzleLocal.y, muzzleLocal.z);
                     go.transform.localRotation =
                         Quaternion.identity;
                     muzzles[i] = go.transform;
@@ -384,6 +424,42 @@ namespace GameMod
                 PitchLimitDeg(pitchFovDeg) + " deg.");
         }
 
+        // Pitch-head local muzzle: renderer bounds
+        // transformed into pitch space; x = half
+        // lateral extent, z = forward face. Fallback
+        // is the old invented offset, logged by caller
+        // only via bounds absence. Pure-ish (scene read).
+        internal static Vector3 MuzzleLocal(Transform pitch)
+        {
+            bool any = false;
+            Bounds b = new Bounds();
+            foreach (Renderer r in pitch
+                         .GetComponentsInChildren<Renderer>(
+                             true))
+            {
+                if (r == null) continue;
+                Bounds wb = r.bounds;
+                for (int cx = -1; cx <= 1; cx += 2)
+                for (int cy = -1; cy <= 1; cy += 2)
+                for (int cz = -1; cz <= 1; cz += 2)
+                {
+                    Vector3 corner = wb.center +
+                        Vector3.Scale(wb.extents,
+                            new Vector3(cx, cy, cz));
+                    Vector3 local = pitch
+                        .InverseTransformPoint(corner);
+                    if (!any) { b = new Bounds(local,
+                        Vector3.zero); any = true; }
+                    else b.Encapsulate(local);
+                }
+            }
+            if (!any)
+                return new Vector3(0.15f, 0f, 0.5f);
+            return new Vector3(
+                Mathf.Max(0.05f, b.extents.x * 0.5f),
+                b.center.y, b.max.z);
+        }
+
         void LateUpdate()
         {
             try { LateUpdateInner(); }
@@ -397,8 +473,20 @@ namespace GameMod
 
         private void LateUpdateInner()
         {
-            if (!m_ready || m_robot == null
-                || m_yaw == null || m_pitch == null)
+            if (!m_ready || m_robot == null)
+                return;
+            if (m_clampOnly)
+            {
+                transform.position = m_spawnPos;
+                transform.rotation = m_spawnRot;
+                if (m_rigidbody != null)
+                {
+                    m_rigidbody.MovePosition(m_spawnPos);
+                    m_rigidbody.MoveRotation(m_spawnRot);
+                }
+                return;
+            }
+            if (m_yaw == null || m_pitch == null)
                 return;
             // 1. Base clamp: root back to spawn pos+rot,
             // undoing stock AimTowardsTarget this frame.

@@ -6698,6 +6698,11 @@ namespace GameMod
                      a.Op == "ai_follow_path_simple" ||
                      a.Op == "ai_follow_path" ||
                      a.Op == "ai_pick_up_object" ||
+                     a.Op == "attach" ||
+                     a.Op == "detach" ||
+                     a.Op == "ai_land_on_object" ||
+                     a.Op == "ai_circle_distance" ||
+                     a.Op == "ai_clear_goal" ||
                      a.Op == "ai_set_target" ||
                      a.Op == "ai_goto_object" ||
                      a.Op == "delete" ||
@@ -10371,6 +10376,7 @@ namespace GameMod
             TickRoomMisc(dt);
             TickRoomDamage(dt);
             TickRobotObjectives(dt);
+            TickAttachJobs();
             D3Reactors.TickVisuals();
             TickReactors();
             LightningChain.TickGeneralBolts();
@@ -11627,6 +11633,194 @@ namespace GameMod
         // then nearest at the placed position. A roamed
         // ghosted bot is never at its placed position, so
         // nearest-only silently gave up (Dec 22 flight).
+
+        // ---- Dec 30 Wave C attach family ----
+        // aAttachObject(gname, gp, parent, gp) spawn-attach,
+        // aUnAttachObject detach, aAIGoalPickUpObject with
+        // locomotion (fly to object, then parent -- was
+        // instant teleport-parent), aAIGoalLandOnObject,
+        // aAIGoalCircleDistance, aAIClearGoal. Deployed
+        // records: L9 attach x4 (seismicdisruptor onto
+        // stabilizers) + pickup x5 (Covert components),
+        // L2 detach/land (RescueShuttle, bespoke chain
+        // also runs) + pickup x2 (chemical droid/ball,
+        // saved-handle), L6 tug pickup, L8 attach_existing.
+        // Gunpoint indices ride Numbers/args; exact D3
+        // gunpoint offsets are not in the sidecar, so the
+        // child parents world-preserving at its placed /
+        // spawn pose (named earmark, same as bundle6).
+        private class AttachJob
+        {
+            public Transform Actor;
+            public Transform Child;
+            public string Label;
+            public float ReachM;
+            public float Deadline;
+            public bool Land;
+            public bool Logged;
+        }
+        private static readonly List<AttachJob> s_attachJobs =
+            new List<AttachJob>();
+        internal static int AttachJobCount
+        {
+            get { return s_attachJobs.Count; }
+        }
+        // Pure (verifier): quoted first Dallas arg.
+        internal static string QuotedArg(string args)
+        {
+            if (string.IsNullOrEmpty(args)) return null;
+            int a = args.IndexOf('"');
+            if (a < 0) return null;
+            int b = args.IndexOf('"', a + 1);
+            if (b <= a + 1) return null;
+            return args.Substring(a + 1, b - a - 1);
+        }
+        // Pure (verifier): pickup reach -- parent only
+        // when the actor has actually arrived.
+        internal static bool AttachArrived(float distM,
+            float reachM)
+        {
+            return distM <= reachM;
+        }
+        internal const float kPickupReachM = 6f;
+        internal const float kLandReachM = 4f;
+        private static Transform NamedTransform(string name,
+            Vector3 pos, bool hasPos)
+        {
+            GameObject go = D3Reactors.GoForName(name) ??
+                DoorActorProps.FindByName(name);
+            if (go != null) return go.transform;
+            return AttachTransform(name, pos, hasPos);
+        }
+        private static Transform ActorTransform(
+            D3Sidecar.ScriptStateActionRecord a,
+            ScriptStateCore.Pending pending)
+        {
+            if (pending != null &&
+                pending.EventRobot != null)
+                return pending.EventRobot.transform;
+            if (pending != null &&
+                pending.EventVehicle != null &&
+                pending.EventVehicle.Root != null)
+                return pending.EventVehicle.Root.transform;
+            if (pending != null &&
+                pending.EventIdentity != null)
+            {
+                Transform t = NamedTransform(
+                    pending.EventIdentity,
+                    Vector3.zero, false);
+                if (t != null) return t;
+            }
+            if (a.RootName != null)
+                return NamedTransform(a.RootName,
+                    a.RootPos, a.HasRootPos);
+            return null;
+        }
+        private static void DriveActorTo(Transform actor,
+            Vector3 dest, string label)
+        {
+            Robot bot = actor.GetComponent<Robot>();
+            if (bot != null)
+            {
+                RobotObjective obj = ObjectiveFor(bot);
+                obj.TargetPos = dest;
+                obj.HasTarget = true;
+                obj.TargetName = label;
+                obj.Nodes = null;
+                obj.HasRoute = false;
+                obj.NextPlanAt = 0f;
+                obj.ArrivedLogged = false;
+                return;
+            }
+            D3Vehicles.Vehicle veh =
+                D3Vehicles.NearestVehicle(
+                    actor.position, 8f);
+            if (veh != null && veh.Root != null &&
+                veh.Root.transform == actor)
+                D3Vehicles.GotoObject(veh, dest, -1);
+            // Scripted-actor rail (Covert/tug/rescue):
+            // D3Reactors locomotion owns path following;
+            // the job tick parents on arrival. If the
+            // rail is not moving the actor, deadline
+            // logs loud instead of fake-parenting.
+        }
+        private static void TickAttachJobs()
+        {
+            for (int i = s_attachJobs.Count - 1; i >= 0; i--)
+            {
+                AttachJob j = s_attachJobs[i];
+                if (j.Actor == null || j.Child == null)
+                {
+                    Debug.Log(kTag + " attach job " +
+                        j.Label + " actor/child gone; " +
+                        "dropped loud.");
+                    s_attachJobs.RemoveAt(i);
+                    continue;
+                }
+                float dist = Vector3.Distance(
+                    j.Actor.position, j.Child.position);
+                if (AttachArrived(dist, j.ReachM))
+                {
+                    if (j.Land)
+                        j.Actor.SetParent(j.Child, true);
+                    else
+                        j.Child.SetParent(j.Actor, true);
+                    Debug.Log(kTag + " attach job " +
+                        j.Label + " arrived dist=" +
+                        dist.ToString("F2") +
+                        "m; parented.");
+                    s_attachJobs.RemoveAt(i);
+                }
+                else if (Now() > j.Deadline)
+                {
+                    Debug.Log(kTag + " attach job " +
+                        j.Label + " TIMEOUT dist=" +
+                        dist.ToString("F2") +
+                        "m reach=" + j.ReachM +
+                        "; NOT parented (fail loud, " +
+                        "no teleport).");
+                    s_attachJobs.RemoveAt(i);
+                }
+                else if (!j.Logged)
+                {
+                    j.Logged = true;
+                    Debug.Log(kTag + " attach job " +
+                        j.Label + " locomoting dist=" +
+                        dist.ToString("F2") + "m.");
+                }
+            }
+        }
+        private static bool QueueAttachJob(Transform actor,
+            Transform child, string label, float reachM,
+            bool land)
+        {
+            float dist = Vector3.Distance(
+                actor.position, child.position);
+            if (AttachArrived(dist, reachM))
+            {
+                if (land) actor.SetParent(child, true);
+                else child.SetParent(actor, true);
+                Debug.Log(kTag + " " + label +
+                    " arrived dist=" +
+                    dist.ToString("F2") + "m; parented.");
+                return true;
+            }
+            DriveActorTo(actor,
+                land ? child.position : child.position,
+                label);
+            s_attachJobs.Add(new AttachJob
+            {
+                Actor = actor, Child = child,
+                Label = label, ReachM = reachM,
+                Deadline = Now() + 120f, Land = land,
+            });
+            Debug.Log(kTag + " " + label +
+                " locomotion queued dist=" +
+                dist.ToString("F2") + "m reach=" +
+                reachM + ".");
+            return true;
+        }
+
         // Attach binding (Dec 28 bundle6): entity tag by
         // Dallas custom name first, else nearest
         // Destroyable/Item at placed pos. Never a robot
@@ -12697,7 +12891,10 @@ namespace GameMod
                         // target rides the graft-entity
                         // rail; arrival fires goal_uid.
                         if (a.TargetKind == "object" &&
-                            a.TargetType == null &&
+                            (a.TargetType == null ||
+                             a.TargetType == "CLUTTER" ||
+                             a.TargetType ==
+                                 "PROP_CLUTTER") &&
                             a.TargetName != null &&
                             a.HasTargetPos &&
                             D3Reactors.EnsureScriptedActor(
@@ -12767,46 +12964,220 @@ namespace GameMod
                     }
                     case "ai_pick_up_object":
                     {
-                        // Dec 29 boss-end: event actor
-                        // grabs the target object (tug
-                        // picks up the crashed Phoenix).
-                        // Parent world-preserving under
-                        // the event identity's entity so
-                        // the escape path carries it.
-                        GameObject child =
-                            D3Reactors.GoForName(
-                                a.TargetName) ??
-                            DoorActorProps.FindByName(
-                                a.TargetName);
-                        GameObject parent = pending !=
-                                null &&
-                            pending.EventIdentity != null
-                            ? D3Reactors.GoForName(
-                                pending.EventIdentity)
-                            : null;
-                        if (child == null ||
-                            parent == null ||
-                            child == parent)
+                        // Dec 30 Wave C pickup locomotion:
+                        // actor flies to the object, then
+                        // parents it (was instant parent
+                        // at any distance). Child identity:
+                        // target name, else saved-handle
+                        // slot name, else pickup extra.
+                        string childName = a.TargetName ??
+                            a.PickupObjectName;
+                        if (childName == null &&
+                            a.TargetKind == "saved_handle" &&
+                            s_store != null)
+                            s_store.SavedHandles.TryGetValue(
+                                a.TargetSlot, out childName);
+                        Transform childT = NamedTransform(
+                            childName,
+                            a.HasPickupObjectPos
+                                ? a.PickupObjectPos
+                                : a.TargetPos,
+                            a.HasPickupObjectPos ||
+                                a.HasTargetPos);
+                        Transform actorT =
+                            ActorTransform(a, pending);
+                        if (childT == null ||
+                            actorT == null ||
+                            childT == actorT)
                         {
                             Debug.Log(kTag +
                                 " ai_pick_up_object " +
-                                a.TargetName + " by " +
-                                (pending == null ? "?"
-                                    : pending
-                                        .EventIdentity) +
-                                " unbound child=" +
-                                (child != null) +
-                                " parent=" +
-                                (parent != null) +
-                                "; recorded.");
+                                childName + " unbound" +
+                                " child=" +
+                                (childT != null) +
+                                " actor=" +
+                                (actorT != null) +
+                                "; recorded loud.");
                             return true;
                         }
-                        child.transform.SetParent(
-                            parent.transform, true);
-                        Debug.Log(kTag +
-                            " ai_pick_up_object " +
-                            a.TargetName + " parented to " +
-                            pending.EventIdentity + ".");
+                        return QueueAttachJob(actorT,
+                            childT,
+                            "ai_pick_up_object " +
+                                childName,
+                            kPickupReachM, false);
+                    }
+                    case "attach":
+                    {
+                        // aAttachObject(gname, gp, parent,
+                        // gp): spawn the real D3 graft
+                        // child at the parent and parent
+                        // it. Gname from extra or quoted
+                        // args (deployed L9 seismic).
+                        string gname = a.AttachGname ??
+                            QuotedArg(a.Args);
+                        Transform parentT = NamedTransform(
+                            a.TargetName, a.TargetPos,
+                            a.HasTargetPos);
+                        if (gname == null ||
+                            parentT == null)
+                        {
+                            Debug.Log(kTag + " attach " +
+                                gname + " -> " +
+                                a.TargetName +
+                                " unbound parent=" +
+                                (parentT != null) +
+                                "; recorded loud.");
+                            return true;
+                        }
+                        // No-double-bodies: save/load or
+                        // script refire must not spawn a
+                        // second attach child.
+                        foreach (Transform ch in parentT)
+                        {
+                            D3EntityTag et = ch
+                                .GetComponent<D3EntityTag>();
+                            if (et != null &&
+                                et.Role == "attach_child" &&
+                                et.Gname == gname)
+                            {
+                                Debug.Log(kTag +
+                                    " attach " + gname +
+                                    " already attached to " +
+                                    a.TargetName +
+                                    "; no double spawn.");
+                                return true;
+                            }
+                        }
+                        string model =
+                            RobotBodyGraft.ModelForGname(
+                                gname) ?? gname;
+                        GameObject childGo = D3Graft.Build(
+                            model, "D3Attach_" + gname);
+                        if (childGo == null)
+                        {
+                            Debug.Log(kTag + " attach " +
+                                gname + " model " + model +
+                                " not in graft data; " +
+                                "named earmark, nothing " +
+                                "spawned (no substitute).");
+                            return true;
+                        }
+                        childGo.transform.position =
+                            parentT.position;
+                        childGo.transform.rotation =
+                            parentT.rotation;
+                        D3EntityTag atag = childGo
+                            .AddComponent<D3EntityTag>();
+                        atag.CustomName = gname;
+                        atag.Gname = gname;
+                        atag.Role = "attach_child";
+                        childGo.transform.SetParent(
+                            parentT, true);
+                        Debug.Log(kTag + " attach " +
+                            gname + " (model " + model +
+                            ") spawned+parented to " +
+                            a.TargetName + ".");
+                        return true;
+                    }
+                    case "detach":
+                    {
+                        Transform childT = NamedTransform(
+                            a.TargetName, a.TargetPos,
+                            a.HasTargetPos);
+                        if (childT == null)
+                        {
+                            Debug.Log(kTag + " detach " +
+                                a.TargetName +
+                                " unbound; recorded loud.");
+                            return true;
+                        }
+                        bool was = childT.parent != null;
+                        if (was)
+                            childT.SetParent(null, true);
+                        Debug.Log(kTag + " detach " +
+                            a.TargetName + " wasParented=" +
+                            was + ".");
+                        return true;
+                    }
+                    case "ai_land_on_object":
+                    {
+                        Transform padT = NamedTransform(
+                            a.TargetName, a.TargetPos,
+                            a.HasTargetPos);
+                        Transform actorT =
+                            ActorTransform(a, pending);
+                        if (padT == null || actorT == null)
+                        {
+                            Debug.Log(kTag +
+                                " ai_land_on_object " +
+                                a.TargetName +
+                                " unbound pad=" +
+                                (padT != null) +
+                                " actor=" +
+                                (actorT != null) +
+                                "; recorded loud.");
+                            return true;
+                        }
+                        return QueueAttachJob(actorT, padT,
+                            "ai_land_on_object " +
+                                a.TargetName,
+                            kLandReachM, true);
+                    }
+                    case "ai_circle_distance":
+                    {
+                        Robot cBot = pending != null
+                            ? pending.EventRobot
+                            : BoundRobot(a, effPos,
+                                hasEffPos);
+                        float circ = a.Numbers != null &&
+                            a.Numbers.Length > 2 &&
+                            !float.IsNaN(a.Numbers[2])
+                            ? a.Numbers[2] * 0.2f
+                            : a.Value * 0.2f;
+                        if (cBot != null && circ > 0f)
+                        {
+                            RobotObjective cobj =
+                                ObjectiveFor(cBot);
+                            cobj.TargetPos = hasEffPos
+                                ? effPos
+                                : cBot.transform.position;
+                            cobj.HasTarget = true;
+                            cobj.TargetName =
+                                "circle " + circ + "m";
+                            Debug.Log(kTag +
+                                " ai_circle_distance " +
+                                circ + "m objective set.");
+                        }
+                        else
+                            Debug.Log(kTag +
+                                " ai_circle_distance " +
+                                circ + "m no robot bound;" +
+                                " recorded loud.");
+                        return true;
+                    }
+                    case "ai_clear_goal":
+                    {
+                        Robot gBot = pending != null
+                            ? pending.EventRobot
+                            : BoundRobot(a, effPos,
+                                hasEffPos);
+                        if (gBot != null)
+                            for (int oi =
+                                     s_robotObjectives.Count
+                                         - 1; oi >= 0; oi--)
+                                if (s_robotObjectives[oi]
+                                        .Robot == gBot)
+                                    RemoveObjectiveAt(oi,
+                                        false);
+                        for (int ji = s_attachJobs.Count
+                                 - 1; ji >= 0; ji--)
+                            if (gBot != null &&
+                                s_attachJobs[ji].Actor ==
+                                    gBot.transform)
+                                s_attachJobs.RemoveAt(ji);
+                        Debug.Log(kTag + " ai_clear_goal " +
+                            a.TargetName + " cleared=" +
+                            (gBot != null) + ".");
                         return true;
                     }
                     case "ai_set_target":

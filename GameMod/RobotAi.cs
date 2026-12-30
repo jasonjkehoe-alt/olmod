@@ -285,29 +285,38 @@ namespace GameMod
             // capped/clamped derived values. Difficulty
             // netting unchanged, so net delivered speed
             // is D3 at every tier, boss 45 m/s included.
-            float? combatMps = D3BotSpeed.CombatMps(ai);
+            // Dec 30 Wave C speed diversity: same
+            // instance, same factor every latch.
+            Vector3 divPos = robot.transform.position;
+            float divF = D3BotSpeed.DiversityFactor(
+                gname, divPos.x, divPos.y, divPos.z);
+            float? combatMps = D3BotSpeed.Diversify(
+                D3BotSpeed.CombatMps(ai), divF);
             if (combatMps.HasValue)
                 robot.AI_max_combat_speed =
                     D3Difficulty.CombatFieldSpeed(
                         combatMps.Value, difficulty);
-            float? approachMps =
-                D3BotSpeed.ApproachMps(ai);
+            float? approachMps = D3BotSpeed.Diversify(
+                D3BotSpeed.ApproachMps(ai), divF);
             if (approachMps.HasValue)
                 robot.AI_approach_max_speed =
                     D3Difficulty.ApproachFieldSpeed(
                         approachMps.Value, difficulty,
                         robot.m_is_melee);
-            float? pathMps = D3BotSpeed.PathMps(ai);
+            float? pathMps = D3BotSpeed.Diversify(
+                D3BotSpeed.PathMps(ai), divF);
             if (pathMps.HasValue)
                 robot.AI_path_move_speed =
                     D3Difficulty.PathFieldSpeed(
                         pathMps.Value, difficulty);
-            float? dodgeMps = D3BotSpeed.DodgeMps(ai);
+            float? dodgeMps = D3BotSpeed.Diversify(
+                D3BotSpeed.DodgeMps(ai), divF);
             if (dodgeMps.HasValue)
                 robot.m_dodge_speed =
                     D3Difficulty.DodgeFieldSpeed(
                         dodgeMps.Value, difficulty);
-            float? backoffMps = D3BotSpeed.BackoffMps(ai);
+            float? backoffMps = D3BotSpeed.Diversify(
+                D3BotSpeed.BackoffMps(ai), divF);
             if (backoffMps.HasValue)
                 robot.AI_backoff_speed =
                     D3Difficulty.BackoffFieldSpeed(
