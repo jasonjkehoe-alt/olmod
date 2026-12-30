@@ -941,6 +941,25 @@ namespace GameMod
         // 4970-4999): 2 s blocks, phase offset per bot
         // (D3 OBJNUM). Returns 0=+right 1=-right 2=+up
         // 3=-up. Pure.
+        // Dec 30 Wave D biased flight (AImain.cpp:
+        // 4573-4594 flock height, outdoor + flag only):
+        // composite_dir.y halved, band multipliers, then
+        // upward bias below min*importance. Pure.
+        internal static float BiasedFlightY(float dirY,
+            float deltaM, float importance, float minM,
+            float maxM)
+        {
+            float y = dirY * 0.5f;
+            if (deltaM < minM)
+                y *= y < 0f ? 0.5f : 4.0f;
+            else if (deltaM > maxM)
+                y *= y < 0f ? 4.0f : 0.5f;
+            float maxUp = minM * importance;
+            if (maxUp > 0f && deltaM < maxUp)
+                y += (1.0f - deltaM / maxUp) * importance;
+            return y;
+        }
+
         internal static int StrafeAxis(float time,
                                        int phaseOffset)
         {
@@ -1106,6 +1125,9 @@ namespace GameMod
         private float m_dodgeSpeed;
         private float m_fovCos;
         private float m_lifePreservation;
+        private bool m_biasedFlag;
+        private float m_biasedImp, m_biasedMinM,
+            m_biasedMaxM;
         private float m_scale;
         private int m_phaseOffset;
         private Vector3 m_targetPos;
@@ -1157,6 +1179,16 @@ namespace GameMod
             {
                 m_homePos = m_robot.transform.position;
                 m_hasHome = true;
+            }
+            m_biasedFlag = ai.BiasedFlag
+                && ai.BiasedImportance.HasValue
+                && ai.BiasedMinM.HasValue
+                && ai.BiasedMaxM.HasValue;
+            if (m_biasedFlag)
+            {
+                m_biasedImp = ai.BiasedImportance.Value;
+                m_biasedMinM = ai.BiasedMinM.Value;
+                m_biasedMaxM = ai.BiasedMaxM.Value;
             }
             float? scale = EvaderDriver.RecordScale(ai);
             m_scale = scale.HasValue ? scale.Value : 0f;
@@ -1737,6 +1769,30 @@ namespace GameMod
             {
                 rb.velocity = Vector3.zero;
                 return;
+            }
+            // Dec 30 Wave D biased flight: outdoor
+            // height-band steering. Ground = downward
+            // raycast; no hit within 200 m = no terrain
+            // reference, bias stands down (D3 outside
+            // rooms only; indoor floor hits far below
+            // max band still apply band math, named).
+            if (m_biasedFlag && desired.sqrMagnitude
+                    > 0.0001f)
+            {
+                RaycastHit groundHit;
+                if (Physics.Raycast(transform.position,
+                        Vector3.down, out groundHit, 200f,
+                        kLosMask))
+                {
+                    float delta = groundHit.distance
+                        - BotSizeM();
+                    desired.y = EvaderDriver
+                        .BiasedFlightY(desired.y, delta,
+                            m_biasedImp, m_biasedMinM,
+                            m_biasedMaxM);
+                    if (desired.sqrMagnitude > 0.0001f)
+                        desired = desired.normalized;
+                }
             }
             // Dec 30 Wave C avoid-friends/walls: D3
             // AiGoalAvoid class blended into every goal

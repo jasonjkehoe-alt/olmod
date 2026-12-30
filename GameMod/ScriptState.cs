@@ -2835,6 +2835,12 @@ namespace GameMod
         // than the skipped arming action; returns count.
         // Timer-route handlers are already exact (scheduled
         // only when an arming call applies).
+        internal static string ChainCancelKey(int batch,
+            string chainId)
+        {
+            return batch + "|" + chainId;
+        }
+
         public static int CancelChainDownstream(Store store,
             Pending skipped)
         {
@@ -2845,12 +2851,20 @@ namespace GameMod
             if ((a.Op != "level_timer" &&
                  a.Op != "object_timer") || a.ChainId == null)
                 return 0;
+            // Dec 30 Wave D duplicate-arming: cancel is
+            // scoped to this arming batch -- a guard-skip
+            // on one arming must not cancel a second
+            // arming of the same chain (same timer id
+            // re-armed, L5 defend re-entry class).
+            string cancelKey = ChainCancelKey(
+                skipped.Batch, a.ChainId);
             float prev;
             if (!store.ChainCancelAfter.TryGetValue(
-                    a.ChainId, out prev) || skipped.Due < prev)
-                store.ChainCancelAfter[a.ChainId] = skipped.Due;
+                    cancelKey, out prev) || skipped.Due < prev)
+                store.ChainCancelAfter[cancelKey] = skipped.Due;
             return store.PendingList.RemoveAll(q =>
                 q.Action != null &&
+                q.Batch == skipped.Batch &&
                 q.Action.ChainId == a.ChainId &&
                 q.Due > skipped.Due + 0.001f);
         }
@@ -2864,7 +2878,9 @@ namespace GameMod
             float cancelAfter;
             if (a.ChainId != null &&
                 store.ChainCancelAfter.TryGetValue(
-                    a.ChainId, out cancelAfter) &&
+                    ChainCancelKey(pending.Batch,
+                        a.ChainId),
+                    out cancelAfter) &&
                 pending.Due > cancelAfter + 0.001f)
             {
                 store.SkippedGuard++;
@@ -6503,6 +6519,7 @@ namespace GameMod
             {
                 foreach (int root in roots)
                 {
+                    ScriptedFaceSwaps.OnScriptRootFired(root);
                     UpdatePlayerPos();
                     int n = ScriptStateCore.ScheduleRoot(
                         s_store, s_actions, root, Now(), false,
@@ -6551,6 +6568,7 @@ namespace GameMod
             {
                 foreach (int root in roots)
                 {
+                    ScriptedFaceSwaps.OnScriptRootFired(root);
                     UpdatePlayerPos();
                     int n = ScriptStateCore.ScheduleRoot(
                         s_store, s_actions, root, Now(), false,
@@ -6583,6 +6601,7 @@ namespace GameMod
             if (s_store == null || s_firedRoots.Contains(root))
                 return;
             s_firedRoots.Add(root);
+            ScriptedFaceSwaps.OnScriptRootFired(root);
             // Immediate guards pre-evaluate in ScheduleRoot;
             // event_in_room needs the current player position.
             UpdatePlayerPos();
@@ -10612,6 +10631,7 @@ namespace GameMod
             if (priestOnly && s_store != null &&
                 !PriestPuzzle.InPuzzleActive(s_store))
                 return;
+            ScriptedFaceSwaps.OnScriptRootFired(root);
             UpdatePlayerPos();
             int n = ScriptStateCore.ScheduleRoot(s_store,
                 s_actions, root, Now(), false);
@@ -13390,6 +13410,30 @@ namespace GameMod
                                 : D3Vehicles.GotoObject(
                                     eventPos, a.TargetPos,
                                     gid);
+                        // Wave D: matcen-spawned robot
+                        // goto object (actor is
+                        // event_object, destination is
+                        // the placed object pos).
+                        if (pending != null
+                            && pending.EventRobot != null
+                            && a.HasTargetPos)
+                        {
+                            RobotObjective oobj =
+                                ObjectiveFor(
+                                    pending.EventRobot);
+                            oobj.TargetPos = a.TargetPos;
+                            oobj.HasTarget = true;
+                            oobj.TargetName = a.TargetName;
+                            oobj.Nodes = null;
+                            oobj.HasRoute = false;
+                            oobj.NextPlanAt = 0f;
+                            oobj.ArrivedLogged = false;
+                            Debug.Log(kTag
+                                + " ai_goto_object spawned"
+                                + " bot -> " + a.TargetName
+                                + " " + a.TargetPos + ".");
+                            return true;
+                        }
                         return true;
                     }
                     case "delete":
@@ -14110,17 +14154,29 @@ namespace GameMod
                         // room AABB centre (same driver as
                         // follow-path). Room bounds ride
                         // extra from the converter.
-                        if (!a.HasTargetPos ||
-                            !a.HasRoomBounds)
+                        if (!a.HasRoomBounds)
                         {
                             Debug.Log(kTag +
                                 " ai_goto_room " +
                                 a.TargetName +
-                                " no pos/bounds; recorded.");
+                                " no bounds; recorded.");
                             return true;
                         }
-                        Robot gotoBot = BoundRobot(a,
-                            a.TargetPos, true);
+                        // Dec 30 Wave D matcen-spawn
+                        // binding: event_object target is
+                        // the spawned robot (L10 x6 +
+                        // kin); placed target binds by
+                        // pos as before.
+                        Robot gotoBot = pending != null
+                            && pending.EventRobot != null
+                            ? pending.EventRobot
+                            : a.HasTargetPos
+                                ? BoundRobot(a,
+                                    a.TargetPos, true)
+                                : hasEventPos
+                                    ? Nearest<Robot>(
+                                        eventPos, 10f)
+                                    : null;
                         if (gotoBot == null)
                         {
                             Debug.Log(kTag +
