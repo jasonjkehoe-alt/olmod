@@ -266,6 +266,42 @@ namespace GameMod
             return ai.MaxDeltaVel.Value * scale.Value;
         }
 
+        // Per-instance speed diversity (Dec 30 Wave C):
+        // D3 bots of one type do not all fly at exactly
+        // max_vel; known-not-done list carries +/-8%.
+        // Deterministic hash of gname + placed position
+        // (rounded 0.1 m) so re-apply, save/load and
+        // scratch reload deliver the SAME factor for the
+        // same instance -- never compounding, never a
+        // fresh random roll per latch. Pure.
+        internal const float kDiversityBand = 0.08f;
+        internal static float DiversityFactor(string gname,
+            float x, float y, float z)
+        {
+            unchecked
+            {
+                int h = 2166136261u.GetHashCode();
+                string key = (gname ?? "?") + "|" +
+                    Math.Round(x * 10f) + "|" +
+                    Math.Round(y * 10f) + "|" +
+                    Math.Round(z * 10f);
+                for (int i = 0; i < key.Length; i++)
+                {
+                    h ^= key[i];
+                    h *= 16777619;
+                }
+                float u = (h & 0xFFFF) / 65535f; // 0..1
+                return 1f - kDiversityBand +
+                    2f * kDiversityBand * u;
+            }
+        }
+        internal static float? Diversify(float? speed,
+            float factor)
+        {
+            return speed.HasValue
+                ? speed.Value * factor : (float?)null;
+        }
+
         // Delivered/D3 ratio for a capped derived value
         // vs truth (registry/verifier arithmetic).
         // Pure.
