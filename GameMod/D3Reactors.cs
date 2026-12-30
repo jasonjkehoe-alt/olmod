@@ -195,6 +195,58 @@ namespace GameMod
         {
             return damage >= hp && hp > 0f;
         }
+        // Pure (verifier) Dec 30 boss-revive decisions.
+        // Jason flight on E3D99DB1: fake death worked,
+        // forcefields dropped, REVIVED shields 20 --
+        // then shields collapsed 20 -> 1 in the same
+        // tick and the next hit started death stage 2.
+        // Cause: revive raised store shields but left
+        // stock Destroyable hp at the death floor (1);
+        // the reactor readback (hp < shields means
+        // damage) and the lethal guard (damage >= hp)
+        // both read that stale floor as a fresh kill.
+        // Boss sat in death anim 211 -> 350 waving,
+        // invulnerable, combat mode never re-entered.
+        // Readback must fold only the hp DROP since
+        // the last sync (LastHp), never the absolute
+        // hp-vs-shields gap: script raises (revive,
+        // set_shields) legitimately open that gap.
+        internal static float ReadbackShields(
+            float shields, float lastHp, float hp)
+        {
+            float drop = lastHp - hp;
+            if (drop <= 0.01f)
+                return shields;
+            return Math.Max(0f, shields - drop);
+        }
+        // Lethal decision against store shields, not
+        // stock hp alone. 0 = stock pass, 1 = lethal
+        // clamp (shields -> 0, stock hp floored),
+        // 2 = manual non-lethal (stale hp floor below
+        // shields: stock damage zeroed, caller
+        // subtracts from shields so readback, which
+        // sees no hp drop, cannot double-count).
+        internal static int BossDamageMode(float hp,
+            float damage, float shields)
+        {
+            if (damage <= 0f)
+                return 0;
+            if (shields <= 0f || damage >= shields)
+                return 1;
+            if (damage >= hp)
+                return 2;
+            return 0;
+        }
+        // Consumed-cinematic heal wake duration: the
+        // Dallas cinematic's own duration (script24
+        // BossCameraMove 14 s), not a compressed 4 s
+        // guess -- door reveal + rise (8 s door wait)
+        // + combat then land on D3 timing. Fallback
+        // only when the action carries no duration.
+        internal static float HealWakeDur(float value)
+        {
+            return value > 0f ? value : 4f;
+        }
         // Melee delivered range = D3 melee dist
         // (50 x0.2 = 10 m centre), no +4 m pad: Jason
         // took melee hits at 13.9 m centre, ~6 m off
@@ -1534,6 +1586,19 @@ namespace GameMod
                                         BossReviveShields(
                                             e.InitialShields);
                                     e.BossMode = 3;
+                                    // Dec 30: restore the
+                                    // stock mirror in the
+                                    // SAME tick. Leaving
+                                    // Destroyable hp at the
+                                    // death floor (1) with
+                                    // shields 20 made the
+                                    // readback + lethal
+                                    // guard re-kill the
+                                    // revived boss instantly
+                                    // (E3D99DB1 flight).
+                                    SyncFromStore(store,
+                                        ScriptState
+                                            .NowExternal());
                                     e.AttackTimer = 1.5f;
                                     e.BossVel = new Vector3(
                                         0f, 40f * 0.2f, 0f);
@@ -2146,13 +2211,33 @@ namespace GameMod
                         __instance))
                     return true;
                 float hp = __instance.m_hp;
-                if (!D3Reactors.BossLethalBlow(hp,
-                        di.damage))
-                    return true;
                 string name = D3Reactors
                     .NameForDestroyable(__instance);
                 ScriptStateCore.Store store =
                     ScriptState.StoreExternal();
+                float shields = hp;
+                if (store != null && name != null &&
+                    !store.Shields.TryGetValue(name,
+                        out shields))
+                    shields = hp;
+                int mode = D3Reactors.BossDamageMode(
+                    hp, di.damage, shields);
+                if (mode == 0)
+                    return true;
+                if (mode == 2)
+                {
+                    // Non-lethal vs shields but lethal
+                    // vs a stale hp floor: delivered
+                    // damage lands on shields only,
+                    // stock hp untouched (readback
+                    // folds hp drops; no drop, no
+                    // double-count).
+                    if (store != null && name != null)
+                        store.Shields[name] = Math.Max(
+                            0f, shields - di.damage);
+                    di.damage = 0f;
+                    return true;
+                }
                 if (store != null && name != null)
                     store.Shields[name] = 0f;
                 di.damage = D3Reactors

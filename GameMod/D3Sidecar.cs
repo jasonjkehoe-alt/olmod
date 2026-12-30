@@ -8954,9 +8954,23 @@ namespace GameMod
                             out extraRoomNum))
                         action.RoomNum = extraRoomNum;
                     string targetGname, animCarrier;
+                    // Dec 30: GetNullableString returns
+                    // true with null when the field is
+                    // ABSENT, so this override clobbered
+                    // target.gname (Tugship) with null on
+                    // every action without
+                    // extra.target_gname -- EnsureScripted
+                    // Actor saw TugShip () with no graft
+                    // model and the tug never existed
+                    // (E3D99DB1 flight, log L14767).
+                    // Override only on a real value;
+                    // play_anim carrier still wins.
                     if (GetNullableString(extra, "target_gname",
                             out targetGname))
-                        action.TargetGname = targetGname;
+                        action.TargetGname =
+                            MergeTargetGname(
+                                action.TargetGname,
+                                targetGname);
                     if (GetNullableString(extra, "anim_carrier",
                             out animCarrier))
                         action.AnimCarrier = animCarrier;
@@ -12281,6 +12295,17 @@ namespace GameMod
         // String-or-null field: absent or JSON null reads as null
         // (the contract's "name or null" fields); any other JSON
         // type is malformed data and fails validation.
+        // Pure (verifier) Dec 30: extra.target_gname
+        // (play_anim carrier) overrides target.gname
+        // only when present; absent extra must not
+        // clobber the generic identity (Tugship).
+        internal static string MergeTargetGname(
+            string existing, string extra)
+        {
+            return string.IsNullOrEmpty(extra)
+                ? existing : extra;
+        }
+
         private static bool GetNullableString(JObject obj, string field,
             out string value)
         {
@@ -12423,4 +12448,3 @@ namespace GameMod
         }
     }
 }
-

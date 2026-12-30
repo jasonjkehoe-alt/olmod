@@ -10120,12 +10120,22 @@ namespace GameMod
                     if (!s_store.Shields.TryGetValue(e.Name,
                             out shields))
                         shields = e.InitialShields;
-                    if (hp < shields - 0.01f &&
+                    // Dec 30: fold only the hp drop
+                    // since last sync. Absolute
+                    // hp < shields misread a script
+                    // shields raise (boss revive
+                    // 20 over hp floor 1) as damage
+                    // and collapsed it 20 -> 1 in
+                    // the revive tick (E3D99DB1).
+                    float readback = D3Reactors
+                        .ReadbackShields(shields,
+                            e.LastHp, hp);
+                    if (readback < shields - 0.01f &&
                         !ScriptStateCore.DamageBlocked(
                             s_store, e.Name, Now()))
                     {
                         s_store.Shields[e.Name] =
-                            Math.Max(0f, hp);
+                            readback;
                         // Log budget: stock-damage sync
                         // logged ~3,800x in L5 session.
                         string shKey = "shields:" + e.Name;
@@ -10136,7 +10146,8 @@ namespace GameMod
                                 .TakeSuppressed(shKey);
                             Debug.Log(kTag + " building " +
                                 e.Name + " shields " +
-                                shields + " -> " + hp +
+                                shields + " -> " +
+                                readback +
                                 " (stock damage)" +
                                 (sup > 0 ? " (+" + sup +
                                     " suppressed)" : "") +
@@ -10708,8 +10719,17 @@ namespace GameMod
                             ApplyPhysical(b, Vector3.zero,
                                 false);
                     }
+                    // Dec 30: wake on the cinematic's
+                    // own Dallas duration (14 s boss
+                    // reveal), not compressed 4 s --
+                    // door snap + rise at 8 s door
+                    // wait + combat at movie end is
+                    // the D3 reveal timing Jason
+                    // flagged as off.
                     D3Reactors.OnCinematicStart(
-                        a.TargetName, 4f);
+                        a.TargetName,
+                        D3Reactors.HealWakeDur(
+                            a.HasValue ? a.Value : 0f));
                 }
             }
             catch (Exception ex)
