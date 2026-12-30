@@ -68,8 +68,12 @@ namespace GameMod
     // - Robot AI does not target deployed Gunboys (they
     //   aim at the player); turrets are destructible by
     //   crossfire via trigger collider + HP. Earmark.
-    // - Deployed mines/chaff are not shootable v1 (no
-    //   colliders; D3 seeker HP 10 / betty HP 15).
+    // - Deployed mines/chaff shootable (Dec 30):
+    //   trigger colliders + HP (seeker 10 / betty 15
+    //   D3; prox 10 / chaff 1 named tuning), shot mine
+    //   detonates its blast. Owner grace 3 s pass-
+    //   through, then own shots count (Jason museum:
+    //   could not shoot own mines).
     // - Counts derive-from-world + campaign carry are
     //   generous (spent items return on save-load if the
     //   pickup is gone), same named rule as gun ammo.
@@ -254,6 +258,38 @@ namespace GameMod
             return vel + delta;
         }
 
+        // Deployed HP (Dec 30 shootable mines).
+        internal static float DeployedHp(int type)
+        {
+            switch (type)
+            {
+                case kSeeker: return 10f;
+                case kBetty: return 15f;
+                case kProx: return 10f;
+                case kChaff: return 1f;
+                default: return 0f;
+            }
+        }
+        internal static bool ShootableType(int type)
+        {
+            return type == kProx || type == kSeeker ||
+                type == kBetty || type == kChaff;
+        }
+        // Wheel input (Dec 30 F7 highlight/gyro): stick
+        // wins; else accumulated mouse/turn vector picks
+        // the sector, so gyro-as-mouse and down+right
+        // diagonals reach every sector. Pure.
+        internal static int WheelSector(float stickX,
+            float stickY, float mouseX, float mouseY)
+        {
+            int sector = SectorForAngle(stickX, stickY,
+                kTypeCount);
+            if (sector >= 0)
+                return sector;
+            return SectorForAngle(mouseX, mouseY,
+                kTypeCount);
+        }
+
         // Next type with stock after current (auto-advance
         // order = wheel order, wrapping). -1 = none.
         internal static int NextWithStock(int current,
@@ -290,6 +326,8 @@ namespace GameMod
         private static int s_selected = kGunboy;
         private static bool s_wheelOpen;
         private static int s_wheelSector = -1;
+        private static float s_wheelMouseX;
+        private static float s_wheelMouseY;
         private static readonly float[] s_refusalAt =
             { -10f, -10f, -10f, -10f, -10f };
         private static int s_nextGroupId = 1;
@@ -465,6 +503,8 @@ namespace GameMod
             {
                 s_wheelOpen = true;
                 s_wheelSector = -1;
+                s_wheelMouseX = 0f;
+                s_wheelMouseY = 0f;
                 Debug.Log(kTag + " wheel open counts=" +
                     CountsSummary());
             }
@@ -476,8 +516,26 @@ namespace GameMod
                 float y = Controls.AnalogValue(
                     CCInput.WHEEL_DOWN, CCInput.WHEEL_UP,
                     false);
-                int sector = SectorForAngle(x, y,
-                    kTypeCount);
+                // Mouse/gyro + turn axes fallback (Dec
+                // 30): accumulate raw mouse and turn/
+                // pitch analog so down+right diagonals
+                // and gyro-as-mouse select sectors.
+                if (ship != null && ship.c_player != null)
+                {
+                    Vector2 mouse =
+                        ship.c_player.cc_mouse_raw;
+                    s_wheelMouseX += mouse.x * 0.02f;
+                    s_wheelMouseY += mouse.y * 0.02f;
+                }
+                float turnX = Controls.AnalogValue(
+                    CCInput.TURN_LEFT, CCInput.TURN_RIGHT,
+                    false);
+                float turnY = Controls.AnalogValue(
+                    CCInput.PITCH_DOWN, CCInput.PITCH_UP,
+                    false);
+                int sector = WheelSector(x, y,
+                    s_wheelMouseX + turnX,
+                    s_wheelMouseY + turnY);
                 if (sector >= 0)
                     s_wheelSector = sector;
             }
@@ -614,10 +672,19 @@ namespace GameMod
                 ExpiresAt = lifeS > 0f
                     ? Time.time + lifeS : 0f,
                 Vel = vel,
-                Hp = type == kGunboy ? GunboyHp() : 0f,
+                Hp = type == kGunboy ? GunboyHp()
+                    : DeployedHp(type),
                 FireAt = Time.time,
                 Step = 0,
             };
+            if (ShootableType(type))
+            {
+                SphereCollider col =
+                    go.AddComponent<SphereCollider>();
+                col.radius = type == kBetty
+                    ? kBettyRadiusM : 0.4f;
+                col.isTrigger = true;
+            }
             s_deployed.Add(d);
             return d;
         }
@@ -805,6 +872,14 @@ namespace GameMod
                     ExpireDeployed(d, i);
                     continue;
                 }
+                // Deployed animation (Dec 30): mines/
+                // chaff spin so dropped objects read as
+                // live D3 devices, not pickup images.
+                // Deployed D3 models remain poc earmark.
+                if (ShootableType(d.Type) &&
+                    d.Type != kSeeker)
+                    d.Go.transform.Rotate(0f,
+                        120f * dt, 0f);
                 switch (d.Type)
                 {
                     case kGunboy:
@@ -1032,38 +1107,64 @@ namespace GameMod
                         return false;
                     return true;
                 }
-                // Bot bolt vs deployed Gunboy?
-                Deployed turret = FindGunboyTurret(collider);
-                if (turret == null)
+                // Shot vs deployed object (Dec 30:
+                // mines/chaff shootable, Jason could not
+                // shoot own mines). Gunboy keeps own-shot
+                // pass-through; mines pass own shots only
+                // inside owner grace, then detonate when
+                // HP runs out.
+                Deployed hit = FindDeployed(collider);
+                if (hit == null)
                     return true;
                 GameObject owner = GetPrivateObject(
                     proj, "m_owner") as GameObject;
                 Player local = GameManager.m_local_player;
-                if (owner != null && local != null &&
+                bool ownShot = owner != null &&
+                    local != null &&
                     local.c_player_ship != null &&
-                    owner == local.c_player_ship.gameObject)
-                    return false; // own shots pass through
-                if (owner == null ||
-                    owner.GetComponent<Robot>() == null)
-                    return true; // unknown owner: stock stands
+                    owner ==
+                        local.c_player_ship.gameObject;
+                if (hit.Type == kGunboy && ownShot)
+                    return false;
+                if (ownShot && ShootableType(hit.Type) &&
+                    Time.time - hit.BornAt < kOwnerGraceS)
+                    return false; // grace pass-through
                 float dmg = GetPrivateFloat(proj,
                     "m_damage");
                 if (dmg <= 0f)
-                    return true;
-                turret.Hp -= dmg;
-                Debug.Log(kTag + " gunboy took dmg=" +
+                    dmg = 1f;
+                hit.Hp -= dmg;
+                Debug.Log(kTag + " " +
+                    kLogNames[hit.Type] + " shot dmg=" +
                     dmg.ToString("F1") + " hp_left=" +
-                    turret.Hp.ToString("F0") + " from=" +
-                    owner.name);
-                if (turret.Hp <= 0f)
+                    hit.Hp.ToString("F0") + " own=" +
+                    ownShot);
+                if (hit.Hp <= 0f)
                 {
-                    Debug.Log(kTag + " gunboy destroyed pos=" +
-                        turret.Go.transform.position
-                            .ToString("F1"));
-                    ExplosionArt(
-                        turret.Go.transform.position);
-                    s_deployed.Remove(turret);
-                    UnityEngine.Object.Destroy(turret.Go);
+                    Vector3 pos =
+                        hit.Go.transform.position;
+                    Debug.Log(kTag + " " +
+                        kLogNames[hit.Type] +
+                        " destroyed by shot pos=" +
+                        pos.ToString("F1"));
+                    s_deployed.Remove(hit);
+                    UnityEngine.Object.Destroy(hit.Go);
+                    PlayerShip ship = local == null
+                        ? null : local.c_player_ship;
+                    if (hit.Type == kProx)
+                        Blast(pos, kProxBlastDamage,
+                            kProxBlastRadiusM, "prox",
+                            local, ship, 0f);
+                    else if (hit.Type == kSeeker)
+                        Blast(pos, kSeekerBlastDamage,
+                            kSeekerBlastRadiusM, "seeker",
+                            local, ship, 0f);
+                    else if (hit.Type == kBetty)
+                        Blast(pos, kBettyBlastDamage,
+                            kBettyBlastRadiusM, "betty",
+                            local, ship, 0f);
+                    else
+                        ExplosionArt(pos);
                 }
                 return true;
             }
@@ -1073,6 +1174,18 @@ namespace GameMod
                     "(fail open): " + ex.Message);
                 return true;
             }
+        }
+
+        private static Deployed FindDeployed(
+            GameObject collider)
+        {
+            foreach (Deployed d in s_deployed)
+                if (d.Go != null &&
+                    (collider == d.Go ||
+                     collider.transform.IsChildOf(
+                         d.Go.transform)))
+                    return d;
+            return null;
         }
 
         private static Deployed FindGunboyTurret(
@@ -1565,30 +1678,56 @@ namespace GameMod
             float cy = Screen.height * 0.5f;
             float radius = Mathf.Min(Screen.width,
                 Screen.height) * 0.23f;
+            // Highlight (Dec 30, Jason: hard to see
+            // down+right): dark panel, selected sector
+            // gets a filled yellow box + black bold
+            // large text, centre repeats selection big.
+            Color oldColor = GUI.color;
+            GUI.color = new Color(0f, 0f, 0f, 0.55f);
+            GUI.DrawTexture(new Rect(cx - radius - 150,
+                cy - radius - 60, radius * 2 + 300,
+                radius * 2 + 120),
+                Texture2D.whiteTexture);
+            GUI.color = oldColor;
             var style = new GUIStyle(GUI.skin.label);
             style.alignment = TextAnchor.MiddleCenter;
-            style.fontSize = 17;
+            style.fontSize = 19;
             for (int i = 0; i < kTypeCount; i++)
             {
                 double a = i * 2.0 * Math.PI / kTypeCount;
                 float x = cx + (float)Math.Sin(a) * radius;
                 float y = cy - (float)Math.Cos(a) * radius;
                 int count = CountOf(i);
-                style.normal.textColor =
-                    i == s_wheelSector ? Color.yellow
+                bool selected = i == s_wheelSector;
+                if (selected)
+                {
+                    GUI.color = Color.yellow;
+                    GUI.DrawTexture(
+                        new Rect(x - 130, y - 24, 260, 48),
+                        Texture2D.whiteTexture);
+                    GUI.color = oldColor;
+                }
+                style.fontSize = selected ? 24 : 19;
+                style.fontStyle = selected
+                    ? FontStyle.Bold : FontStyle.Normal;
+                style.normal.textColor = selected
+                    ? Color.black
                     : count <= 0
-                        ? new Color(0.5f, 0.5f, 0.5f)
+                        ? new Color(0.6f, 0.6f, 0.6f)
                         : Color.white;
-                GUI.Label(new Rect(x - 110, y - 16, 220, 32),
-                    (i == s_wheelSector ? "> " : "") +
+                GUI.Label(new Rect(x - 130, y - 24, 260, 48),
+                    (selected ? "> " : "") +
                     kNames[i] + " x" + count, style);
             }
+            style.fontSize = 26;
+            style.fontStyle = FontStyle.Bold;
             style.normal.textColor = Color.cyan;
             int centre = s_wheelSector >= 0
                 ? s_wheelSector : s_selected;
-            GUI.Label(new Rect(cx - 160, cy - 16, 320, 32),
+            GUI.Label(new Rect(cx - 200, cy - 20, 400, 40),
                 kNames[centre] + " x" + CountOf(centre),
                 style);
+            GUI.color = oldColor;
         }
 
         // ---- Dev grant ----
