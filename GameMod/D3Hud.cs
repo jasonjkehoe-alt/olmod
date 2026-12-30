@@ -238,6 +238,31 @@ namespace GameMod
     // sampling bilinear. Flat sprite remains only as a
     // fail-soft fallback if the mesh raster fails.
     //
+    // Dec 30 flight 5 (Jason, live 39E4732F): arms fully
+    // extended mid-screen like the F3 animation start
+    // frozen; in D3 they extend then contract, screens
+    // end closer bottom left/right; remove the grey
+    // curved line bottom centre. Animation census on
+    // cockpit.OOF: glare/bar PANI frames 0-3, arm-bottom
+    // PANI 4-7, monitor RANI 7-9, gauge PANI/RANI 7-9,
+    // COCKPIT_COMPLETE_FRAME = frame_max = 9 (D3
+    // cockpit.cpp) -- frame 9 IS the settled pose. The
+    // live error was placement: one full-width fraction
+    // rect stretched the assembly across the screen
+    // (worse on ultrawide), housings mid-screen, long
+    // arm boxes crossing, and the cockpitbar submodel
+    // drew the grey arc. Fix: rasterize frame 9 as
+    // three parts (left arm+housing, right arm+housing,
+    // gauge octagon; cockpitbar excluded), place the
+    // housings height-based at the bottom left/right
+    // (housing x 0.20..0.54H from each edge, y
+    // 0.68..0.97H, render proof
+    // dec30-hud-contracted-render.png vs D3 photos
+    // 6826/6828: base box in the corner, short tube
+    // stub, monitor bottom-inset), gauge/numbers/FPS
+    // exactly as flown. No animation needed: settle
+    // ease only, end state is the contracted pose.
+    //
     // DEFAULT OFF (preserved, Jason Dec 16: flew the HUD,
     // did not like it, stock HUD default; Dec 20 go was to
     // rebuild the final state, not evidence to flip the
@@ -353,41 +378,95 @@ namespace GameMod
             return new float[] { 0.5f * w - bw * 0.5f,
                 0.085f * h, bw, Math.Max(10f, 0.020f * h) };
         }
-        // Pure (Dec 30 arms2): cockpit submodels drawn in
-        // the solid assembly. Arms/housings/bar/gauge
-        // only; glare/bubble glass, monitor quads (grey
-        // window drawn separately), dummy/viewer excluded
-        // -- no partial transparency in the framing.
+        // Pure (Dec 30 contracted): cockpit submodels in
+        // the solid assembly. Arms/housings/gauge only;
+        // cockpitbar (the grey bottom arc Jason flagged),
+        // glare/bubble glass, monitor quads (grey window
+        // drawn separately), dummy/viewer excluded -- no
+        // partial transparency in the framing.
         internal static bool IsAssemblySubmodel(string name)
         {
-            return name == "left arm bottom" ||
-                name == "left arm top" ||
-                name == "right arm bottom" ||
-                name == "right arm top" ||
-                name == "left monitor housing" ||
-                name == "right monitor housing" ||
-                name == "cockpitbar" ||
-                name == "center gauge";
+            return AssemblyPart(name) >= 0;
         }
 
-        // Pure (Dec 30 arms2): assembly rect px {x,y,w,h};
-        // settle ease slides it up into final state.
-        internal static float[] AssemblyRect(float w,
-            float h, float ease)
+        // Pure: assembly part 0=left arm+housing,
+        // 1=right arm+housing, 2=gauge octagon, -1=none.
+        internal static int AssemblyPart(string name)
+        {
+            if (name == "left arm bottom" ||
+                name == "left arm top" ||
+                name == "left monitor housing") return 0;
+            if (name == "right arm bottom" ||
+                name == "right arm top" ||
+                name == "right monitor housing") return 1;
+            if (name == "center gauge") return 2;
+            return -1;
+        }
+
+        // Contracted end-pose layout, height units (H):
+        // housing outer edge kHousMarginH from the screen
+        // edge, housing top kHousTopH, mesh scale kAsmK
+        // over the logical 1920x1080 frame-9 projection
+        // (housing logical fx .267-.417/.583-.732,
+        // fy .614-.841; window fx .311-.387/.612-.688,
+        // fy .655-.790). Height-based: no ultrawide
+        // horizontal stretch.
+        internal const float kHousMarginH = 0.20f;
+        internal const float kHousTopH = 0.68f;
+        internal const float kAsmK = 1.275f;
+        private const float kLogAspect = 1920f / 1080f;
+
+        // Pure: side assembly texture rect px {x,y,w,h}.
+        // Texture covers logical fx 0..0.45 (left) /
+        // 0.55..1.0 (right), fy 0.58..1.02; the long arm
+        // runs off the screen edge, base box + short tube
+        // stub stay in the bottom corner.
+        internal static float[] SideAssemblyRect(
+            bool primary, float w, float h, float ease)
         {
             float dy = (1f - ease) * 0.34f * h;
-            return new float[] { 0f, kAsmTop * h + dy, w,
-                (1f - kAsmTop) * h };
+            float tw = 0.45f * kLogAspect * kAsmK * h;
+            float th = 0.44f * kAsmK * h;
+            float y = kHousTopH * h +
+                (0.58f - 0.614f) * kAsmK * h + dy;
+            float x = primary
+                ? kHousMarginH * h -
+                    0.267f * kLogAspect * kAsmK * h
+                : w - kHousMarginH * h -
+                    (0.732f - 0.55f) * kLogAspect * kAsmK * h;
+            return new float[] { x, y, tw, th };
         }
 
-        // Pure (Dec 30 arms2): monitor window rect px.
+        // Pure: gauge octagon texture rect px. Texture
+        // covers logical fx 0.44..0.56, fy 0.67..0.89 at
+        // scale 1 (gauge centre/size exactly as flown:
+        // cy kGaugeCy, art diameter kGaugeD).
+        internal static float[] GaugeAssemblyRect(
+            float w, float h, float ease)
+        {
+            float dy = (1f - ease) * 0.34f * h;
+            float tw = 0.12f * kLogAspect * h;
+            float th = 0.22f * h;
+            return new float[] { 0.5f * w - tw * 0.5f,
+                kGaugeCy * h - th * 0.5f + dy, tw, th };
+        }
+
+        // Pure (Dec 30 contracted): monitor window rect
+        // px, height-based inside the bottom housing.
         internal static float[] WindowRect(bool primary,
             float w, float h, float ease)
         {
             float dy = (1f - ease) * 0.34f * h;
-            return new float[] {
-                (primary ? kWinPrimX : kWinSecX) * w,
-                kWinY * h + dy, kWinW * w, kWinH * h };
+            float ww = 0.076f * kLogAspect * kAsmK * h;
+            float wh = 0.135f * kAsmK * h;
+            float y = kHousTopH * h +
+                (0.655f - 0.614f) * kAsmK * h + dy;
+            float x = primary
+                ? kHousMarginH * h +
+                    (0.311f - 0.267f) * kLogAspect * kAsmK * h
+                : w - kHousMarginH * h -
+                    (0.732f - 0.612f) * kLogAspect * kAsmK * h;
+            return new float[] { x, y, ww, wh };
         }
 
         // Pure (Dec 30 arms2): weapon icon fit inside the
@@ -425,20 +504,10 @@ namespace GameMod
         internal const float kNumShieldX = 0.560f;
         internal const float kNumSideY = 0.632f;
         internal const float kNumBurnY = 0.665f;
-        // Dec 30 arms2 mesh layout (keyframe 9, vfov 62,
-        // measured from the real cockpit.OOF projection,
-        // render proof dec30-hud-arms2-render.png):
-        // assembly texture covers fy kAsmTop..1.0 full
-        // width; monitor windows are the monitor01/03
-        // quads; housings x .267-.417/.583-.732,
-        // y .614-.841; gauge octagon x .446-.555,
-        // y .676-.882; arms extend to both screen edges.
-        internal const float kAsmTop = 0.600f;
-        internal const float kWinPrimX = 0.311f;
-        internal const float kWinSecX = 0.612f;
-        internal const float kWinY = 0.655f;
-        internal const float kWinW = 0.076f;       // of screen W
-        internal const float kWinH = 0.135f;       // of screen H
+        // Dec 30 contracted mesh layout: see
+        // SideAssemblyRect/WindowRect above (frame 9,
+        // vfov 62 logical projection, height-based
+        // bottom-corner placement, no cockpitbar arc).
 
         private static bool s_enabled;             // default OFF
         private static bool s_open;                // closed until on
@@ -454,7 +523,9 @@ namespace GameMod
         private static byte[] s_wav;
         private static Dictionary<string, Texture2D> s_textures;
         private static Texture2D s_gaugeTex;
-        private static Texture2D s_assemblyTex; // mesh arms/framing
+        private static Texture2D s_asmLeftTex;  // arm+housing
+        private static Texture2D s_asmRightTex; // arm+housing
+        private static Texture2D s_asmGaugeTex; // octagon
         private static Texture2D s_reticleTex;
         private static int s_gaugeShield = -999;
         private static int s_gaugeEnergy = -999;
@@ -1066,7 +1137,9 @@ namespace GameMod
                 Vector3 viewer = new Vector3(0f, 0f, 3.54f);
                 foreach (CockpitSub sm in subs)
                     if (sm.Name == "viewer") viewer = sm.Offset;
-                // World matrices at keyframe 9 (frame_max).
+                // World matrices at keyframe 9
+                // (COCKPIT_COMPLETE_FRAME = frame_max, the
+                // settled/contracted end pose).
                 Matrix4x4[] world = new Matrix4x4[subs.Count];
                 for (int i = 0; i < subs.Count; i++)
                 {
@@ -1078,164 +1151,189 @@ namespace GameMod
                         sm.Parent < i
                         ? world[sm.Parent] * local : local;
                 }
-                // Logical 1920x1080, supersample x2, crop
-                // fy kAsmTop..1.0 (assembly texture rect).
-                const int LW = 1920, LH = 1080, SS = 2;
-                int TW = LW * SS;
-                int TH = (int)((1f - kAsmTop) * LH) * SS;
-                int cropY = (int)(kAsmTop * LH) * SS;
-                Color[] img = new Color[TW * TH];
-                float[] zbuf = new float[TW * TH];
-                for (int i = 0; i < zbuf.Length; i++)
-                    zbuf[i] = 1e9f;
-                float fy = (LH * 0.5f) /
-                    (float)Math.Tan(62f * 0.5f *
-                        Math.PI / 180.0);
-                float fx = fy;
-                Dictionary<int, Color[]> texPx =
-                    new Dictionary<int, Color[]>();
-                Dictionary<int, int[]> texDim =
-                    new Dictionary<int, int[]>();
-                int tris = 0, drawn = 0;
-                for (int si = 0; si < subs.Count; si++)
-                {
-                    CockpitSub sm = subs[si];
-                    if (!IsAssemblySubmodel(sm.Name)) continue;
-                    drawn++;
-                    Matrix4x4 m = world[si];
-                    int vc = sm.Verts.Length / 3;
-                    Vector3[] cam = new Vector3[vc];
-                    for (int vi = 0; vi < vc; vi++)
-                    {
-                        Vector3 p = m.MultiplyPoint3x4(
-                            new Vector3(sm.Verts[vi * 3],
-                                sm.Verts[vi * 3 + 1],
-                                sm.Verts[vi * 3 + 2]));
-                        // Model x is left-positive.
-                        cam[vi] = new Vector3(
-                            -(p.x - viewer.x), p.y - viewer.y,
-                            viewer.z - p.z);
-                    }
-                    for (int ti = 0; ti < sm.TriTex.Length; ti++)
-                    {
-                        tris++;
-                        int a = ti * 3, b = a + 1, c = a + 2;
-                        if (cam[a].z < 0.05f || cam[b].z < 0.05f ||
-                            cam[c].z < 0.05f) continue;
-                        float[] sx = new float[3];
-                        float[] sy = new float[3];
-                        int[] idx = { a, b, c };
-                        for (int j = 0; j < 3; j++)
-                        {
-                            sx[j] = (LW * 0.5f + fx *
-                                cam[idx[j]].x / cam[idx[j]].z) * SS;
-                            sy[j] = (LH * 0.5f - fy *
-                                cam[idx[j]].y / cam[idx[j]].z) * SS
-                                - cropY;
-                        }
-                        float den = (sy[1] - sy[2]) *
-                            (sx[0] - sx[2]) + (sx[2] - sx[1]) *
-                            (sy[0] - sy[2]);
-                        if (Math.Abs(den) < 1e-9f) continue;
-                        int x0 = Math.Max(0, (int)Math.Floor(
-                            Math.Min(sx[0], Math.Min(sx[1], sx[2]))));
-                        int x1 = Math.Min(TW - 1, (int)Math.Ceiling(
-                            Math.Max(sx[0], Math.Max(sx[1], sx[2]))));
-                        int y0 = Math.Max(0, (int)Math.Floor(
-                            Math.Min(sy[0], Math.Min(sy[1], sy[2]))));
-                        int y1 = Math.Min(TH - 1, (int)Math.Ceiling(
-                            Math.Max(sy[0], Math.Max(sy[1], sy[2]))));
-                        int texIdx = sm.TriTex[ti];
-                        Color[] tpx = null;
-                        int tw = 0, th = 0;
-                        if (texIdx >= 0 && texIdx < texOrder.Count)
-                        {
-                            if (!texPx.TryGetValue(texIdx, out tpx))
-                            {
-                                Texture2D tt = Tex(texOrder[texIdx]);
-                                tpx = tt != null ? tt.GetPixels()
-                                    : null;
-                                texPx[texIdx] = tpx;
-                                texDim[texIdx] = tt != null
-                                    ? new int[] { tt.width, tt.height }
-                                    : new int[] { 0, 0 };
-                            }
-                            tw = texDim[texIdx][0];
-                            th = texDim[texIdx][1];
-                        }
-                        for (int y = y0; y <= y1; y++)
-                        for (int x = x0; x <= x1; x++)
-                        {
-                            float w0 = ((sy[1] - sy[2]) *
-                                (x - sx[2]) + (sx[2] - sx[1]) *
-                                (y - sy[2])) / den;
-                            float w1 = ((sy[2] - sy[0]) *
-                                (x - sx[2]) + (sx[0] - sx[2]) *
-                                (y - sy[2])) / den;
-                            float w2 = 1f - w0 - w1;
-                            if (w0 < -0.001f || w1 < -0.001f ||
-                                w2 < -0.001f) continue;
-                            float iz = w0 / cam[a].z +
-                                w1 / cam[b].z + w2 / cam[c].z;
-                            if (iz <= 0f) continue;
-                            float z = 1f / iz;
-                            int pi = y * TW + x;
-                            if (z >= zbuf[pi]) continue;
-                            Color col;
-                            if (tpx != null && tw > 0)
-                            {
-                                float u = (w0 * sm.Uvs[a * 2] /
-                                    cam[a].z + w1 * sm.Uvs[b * 2] /
-                                    cam[b].z + w2 * sm.Uvs[c * 2] /
-                                    cam[c].z) * z;
-                                float v = (w0 * sm.Uvs[a * 2 + 1] /
-                                    cam[a].z + w1 *
-                                    sm.Uvs[b * 2 + 1] / cam[b].z +
-                                    w2 * sm.Uvs[c * 2 + 1] /
-                                    cam[c].z) * z;
-                                col = SampleBinUv(tpx, tw, th, u, v);
-                                float diff = sm.Cols[a * 3] / 255f;
-                                col.r *= diff; col.g *= diff;
-                                col.b *= diff;
-                            }
-                            else
-                            {
-                                col = new Color(
-                                    sm.Cols[a * 3] / 255f,
-                                    sm.Cols[a * 3 + 1] / 255f,
-                                    sm.Cols[a * 3 + 2] / 255f, 1f);
-                            }
-                            col.a = 1f; // solid framing/arms
-                            zbuf[pi] = z;
-                            // Store bottom-up for SetPixels.
-                            img[(TH - 1 - y) * TW + x] = col;
-                        }
-                    }
-                }
-                int opaque = 0;
-                foreach (Color c in img)
-                    if (c.a > 0.99f) opaque++;
-                BleedTransparentRgb(img, TW, TH);
-                Texture2D tex = new Texture2D(TW, TH,
-                    TextureFormat.ARGB32, false);
-                tex.name = "d3hud_assembly";
-                tex.wrapMode = TextureWrapMode.Clamp;
-                tex.filterMode = FilterMode.Bilinear;
-                tex.SetPixels(img);
-                tex.Apply(false);
-                s_assemblyTex = tex;
+                int tris = 0, drawn = 0, opaque = 0;
+                s_asmLeftTex = RasterizePart(subs, texOrder,
+                    world, viewer, 0, 0f, 0.45f, 0.58f, 1.02f,
+                    ref tris, ref drawn, ref opaque);
+                s_asmRightTex = RasterizePart(subs, texOrder,
+                    world, viewer, 1, 0.55f, 1f, 0.58f, 1.02f,
+                    ref tris, ref drawn, ref opaque);
+                s_asmGaugeTex = RasterizePart(subs, texOrder,
+                    world, viewer, 2, 0.44f, 0.56f, 0.67f,
+                    0.89f, ref tris, ref drawn, ref opaque);
+                if (s_asmLeftTex == null ||
+                    s_asmRightTex == null ||
+                    s_asmGaugeTex == null)
+                    throw new Exception("part raster null");
                 Debug.Log(kTag + " cockpit assembly rasterized: " +
                     drawn + " submodels, " + tris + " tris, " +
-                    opaque + "/" + img.Length +
-                    " opaque px, " + TW + "x" + TH +
-                    " (arms/framing solid, glass excluded)");
+                    opaque + " opaque px, 3 parts " +
+                    "(contracted bottom-corner pose, " +
+                    "cockpitbar arc excluded, glass excluded)");
             }
             catch (Exception ex)
             {
-                s_assemblyTex = null;
+                s_asmLeftTex = null;
+                s_asmRightTex = null;
+                s_asmGaugeTex = null;
                 Debug.Log(kTag + " cockpit assembly raster failed" +
                     " (flat housing fallback): " + ex.Message);
             }
+        }
+
+        // Rasterize one assembly part into a supersampled
+        // solid texture covering logical fx0..fx1,
+        // fy0..fy1 of the 1920x1080 frame-9 projection.
+        private static Texture2D RasterizePart(
+            List<CockpitSub> subs, List<string> texOrder,
+            Matrix4x4[] world, Vector3 viewer, int part,
+            float fx0, float fx1, float fy0, float fy1,
+            ref int tris, ref int drawn, ref int opaque)
+        {
+            const int LW = 1920, LH = 1080, SS = 2;
+            int TW = (int)((fx1 - fx0) * LW) * SS;
+            int TH = (int)((fy1 - fy0) * LH) * SS;
+            int cropX = (int)(fx0 * LW) * SS;
+            int cropY = (int)(fy0 * LH) * SS;
+            Color[] img = new Color[TW * TH];
+            float[] zbuf = new float[TW * TH];
+            for (int i = 0; i < zbuf.Length; i++)
+                zbuf[i] = 1e9f;
+            float fy = (LH * 0.5f) /
+                (float)Math.Tan(62f * 0.5f *
+                    Math.PI / 180.0);
+            float fx = fy;
+            Dictionary<int, Color[]> texPx =
+                new Dictionary<int, Color[]>();
+            Dictionary<int, int[]> texDim =
+                new Dictionary<int, int[]>();
+            for (int si = 0; si < subs.Count; si++)
+            {
+                CockpitSub sm = subs[si];
+                if (AssemblyPart(sm.Name) != part) continue;
+                drawn++;
+                Matrix4x4 m = world[si];
+                int vc = sm.Verts.Length / 3;
+                Vector3[] cam = new Vector3[vc];
+                for (int vi = 0; vi < vc; vi++)
+                {
+                    Vector3 p = m.MultiplyPoint3x4(
+                        new Vector3(sm.Verts[vi * 3],
+                            sm.Verts[vi * 3 + 1],
+                            sm.Verts[vi * 3 + 2]));
+                    // Model x is left-positive.
+                    cam[vi] = new Vector3(
+                        -(p.x - viewer.x), p.y - viewer.y,
+                        viewer.z - p.z);
+                }
+                for (int ti = 0; ti < sm.TriTex.Length; ti++)
+                {
+                    tris++;
+                    int a = ti * 3, b = a + 1, c = a + 2;
+                    if (cam[a].z < 0.05f || cam[b].z < 0.05f ||
+                        cam[c].z < 0.05f) continue;
+                    float[] sx = new float[3];
+                    float[] sy = new float[3];
+                    int[] idx = { a, b, c };
+                    for (int j = 0; j < 3; j++)
+                    {
+                        sx[j] = (LW * 0.5f + fx *
+                            cam[idx[j]].x / cam[idx[j]].z) * SS
+                            - cropX;
+                        sy[j] = (LH * 0.5f - fy *
+                            cam[idx[j]].y / cam[idx[j]].z) * SS
+                            - cropY;
+                    }
+                    float den = (sy[1] - sy[2]) *
+                        (sx[0] - sx[2]) + (sx[2] - sx[1]) *
+                        (sy[0] - sy[2]);
+                    if (Math.Abs(den) < 1e-9f) continue;
+                    int x0 = Math.Max(0, (int)Math.Floor(
+                        Math.Min(sx[0], Math.Min(sx[1], sx[2]))));
+                    int x1 = Math.Min(TW - 1, (int)Math.Ceiling(
+                        Math.Max(sx[0], Math.Max(sx[1], sx[2]))));
+                    int y0 = Math.Max(0, (int)Math.Floor(
+                        Math.Min(sy[0], Math.Min(sy[1], sy[2]))));
+                    int y1 = Math.Min(TH - 1, (int)Math.Ceiling(
+                        Math.Max(sy[0], Math.Max(sy[1], sy[2]))));
+                    int texIdx = sm.TriTex[ti];
+                    Color[] tpx = null;
+                    int tw = 0, th = 0;
+                    if (texIdx >= 0 && texIdx < texOrder.Count)
+                    {
+                        if (!texPx.TryGetValue(texIdx, out tpx))
+                        {
+                            Texture2D tt = Tex(texOrder[texIdx]);
+                            tpx = tt != null ? tt.GetPixels()
+                                : null;
+                            texPx[texIdx] = tpx;
+                            texDim[texIdx] = tt != null
+                                ? new int[] { tt.width, tt.height }
+                                : new int[] { 0, 0 };
+                        }
+                        tw = texDim[texIdx][0];
+                        th = texDim[texIdx][1];
+                    }
+                    for (int y = y0; y <= y1; y++)
+                    for (int x = x0; x <= x1; x++)
+                    {
+                        float w0 = ((sy[1] - sy[2]) *
+                            (x - sx[2]) + (sx[2] - sx[1]) *
+                            (y - sy[2])) / den;
+                        float w1 = ((sy[2] - sy[0]) *
+                            (x - sx[2]) + (sx[0] - sx[2]) *
+                            (y - sy[2])) / den;
+                        float w2 = 1f - w0 - w1;
+                        if (w0 < -0.001f || w1 < -0.001f ||
+                            w2 < -0.001f) continue;
+                        float iz = w0 / cam[a].z +
+                            w1 / cam[b].z + w2 / cam[c].z;
+                        if (iz <= 0f) continue;
+                        float z = 1f / iz;
+                        int pi = y * TW + x;
+                        if (z >= zbuf[pi]) continue;
+                        Color col;
+                        if (tpx != null && tw > 0)
+                        {
+                            float u = (w0 * sm.Uvs[a * 2] /
+                                cam[a].z + w1 * sm.Uvs[b * 2] /
+                                cam[b].z + w2 * sm.Uvs[c * 2] /
+                                cam[c].z) * z;
+                            float v = (w0 * sm.Uvs[a * 2 + 1] /
+                                cam[a].z + w1 *
+                                sm.Uvs[b * 2 + 1] / cam[b].z +
+                                w2 * sm.Uvs[c * 2 + 1] /
+                                cam[c].z) * z;
+                            col = SampleBinUv(tpx, tw, th, u, v);
+                            float diff = sm.Cols[a * 3] / 255f;
+                            col.r *= diff; col.g *= diff;
+                            col.b *= diff;
+                        }
+                        else
+                        {
+                            col = new Color(
+                                sm.Cols[a * 3] / 255f,
+                                sm.Cols[a * 3 + 1] / 255f,
+                                sm.Cols[a * 3 + 2] / 255f, 1f);
+                        }
+                        col.a = 1f; // solid framing/arms
+                        zbuf[pi] = z;
+                        // Store bottom-up for SetPixels.
+                        img[(TH - 1 - y) * TW + x] = col;
+                    }
+                }
+            }
+            foreach (Color c in img)
+                if (c.a > 0.99f) opaque++;
+            BleedTransparentRgb(img, TW, TH);
+            Texture2D tex = new Texture2D(TW, TH,
+                TextureFormat.ARGB32, false);
+            tex.name = "d3hud_assembly_part" + part;
+            tex.wrapMode = TextureWrapMode.Clamp;
+            tex.filterMode = FilterMode.Bilinear;
+            tex.SetPixels(img);
+            tex.Apply(false);
+            return tex;
         }
 
         private static string ReadName(BinaryReader r)
@@ -2121,7 +2219,9 @@ namespace GameMod
             public float stamp;
             public float ease;
             public Texture2D housing;
-            public Texture2D assembly; // mesh arms/framing
+            public Texture2D asmLeft;
+            public Texture2D asmRight;
+            public Texture2D asmGauge;
             public Texture2D primIcon;
             public Texture2D secIcon;
             public Texture2D gauge;
@@ -2213,7 +2313,9 @@ namespace GameMod
                     stamp = Time.realtimeSinceStartup,
                     ease = SettleEase(s_frame),
                     housing = Tex("monitorhousing"),
-                    assembly = s_assemblyTex,
+                    asmLeft = s_asmLeftTex,
+                    asmRight = s_asmRightTex,
+                    asmGauge = s_asmGaugeTex,
                     primIcon = primIcon,
                     secIcon = secIcon,
                     gauge = s_gaugeTex,
@@ -2353,12 +2455,13 @@ namespace GameMod
             try
             {
                 float hudA0 = PanelAlpha(s.ease);
-                if (s.assembly != null)
+                if (s.asmLeft != null && s.asmRight != null &&
+                    s.asmGauge != null)
                 {
-                    // Dec 30 arms2 mesh HUD: grey windows
-                    // first (only translucent part), solid
-                    // assembly over them, labels/icons
-                    // solid inside the windows.
+                    // Dec 30 contracted mesh HUD: grey
+                    // windows first (only translucent
+                    // part), solid assembly parts over
+                    // them, labels/icons solid inside.
                     foreach (bool primary in
                         new bool[] { true, false })
                     {
@@ -2371,10 +2474,19 @@ namespace GameMod
                             win[1], win[2], win[3]),
                             Texture2D.whiteTexture);
                     }
-                    float[] asm = AssemblyRect(W, H, s.ease);
                     GUI.color = new Color(1f, 1f, 1f, hudA0);
-                    GUI.DrawTexture(new Rect(asm[0], asm[1],
-                        asm[2], asm[3]), s.assembly);
+                    float[] al = SideAssemblyRect(true, W, H,
+                        s.ease);
+                    GUI.DrawTexture(new Rect(al[0], al[1],
+                        al[2], al[3]), s.asmLeft);
+                    float[] ar = SideAssemblyRect(false, W, H,
+                        s.ease);
+                    GUI.DrawTexture(new Rect(ar[0], ar[1],
+                        ar[2], ar[3]), s.asmRight);
+                    float[] ag = GaugeAssemblyRect(W, H,
+                        s.ease);
+                    GUI.DrawTexture(new Rect(ag[0], ag[1],
+                        ag[2], ag[3]), s.asmGauge);
                     GUI.color = prev;
                     DrawPanelGuiMesh(s, true, W, H);
                     DrawPanelGuiMesh(s, false, W, H);

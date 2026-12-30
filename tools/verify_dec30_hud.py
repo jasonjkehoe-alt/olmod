@@ -47,11 +47,16 @@ check('kWindowAlpha = 192f / 255f' in hud and
 check('(mode == 0 ? 0 : 8)' in hud,
       'housing exact-colour mask, frame shadow solid')
 check('wellR' not in hud, 'gauge well disc removed')
-check('kFpsRaiseY = 84f' in hud and 'kAsmTop = 0.600f' in hud,
-      'FPS raise 84 + mesh assembly layout (arms2)')
+check('kFpsRaiseY = 84f' in hud and 'kHousTopH = 0.68f' in hud
+      and 'SideAssemblyRect' in hud,
+      'FPS raise 84 + contracted bottom-corner layout')
 check('glare01' not in hud.split('IsAssemblySubmodel')[1]
-      .split('AssemblyRect')[0],
+      .split('SideAssemblyRect')[0],
       'glass submodels excluded from solid assembly')
+check('cockpitbar' not in hud.split('AssemblyPart(string name)')[1]
+      .split('SideAssemblyRect')[0].replace(
+          'cockpitbar (the grey bottom arc Jason flagged),',''),
+      'cockpitbar grey arc excluded from assembly parts')
 check('BossReviveShields(initial)' in rea,
       'revive bar max from revived pool')
 check('s_enabled' in hud and 'KeyCode.F3' in hud,

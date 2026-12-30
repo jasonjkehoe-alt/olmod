@@ -1,8 +1,8 @@
-// Dec30 HUD arms2 harness: real cockpit mesh assembly
-// (arms/housings/bar/gauge solid, glass excluded), grey
-// window only, smooth upscale edges, FPS fixed above the
-// moved-up red zero. Bad control = live 92E5225E (flat
-// housing sprite, corner panels, no arms, jagged edges).
+// Dec30 HUD arms2 harness (contracted layout): frame-9 settled pose
+// placed bottom-corner height-based, cockpitbar grey
+// arc excluded, grey window only, FPS fixed above red
+// zero, boss bar unchanged. Bad control = live
+// 39E4732F (extended full-width assembly + arc).
 using System;
 using System.IO;
 using System.Reflection;
@@ -37,41 +37,72 @@ class Harness {
   string[] yes={"left arm bottom","left arm top",
    "right arm bottom","right arm top",
    "left monitor housing","right monitor housing",
-   "cockpitbar","center gauge"};
+   "center gauge"};
   foreach(string n in yes)
    Check("asm.in."+n,Call(a,H,"IsAssemblySubmodel",n)
     is bool&&(bool)Call(a,H,"IsAssemblySubmodel",n),
     "solid assembly submodel");
   string[] no={"left glare","right glare","glare01",
    "glare02","monitor01","monitor03","dummy","viewer",
-   "monitor06"};
+   "monitor06","cockpitbar"};
   foreach(string n in no)
    Check("asm.out."+n,Call(a,H,"IsAssemblySubmodel",n)
     is bool&&!(bool)Call(a,H,"IsAssemblySubmodel",n),
     "glass/monitor/dummy excluded, no partial alpha");
-  // --- layout rects (keyframe9 vfov62 projection) ---
-  float[] asm=Call(a,H,"AssemblyRect",1920f,1080f,1f)
-   as float[];
-  Check("asm.rect",asm!=null&&asm[0]==0f&&
-   Math.Abs(asm[1]-648f)<1f&&asm[2]==1920f&&
-   Math.Abs(asm[3]-432f)<1f,
-   "assembly fy .60..1 full width");
-  float[] asm0=Call(a,H,"AssemblyRect",1920f,1080f,0f)
-   as float[];
-  Check("asm.settle",asm0!=null&&asm!=null&&
-   asm0[1]>asm[1]+300f,"ease slides assembly up");
+  // --- contracted layout (height-based bottom) ---
+  // Housing left x .20H..54H y .68H..97H at any aspect.
+  float[] al=Call(a,H,"SideAssemblyRect",true,1920f,
+   1080f,1f) as float[];
+  float[] ar=Call(a,H,"SideAssemblyRect",false,1920f,
+   1080f,1f) as float[];
+  Check("side.left",al!=null&&al[0]<-300f&&
+   Math.Abs(al[1]-687f)<3f&&Math.Abs(al[2]-1102f)<3f,
+   "left arm+housing texture runs off left edge, top .637H");
+  Check("side.right",ar!=null&&ar[0]+ar[2]>1920f+300f&&
+   Math.Abs(ar[1]-687f)<3f,
+   "right arm+housing texture runs off right edge");
+  float[] al0=Call(a,H,"SideAssemblyRect",true,1920f,
+   1080f,0f) as float[];
+  Check("side.settle",al0!=null&&al!=null&&
+   al0[1]>al[1]+300f,"ease slides assembly up");
+  float[] ag=Call(a,H,"GaugeAssemblyRect",1920f,1080f,
+   1f) as float[];
+  Check("gauge.rect",ag!=null&&
+   Math.Abs(ag[0]+ag[2]/2f-960f)<2f&&
+   Math.Abs(ag[1]+ag[3]/2f-841f)<3f,
+   "gauge octagon centre unchanged cy .779H");
   float[] wl=Call(a,H,"WindowRect",true,1920f,1080f,1f)
    as float[];
   float[] wr=Call(a,H,"WindowRect",false,1920f,1080f,1f)
    as float[];
-  Check("win.left",wl!=null&&Math.Abs(wl[0]-597f)<2f&&
-   Math.Abs(wl[1]-707f)<2f&&Math.Abs(wl[2]-146f)<2f,
-   "LASER window at monitor01 quad");
-  Check("win.right",wr!=null&&Math.Abs(wr[0]-1175f)<2f&&
-   wr[0]>wl[0]+400f,"CONCUSSN window at monitor03");
-  Check("win.insidehousing",wl!=null&&
-   wl[0]/1920f>0.267f&&(wl[0]+wl[2])/1920f<0.417f,
-   "window inside left housing bbox .267-.417");
+  Check("win.left",wl!=null&&Math.Abs(wl[0]-324f)<3f&&
+   Math.Abs(wl[1]-791f)<3f&&Math.Abs(wl[2]-186f)<3f&&
+   Math.Abs(wl[3]-186f)<3f,
+   "LASER window bottom-left housing x .30H y .732H");
+  Check("win.right",wr!=null&&
+   Math.Abs(wr[0]-(1920f-324f-186f))<3f&&
+   Math.Abs(wr[1]-791f)<3f,
+   "CONCUSSN window mirrored bottom-right");
+  Check("win.bottom",wl!=null&&wl[1]>0.70f*1080f&&
+   wl[1]+wl[3]<0.92f*1080f,
+   "windows in bottom band, not mid-screen");
+  // Ultrawide: same H-based x, no stretch.
+  float[] wlu=Call(a,H,"WindowRect",true,3440f,1440f,
+   1f) as float[];
+  float[] wru=Call(a,H,"WindowRect",false,3440f,1440f,
+   1f) as float[];
+  Check("win.ultrawide",wlu!=null&&wru!=null&&
+   Math.Abs(wlu[0]-0.30f*1440f)<4f&&
+   Math.Abs(wru[0]+wru[2]-(3440f-0.30f*1440f))<4f&&
+   Math.Abs(wlu[2]-wlu[3])<2f,
+   "height-based corners on ultrawide, square window");
+  object part=Call(a,H,"AssemblyPart","cockpitbar");
+  Check("part.arcout",part is int&&(int)part==-1,
+   "cockpitbar grey arc excluded");
+  object pl=Call(a,H,"AssemblyPart","left arm bottom");
+  object pg=Call(a,H,"AssemblyPart","center gauge");
+  Check("part.set",pl is int&&(int)pl==0&&
+   pg is int&&(int)pg==2,"left part 0, gauge part 2");
   float[] ir=Call(a,H,"IconRectInWindow",wl,2.5f,1)
    as float[];
   Check("icon.inwindow",ir!=null&&wl!=null&&
