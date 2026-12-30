@@ -266,6 +266,119 @@ namespace GameMod
             return losClear && distM > BossMeleeRangeM()
                 && distM <= BossRangedMaxM();
         }
+        // Dec 30 boss health bar (Jason: boss progress
+        // visible, general boss class). Pure decisions:
+        // visible only in intro (1) / combat (2) /
+        // revive death-charge (3) with shields > 0;
+        // idle (0, never woken), death anim (4, fake or
+        // final) and dead hide it. Revive phase max is
+        // the revived pool (BossReviveShields, 20), so
+        // the bar resets 20/20 instead of showing a
+        // stale sliver of the initial 6000. DeathStage
+        // >0 outside revive phase is corpse, hidden.
+        internal static bool BossBarVisible(int mode,
+            int deathStage, float shields)
+        {
+            if (shields <= 0f)
+                return false;
+            if (mode == 3)
+                return true;
+            if (deathStage > 0)
+                return false;
+            return mode == 1 || mode == 2;
+        }
+
+        internal static float BossBarMax(int mode,
+            float initial)
+        {
+            if (initial <= 0f)
+                return 0f;
+            return mode == 3
+                ? BossReviveShields(initial)
+                : initial;
+        }
+
+        internal static float BossBarFrac(int mode,
+            float shields, float initial)
+        {
+            float max = BossBarMax(mode, initial);
+            if (max <= 0f || shields <= 0f)
+                return 0f;
+            float f = shields / max;
+            return f > 1f ? 1f : f;
+        }
+
+        private static string s_bossBarLogKey;
+
+        // Live boss-bar snapshot for D3Hud.DrawBossBar.
+        // Boss-class = anim-guard building entity (the
+        // same class the wake/combat/revive machinery
+        // drives); shields truth is the ScriptState
+        // store, initial pool from the sidecar record.
+        // First visible boss wins (levels ship one).
+        // Fail-open: any error hides the bar.
+        internal static bool BossBarSnapshot(
+            out string label, out float cur,
+            out float max, out float frac)
+        {
+            label = null;
+            cur = 0f;
+            max = 0f;
+            frac = 0f;
+            try
+            {
+                ScriptStateCore.Store store =
+                    ScriptState.StoreExternal();
+                foreach (Entity e in s_entities)
+                {
+                    if (e == null || e.AnimGuards == null ||
+                        e.AnimGuards.Length == 0 ||
+                        e.Deleted)
+                        continue;
+                    float shields = e.InitialShields;
+                    if (store != null)
+                        store.Shields.TryGetValue(e.Name,
+                            out shields);
+                    if (!BossBarVisible(e.BossMode,
+                            e.DeathStage, shields))
+                        continue;
+                    max = BossBarMax(e.BossMode,
+                        e.InitialShields);
+                    cur = Math.Min(Math.Max(0f, shields),
+                        max);
+                    frac = BossBarFrac(e.BossMode, shields,
+                        e.InitialShields);
+                    label = (e.Name ?? "Boss")
+                        .ToUpperInvariant() +
+                        (e.BossMode == 3 ? " - REVIVED" : "");
+                    string key = label + "|" +
+                        (int)(frac * 20f) + "|" + (int)max;
+                    if (key != s_bossBarLogKey)
+                    {
+                        s_bossBarLogKey = key;
+                        Debug.Log(kTag + " boss bar " +
+                            label + " " + cur + "/" + max +
+                            " mode=" + e.BossMode +
+                            " stage=" + e.DeathStage);
+                    }
+                    return true;
+                }
+                if (s_bossBarLogKey != null)
+                {
+                    s_bossBarLogKey = null;
+                    Debug.Log(kTag +
+                        " boss bar hidden (no live boss)");
+                }
+                return false;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " boss bar snapshot " +
+                    "failed (hidden): " + ex.Message);
+                return false;
+            }
+        }
+
         internal static bool IsAnimGuardDestroyable(
             Destroyable d)
         {

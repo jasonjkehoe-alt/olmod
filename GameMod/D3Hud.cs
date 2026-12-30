@@ -109,6 +109,57 @@ namespace GameMod
     // heat, GaugeTexture rebuild on change, values
     // logged every 5 s); no ship recolor added.
     //
+    // Dec 30 flight (Jason): F3 HUD up, Overload HUD
+    // clutter duplicates it; FPS readout sits centre-
+    // screen where he looks; HUD transparency scraped.
+    // Proven on Assembly-CSharp DrawHUD IL: the five
+    // gated calls were not the whole duplicate set.
+    // Still drawing over the D3 HUD were DrawHUDIndicators
+    // (boost bar = burn arc duplicate, overdrive timer
+    // unique), the inline +/-200 mini-bars (ammo/energy/
+    // missile digits + icons = panel/gauge duplicates),
+    // the weapon-select banner (panel label duplicate),
+    // and centre "Hits: <shield>" (gauge duplicate).
+    // FPS: stock draws "FPS: n" at x=0 centre column
+    // (pos.x never set off 0); gate repositions it to
+    // top-right (UI_RIGHT-20, UI_TOP+38, right-aligned,
+    // above stock XP/score) in every HUD state -- it is
+    // a debug readout, not D3 art. Duplicates hide only
+    // while SuppressStock (F3 open/animating, bound D3
+    // level); F3 closed/off restores stock whole.
+    // Unique stock info stays: messages, countdown,
+    // speedrun timers, !LOCK!, missile-lock reticle,
+    // damage indicators, guidebot/countermeasure wheels,
+    // reactor HP, cores, hologuide status, XP/score.
+    // Overdrive timer (unique) moves into the D3 HUD as
+    // a RAPIDFIRE bar above the gauge while F3 is open,
+    // so gating Indicators loses no information.
+    // Transparency root cause, proven on the embedded
+    // bin: hard flood-key (backdrop +-20 / black <=24)
+    // cut the housing shadow and weapon-icon glow at a
+    // binary edge, then keep-largest-component scraped
+    // disconnected art (housing: 100 px in 10 pieces,
+    // incl. a 77 px hose piece; Jason's "scraped arms").
+    // Transparent texels also kept backdrop RGB, so
+    // bilinear upscale fringed dark. Fix: minimax
+    // (watershed) soft matte -- a pixel keys only when
+    // its path to the border never crosses brighter art
+    // (enclosed housing window and dark weapon bodies
+    // survive), alpha ramps with backdrop distance,
+    // RGB un-matted, components >=4 px kept (speckle
+    // only dropped), transparent RGB bled from solid
+    // neighbours (gauge/reticle canvases too). The
+    // procedural gauge well disc is removed: D3 draws
+    // ship/ring/arcs at HUD alpha with no well.
+    // Boss health bar (Jason Dec 30, general boss
+    // class): top-centre bar + cur/max shields while a
+    // boss-class entity is in intro/combat/revive
+    // phase, independent of F3 (like stock reactor HP);
+    // revive phase max resets to the revived shields
+    // (20), never the stale initial pool. State truth
+    // is D3Reactors.BossBarSnapshot; hides idle/dead/
+    // unbound. See D3Reactors.cs.
+    //
     // DEFAULT OFF (preserved, Jason Dec 16: flew the HUD,
     // did not like it, stock HUD default; Dec 20 go was to
     // rebuild the final state, not evidence to flip the
@@ -158,6 +209,55 @@ namespace GameMod
             if (e < 0f) e = 0f;
             if (e > 1f) e = 1f;
             return e * kHudAlpha;
+        }
+
+        // Pure (Dec 30): FPS readout anchor in stock UI
+        // coords. Stock DrawHUD draws it at x=0 (centre
+        // column, Jason's crosshair); top-right is
+        // UI_RIGHT/UI_TOP (stock XP/score anchor at
+        // UI_RIGHT-20 / UI_TOP+70), FPS one line above
+        // XP so the two never overlap. Returns {x, y}.
+        internal static float[] FpsPos(float uiRight,
+            float uiTop)
+        {
+            return new float[] { uiRight - 20f, uiTop + 38f };
+        }
+
+        // Pure (Dec 30): soft-matte alpha for a pixel at
+        // backdrop distance dist255 (max channel diff,
+        // 0..255). Mode 0 housing backdrop (33,41,49):
+        // ramp 8..56. Mode 1 black icon/key backdrop:
+        // ramp 6..72 (glow gradient preserved).
+        internal static float MatteAlpha(int dist255,
+            int mode)
+        {
+            int d0 = mode == 0 ? 8 : 6;
+            int d1 = mode == 0 ? 56 : 72;
+            float a = (dist255 - d0) / (float)(d1 - d0);
+            if (a < 0f) return 0f;
+            if (a > 1f) return 1f;
+            return a;
+        }
+
+        // Pure (Dec 30): rapidfire/overdrive fraction
+        // for the D3-HUD RAPIDFIRE bar (stock Indicators
+        // overdrive timer, preserved while F3 open).
+        internal static float RapidFrac(float timer,
+            float total)
+        {
+            return GaugeFraction(timer, total);
+        }
+
+        // Pure (Dec 30): boss bar rect in screen px,
+        // {x, y, w, h}. Top-centre (below the stock
+        // timer/messages zone), never centre-screen,
+        // never under the top-right FPS/XP/score stack.
+        internal static float[] BossBarRect(float w,
+            float h)
+        {
+            float bw = 0.36f * w;
+            return new float[] { 0.5f * w - bw * 0.5f,
+                0.085f * h, bw, Math.Max(10f, 0.020f * h) };
         }
         private const float kFrameMax = 9.0f;      // frame_max
 
@@ -391,6 +491,95 @@ namespace GameMod
                 ui.DrawHUDWeaponReticle(pos, weapon);
         }
 
+        // Dec 30 duplicate gates (transpiler-retargeted
+        // DrawHUD call sites; signatures match stock
+        // exactly, this-pointer first for instance
+        // calls). Every gate calls the stock original
+        // unless SuppressNow, so F3 closed/off is stock
+        // whole. FPS is the one exception: it always
+        // draws top-right (Jason Dec 30, general).
+        public static void DrawIndicatorsGate(UIElement ui,
+            Vector2 pos)
+        {
+            // Boost bar duplicates the burn arc; the
+            // overdrive timer rides the D3 RAPIDFIRE bar.
+            if (!SuppressNow())
+                ui.DrawHUDIndicators(pos);
+        }
+
+        public static void DrawFpsGate(UIElement ui,
+            string s, Vector2 pos, float scale,
+            StringOffset so, Color c1, float alphaMod,
+            float maxWidth)
+        {
+            float[] p = FpsPos(UIManager.UI_RIGHT,
+                UIManager.UI_TOP);
+            ui.DrawStringSmall(s, new Vector2(p[0], p[1]),
+                scale, StringOffset.RIGHT, c1, alphaMod,
+                maxWidth);
+        }
+
+        public static void DrawHitsGate(UIElement ui,
+            string s, Vector2 pos, float scale,
+            StringOffset so, Color c1, float alphaMod,
+            float maxWidth)
+        {
+            // Centre "Hits: <shield>" duplicates the
+            // gauge shield number/ring.
+            if (!SuppressNow())
+                ui.DrawStringSmall(s, pos, scale, so, c1,
+                    alphaMod, maxWidth);
+        }
+
+        public static void DrawMiniBackdropGate(
+            UIElement ui, Vector2 pos, float h,
+            float middle, Color c, int lineThick)
+        {
+            if (!SuppressNow())
+                ui.DrawOutlineBackdrop(pos, h, middle, c,
+                    lineThick);
+        }
+
+        public static void DrawMiniDigitsGate(
+            UIElement ui, Vector2 pos, int value,
+            float scl, StringOffset offset, Color c,
+            float a)
+        {
+            if (!SuppressNow())
+                ui.DrawDigitsThree(pos, value, scl, offset,
+                    c, a);
+        }
+
+        public static void DrawMiniSpriteGate(Vector2 pos,
+            float w, float h, Color c, float a,
+            int texIndex)
+        {
+            if (!SuppressNow())
+                UIManager.DrawSpriteUI(pos, w, h, c, a,
+                    texIndex);
+        }
+
+        public static void DrawBannerBarGate(Vector2 pos,
+            float w, float h, float middle, Color c,
+            int texIndex)
+        {
+            // Weapon-select banner bar (panel label
+            // duplicate while the D3 HUD is open).
+            if (!SuppressNow())
+                UIManager.DrawQuadBarHorizontal(pos, w, h,
+                    middle, c, texIndex);
+        }
+
+        public static void DrawBannerTextGate(
+            UIElement ui, string s, Vector2 pos,
+            float scale, StringOffset so, Color c1,
+            float maxWidth)
+        {
+            if (!SuppressNow())
+                ui.DrawStringSmallOverrideAlpha(s, pos,
+                    scale, so, c1, maxWidth);
+        }
+
         // ---- driver tick ----
 
         internal static void EnsureDriver()
@@ -430,8 +619,10 @@ namespace GameMod
             if (!Bound())
             {
                 s_boundKey = null;
+                s_bossVisible = false;
                 return;
             }
+            UpdateBossSnapshot();
             string key = LevelKey();
             if (key != s_boundKey)
             {
@@ -639,62 +830,120 @@ namespace GameMod
             return px[y * w + x];
         }
 
-        // ---- backdrop keying (Dec 20 opaque-square fix) ----
-        // Flood from the border through backdrop pixels only,
-        // then keep the largest opaque component (drops
-        // backdrop shadow speckles). Mode 0 = housing
-        // backdrop colour (33,41,49) +-20/255 per channel;
-        // the enclosed window is the same colour but not
-        // border-connected, so it survives. Mode 1 = near-
-        // black icon/key backdrop (max channel <=24/255);
-        // dark weapon/key bodies are enclosed by glow/frame
-        // and survive. Pure on Color[] (verifier-driven);
-        // returns pixels keyed transparent.
-        internal static int FloodKeyBackdrop(Color[] px, int w,
-            int h, int mode)
+        // ---- backdrop keying (Dec 20 opaque-square fix;
+        // Dec 30 soft matte, Jason "transparency scraped")
+        // The D3 bitmaps sit on 3D monitor meshes / black
+        // HUD quads in D3, so the backdrop was never
+        // alpha. Dec 20 hard flood-key cut housing shadow
+        // + icon glow at a binary edge and keep-largest-
+        // component scraped disconnected art (housing
+        // 100 px / 10 pieces incl. a 77 px hose piece).
+        // Dec 30 minimax (watershed) matte: M(p) = min
+        // over border paths of max backdrop-distance on
+        // the path. A pixel keys only when M(p) <= d(p)+4
+        // (its own distance is the bottleneck: shadow/
+        // glow gradient), so enclosed art with low d
+        // (housing window (33,41,49), dark weapon bodies
+        // behind a glow ring) stays opaque. Alpha ramps
+        // MatteAlpha(d); RGB un-matted against the
+        // backdrop colour so bilinear edges keep art
+        // colour, not backdrop fringe. Components >=4 px
+        // kept; only speckle (<4 px) dropped. Mode 0 =
+        // housing backdrop (33,41,49); mode 1 = black
+        // icon/key backdrop. Pure on Color[]
+        // (verifier-driven); returns pixels keyed
+        // (alpha < 0.99, incl. dropped speckle).
+        internal static int FloodKeyBackdrop(Color[] px,
+            int w, int h, int mode)
         {
             if (px == null || w <= 0 || h <= 0 ||
                 px.Length < w * h)
                 return 0;
-            Func<Color, bool> isBackdrop = c =>
+            float br = mode == 0 ? 33f / 255f : 0f;
+            float bg = mode == 0 ? 41f / 255f : 0f;
+            float bb = mode == 0 ? 49f / 255f : 0f;
+            int d1 = mode == 0 ? 56 : 72;
+            int n = w * h;
+            int[] dist = new int[n];
+            for (int i = 0; i < n; i++)
             {
-                if (c.a <= 0.01f) return false;
-                if (mode == 0)
-                    return Math.Abs(c.r - 33f / 255f) <= 20f / 255f &&
-                        Math.Abs(c.g - 41f / 255f) <= 20f / 255f &&
-                        Math.Abs(c.b - 49f / 255f) <= 20f / 255f;
-                return Math.Max(c.r, Math.Max(c.g, c.b)) <=
-                    24f / 255f;
-            };
-            bool[] seen = new bool[w * h];
-            var queue = new Queue<int>();
-            Action<int, int> seed = (x, y) =>
+                float d = Math.Max(Math.Abs(px[i].r - br),
+                    Math.Max(Math.Abs(px[i].g - bg),
+                        Math.Abs(px[i].b - bb)));
+                dist[i] = (int)Math.Round(d * 255f);
+            }
+            // Minimax distance to border (Dial buckets,
+            // dist is 0..255).
+            int[] minimax = new int[n];
+            for (int i = 0; i < n; i++) minimax[i] = 999;
+            var buckets = new Queue<int>[256];
+            for (int i = 0; i < 256; i++)
+                buckets[i] = new Queue<int>();
+            Action<int> seed = i =>
             {
-                int i = y * w + x;
-                if (!seen[i] && isBackdrop(px[i]))
+                if (dist[i] < minimax[i])
                 {
-                    seen[i] = true;
-                    queue.Enqueue(i);
+                    minimax[i] = dist[i];
+                    buckets[dist[i]].Enqueue(i);
                 }
             };
-            for (int x = 0; x < w; x++) { seed(x, 0); seed(x, h - 1); }
-            for (int y = 0; y < h; y++) { seed(0, y); seed(w - 1, y); }
-            int keyed = 0;
-            while (queue.Count > 0)
+            for (int x = 0; x < w; x++)
             {
-                int i = queue.Dequeue();
-                px[i].a = 0f;
-                keyed++;
-                int x = i % w, y = i / w;
-                if (x + 1 < w) seed(x + 1, y);
-                if (x > 0) seed(x - 1, y);
-                if (y + 1 < h) seed(x, y + 1);
-                if (y > 0) seed(x, y - 1);
+                seed(x); seed((h - 1) * w + x);
             }
-            // Keep only the largest opaque component.
-            bool[] visited = new bool[w * h];
-            var best = new List<int>();
-            for (int start = 0; start < w * h; start++)
+            for (int y = 0; y < h; y++)
+            {
+                seed(y * w); seed(y * w + w - 1);
+            }
+            for (int cur = 0; cur < 256; cur++)
+            {
+                while (buckets[cur].Count > 0)
+                {
+                    int i = buckets[cur].Dequeue();
+                    if (minimax[i] != cur) continue;
+                    int x = i % w, y = i / w;
+                    int[] nb = { x + 1 < w ? i + 1 : -1,
+                        x > 0 ? i - 1 : -1,
+                        y + 1 < h ? i + w : -1,
+                        y > 0 ? i - w : -1 };
+                    foreach (int j in nb)
+                    {
+                        if (j < 0) continue;
+                        int nm = Math.Max(cur, dist[j]);
+                        if (nm < minimax[j])
+                        {
+                            minimax[j] = nm;
+                            buckets[nm].Enqueue(j);
+                        }
+                    }
+                }
+            }
+            int keyed = 0;
+            for (int i = 0; i < n; i++)
+            {
+                if (px[i].a <= 0.01f) continue;
+                if (dist[i] > d1 ||
+                    minimax[i] > dist[i] + 4)
+                    continue;
+                float a = MatteAlpha(dist[i], mode);
+                if (a < 0.99f) keyed++;
+                if (a > 0.02f && a < 0.999f)
+                {
+                    px[i].r = Clamp01((px[i].r -
+                        (1f - a) * br) / a);
+                    px[i].g = Clamp01((px[i].g -
+                        (1f - a) * bg) / a);
+                    px[i].b = Clamp01((px[i].b -
+                        (1f - a) * bb) / a);
+                }
+                px[i].a = a;
+            }
+            // Drop speckle only: opaque components <4 px.
+            // Disconnected art (housing hose, key teeth)
+            // is >=4 px and survives -- the Dec 20
+            // keep-largest-only scrape is gone.
+            bool[] visited = new bool[n];
+            for (int start = 0; start < n; start++)
             {
                 if (visited[start] || px[start].a <= 0.01f)
                     continue;
@@ -721,19 +970,71 @@ namespace GameMod
                         }
                     }
                 }
-                if (comp.Count > best.Count) best = comp;
-            }
-            if (best.Count > 0)
-            {
-                var keep = new HashSet<int>(best);
-                for (int i = 0; i < w * h; i++)
-                    if (px[i].a > 0.01f && !keep.Contains(i))
+                if (comp.Count < 4)
+                {
+                    foreach (int i in comp)
                     {
+                        if (px[i].a >= 0.99f) keyed++;
                         px[i].a = 0f;
-                        keyed++;
                     }
+                }
             }
             return keyed;
+        }
+
+        private static float Clamp01(float v)
+        {
+            if (v < 0f) return 0f;
+            if (v > 1f) return 1f;
+            return v;
+        }
+
+        // Dec 30: bleed solid-neighbour RGB into fully
+        // transparent texels (alpha unchanged) so
+        // bilinear filtering at art edges blends art
+        // colour, not the backdrop/black RGB the D3
+        // bitmaps carry under transparency. Multi-source
+        // BFS from alpha >= 0.99. Pure (verifier-driven);
+        // returns texels filled.
+        internal static int BleedTransparentRgb(Color[] px,
+            int w, int h)
+        {
+            if (px == null || w <= 0 || h <= 0 ||
+                px.Length < w * h)
+                return 0;
+            int n = w * h;
+            bool[] done = new bool[n];
+            var q = new Queue<int>();
+            for (int i = 0; i < n; i++)
+                if (px[i].a >= 0.99f)
+                {
+                    done[i] = true;
+                    q.Enqueue(i);
+                }
+            int filled = 0;
+            while (q.Count > 0)
+            {
+                int i = q.Dequeue();
+                int x = i % w, y = i / w;
+                int[] nb = { x + 1 < w ? i + 1 : -1,
+                    x > 0 ? i - 1 : -1,
+                    y + 1 < h ? i + w : -1,
+                    y > 0 ? i - w : -1 };
+                foreach (int j in nb)
+                {
+                    if (j < 0 || done[j]) continue;
+                    done[j] = true;
+                    if (px[j].a <= 0.02f)
+                    {
+                        px[j].r = px[i].r;
+                        px[j].g = px[i].g;
+                        px[j].b = px[i].b;
+                        filled++;
+                    }
+                    q.Enqueue(j);
+                }
+            }
+            return filled;
         }
 
         // Opaque bounding box of an alpha plane (row 0 =
@@ -811,25 +1112,36 @@ namespace GameMod
                     else if (kv.Key.StartsWith("prim") ||
                              kv.Key.StartsWith("sec") ||
                              kv.Key.StartsWith("key_")) mode = 1;
-                    else continue;
+                    else mode = -1;
                     // Level0key / icon plaques are full-bleed
-                    // card art, not a shape on black: keep.
+                    // card art, not a shape on black: keep
+                    // the card (named earmark, Dec 30).
                     if (kv.Key == "key_level0" ||
                         kv.Key == "key_builders" ||
                         kv.Key == "key_collectors" ||
                         kv.Key == "key_priests")
-                        continue;
+                        mode = -1;
                     Color[] px = tex.GetPixels();
-                    int keyed = FloodKeyBackdrop(px, tex.width,
-                        tex.height, mode);
-                    if (keyed > 0)
+                    int keyed = mode >= 0
+                        ? FloodKeyBackdrop(px, tex.width,
+                            tex.height, mode)
+                        : 0;
+                    // Dec 30: every HUD texture (gauge/
+                    // reticle binary-alpha art included)
+                    // gets transparent-RGB bleed so
+                    // bilinear edges do not fringe black.
+                    int bled = BleedTransparentRgb(px,
+                        tex.width, tex.height);
+                    if (keyed > 0 || bled > 0)
                     {
                         tex.SetPixels(px);
                         tex.Apply(false);
                     }
-                    Debug.Log(kTag + " backdrop keyed " + kv.Key +
-                        ": " + keyed + "/" + px.Length +
-                        " px transparent");
+                    if (mode >= 0)
+                        Debug.Log(kTag + " backdrop keyed " +
+                            kv.Key + ": " + keyed + "/" +
+                            px.Length + " px transparent, " +
+                            "bled " + bled);
                     // Weapon icons: crop the transparent
                     // square away (Dec 21 no-image fix).
                     // Housing/key art keep their full frame.
@@ -1010,10 +1322,9 @@ namespace GameMod
         // y394; shield ring 80px at (283,377); ship 42px
         // at (303,396); burn arc 64px at (290,365). Canvas
         // span = energy arc to arc = 116 D3 px, centre
-        // x323 y417. Spent portions draw at alpha/4, D3
-        // exactly. No opaque disc: only a translucent well
-        // inside the shield ring so the ship stays readable;
-        // everything outside the art is transparent.
+            // x323 y417. Spent portions draw at alpha/4, D3
+            // exactly. No disc/well (Dec 30): everything
+            // outside the art is transparent.
         private static Texture2D GaugeTexture(int shield,
             int energy, int burn)
         {
@@ -1032,19 +1343,11 @@ namespace GameMod
             Color[] px = new Color[S * S];
             float u = S / 116f;          // D3 px -> canvas px
             float cx = S * 0.5f, cy = S * 0.5f + 6f * u;
-            // Translucent well inside the shield ring only.
-            float wellR = 40f * u;
-            for (int yb = 0; yb < S; yb++)
-            {
-                int iy = S - 1 - yb;
-                for (int x = 0; x < S; x++)
-                {
-                    float dx = x - cx, dy = iy - cy;
-                    if (dx * dx + dy * dy <= wellR * wellR)
-                        px[yb * S + x] =
-                            new Color(0.07f, 0.08f, 0.11f, 0.67f);
-                }
-            }
+            // Dec 30: no procedural well disc. D3 draws
+            // ship/ring/arcs at HUD alpha over the world;
+            // the old 0.67-alpha disc read as an opaque
+            // circle behind the ship (Jason transparency
+            // complaint). Canvas starts transparent.
             // Energy: both arcs, bottom fill, spent alpha/4.
             BlitArc(px, S, "hudenergy", cx - 58f * u,
                 cy - 23f * u, 64f * u, false, ef, true);
@@ -1061,6 +1364,7 @@ namespace GameMod
             // Ship centre.
             Blit(px, S, "hudship", cx - 23f * u, cy - 23f * u,
                 46f * u, 46f * u, false, 1f);
+            BleedTransparentRgb(px, S, S);
             s_gaugeTex.SetPixels(px);
             s_gaugeTex.Apply(false);
             return s_gaugeTex;
@@ -1194,6 +1498,7 @@ namespace GameMod
                     px[yb * S + x] = col;
                 }
             }
+            BleedTransparentRgb(px, S, S);
             s_reticleTex.SetPixels(px);
             s_reticleTex.Apply(false);
             return s_reticleTex;
@@ -1297,6 +1602,7 @@ namespace GameMod
             public int shield;
             public int energy;
             public int burn;
+            public float rapidFrac;
             public List<KeyEntry> keys;
         }
 
@@ -1387,6 +1693,11 @@ namespace GameMod
                     shield = shield,
                     energy = energy,
                     burn = burn,
+                    rapidFrac = RapidFrac(
+                        player != null
+                            ? (float)player.m_timer_rapid
+                            : 0f,
+                        Player.TEMP_POWER_TIMER),
                     keys = RefreshKeys(),
                 };
                 LogValues(shield, energy, burn);
@@ -1468,11 +1779,12 @@ namespace GameMod
         }
 
         // Driver OnGUI: per-draw texture binding, no url[1].
+        // Dec 30: boss bar draws independent of the F3
+        // panel snapshot (visible in stock HUD too, like
+        // stock reactor HP); panels need a fresh snapshot.
         internal static void DrawGui()
         {
-            HudSnapshot s = s_snapshot;
-            if (s == null || s_failed ||
-                !SnapshotFresh(s.stamp, Time.realtimeSinceStartup))
+            if (s_failed)
                 return;
             if (Event.current == null ||
                 Event.current.type != EventType.Repaint)
@@ -1482,6 +1794,31 @@ namespace GameMod
             if (W <= 0f || H <= 0f)
                 return;
             EnsureStyles(H);
+            Color prev = GUI.color;
+            try
+            {
+                HudSnapshot s = s_snapshot;
+                if (s != null && SnapshotFresh(s.stamp,
+                        Time.realtimeSinceStartup))
+                    DrawPanelsGui(s, W, H);
+                DrawBossBar(W, H);
+            }
+            catch (Exception ex)
+            {
+                s_failed = true;
+                s_snapshot = null;
+                Debug.Log(kTag + " OnGUI draw failed, stock " +
+                    "HUD stands (fail open): " + ex);
+            }
+            finally
+            {
+                GUI.color = prev;
+            }
+        }
+
+        private static void DrawPanelsGui(HudSnapshot s,
+            float W, float H)
+        {
             Color prev = GUI.color;
             try
             {
@@ -1509,6 +1846,7 @@ namespace GameMod
                 DrawNumber(s.burn.ToString(), 0.5f,
                     kNumBurnY + dy, W, H,
                     new Color(1f, 0.25f, 0.2f, hudA));
+                DrawRapidBar(s, W, H, hudA);
 
                 // D3 reticle geometry (hud.cpp:1868): 64x32
                 // elements in 640x480 HUD space, centre
@@ -1527,17 +1865,124 @@ namespace GameMod
                 }
                 DrawKeyStrip(s, W, H);
             }
-            catch (Exception ex)
-            {
-                s_failed = true;
-                s_snapshot = null;
-                Debug.Log(kTag + " OnGUI draw failed, stock " +
-                    "HUD stands (fail open): " + ex);
-            }
             finally
             {
                 GUI.color = prev;
             }
+        }
+
+        // Dec 30: overdrive/rapidfire timer preserved in
+        // the D3 HUD (stock Indicators gated while F3
+        // open). Thin bar + label above the gauge
+        // numbers, only while the timer runs.
+        private static void DrawRapidBar(HudSnapshot s,
+            float W, float H, float hudA)
+        {
+            if (s.rapidFrac <= 0.01f)
+                return;
+            float bw = 0.18f * W;
+            float bx = 0.5f * W - bw * 0.5f;
+            float by = (0.630f + (1f - s.ease) * 0.20f) * H;
+            float bh = Math.Max(6f, 0.012f * H);
+            Color prev = GUI.color;
+            GUI.color = new Color(0.05f, 0.08f, 0.10f,
+                0.65f * hudA);
+            GUI.DrawTexture(new Rect(bx, by, bw, bh),
+                Texture2D.whiteTexture);
+            GUI.color = new Color(1f, 0.55f, 0.10f, hudA);
+            GUI.DrawTexture(new Rect(bx, by,
+                bw * s.rapidFrac, bh),
+                Texture2D.whiteTexture);
+            s_panelStyle.normal.textColor =
+                new Color(1f, 0.65f, 0.20f, hudA);
+            GUI.Label(new Rect(bx, by - 0.034f * H, bw,
+                0.032f * H), "RAPIDFIRE", s_panelStyle);
+            GUI.color = prev;
+        }
+
+        // ---- boss health bar (Dec 30, Jason) ----
+        // State truth: D3Reactors.BossBarSnapshot (boss-
+        // class anim-guard entity, store shields). Bar
+        // shows in intro/combat/revive phases regardless
+        // of F3; revive max is the revived pool (20),
+        // not stale initial. Hides idle/dead/unbound/
+        // stale. Top-centre, clear of centre reticle
+        // and the top-right FPS/XP/score stack.
+        private static bool s_bossVisible;
+        private static string s_bossLabel;
+        private static float s_bossCur;
+        private static float s_bossMax;
+        private static float s_bossFrac;
+        private static float s_bossStamp;
+        private static bool s_bossFailed;
+
+        private static void UpdateBossSnapshot()
+        {
+            if (s_bossFailed)
+                return;
+            try
+            {
+                string label;
+                float cur, max, frac;
+                bool vis = D3Reactors.BossBarSnapshot(
+                    out label, out cur, out max, out frac);
+                s_bossVisible = vis;
+                if (vis)
+                {
+                    s_bossLabel = label;
+                    s_bossCur = cur;
+                    s_bossMax = max;
+                    s_bossFrac = frac;
+                    s_bossStamp = Time.realtimeSinceStartup;
+                }
+            }
+            catch (Exception ex)
+            {
+                s_bossFailed = true;
+                s_bossVisible = false;
+                Debug.Log(kTag + " boss bar failed (hidden, " +
+                    "fail open): " + ex.Message);
+            }
+        }
+
+        private static void DrawBossBar(float W, float H)
+        {
+            if (!s_bossVisible ||
+                !SnapshotFresh(s_bossStamp,
+                    Time.realtimeSinceStartup))
+                return;
+            float[] r = BossBarRect(W, H);
+            float hudA = kHudAlpha;
+            Color prev = GUI.color;
+            // Housing-dark frame, dark well, red fill
+            // (D3 HUD alpha over the whole bar).
+            GUI.color = new Color(0.13f, 0.16f, 0.19f,
+                hudA);
+            GUI.DrawTexture(new Rect(r[0] - 3f, r[1] - 3f,
+                r[2] + 6f, r[3] + 6f),
+                Texture2D.whiteTexture);
+            GUI.color = new Color(0.04f, 0.04f, 0.07f,
+                0.80f * hudA);
+            GUI.DrawTexture(new Rect(r[0], r[1], r[2],
+                r[3]), Texture2D.whiteTexture);
+            Color fill = Color.Lerp(
+                new Color(0.90f, 0.12f, 0.08f),
+                new Color(0.95f, 0.50f, 0.10f),
+                s_bossFrac);
+            fill.a = hudA;
+            GUI.color = fill;
+            GUI.DrawTexture(new Rect(r[0], r[1],
+                r[2] * s_bossFrac, r[3]),
+                Texture2D.whiteTexture);
+            s_panelStyle.normal.textColor =
+                new Color(0.15f, 1f, 0.35f, hudA);
+            string text = (s_bossLabel ?? "BOSS") + "  " +
+                Mathf.CeilToInt(Math.Max(0f, s_bossCur)) +
+                " / " +
+                Mathf.CeilToInt(Math.Max(0f, s_bossMax));
+            GUI.Label(new Rect(r[0], r[1] - 0.038f * H,
+                r[2], 0.034f * H), text, s_panelStyle);
+            GUI.color = prev;
         }
 
         // Right-side key/pass inventory: small real D3 key
@@ -1720,71 +2165,130 @@ namespace GameMod
     [HarmonyPatch(typeof(UIElement), "DrawHUD")]
     class D3Hud_UIElement_DrawHUD
     {
-        // Retarget five stock HUD callvirts to gates. Stack
+        // Retarget stock HUD callvirts to gates. Stack
         // trace: Debugging Prefix / FrameTime Transpiler /
         // HUDVelocity Postfix / RearView Postfix (url[1]
         // rear tile); our snapshot+OnGUI draw shares no
         // render layer with RearView. FrameTime only
         // rewrites FPS calc.
+        // Dec 30: 18 retargets proven on DrawHUD IL --
+        // 5 panel/armor/energy/reticle gates, Indicators
+        // (boost duplicate; overdrive -> RAPIDFIRE bar),
+        // FPS string (always top-right), Hits string
+        // (shield duplicate), 8 inline mini-bar draws
+        // (2 backdrop + 3 digits + 3 sprite; every such
+        // call in DrawHUD is the +/-200 mini-bar block),
+        // 2 weapon-select banner draws (bar identified
+        // by WEAPON_SELECT_NAME load within 32 instrs).
+        // Unique stock draws (messages, lock, missile
+        // reticle, damage indicators, wheels, reactor,
+        // cores, hologuide, XP/score) are untouched.
         static IEnumerable<CodeInstruction> Transpiler(
             IEnumerable<CodeInstruction> codes)
         {
+            var list = new List<CodeInstruction>(codes);
             int gated = 0;
-            foreach (CodeInstruction code in codes)
+            string pending = null;
+            for (int i = 0; i < list.Count; i++)
             {
+                CodeInstruction code = list[i];
+                if (code.opcode == OpCodes.Ldstr)
+                {
+                    string str = code.operand as string;
+                    if (str == "FPS: " || str == "Hits: ")
+                        pending = str;
+                    continue;
+                }
                 MethodInfo mi = code.operand as MethodInfo;
-                if (mi != null && mi.DeclaringType ==
-                        typeof(UIElement) &&
-                    (code.opcode == OpCodes.Callvirt ||
-                     code.opcode == OpCodes.Call))
+                if (mi == null ||
+                    (code.opcode != OpCodes.Callvirt &&
+                     code.opcode != OpCodes.Call))
+                    continue;
+                string gate = null;
+                if (mi.DeclaringType == typeof(UIElement))
                 {
                     if (mi.Name == "DrawHUDPrimaryWeapon")
-                    {
-                        gated++;
-                        yield return new CodeInstruction(
-                            OpCodes.Call, AccessTools.Method(
-                                typeof(D3Hud), "DrawPrimaryGate"));
-                        continue;
-                    }
-                    if (mi.Name == "DrawHUDSecondaryWeapon")
-                    {
-                        gated++;
-                        yield return new CodeInstruction(
-                            OpCodes.Call, AccessTools.Method(
-                                typeof(D3Hud), "DrawSecondaryGate"));
-                        continue;
-                    }
-                    if (mi.Name == "DrawHUDArmor")
-                    {
-                        gated++;
-                        yield return new CodeInstruction(
-                            OpCodes.Call, AccessTools.Method(
-                                typeof(D3Hud), "DrawArmorGate"));
-                        continue;
-                    }
-                    if (mi.Name == "DrawHUDEnergyAmmo")
-                    {
-                        gated++;
-                        yield return new CodeInstruction(
-                            OpCodes.Call, AccessTools.Method(
-                                typeof(D3Hud), "DrawEnergyGate"));
-                        continue;
-                    }
-                    if (mi.Name == "DrawHUDWeaponReticle")
-                    {
-                        gated++;
-                        yield return new CodeInstruction(
-                            OpCodes.Call, AccessTools.Method(
-                                typeof(D3Hud), "DrawReticleGate"));
-                        continue;
-                    }
+                        gate = "DrawPrimaryGate";
+                    else if (mi.Name ==
+                        "DrawHUDSecondaryWeapon")
+                        gate = "DrawSecondaryGate";
+                    else if (mi.Name == "DrawHUDArmor")
+                        gate = "DrawArmorGate";
+                    else if (mi.Name == "DrawHUDEnergyAmmo")
+                        gate = "DrawEnergyGate";
+                    else if (mi.Name ==
+                        "DrawHUDWeaponReticle")
+                        gate = "DrawReticleGate";
+                    else if (mi.Name == "DrawHUDIndicators")
+                        gate = "DrawIndicatorsGate";
+                    else if (mi.Name == "DrawOutlineBackdrop")
+                        gate = "DrawMiniBackdropGate";
+                    else if (mi.Name == "DrawDigitsThree")
+                        gate = "DrawMiniDigitsGate";
+                    else if (mi.Name ==
+                        "DrawStringSmallOverrideAlpha")
+                        gate = "DrawBannerTextGate";
+                    else if (mi.Name == "DrawStringSmall" &&
+                        pending == "FPS: ")
+                        gate = "DrawFpsGate";
+                    else if (mi.Name == "DrawStringSmall" &&
+                        pending == "Hits: ")
+                        gate = "DrawHitsGate";
                 }
-                yield return code;
+                else if (mi.DeclaringType ==
+                    typeof(UIManager))
+                {
+                    if (mi.Name == "DrawSpriteUI")
+                        gate = "DrawMiniSpriteGate";
+                    else if (mi.Name ==
+                        "DrawQuadBarHorizontal" &&
+                        BannerBarAhead(list, i))
+                        gate = "DrawBannerBarGate";
+                }
+                if (gate != null)
+                {
+                    gated++;
+                    if (gate == "DrawFpsGate" ||
+                        gate == "DrawHitsGate")
+                        pending = null;
+                    list[i] = new CodeInstruction(
+                        OpCodes.Call, AccessTools.Method(
+                            typeof(D3Hud), gate))
+                    {
+                        labels = code.labels,
+                        blocks = code.blocks,
+                    };
+                }
             }
-            if (gated != 5)
-                Debug.Log("[D3Hud] transpiler gated " + gated +
-                    " stock HUD calls (expected 5); stock " +
-                    "elements may stand.");
+            if (gated != 18)
+                Debug.Log("[D3Hud] transpiler gated " +
+                    gated + " stock HUD calls (expected " +
+                    "18); missed duplicates may stand, " +
+                    "FPS may stay centre.");
+            else
+                Debug.Log("[D3Hud] transpiler gated 18 " +
+                    "stock HUD calls (5 panels, indicators, " +
+                    "FPS top-right, Hits, 8 mini-bar, " +
+                    "2 banner).");
+            return list;
+        }
+
+        // Banner bar = the DrawQuadBarHorizontal whose
+        // following instructions load WEAPON_SELECT_NAME
+        // (lock/reactor/cores/guidebot bars do not).
+        private static bool BannerBarAhead(
+            List<CodeInstruction> list, int i)
+        {
+            for (int j = i + 1;
+                 j < list.Count && j <= i + 32; j++)
+            {
+                FieldInfo fi =
+                    list[j].operand as FieldInfo;
+                if (fi != null &&
+                    fi.Name == "WEAPON_SELECT_NAME")
+                    return true;
+            }
+            return false;
         }
 
         static void Postfix(UIElement __instance)

@@ -137,6 +137,9 @@ namespace GameMod
             DrawBattery(px, W, H, Q, false, secGp, secOn);
             Blit(px, W, H, Q, "ret_lguna", 0);
             Blit(px, W, H, Q, "ret_rguna", Q);
+            // Dec 30: transparent-RGB bleed so bilinear
+            // reticle edges do not fringe black.
+            D3Hud.BleedTransparentRgb(px, W, H);
             s_tex.SetPixels(px);
             s_tex.Apply(false);
             s_key = key;
