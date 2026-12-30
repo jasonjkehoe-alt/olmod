@@ -250,6 +250,84 @@ namespace GameMod
                 return 2;
             return 0;
         }
+        // Dec 30 boss-disappear: stock Destroyable.
+        // ApplyDamage does NOT subtract di.damage; IL
+        // of the shipped Assembly-CSharp proves
+        // m_hp -= damage * dl_destroyable_hp_scale
+        // [DifficultyLevel] (1.2 at difficulty 0),
+        // then StartExploding at m_hp<=0. The guard
+        // compared RAW damage, so a small hit with
+        // raw < hp <= raw*1.2 slipped past mode 2,
+        // stock destroyed the boss GameObject, the
+        // death clock (Go-gated) froze before guard
+        // 210, and Jason was stuck with fields up
+        // (no lethal-clamp line in the flight log;
+        // Vauss kill from 107 shields). Same hole in
+        // the lethal clamp: hp-1 raw became
+        // 1.2*(hp-1) delivered, lethal for hp>6.
+        // Decisions must use delivered damage.
+        internal static float BossEffectiveDamage(
+            float damage, float stockScale)
+        {
+            return damage * (stockScale > 0f
+                ? stockScale : 1f);
+        }
+        internal static int BossDamageModeScaled(
+            float hp, float damage, float shields,
+            float stockScale)
+        {
+            float eff = BossEffectiveDamage(damage,
+                stockScale);
+            if (damage <= 0f)
+                return 0;
+            if (shields <= 0f || eff >= shields)
+                return 1;
+            if (eff >= hp)
+                return 2;
+            return 0;
+        }
+        internal static float BossClampLethalScaled(
+            float hp, float damage, float stockScale)
+        {
+            float scale = stockScale > 0f
+                ? stockScale : 1f;
+            if (BossEffectiveDamage(damage, scale) < hp)
+                return damage;
+            return hp > 1f ? (hp - 1f) / scale : 0f;
+        }
+        // Clutter-cycle ownership (Dec 30 ghost
+        // double): an anim-guard building graft is
+        // posed by this driver (cycle/death/revive);
+        // the universal clutter cycler must not also
+        // ApplyFrame the same moving_sm children at
+        // a different phase. Two pose writers at
+        // 30 Hz vs per-frame read as two bosses
+        // glitching. Same gname within carrier
+        // radius of the building instance = owned.
+        internal static bool AnimGuardOwnsCycle(
+            bool hasGuards, bool sameGname, float distM)
+        {
+            return hasGuards && sameGname &&
+                distM <= 3f;
+        }
+        internal static bool AnimGuardOwnsCycleAt(
+            string gname, Vector3 pos)
+        {
+            if (gname == null) return false;
+            foreach (Entity e in s_entities)
+            {
+                if (e.Gname == null) continue;
+                if (AnimGuardOwnsCycle(
+                        e.AnimGuards != null &&
+                            e.AnimGuards.Length > 0,
+                        string.Equals(e.Gname, gname,
+                            StringComparison
+                                .OrdinalIgnoreCase),
+                        Vector3.Distance(pos, e.Pos)))
+                    return true;
+            }
+            return false;
+        }
         // Consumed-cinematic heal wake duration: the
         // Dallas cinematic's own duration (script24
         // BossCameraMove 14 s), not a compressed 4 s
@@ -428,6 +506,28 @@ namespace GameMod
                     "failed (hidden): " + ex.Message);
                 return false;
             }
+        }
+
+        // Delivered-damage multiplier stock applies
+        // inside Destroyable.ApplyDamage, read live
+        // from the engine table (never a copied
+        // constant that can drift).
+        internal static float StockDestroyableScaleNow()
+        {
+            try
+            {
+                float[] table = GameplayManager
+                    .dl_destroyable_hp_scale;
+                int idx = (int)GameplayManager
+                    .DifficultyLevel;
+                if (table != null && idx >= 0 &&
+                    idx < table.Length &&
+                    table[idx] > 0f)
+                    return table[idx];
+            }
+            catch (Exception) { }
+            return D3Difficulty.StockDestroyableScale(
+                D3Difficulty.CurrentDifficulty());
         }
 
         internal static bool IsAnimGuardDestroyable(
@@ -1478,7 +1578,16 @@ namespace GameMod
             foreach (Entity e in s_entities)
             {
                 if (e.Go == null || e.Deleted)
+                {
+                    // Headless death clock (above): a
+                    // destroyed/deleted anim-guard boss
+                    // still owes Dallas its guard frames.
+                    if (e.AnimGuards != null &&
+                        e.AnimGuards.Length > 0 &&
+                        !e.Deleted)
+                        TickDeathClock(e, store, dt);
                     continue;
+                }
                 Vector3 pos = e.Go.transform.position;
                 if (e.Following && e.PathNodes != null &&
                     e.PathIndex < e.PathNodes.Length)
@@ -1727,163 +1836,181 @@ namespace GameMod
                 }
                 store.ObjectLivePos[e.Name] =
                     new float[] { pos.x, pos.y, pos.z };
-                // Death anim clock.
-                if (e.AnimGuards != null &&
-                    e.AnimGuards.Length > 0)
+            // Death anim clock extracted Dec 30
+            // (boss-disappear): it MUST advance even
+            // if the GameObject is gone. Gating it on
+            // e.Go != null meant one stock destroy
+            // froze the clock before guard 210 and
+            // soft-locked the level (fields up, no
+            // revive, no end). Dallas guards/scripts
+            // are store state, not scene state; the
+            // corpse visual is best-effort.
+            TickDeathClock(e, store, dt);
+            }
+        }
+
+        private static void TickDeathClock(Entity e,
+            ScriptStateCore.Store store, float dt)
+        {
+            // Death anim clock.
+            if (e.AnimGuards != null &&
+                e.AnimGuards.Length > 0)
+            {
+                float shields;
+                if (!store.Shields.TryGetValue(
+                        e.Name, out shields))
+                    shields = e.InitialShields;
+                if (e.AnimTarget < 0f && shields <= 0f)
                 {
-                    float shields;
-                    if (!store.Shields.TryGetValue(
-                            e.Name, out shields))
-                        shields = e.InitialShields;
-                    if (e.AnimTarget < 0f && shields <= 0f)
+                    float next = NextAnimGuard(
+                        e.AnimGuards, e.AnimFrame);
+                    if (next > 0f)
                     {
-                        float next = NextAnimGuard(
-                            e.AnimGuards, e.AnimFrame);
-                        if (next > 0f)
+                        // Death anim starts at idle
+                        // end (167->210 fake, then
+                        // 242->350 real; AIGame
+                        // Obj_SetCustomAnim ranges).
+                        if (e.DeathStage == 0 &&
+                            e.IdleEnd > e.AnimFrame)
+                            e.AnimFrame = e.IdleEnd;
+                        e.BossMode = 4;
+                        e.AnimTarget = next;
+                        e.DeathStage++;
+                        float cycle = (next -
+                            e.AnimFrame) /
+                            Math.Max(0.1f, e.AnimFps);
+                        try
                         {
-                            // Death anim starts at idle
-                            // end (167->210 fake, then
-                            // 242->350 real; AIGame
-                            // Obj_SetCustomAnim ranges).
-                            if (e.DeathStage == 0 &&
-                                e.IdleEnd > e.AnimFrame)
-                                e.AnimFrame = e.IdleEnd;
-                            e.BossMode = 4;
-                            e.AnimTarget = next;
-                            e.DeathStage++;
-                            float cycle = (next -
-                                e.AnimFrame) /
-                                Math.Max(0.1f, e.AnimFps);
-                            try
-                            {
-                                D3Sidecar.SidecarData data =
-                                    D3Sidecar.Get();
-                                D3Sidecar.KeyframeRecord rec =
-                                    data == null ? null :
-                                    KeyframePlayer
-                                        .RecordForGname(
-                                            data, e.Gname);
-                                if (rec != null)
-                                    KeyframePlayer
-                                        .PlayOnGraft(rec,
-                                            e.Go.transform,
-                                            e.AnimFrame, next,
-                                            cycle, false);
-                            }
-                            catch (Exception) { }
-                            Debug.Log(kTag + " " + e.Name +
-                                " death stage " +
-                                e.DeathStage +
-                                ": anim " + e.AnimFrame +
-                                " -> " + next + " over " +
-                                cycle + "s.");
+                            D3Sidecar.SidecarData data =
+                                D3Sidecar.Get();
+                            D3Sidecar.KeyframeRecord rec =
+                                data == null ? null :
+                                KeyframePlayer
+                                    .RecordForGname(
+                                        data, e.Gname);
+                            if (rec != null &&
+                                e.Go != null)
+                                KeyframePlayer
+                                    .PlayOnGraft(rec,
+                                        e.Go.transform,
+                                        e.AnimFrame, next,
+                                        cycle, false);
                         }
+                        catch (Exception) { }
+                        Debug.Log(kTag + " " + e.Name +
+                            " death stage " +
+                            e.DeathStage +
+                            ": anim " + e.AnimFrame +
+                            " -> " + next + " over " +
+                            cycle + "s.");
                     }
-                    if (e.AnimTarget >= 0f)
+                }
+                if (e.AnimTarget >= 0f)
+                {
+                    if (e.AnimHoldUntil > 0f)
                     {
-                        if (e.AnimHoldUntil > 0f)
+                        if (Time.time >=
+                                e.AnimHoldUntil)
                         {
-                            if (Time.time >=
-                                    e.AnimHoldUntil)
+                            e.AnimHoldUntil = 0f;
+                            float further =
+                                NextAnimGuard(
+                                    e.AnimGuards,
+                                    e.AnimFrame);
+                            e.AnimTarget = -1f;
+                            if (further > 0f)
                             {
-                                e.AnimHoldUntil = 0f;
-                                float further =
-                                    NextAnimGuard(
-                                        e.AnimGuards,
-                                        e.AnimFrame);
-                                e.AnimTarget = -1f;
-                                if (further > 0f)
+                                // Fake death: revive.
+                                // Frame steps off the
+                                // guard so != guards
+                                // fire; shields full.
+                                e.AnimFrame += 1f;
+                                // D3 death-charge:
+                                // shields = 20, not
+                                // full (AIGame.cpp
+                                // HM_DEATH_CHARGE).
+                                store.Shields[e.Name] =
+                                    BossReviveShields(
+                                        e.InitialShields);
+                                e.BossMode = 3;
+                                // Dec 30: restore the
+                                // stock mirror in the
+                                // SAME tick. Leaving
+                                // Destroyable hp at the
+                                // death floor (1) with
+                                // shields 20 made the
+                                // readback + lethal
+                                // guard re-kill the
+                                // revived boss instantly
+                                // (E3D99DB1 flight).
+                                SyncFromStore(store,
+                                    ScriptState
+                                        .NowExternal());
+                                e.AttackTimer = 1.5f;
+                                PlayBossCycle(e);
+                                e.BossVel = new Vector3(
+                                    0f, 40f * 0.2f, 0f);
+                                e.DestroyedVisualApplied =
+                                    false;
+                                if (e.Go != null)
+                                foreach (Renderer r in
+                                    e.Go
+                                    .GetComponentsInChildren
+                                    <Renderer>(true))
                                 {
-                                    // Fake death: revive.
-                                    // Frame steps off the
-                                    // guard so != guards
-                                    // fire; shields full.
-                                    e.AnimFrame += 1f;
-                                    // D3 death-charge:
-                                    // shields = 20, not
-                                    // full (AIGame.cpp
-                                    // HM_DEATH_CHARGE).
-                                    store.Shields[e.Name] =
-                                        BossReviveShields(
-                                            e.InitialShields);
-                                    e.BossMode = 3;
-                                    // Dec 30: restore the
-                                    // stock mirror in the
-                                    // SAME tick. Leaving
-                                    // Destroyable hp at the
-                                    // death floor (1) with
-                                    // shields 20 made the
-                                    // readback + lethal
-                                    // guard re-kill the
-                                    // revived boss instantly
-                                    // (E3D99DB1 flight).
-                                    SyncFromStore(store,
-                                        ScriptState
-                                            .NowExternal());
-                                    e.AttackTimer = 1.5f;
-                                    PlayBossCycle(e);
-                                    e.BossVel = new Vector3(
-                                        0f, 40f * 0.2f, 0f);
-                                    e.DestroyedVisualApplied =
-                                        false;
-                                    foreach (Renderer r in
-                                        e.Go
-                                        .GetComponentsInChildren
-                                        <Renderer>(true))
-                                    {
-                                        r.enabled = !e.Hidden;
-                                        EntityDistanceGate
-                                            .NotifyRendererBase(
-                                                r, !e.Hidden);
-                                    }
-                                    foreach (Collider c in
-                                        e.Go
-                                        .GetComponentsInChildren
-                                        <Collider>(true))
-                                        c.enabled = !e.Hidden;
-                                    Debug.Log(kTag + " " +
-                                        e.Name +
-                                        " REVIVED (fake " +
-                                        "death), frame " +
-                                        e.AnimFrame +
-                                        ", death-charge " +
-                                        "shields " +
-                                        BossReviveShields(
-                                            e.InitialShields) +
-                                        ".");
+                                    r.enabled = !e.Hidden;
+                                    EntityDistanceGate
+                                        .NotifyRendererBase(
+                                            r, !e.Hidden);
                                 }
-                                else
-                                    Debug.Log(kTag + " " +
-                                        e.Name +
-                                        " final death frame " +
-                                        e.AnimFrame +
-                                        " stands.");
-                            }
-                        }
-                        else
-                        {
-                            e.AnimFrame = Math.Min(
-                                e.AnimTarget,
-                                e.AnimFrame +
-                                e.AnimFps * dt);
-                            if (e.AnimFrame >=
-                                    e.AnimTarget)
-                            {
-                                e.AnimFrame = e.AnimTarget;
-                                e.AnimHoldUntil =
-                                    Time.time + 2f;
+                                if (e.Go != null)
+                                foreach (Collider c in
+                                    e.Go
+                                    .GetComponentsInChildren
+                                    <Collider>(true))
+                                    c.enabled = !e.Hidden;
                                 Debug.Log(kTag + " " +
                                     e.Name +
-                                    " anim guard frame " +
+                                    " REVIVED (fake " +
+                                    "death), frame " +
                                     e.AnimFrame +
-                                    " reached (hold 2s).");
+                                    ", death-charge " +
+                                    "shields " +
+                                    BossReviveShields(
+                                        e.InitialShields) +
+                                    ".");
                             }
+                            else
+                                Debug.Log(kTag + " " +
+                                    e.Name +
+                                    " final death frame " +
+                                    e.AnimFrame +
+                                    " stands.");
                         }
                     }
-                    store.AnimFrames[
-                        ScriptStateCore.PosKey(e.Pos)] =
-                        e.AnimFrame;
+                    else
+                    {
+                        e.AnimFrame = Math.Min(
+                            e.AnimTarget,
+                            e.AnimFrame +
+                            e.AnimFps * dt);
+                        if (e.AnimFrame >=
+                                e.AnimTarget)
+                        {
+                            e.AnimFrame = e.AnimTarget;
+                            e.AnimHoldUntil =
+                                Time.time + 2f;
+                            Debug.Log(kTag + " " +
+                                e.Name +
+                                " anim guard frame " +
+                                e.AnimFrame +
+                                " reached (hold 2s).");
+                        }
+                    }
                 }
+                store.AnimFrames[
+                    ScriptStateCore.PosKey(e.Pos)] =
+                    e.AnimFrame;
             }
         }
 
@@ -2498,8 +2625,12 @@ namespace GameMod
                 if (D3Reactors.BossCorpseHitSkip(
                         shields, di.damage))
                     return false;
-                int mode = D3Reactors.BossDamageMode(
-                    hp, di.damage, shields);
+                float stockScale = D3Reactors
+                    .StockDestroyableScaleNow();
+                int mode = D3Reactors
+                    .BossDamageModeScaled(hp,
+                        di.damage, shields,
+                        stockScale);
                 if (mode == 0)
                     return true;
                 if (mode == 2)
@@ -2512,18 +2643,24 @@ namespace GameMod
                     // double-count).
                     if (store != null && name != null)
                         store.Shields[name] = Math.Max(
-                            0f, shields - di.damage);
+                            0f, shields - D3Reactors
+                                .BossEffectiveDamage(
+                                    di.damage,
+                                    stockScale));
                     di.damage = 0f;
                     return true;
                 }
                 if (store != null && name != null)
                     store.Shields[name] = 0f;
                 di.damage = D3Reactors
-                    .BossClampLethalDamage(hp, di.damage);
+                    .BossClampLethalScaled(hp,
+                        di.damage, stockScale);
                 Debug.Log(D3Reactors.kTag + " " + name +
                     " lethal blow clamped (stock hp " +
-                    hp + " -> floor, shields=0; Dallas" +
-                    " death anim owns the corpse).");
+                    hp + " -> floor, shields=0, " +
+                    "stockScale=" + stockScale +
+                    "; Dallas death anim owns the " +
+                    "corpse).");
                 return true;
             }
             catch (Exception ex)
