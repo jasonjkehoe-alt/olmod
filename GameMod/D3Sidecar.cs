@@ -595,6 +595,12 @@ namespace GameMod
             public float BurnTickS;
             public float BurnDpsGeneric;
             public float BurnDpsPlayer;
+            // Dec 30 2026 Black Shark gravity well:
+            // weapon-page gravity_time (s) + gravity_size
+            // (D3 units, parsed to metres x0.2). Zero on
+            // every other identity / older sidecar.
+            public float GravityTimeS;
+            public float GravitySizeM;
         }
 
         // gunboy section (Wave 3 rest): countermeasure
@@ -1982,6 +1988,13 @@ namespace GameMod
             public float MatcenMaxAlive = -1f;
             public Vector3 PickupObjectPos;
             public bool HasPickupObjectPos;
+            // Dec 30 Wave C: raw Dallas args text. The
+            // spawn-attach gname (aAttachObject
+            // "seismicdisruptor", gp, parent, gp) and
+            // gunpoint indices ride ONLY here on deployed
+            // sidecars (extra.attach_gname was never
+            // emitted), so attach was unbindable.
+            public string Args;
         }
 
         // Dec 26 2026 door-prop / actor-prop records: DOOR
@@ -7070,6 +7083,16 @@ namespace GameMod
                     if (GetNonNegativeFloat(page,
                             "explode_time", out explodeTimeVal))
                         explodeTime = explodeTimeVal;
+                    // Black Shark gravity (Dec 30): lenient,
+                    // absent = no well, never a refusal.
+                    float gravityTime = 0f, gravitySizeM = 0f;
+                    float gravityVal;
+                    if (GetNonNegativeFloat(page,
+                            "gravity_time", out gravityVal))
+                        gravityTime = gravityVal;
+                    if (GetNonNegativeFloat(page,
+                            "gravity_size", out gravityVal))
+                        gravitySizeM = gravityVal * 0.2f;
                     float pageAlpha = 1f;
                     float alphaVal;
                     if (GetNonNegativeFloat(page, "alpha",
@@ -7180,6 +7203,8 @@ namespace GameMod
                         ExplodeImage = GetString(page,
                             "explode_image"),
                         ExplodeTimeS = explodeTime,
+                        GravityTimeS = gravityTime,
+                        GravitySizeM = gravitySizeM,
                         FireSoundName = fireSound,
                         FireSoundFile = fireSoundFile,
                         FireSoundVolume = fireSoundVol,
@@ -8661,6 +8686,10 @@ namespace GameMod
                 "ai_team", "ai_flags",
                 // Dec 28 bundle6 attach-existing parenting.
                 "attach_existing",
+                // Dec 30 Wave C attach family consumers.
+                "attach", "detach", "ai_pick_up_object",
+                "ai_land_on_object", "ai_circle_distance",
+                "ai_clear_goal",
                 "inv_add", "inv_add_named", "inv_remove",
                 "give_key", "give_invisible_key",
                 "var_set", "var_inc", "var_dec", "var_add",
@@ -8840,6 +8869,7 @@ namespace GameMod
                     Family = family,
                     Op = op,
                     Fn = fn,
+                    Args = GetString(rec, "args"),
                     Index = index,
                     TimerId = timerId,
                     Script = script,
@@ -9614,6 +9644,16 @@ namespace GameMod
                     derivablePhysical = active &&
                         action.HasAttachChildPos &&
                         action.HasTargetPos;
+                // Dec 30 Wave C: attach-family consumer
+                // exists for every active record; binding
+                // failures log loud inside ApplyPhysical
+                // (never silent recorded-only).
+                if (op == "attach" || op == "detach" ||
+                    op == "ai_pick_up_object" ||
+                    op == "ai_land_on_object" ||
+                    op == "ai_circle_distance" ||
+                    op == "ai_clear_goal")
+                    derivablePhysical = active;
                 // Dec 26 2026 narrowing mirror: face needs
                 // overlay record, fog needs active carrier,
                 // destroy needs placed prop/door target.
@@ -9655,6 +9695,11 @@ namespace GameMod
                 bool aiSoftCompat =
                     (op == "ai_team" || op == "ai_flags" ||
                      op == "attach_existing" ||
+                     op == "attach" || op == "detach" ||
+                     op == "ai_pick_up_object" ||
+                     op == "ai_land_on_object" ||
+                     op == "ai_circle_distance" ||
+                     op == "ai_clear_goal" ||
                      // Dec 30: pre-scripted-actor sidecars
                      // carry untyped follow_path physical
                      // false (frigate/tanker/covert class);
@@ -12399,8 +12444,14 @@ namespace GameMod
             if (targetType == "ENEMY" ||
                 targetType == "BUILDING")
                 return true;
-            return targetType == null && hasName &&
-                hasGname && hasPos;
+            // Dec 30 Wave C escort identity: CLUTTER /
+            // PROP_CLUTTER locomotion targets (L15 lava
+            // planes) ride the same scripted-actor rail
+            // as untyped Covert/PrisonShip.
+            return (targetType == null ||
+                    targetType == "CLUTTER" ||
+                    targetType == "PROP_CLUTTER") &&
+                hasName && hasGname && hasPos;
         }
 
         private static bool GetNullableString(JObject obj, string field,

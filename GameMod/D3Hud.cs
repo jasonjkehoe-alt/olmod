@@ -182,6 +182,32 @@ namespace GameMod
     // left-anchored at fixed x=-52 so digit count never
     // moves the FPS word; stock font/scale/colour kept.
     //
+    // Dec 30 flight 3 (Jason, photo 6825, live 788E0C5F):
+    // "absolutely terrible" -- the arms mask made the
+    // inner window COMPLETELY CLEAR (he liked the prior
+    // grey translucent window, flight 2) and ate ragged
+    // holes/black speckle into the frame edges. Cause,
+    // proven on the real housing art: the palette is
+    // quantized in ~8/255 steps, so "within 8/255 of
+    // backdrop (33,41,49)" also matches frame shadow
+    // colours (33,33,41), (41,49,57) etc -- 1,848 near
+    // pixels; border/window components leaked through
+    // them and keyed 9,377 px, fragmenting the frame
+    // into disconnected islands (6865+30+28+17...).
+    // EXACT backdrop colour is clean: window component
+    // 5,743 px (x28-100/y24-105, no holes in its row
+    // spans), border exterior 1,951 px, frame one solid
+    // 8,688 px component (+2 exterior singletons),
+    // 123 enclosed exact-colour shadow dots stay solid.
+    // Fix: housing candidate = EXACT backdrop colour
+    // only; exterior transparent; enclosed window keeps
+    // its grey RGB at alpha 192/255 (the prior effective
+    // look: opaque window x HUD_ALPHA 192/255, world
+    // dimly through, label/icon solid on top); every
+    // framing pixel alpha 1, no holes/speckle/partial.
+    // Icons/keys (mode 1) keep the <=8 black surround
+    // test -- glow-enclosed bodies were flight-fine.
+    //
     // DEFAULT OFF (preserved, Jason Dec 16: flew the HUD,
     // did not like it, stock HUD default; Dec 20 go was to
     // rebuild the final state, not evidence to flip the
@@ -225,7 +251,7 @@ namespace GameMod
 
         // Pure: panel/gauge draw alpha at settle ease.
         // Dec 30 arms: SOLID when settled (Jason: images
-        // solid, only screen windows transparent). Ease
+        // solid, only screen window grey). Ease
         // animates the intro only; no HUD_ALPHA wash.
         internal static float PanelAlpha(float ease)
         {
@@ -256,16 +282,21 @@ namespace GameMod
                 stockY - kFpsRaiseY };
         }
 
-        // Pure (Dec 30 arms): BINARY backdrop test. A
-        // pixel is backdrop only within 8/255 of the
-        // backdrop colour (mode 0 housing (33,41,49),
-        // mode 1 icon/key black); everything else is
-        // solid art alpha 1. No ramp: the Dec 30 soft
-        // matte ramp (8..56 / 6..72) plus HUD_ALPHA left
-        // zero opaque housing pixels and ghosted arms.
+        // Pure (Dec 30 solid frame): backdrop test.
+        // Housing (mode 0): EXACT backdrop colour only
+        // (dist 0) -- the quantized palette puts frame
+        // shadow one 8/255 step from backdrop, and the
+        // arms <=8 test ate the frame (flight 3 photo).
+        // Icons/keys (mode 1): within 8/255 of black.
+        // Everything else is solid art alpha 1; the
+        // enclosed housing window is handled in
+        // FloodKeyBackdrop at kWindowAlpha, not here.
+        internal const float kWindowAlpha = 192f / 255f;
         internal static float MatteAlpha(int dist255,
             int mode)
         {
+            if (mode == 0)
+                return dist255 == 0 ? 0f : 1f;
             return dist255 <= 8 ? 0f : 1f;
         }
 
@@ -862,32 +893,38 @@ namespace GameMod
         }
 
         // ---- backdrop keying (Dec 20 opaque-square fix;
-        // Dec 30 arms: SOLID art, window-only transparency)
+        // Dec 30 solid frame: SOLID framing, grey window)
         // The D3 bitmaps sit on 3D monitor meshes / black
         // HUD quads in D3, so the backdrop was never
         // alpha. Jason Dec 30 (photos): mounting/arms
         // ghosted, window grey -- the soft matte + whole-
         // panel HUD_ALPHA left zero opaque housing pixels.
-        // Fix is a BINARY component mask, no ramp, no
+        // Fix is a component mask, no ramp, no
         // un-matting, RGB untouched:
-        //  - candidate backdrop = within 8/255 of the
-        //    backdrop colour (mode 0 housing (33,41,49),
-        //    mode 1 icon/key black);
+        //  - candidate backdrop = EXACT backdrop colour
+        //    (mode 0 housing (33,41,49); the <=8 test ate
+        //    quantized frame shadow, flight 3) or within
+        //    8/255 of black (mode 1 icon/key);
         //  - border-connected candidate components are
-        //    transparent (corners / icon surround);
+        //    transparent (exterior corners / icon
+        //    surround) -- outside the silhouette only;
         //  - mode 0 only: the largest enclosed candidate
         //    component, when it is at least 2% of the
-        //    texture, is the screen window and is
-        //    transparent (weapon label/icon draw inside
-        //    it, world shows through);
+        //    texture, is the screen window: grey RGB kept
+        //    at alpha kWindowAlpha 192/255 (prior grey
+        //    translucent look Jason liked, NOT clear;
+        //    weapon label/icon draw solid inside it);
         //  - everything else is solid alpha 1: housing
         //    frame, copper arm, cables, hose, vents,
-        //    weapon body enclosed by its glow, glow
-        //    itself. Opaque speckle components <4 px
-        //    drop (housing corner dots); disconnected
-        //    art >=4 px (hose pieces) survives.
+        //    enclosed shadow dots, weapon body enclosed
+        //    by its glow, glow itself. No partial alpha
+        //    anywhere in the framing. Opaque speckle
+        //    components <4 px drop (2 exterior housing
+        //    singletons); disconnected art >=4 px
+        //    (hose pieces) survives.
         // Pure on Color[] (verifier-driven); returns
-        // pixels made transparent.
+        // pixels made fully transparent (exterior +
+        // speckle; the grey window is not counted).
         internal static int FloodKeyBackdrop(Color[] px,
             int w, int h, int mode)
         {
@@ -904,7 +941,8 @@ namespace GameMod
                 float d = Math.Max(Math.Abs(px[i].r - br),
                     Math.Max(Math.Abs(px[i].g - bg),
                         Math.Abs(px[i].b - bb)));
-                cand[i] = (int)Math.Round(d * 255f) <= 8;
+                cand[i] = (int)Math.Round(d * 255f) <=
+                    (mode == 0 ? 0 : 8);
             }
             bool[] transp = new bool[n];
             bool[] visited = new bool[n];
@@ -951,15 +989,20 @@ namespace GameMod
             }
             // Screen window: largest enclosed backdrop
             // component, big enough to be a window (the
-            // real housing window is ~36% of the texture;
-            // vents/shadow pockets are far under 2%).
+            // real housing window is 5,743 px, ~35% of
+            // the texture; shadow pockets are far under
+            // 2%). Grey translucent, NOT clear: alpha
+            // kWindowAlpha, RGB untouched.
+            bool[] win = new bool[n];
             if (window != null && window.Count >= n / 50)
-                foreach (int i in window) transp[i] = true;
-            // Drop opaque speckle only (<4 px components).
+                foreach (int i in window) win[i] = true;
+            // Drop opaque speckle only (<4 px components
+            // of solid art; window/exterior are barriers).
             visited = new bool[n];
             for (int start = 0; start < n; start++)
             {
-                if (visited[start] || transp[start]) continue;
+                if (visited[start] || transp[start] ||
+                    win[start]) continue;
                 var comp = new List<int>();
                 var q = new Queue<int>();
                 visited[start] = true;
@@ -976,7 +1019,7 @@ namespace GameMod
                     foreach (int j in nb)
                     {
                         if (j >= 0 && !visited[j] &&
-                            !transp[j])
+                            !transp[j] && !win[j])
                         {
                             visited[j] = true;
                             q.Enqueue(j);
@@ -989,7 +1032,8 @@ namespace GameMod
             int keyed = 0;
             for (int i = 0; i < n; i++)
             {
-                px[i].a = transp[i] ? 0f : 1f;
+                px[i].a = transp[i] ? 0f
+                    : win[i] ? kWindowAlpha : 1f;
                 if (transp[i]) keyed++;
             }
             return keyed;
@@ -2114,11 +2158,11 @@ namespace GameMod
             // (hose must sit on the right, window
             // centre-left, both panels; Dec 20 flip).
             // Icons/gauge/reticle are not flipped.
-            // Dec 30 arms: housing/icon/label SOLID at
-            // settle; only the screen window (binary mask
-            // in FloodKeyBackdrop) is transparent, so the
-            // world shows through the window around the
-            // weapon readout, never through the mounting.
+            // Dec 30 solid frame: framing/icon/label SOLID at
+            // settle; only the screen window is grey
+            // translucent (kWindowAlpha in FloodKeyBackdrop),
+            // so the world dims through the window around
+            // the weapon readout, never through the mounting.
             Color prev = GUI.color;
             float hudA = PanelAlpha(s.ease);
             GUI.color = new Color(1f, 1f, 1f, hudA);

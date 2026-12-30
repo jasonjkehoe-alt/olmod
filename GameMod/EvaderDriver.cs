@@ -1738,6 +1738,16 @@ namespace GameMod
                 rb.velocity = Vector3.zero;
                 return;
             }
+            // Dec 30 Wave C avoid-friends/walls: D3
+            // AiGoalAvoid class blended into every goal
+            // steer (was target-only get-around).
+            // Friends: push away from other robots
+            // inside combined size + 1 m. Walls: ray
+            // ahead along desired; deflect along the
+            // hit normal scaled by closeness. Pure
+            // weights below, harness-checked.
+            desired = BlendAvoid(desired,
+                transform.position, BotSizeM());
             Vector3 goalVel = desired * speed;
             float accScale = accelScale > 1f
                 ? accelScale : 1f;
@@ -1747,6 +1757,56 @@ namespace GameMod
                     ? m_accel * accScale *
                       Time.fixedDeltaTime
                     : float.MaxValue);
+        }
+
+
+        // Pure (verifier): avoid weight 0 at/after
+        // radius, 1 at contact.
+        internal static float AvoidWeight(float distM,
+            float radiusM)
+        {
+            if (radiusM <= 0f || distM >= radiusM)
+                return 0f;
+            if (distM <= 0f) return 1f;
+            return 1f - distM / radiusM;
+        }
+        private Vector3 BlendAvoid(Vector3 desired,
+            Vector3 pos, float mySizeM)
+        {
+            try
+            {
+                Vector3 push = Vector3.zero;
+                foreach (Robot other in
+                         RobotAi.AllRobotsCached())
+                {
+                    if (other == null ||
+                        other == m_robot ||
+                        other.m_is_guide_bot)
+                        continue;
+                    Vector3 d = pos -
+                        other.transform.position;
+                    float dist = d.magnitude;
+                    float radius = mySizeM + 1.5f;
+                    float w = AvoidWeight(dist, radius);
+                    if (w > 0f && dist > 0.001f)
+                        push += d / dist * w;
+                }
+                RaycastHit hit;
+                float lookM = mySizeM + 2f;
+                if (Physics.Raycast(pos, desired, out hit,
+                        lookM, kLosMask))
+                {
+                    float w = AvoidWeight(hit.distance,
+                        lookM);
+                    push += hit.normal * w;
+                }
+                if (push.sqrMagnitude < 0.0001f)
+                    return desired;
+                Vector3 blended = desired + push;
+                return blended.sqrMagnitude < 0.0001f
+                    ? desired : blended.normalized;
+            }
+            catch (Exception) { return desired; }
         }
 
         // AiGoalAvoid (AImain.cpp:4075-4120) against the

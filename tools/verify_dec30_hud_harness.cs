@@ -115,9 +115,10 @@ class Harness {
    object keyed=Call(a,H,"FloodKeyBackdrop",px,w,h,0);
    Check("housing.cornerkeyed",px[0].a<0.01f,
     "corner alpha="+px[0].a);
-   Check("housing.windowclear",px[20*w+20].a<0.01f,
+   Check("housing.windowgrey",
+    Math.Abs(px[20*w+20].a-192f/255f)<0.01f,
     "enclosed window alpha="+px[20*w+20].a+
-    " want transparent (arms)");
+    " want 192/255 grey (solid frame, not clear)");
    Check("housing.framekept",px[11*w+20].a>0.99f,
     "frame alpha="+px[11*w+20].a);
    Check("housing.hosekept",px[34*w+34].a>0.99f,
