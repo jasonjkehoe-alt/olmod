@@ -1,8 +1,8 @@
-// Dec30 HUD arms harness: solid mounting/arms, window-only
-// transparency, FPS fixed label above burn zero.
-// Bad control = live 9CA1324F (must FAIL: HUD_ALPHA wash,
-// soft-matte partial alpha + grey window, FPS top-right
-// right-aligned shaking label). Jason Dec30 photos.
+// Dec30 HUD arms harness, updated Dec30 solid frame:
+// solid framing, GREY translucent window (192/255, not
+// clear), exact-colour housing mask, FPS fixed label.
+// Bad control = live 788E0C5F (must FAIL: clear window,
+// <=8 mask eating frame shadow). Jason Dec30 photo 6825.
 using System;
 using System.IO;
 using System.Reflection;
@@ -77,8 +77,12 @@ class Harness {
   // --- binary matte test ---
   Check("matte.backdrop",Near(Call(a,H,"MatteAlpha",0,0),0f),
    "dist0 transparent");
-  Check("matte.edge8",Near(Call(a,H,"MatteAlpha",8,0),0f),
-   "dist8 transparent");
+  Check("matte.edge8housing",Near(Call(a,H,"MatteAlpha",8,0),1f),
+   "housing dist8 frame shadow SOLID (exact only)");
+  Check("matte.edge1housing",Near(Call(a,H,"MatteAlpha",1,0),1f),
+   "housing dist1 solid");
+  Check("matte.edge8icon",Near(Call(a,H,"MatteAlpha",8,1),0f),
+   "icon dist8 black surround transparent");
   Check("matte.solid9",Near(Call(a,H,"MatteAlpha",9,0),1f),
    "dist9 solid (was ramp partial)");
   Check("matte.solid32",Near(Call(a,H,"MatteAlpha",32,0),1f),
@@ -99,9 +103,15 @@ class Harness {
    object keyed=Call(a,H,"FloodKeyBackdrop",px,w,h,0);
    Check("housing.cornerkeyed",px[0].a<0.01f,
     "corner alpha="+px[0].a);
-   Check("housing.windowclear",px[20*w+20].a<0.01f,
+   Check("housing.windowgrey",
+    Math.Abs(px[20*w+20].a-192f/255f)<0.01f,
     "enclosed window alpha="+px[20*w+20].a+
-    " want 0 (was grey opaque)");
+    " want 192/255 grey translucent, NOT clear");
+   Check("housing.windowrgb",
+    Math.Abs(px[20*w+20].r-33f/255f)<0.01f&&
+    Math.Abs(px[20*w+20].g-41f/255f)<0.01f&&
+    Math.Abs(px[20*w+20].b-49f/255f)<0.01f,
+    "window grey RGB untouched");
    Check("housing.framesolid",px[11*w+20].a>0.99f,
     "frame alpha="+px[11*w+20].a);
    Check("housing.hosesolid",px[34*w+34].a>0.99f,
@@ -110,8 +120,9 @@ class Harness {
     "shadow gradient alpha="+px[20*w+3].a+" want solid");
    Check("housing.speckledropped",px[2*w+37].a<0.01f,
     "1px speckle alpha="+px[2*w+37].a);
-   Check("housing.nopartial",Partial(px)==0,
-    "partial-alpha px="+Partial(px)+" want 0 binary");
+   Check("housing.partialwindowonly",Partial(px)==196,
+    "partial-alpha px="+Partial(px)+
+    " want 196 = window interior only, framing none");
    Check("housing.keyedcount",keyed is int&&(int)keyed>0,
     "keyed="+keyed);
   }

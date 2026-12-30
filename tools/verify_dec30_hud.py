@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Verifier Dec30 HUD: F3 duplicate gates, FPS raised
-fixed-label, solid/window-only transparency, boss bar.
+fixed-label, solid framing + grey window, boss bar.
 Usage: python tools/verify_dec30_hud.py [GameMod.dll] [repo-root]
 Bad control: live 17FA2E05 DLL + its source must FAIL."""
 import sys
@@ -38,6 +38,11 @@ check('keep-largest' not in hud.split('FloodKeyBackdrop')[1]
       .split('BleedTransparentRgb')[0].replace(
           'keep-largest-only scrape is gone', ''),
       'no keep-largest scrape in matte')
+check('kWindowAlpha = 192f / 255f' in hud and
+      'win[i] ? kWindowAlpha' in hud,
+      'window grey translucent 192/255, not clear')
+check('(mode == 0 ? 0 : 8)' in hud,
+      'housing exact-colour mask, frame shadow solid')
 check('wellR' not in hud, 'gauge well disc removed')
 check('BossReviveShields(initial)' in rea,
       'revive bar max from revived pool')
