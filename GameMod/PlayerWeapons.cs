@@ -146,6 +146,9 @@ namespace GameMod
         private static bool s_pendingGunboy;
         private static float s_zoomRestoreAt;
         private static bool s_omegaFiring;
+        private static bool s_fusionFullLogged;
+        private static readonly HashSet<int>
+            s_trailKillLogged = new HashSet<int>();
         private static LineRenderer s_arc;
         private static LineRenderer s_arcHalo1;
         private static LineRenderer s_arcHalo2;
@@ -412,6 +415,43 @@ namespace GameMod
             float scalar = 1f + (Math.Max(0f, holdS) /
                 rampTimeS) * rampMult;
             return cap > 0f ? Math.Min(cap, scalar) : scalar;
+        }
+
+        // Fusion charge audio ramp (Dec 30, Jason:
+        // charge ramp + full-charge sounds missing).
+        // Poc VCwhirl clip is loop-baked from loop_start
+        // 40320, so the D3 pre-loop ramp samples are not
+        // staged (named earmark: poc slice). Delivered
+        // ramp: loop pitch/volume rise with charge
+        // fraction to full at ramp_time, full-charge
+        // cue logged + pitch pinned at 1.
+        internal static float FusionChargeFrac(float holdS,
+            float rampTimeS)
+        {
+            if (rampTimeS <= 0f)
+                return 1f;
+            float f = Math.Max(0f, holdS) / rampTimeS;
+            return f > 1f ? 1f : f;
+        }
+        internal static float FusionChargePitch(float frac)
+        {
+            float f = frac < 0f ? 0f : frac > 1f ? 1f : frac;
+            return 0.65f + 0.35f * f;
+        }
+        internal static float FusionChargeVolume(float frac,
+            float baseVolume)
+        {
+            float f = frac < 0f ? 0f : frac > 1f ? 1f : frac;
+            return baseVolume * (0.55f + 0.45f * f);
+        }
+        // Tracer guns whose stock carrier trail colour
+        // is wrong (Dec 30: Vauss green DRILLER trail,
+        // MassDriver purple LANCER trail re-enabled by
+        // trail sync after graft hide). D3 tracer mesh
+        // is the visual; carrier trail dies.
+        internal static bool KillCarrierTrail(int identity)
+        {
+            return identity == 1 || identity == 6;
         }
 
         // MassDriver zoom FOV (DoZoomEffect): base until
@@ -874,6 +914,8 @@ namespace GameMod
         {
             if (s_loopSource != null && s_loopSource.isPlaying)
                 s_loopSource.Stop();
+            if (s_loopSource != null)
+                s_loopSource.pitch = 1f;
             s_loopStopAt = 0f;
         }
 
@@ -3003,6 +3045,15 @@ namespace GameMod
                     0f);
             }
             ApplyGunVisual(proj, s_pendingIdentity, rec);
+            if (KillCarrierTrail(s_pendingIdentity))
+            {
+                D3MissileTrail.KillTrails(proj);
+                if (s_trailKillLogged.Add(s_pendingIdentity))
+                    Debug.Log(kTag + " " + rec.Name +
+                        " carrier trail killed" +
+                        " (D3 tracer only, no stock" +
+                        " green/purple trail)");
+            }
             ApplyWeaponLight(proj, rec.LightColor,
                 rec.LightRangeM);
             if (rec.AppliedLifeS > 0f)
@@ -3410,13 +3461,54 @@ namespace GameMod
                     ship.m_thunder_power = 0f;
                     if (held)
                     {
+                        if (!s_holding)
+                            s_fusionFullLogged = false;
                         BeginHold(null);
                         if (ship.m_refire_time <= 0f)
+                        {
+                            float holdS = Time.time -
+                                s_holdStart;
+                            float frac = FusionChargeFrac(
+                                holdS, rec != null
+                                    ? rec.ChargeRampTimeS
+                                    : 0f);
+                            float baseVol = rec != null
+                                ? rec.FiringSoundVolume
+                                : 1f;
                             PlayLoop("VCwhirl_loop",
-                                "stock THUNDERBOLT cue", 0.25f,
-                                rec != null
-                                    ? rec.FiringSoundVolume
-                                    : 1f);
+                                "stock THUNDERBOLT cue",
+                                0.25f,
+                                FusionChargeVolume(frac,
+                                    baseVol));
+                            if (s_loopSource != null)
+                                s_loopSource.pitch =
+                                    FusionChargePitch(frac);
+                            if (frac >= 1f &&
+                                !s_fusionFullLogged)
+                            {
+                                s_fusionFullLogged = true;
+                                Debug.Log(kTag +
+                                    " Fusion FULL CHARGE" +
+                                    " hold=" +
+                                    holdS.ToString("0.00") +
+                                    "s pitch=1.00" +
+                                    " scalar=" +
+                                    FusionScalar(holdS,
+                                        rec != null
+                                            ? rec
+                                                .ChargeRampTimeS
+                                            : 0f,
+                                        rec != null
+                                            ? rec
+                                                .ChargeRampMult
+                                            : 0f,
+                                        rec != null
+                                            ? rec
+                                                .ChargeScalarCap
+                                            : -1f)
+                                        .ToString("0.00"));
+                            }
+                        }
                     }
                     else if (s_holding)
                         TryFireFusion(ship);

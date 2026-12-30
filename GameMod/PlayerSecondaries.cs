@@ -70,6 +70,19 @@ namespace GameMod
         private static int s_selected = -1;
         private static int s_pendingIdentity = -1;
         private static int s_firedIdentity = -1;
+        // Dec 30 2026 duplicate suppression (Jason museum:
+        // Homing double-fired Overload + D3, Cyclone left
+        // purple pod residue): stock HUNTER fires a pair
+        // and MISSILE_POD a volley inside one
+        // MaybeFireMissile call; only the first shot was
+        // grafted, the rest flew stock. One D3 identity =
+        // one projectile per trigger (D3 multi-spawn
+        // excepted): later player shots in the same
+        // MaybeFireMissile window are muted + killed.
+        private static bool s_inFireWindow;
+        private static int s_suppressedDuplicates;
+        private static readonly HashSet<int>
+            s_wallExplodeTracked = new HashSet<int>();
         private static float s_enforceUntil;
         private static GameObject s_driver;
         // Cue-swap capture for the in-flight missile shot
@@ -142,7 +155,30 @@ namespace GameMod
             public float ImpactSizeM;
             public float ImpactTimeS;
             public float DamageFactor;
+            // Dec 30 Black Shark gravity well page fields.
+            public float GravityTimeS;
+            public float GravitySizeM;
+            public float GravityGenericDamage;
+            public float GravityPlayerDamage;
+            public string Kind;
         }
+        private class GravityWell
+        {
+            public Vector3 Pos;
+            public float Until;
+            public float RadiusM;
+            public float GenericDamage;
+            public float PlayerDamage;
+            public float TimeS;
+            public string Name;
+            public string Image;
+            public float ExplodeSizeM;
+            public float NextArtAt;
+            public int PulledRobots;
+            public bool PulledPlayer;
+        }
+        private static readonly List<GravityWell>
+            s_gravityWells = new List<GravityWell>();
         // Pure: splash wave fires iff D3 impact radius
         // and some impact damage are carried.
         internal static bool SplashDue(float impactSizeM,
@@ -155,6 +191,43 @@ namespace GameMod
             float factor)
         {
             return impact * factor;
+        }
+        // Duplicate gate (Dec 30): a player shot inside
+        // the MaybeFireMissile window after the D3 main
+        // already fired is a stock carrier extra.
+        internal static bool IsDuplicateShot(bool inWindow,
+            bool mainFired, bool playerTeam)
+        {
+            return inWindow && mainFired && playerTeam;
+        }
+        // Black Shark well pull (named tuning accel,
+        // D3 radius/time/damage ride the page): strongest
+        // at centre, zero at rim, capped so a ship at
+        // the rim still feels the suck-in Jason asked
+        // for without a teleport snap at centre.
+        internal const float kGravityPullMaxMps2 = 42f;
+        internal static float GravityPullAccel(float distM,
+            float radiusM)
+        {
+            if (radiusM <= 0f || distM >= radiusM)
+                return 0f;
+            float frac = 1f - Math.Max(0f, distM) / radiusM;
+            return kGravityPullMaxMps2 * (0.25f + 0.75f * frac);
+        }
+        internal static float GravityDps(float totalDamage,
+            float timeS)
+        {
+            return timeS > 0f ? totalDamage / timeS : 0f;
+        }
+        // Swarm body scale: D3 Swarm size_m 1.0 vs Cyclone
+        // main size 2.3598 (sidecar pages); interim body
+        // is the real D3 Cyclone mesh at Swarm size until
+        // swarm.OOF reaches poc (named earmark).
+        internal static float SwarmBodyScale(float swarmSizeM,
+            float mainSizeM)
+        {
+            return mainSizeM > 0f && swarmSizeM > 0f
+                ? swarmSizeM / mainSizeM : 0.42f;
         }
         private static readonly Dictionary<int, ExplodeState>
             s_explodeTracked =
@@ -481,6 +554,10 @@ namespace GameMod
             s_selected = -1;
             s_pendingIdentity = -1;
             s_guided.Clear();
+            s_inFireWindow = false;
+            s_suppressedDuplicates = 0;
+            s_wallExplodeTracked.Clear();
+            s_gravityWells.Clear();
             s_guidedSpeed.Clear();
             D3GuidedPilot.Exit("level start/load");
             s_smartCarriers.Clear();
@@ -876,6 +953,7 @@ namespace GameMod
 
         internal static void Tick()
         {
+            TickGravityWells(Time.deltaTime);
             D3Homing.Tick(Time.deltaTime);
             D3Cyclone.Tick();
             D3WeaponTrail.Tick();
@@ -1258,6 +1336,8 @@ namespace GameMod
         {
             s_pendingIdentity = -1;
             s_firedIdentity = -1;
+            s_inFireWindow = true;
+            s_suppressedDuplicates = 0;
             if (!s_active || ship == null ||
                 ship.c_player == null || s_selected < 0)
                 return;
@@ -1276,6 +1356,7 @@ namespace GameMod
 
         internal static void AfterFireMissile(PlayerShip ship)
         {
+            s_inFireWindow = false;
             // Only a shot that actually fired (Projectile.Fire
             // ran) decrements; a refire-blocked press does not.
             if (s_firedIdentity < 0)
@@ -1304,7 +1385,9 @@ namespace GameMod
             ApplyCarrierState("fired");
             Debug.Log(kTag + " fired " + idx + " " +
                 (rec != null ? rec.Name : "?") + " ammo left=" +
-                s_ammo[idx]);
+                s_ammo[idx] + " projectiles=1" +
+                " suppressed_duplicates=" +
+                s_suppressedDuplicates);
             s_pendingIdentity = -1;
             if (s_ammo[idx] <= 0)
             {
@@ -1332,6 +1415,16 @@ namespace GameMod
         {
             s_cueCapture = null;
             s_cueVolCapture = null;
+            // Duplicate carrier extra: mute its stock cue
+            // (volumes captured + zeroed, restored in
+            // AfterFireShot) so the pair/volley is silent.
+            if (IsDuplicateShot(s_inFireWindow,
+                    s_firedIdentity >= 0,
+                    team == ProjTeam.PLAYER) && proj != null)
+            {
+                MuteCue(proj);
+                return;
+            }
             if (!s_active || s_pendingIdentity < 0 ||
                 team != ProjTeam.PLAYER || proj == null)
                 return;
@@ -1410,6 +1503,49 @@ namespace GameMod
             }
         }
 
+        private static void MuteCue(Projectile proj)
+        {
+            try
+            {
+                SFXCue cue = proj.m_firing_sfx;
+                if (cue == SFXCue.none ||
+                    SFXCueManager.cue_data == null ||
+                    (int)cue >= SFXCueManager.cue_data.Count)
+                    return;
+                SFXCueData data =
+                    SFXCueManager.cue_data[(int)cue];
+                if (data == null)
+                    return;
+                var volCapture = new List<KeyValuePair<
+                    SFXCueElement, float[]>>();
+                for (int i = 0; i < data.num_layers &&
+                     i < data.layers.Length; i++)
+                {
+                    SFXCueLayer layer = data.layers[i];
+                    if (layer == null) continue;
+                    for (int j = 0; j < layer.num_elements &&
+                         j < layer.elements.Length; j++)
+                    {
+                        SFXCueElement el = layer.elements[j];
+                        if (el == null) continue;
+                        volCapture.Add(new KeyValuePair<
+                            SFXCueElement, float[]>(el,
+                            new float[] { el.vol_min,
+                                el.vol_max }));
+                        el.vol_min = 0f;
+                        el.vol_max = 0f;
+                    }
+                }
+                if (volCapture.Count > 0)
+                    s_cueVolCapture = volCapture;
+            }
+            catch (Exception ex)
+            {
+                Debug.Log(kTag + " mute duplicate cue " +
+                    "failed (fail open): " + ex.Message);
+            }
+        }
+
         internal static void AfterFireShot()
         {
             if (s_cueVolCapture != null)
@@ -1467,6 +1603,24 @@ namespace GameMod
         {
             if (proj == null)
                 return;
+            // Duplicate carrier extra (Dec 30): stock
+            // HUNTER pair / MISSILE_POD volley second+
+            // shots die trail-first, muted in
+            // BeforeFireShot. One projectile per trigger.
+            if (IsDuplicateShot(s_inFireWindow,
+                    s_firedIdentity >= 0,
+                    team == ProjTeam.PLAYER))
+            {
+                s_suppressedDuplicates++;
+                D3MissileTrail.KillTrails(proj);
+                HideVisual(proj);
+                RestoreOrigLight(proj);
+                proj.DieNoExplode();
+                Debug.Log(kTag + " suppressed duplicate" +
+                    " carrier shot type=" + proj.m_type +
+                    " count=" + s_suppressedDuplicates);
+                return;
+            }
             // Cyclone Swarm shot (unit3 shared consumer):
             // graft page numbers + D3Homing + rsa trail,
             // hide stock carrier (pool reuse re-enables
@@ -1474,13 +1628,26 @@ namespace GameMod
             if (team == ProjTeam.PLAYER &&
                 D3Cyclone.TryApplySwarmShot(proj, team))
             {
-                foreach (Renderer mr in
-                         proj.GetComponentsInChildren<
-                             Renderer>(true))
-                    if (!D3MissileTrail.IsTrailChild(
-                            proj, mr))
-                        mr.enabled = false;
-                RestoreOrigLight(proj);
+                // Dec 30 (Jason: Cyclone shoot nothing):
+                // swarm body was hidden whole, only trail
+                // + light stood. mesh_swarm is not in poc
+                // (earmark, poc rebuild needs Jason go):
+                // interim body = real D3 Cyclone mesh at
+                // Swarm size scale + page light, stock
+                // carrier hidden by ApplyMeshVisual. If
+                // the mesh is missing, carrier stands
+                // visible rather than invisible.
+                float scale = SwarmBodyScale(1.0f, 2.3598f);
+                if (!ApplyMeshVisual(proj, "cyclone",
+                        scale))
+                {
+                    foreach (Renderer mr in
+                             proj.GetComponentsInChildren<
+                                 Renderer>(true))
+                        mr.enabled = true;
+                }
+                ApplyWeaponLight(proj,
+                    new Color(0.5f, 0.5f, 1f), 5f);
                 return;
             }
             // Submunition fired by SpawnSubmunitions: apply
@@ -1678,7 +1845,20 @@ namespace GameMod
                     ImpactSizeM = rec.ImpactSizeM,
                     ImpactTimeS = rec.ImpactTimeS,
                     DamageFactor = rec.DamageFactor,
+                    GravityTimeS = rec.GravityTimeS,
+                    GravitySizeM = rec.GravitySizeM,
+                    GravityGenericDamage =
+                        rec.GenericDamage,
+                    GravityPlayerDamage =
+                        rec.PlayerDamage,
+                    Kind = rec.Kind,
                 };
+            // Black Shark (num_bounces 0): wall impact
+            // explodes + opens the well; stock VORTEX
+            // carrier bounced ~4x (Jason museum).
+            if (rec.Kind == "blackshark")
+                s_wallExplodeTracked.Add(
+                    proj.GetInstanceID());
             // D3 smoke trail (class 11): weapon-page smoke
             // name (rsa for Homing/Smart/Mega/Napalm Rocket/
             // Black Shark) drives D3WeaponTrail puffs from
@@ -1700,6 +1880,18 @@ namespace GameMod
                     proj.c_rigidbody.velocity =
                         vel.normalized * rec.SpeedMps;
             }
+            // Dec 30 class fix (Mega chugging/slow):
+            // stock carrier drag/accel/torque fought the
+            // D3 page speed (DEVASTATOR lobbed carrier).
+            // D3 page speed + homing thrust own motion;
+            // carrier physics neutralised on every main.
+            if (proj.c_rigidbody != null)
+            {
+                proj.c_rigidbody.drag = 0f;
+                proj.c_rigidbody.angularVelocity =
+                    Vector3.zero;
+            }
+            proj.m_acceleration = 0f;
             // D3 homing (Dec 20 2026): PF_HOMING on the
             // weapon page decides, not the kind table.
             // Homing/Mega/Cyclone/Guided carry it; Smart
@@ -1850,7 +2042,10 @@ namespace GameMod
             Debug.Log(kTag + " shot grafted " + rec.Name +
                 " mesh=" + rec.MeshKey + " dmg=" +
                 rec.GenericDamage + " speed=" + rec.SpeedMps +
-                " life=" + rec.LifeS);
+                " life=" + rec.LifeS + " carrier=" +
+                rec.Carrier + " prefab=" + proj.m_type +
+                " gravity=" + rec.GravityTimeS + "s/" +
+                rec.GravitySizeM + "m");
         }
 
         // ProcessCollision prefix gate: tracked Frag /
@@ -1862,8 +2057,10 @@ namespace GameMod
             GameObject collider)
         {
             if (proj == null || collider == null
-                || !s_spawnTracked.ContainsKey(
-                    proj.GetInstanceID()))
+                || (!s_spawnTracked.ContainsKey(
+                        proj.GetInstanceID()) &&
+                    !s_wallExplodeTracked.Contains(
+                        proj.GetInstanceID())))
                 return true;
             if (!WallExplodeLayer(collider.layer))
                 return true;
@@ -1949,6 +2146,11 @@ namespace GameMod
                             ex.ImpactGenericDamage,
                             ex.DamageFactor),
                         ex.Name + " impact");
+                s_wallExplodeTracked.Remove(
+                    proj.GetInstanceID());
+                if (ex.GravityTimeS > 0f &&
+                    ex.GravitySizeM > 0f)
+                    StartGravityWell(epos, ex);
             }
             SpawnState sp;
             if (!s_spawnTracked.TryGetValue(
@@ -1988,6 +2190,164 @@ namespace GameMod
                     sp.Count + " dmg=" + sp.GenericDamage +
                     " speed=" + sp.SpeedMps + " life=" +
                     sp.LifeS);
+            }
+        }
+
+
+        // ---- Black Shark gravity well (Dec 30) ----
+        // D3 page: gravity_time 3 s, gravity_size 100
+        // units = 20 m, damage 80. Well opens on explode
+        // (impact or timeout), pulls robots + player
+        // ship toward centre, damage spread over the
+        // well life (not always one-hit: 80 total).
+        // Visual: real D3 explode_image art refreshed at
+        // centre (named earmark: no D3 black-hole model
+        // in poc; art + pull + log are the delivered
+        // animation until a poc slice).
+        private static void StartGravityWell(Vector3 pos,
+            ExplodeState ex)
+        {
+            var well = new GravityWell
+            {
+                Pos = pos,
+                Until = Time.time + ex.GravityTimeS,
+                RadiusM = ex.GravitySizeM,
+                GenericDamage = ex.GravityGenericDamage *
+                    ex.DamageFactor,
+                PlayerDamage = ex.GravityPlayerDamage *
+                    ex.DamageFactor,
+                TimeS = ex.GravityTimeS,
+                Name = ex.Name,
+                Image = ex.Image,
+                ExplodeSizeM = ex.SizeM,
+                NextArtAt = 0f,
+            };
+            s_gravityWells.Add(well);
+            Debug.Log(kTag + " gravity well open " +
+                ex.Name + " pos=" + pos.ToString("F1") +
+                " radius=" + well.RadiusM + "m time=" +
+                well.TimeS + "s dmg=" +
+                well.GenericDamage + " pull_max=" +
+                kGravityPullMaxMps2 + "m/s2");
+        }
+
+        private static DamageInfo GravityDamageInfo(
+            float damage, Vector3 center, Vector3 target)
+        {
+            Vector3 dir = center - target;
+            if (dir.sqrMagnitude > 0.0001f)
+                dir.Normalize();
+            else
+                dir = Vector3.up;
+            Player player = GameManager.m_local_player;
+            return new DamageInfo
+            {
+                owner = player != null &&
+                    player.c_player_ship != null
+                    ? player.c_player_ship.gameObject
+                    : null,
+                damage = damage,
+                stun_multiplier = 0f,
+                push_force = 0f,
+                push_torque = 0f,
+                pos = center,
+                push_dir = dir,
+                type = DamageType.EXPLOSIVE,
+                weapon = ProjPrefab.none,
+            };
+        }
+
+        internal static void TickGravityWells(float dt)
+        {
+            if (s_gravityWells.Count == 0 || dt <= 0f)
+                return;
+            float now = Time.time;
+            for (int i = s_gravityWells.Count - 1;
+                 i >= 0; i--)
+            {
+                GravityWell well = s_gravityWells[i];
+                if (now >= well.Until)
+                {
+                    Debug.Log(kTag + " gravity well " +
+                        "closed " + well.Name +
+                        " pulled_robots=" +
+                        well.PulledRobots +
+                        " pulled_player=" +
+                        well.PulledPlayer);
+                    s_gravityWells.RemoveAt(i);
+                    continue;
+                }
+                if (now >= well.NextArtAt &&
+                    !string.IsNullOrEmpty(well.Image))
+                {
+                    well.NextArtAt = now + 0.4f;
+                    D3WeaponExplosion.Spawn(well.Pos,
+                        well.Image, well.ExplodeSizeM,
+                        0.45f, well.Name + " well");
+                }
+                float dps = GravityDps(
+                    well.GenericDamage, well.TimeS);
+                foreach (Robot robot in
+                         RobotAi.AllRobotsCached())
+                {
+                    if (robot == null || robot.m_dying ||
+                        robot.m_is_guide_bot ||
+                        robot.c_transform == null)
+                        continue;
+                    Vector3 rp =
+                        robot.c_transform.position;
+                    float dist = Vector3.Distance(
+                        well.Pos, rp);
+                    float accel = GravityPullAccel(
+                        dist, well.RadiusM);
+                    if (accel <= 0f)
+                        continue;
+                    well.PulledRobots++;
+                    Vector3 dir = dist > 0.01f
+                        ? (well.Pos - rp) / dist
+                        : Vector3.up;
+                    if (robot.c_rigidbody != null)
+                        robot.c_rigidbody.velocity +=
+                            dir * accel * dt;
+                    else
+                        robot.c_transform.position +=
+                            dir * accel * dt * dt;
+                    if (dps > 0f)
+                        robot.ApplyDamage(
+                            GravityDamageInfo(
+                                dps * dt, well.Pos, rp));
+                }
+                Player player = GameManager.m_local_player;
+                PlayerShip ship = player == null ? null
+                    : player.c_player_ship;
+                if (ship != null && !ship.m_dying &&
+                    ship.c_rigidbody != null &&
+                    ship.c_transform != null)
+                {
+                    Vector3 sp =
+                        ship.c_transform.position;
+                    float dist = Vector3.Distance(
+                        well.Pos, sp);
+                    float accel = GravityPullAccel(
+                        dist, well.RadiusM);
+                    if (accel > 0f)
+                    {
+                        well.PulledPlayer = true;
+                        Vector3 dir = dist > 0.01f
+                            ? (well.Pos - sp) / dist
+                            : Vector3.up;
+                        ship.c_rigidbody.velocity +=
+                            dir * accel * dt;
+                        float pdps = GravityDps(
+                            well.PlayerDamage,
+                            well.TimeS);
+                        if (pdps > 0f)
+                            ship.ApplyDamage(
+                                GravityDamageInfo(
+                                    pdps * dt,
+                                    well.Pos, sp));
+                    }
+                }
             }
         }
 
@@ -2040,6 +2400,12 @@ namespace GameMod
         private static bool ApplyMeshVisual(Projectile proj,
             string key)
         {
+            return ApplyMeshVisual(proj, key, 1f);
+        }
+
+        private static bool ApplyMeshVisual(Projectile proj,
+            string key, float scale)
+        {
             Mesh mesh;
             Material[] mats;
             if (!s_meshes.TryGetValue(key, out mesh) ||
@@ -2068,7 +2434,8 @@ namespace GameMod
                 mats;
             go.transform.localPosition = Vector3.zero;
             go.transform.localRotation = Quaternion.identity;
-            go.transform.localScale = Vector3.one;
+            go.transform.localScale =
+                Vector3.one * (scale > 0f ? scale : 1f);
             go.SetActive(true);
             foreach (Renderer mr in
                      proj.GetComponentsInChildren<Renderer>(true))
